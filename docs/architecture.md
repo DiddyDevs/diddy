@@ -481,6 +481,20 @@ notification and keeps the ringtone in step. Joining a room that is calling
 answers it; `Core::decline_call` and `Core::dismiss_incoming_call` are the
 other two ways out. See [calls.md](calls.md#ringing-and-notifications).
 
+### Automatic idle
+
+[`idle.rs`](../crates/diddy-ui/src/idle.rs) records every keystroke (an app-wide
+interceptor) and every mouse move, click and scroll in the window (capture-phase
+window listeners, so modals and menus do not hide them), and polls every 30 s.
+After 10 minutes without input
+[`IdleTracker`](../crates/diddy-ui/src/components/status_menu.rs) reports idle
+and `AppState` calls `Core::set_idle`; the next input reports the return. It
+reports changes only, and nothing while signed out. Being in a call counts as
+activity. `set_idle` publishes
+`PresenceSettings::effective_presence`, which turns only *Online* into *Idle*:
+a chosen *Idle*, *Do Not Disturb* or *Invisible* stays as it is. Input outside
+Diddy is not seen, because GPUI offers no system-wide idle time.
+
 ### Settings and theme
 
 [`diddy-core/src/settings.rs`](../crates/diddy-core/src/settings.rs) defines
@@ -629,8 +643,8 @@ One line per file. Paths are relative to the repository root.
 
 ### `crates/diddy-ui` (GPUI front end)
 
-- [`src/lib.rs`](../crates/diddy-ui/src/lib.rs) — `init` (settings, theme, `AppState`, settings→core push), main window open/show, quit-handles-call.
-- [`src/state.rs`](../crates/diddy-ui/src/state.rs) — `AppState` entity: event pump, `apply` for every `CoreEvent`, room/rail selection, focused room, switching to another account's `Core`.
+- [`src/lib.rs`](../crates/diddy-ui/src/lib.rs) — `init` (settings, theme, `AppState`, idle tracking, settings→core push), main window open/show, quit-handles-call.
+- [`src/state.rs`](../crates/diddy-ui/src/state.rs) — `AppState` entity: event pump, `apply` for every `CoreEvent`, room/rail selection, focused room, switching to another account's `Core` and reporting idle changes to the core.
 - [`src/settings.rs`](../crates/diddy-ui/src/settings.rs) — `SettingsStore` global: load, edit-and-save, theme re-apply, window refresh.
 - [`src/theme.rs`](../crates/diddy-ui/src/theme.rs) — Light/dark palettes, accent colours, system-appearance following, rem size for font scaling.
 - [`src/rail.rs`](../crates/diddy-ui/src/rail.rs) — Pure rail/room-list logic: selection validity, list rows, unread aggregation, Matrix-ID shape check.
@@ -645,6 +659,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/audio.rs`](../crates/diddy-ui/src/audio.rs) — `Audio` global wrapping the `diddy-audio` player and soundboard.
 - [`src/desktop.rs`](../crates/diddy-ui/src/desktop.rs) — App identity, system notifications (tagged per room), unread totals, window title.
 - [`src/assets.rs`](../crates/diddy-ui/src/assets.rs) — Compiled-in SVG assets (logo, app icon, spinner) as a GPUI `AssetSource`.
+- [`src/idle.rs`](../crates/diddy-ui/src/idle.rs) — Feeds keyboard and window-wide mouse activity into `AppState` and runs the inactivity timer.
 - [`src/call_state.rs`](../crates/diddy-ui/src/call_state.rs) — `CallUiState`: which rooms have calls, our session, join/error state from `CallEvent`s, and the incoming calls on offer.
 - [`src/components/mod.rs`](../crates/diddy-ui/src/components/mod.rs) — Widget re-exports, `v_flex`/`h_flex` helpers, text-input key binding.
 - [`src/components/avatar.rs`](../crates/diddy-ui/src/components/avatar.rs) — Avatar: image or initials, presence dot.
@@ -655,7 +670,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/components/qr_code.rs`](../crates/diddy-ui/src/components/qr_code.rs) — Draws a `QrImage` module grid on a canvas, with quiet zone.
 - [`src/components/segmented.rs`](../crates/diddy-ui/src/components/segmented.rs) — Segmented control (used for the theme mode picker).
 - [`src/components/spinner.rs`](../crates/diddy-ui/src/components/spinner.rs) — Animated SVG spinner.
-- [`src/components/status_menu.rs`](../crates/diddy-ui/src/components/status_menu.rs) — Presence picker with status message; `IdleTracker` for automatic idle (not wired up yet).
+- [`src/components/status_menu.rs`](../crates/diddy-ui/src/components/status_menu.rs) — Presence picker with status message; `IdleTracker`, the pure logic behind automatic idle.
 - [`src/components/text_input.rs`](../crates/diddy-ui/src/components/text_input.rs) — Single-line text field: IME, selection, clipboard, undo, blinking cursor, context menu, password masking.
 - [`src/components/toggle.rs`](../crates/diddy-ui/src/components/toggle.rs) — Toggle switch.
 - [`src/components/tooltip.rs`](../crates/diddy-ui/src/components/tooltip.rs) — Hover tooltip bubble.

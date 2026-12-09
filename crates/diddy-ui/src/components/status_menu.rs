@@ -141,42 +141,46 @@ impl Render for StatusMenu {
     }
 }
 
-/// Tracks inactivity for a UI window. Call [`record_input`](Self::record_input)
-/// for each window input event, then poll [`update`](Self::update) on a timer;
-/// the returned value is the new idle state to pass to `Core::set_idle`.
+/// Tracks inactivity and which idle state the core was last told about.
+///
+/// Call [`record_input`](Self::record_input) for each input event, then
+/// [`report`](Self::report) after input and on a timer; it returns a value only
+/// when `Core::set_idle` needs to be called.
 #[derive(Clone, Debug)]
 pub struct IdleTracker {
     timeout: Duration,
     last_input: Instant,
-    idle: bool,
+    /// What `report` last returned. `false` while signed out, because the core
+    /// starts every session as active.
+    reported: bool,
 }
 
 impl IdleTracker {
-    pub fn new(timeout: Duration) -> Self {
+    pub fn new(timeout: Duration, now: Instant) -> Self {
         Self {
             timeout,
-            last_input: Instant::now(),
-            idle: false,
+            last_input: now,
+            reported: false,
         }
     }
 
-    pub fn record_input(&mut self, now: Instant) -> Option<bool> {
+    pub fn record_input(&mut self, now: Instant) {
         self.last_input = now;
-        if self.idle {
-            self.idle = false;
-            Some(false)
-        } else {
-            None
-        }
     }
 
-    pub fn update(&mut self, now: Instant) -> Option<bool> {
-        if !self.idle && now.duration_since(self.last_input) >= self.timeout {
-            self.idle = true;
-            Some(true)
-        } else {
-            None
+    /// The new idle state, if it differs from what was last reported. Nothing
+    /// is reported while signed out; a user who is already away when the
+    /// session starts is reported on the first call after it.
+    pub fn report(&mut self, now: Instant, signed_in: bool) -> Option<bool> {
+        if !signed_in {
+            self.reported = false;
+            return None;
         }
+        let idle = now.saturating_duration_since(self.last_input) >= self.timeout;
+        (idle != self.reported).then(|| {
+            self.reported = idle;
+            idle
+        })
     }
 }
 
@@ -184,22 +188,41 @@ impl IdleTracker {
 mod tests {
     use super::*;
 
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn at(start: Instant, secs: u64) -> Instant {
+        start + Duration::from_secs(secs)
+    }
+
     #[test]
-    fn inactivity_changes_only_when_threshold_or_input_state_changes() {
+    fn idle_is_reported_only_on_transitions() {
         let start = Instant::now();
-        let mut tracker = IdleTracker {
-            timeout: Duration::from_secs(5),
-            last_input: start,
-            idle: false,
-        };
-        assert_eq!(tracker.update(start + Duration::from_secs(4)), None);
-        assert_eq!(tracker.update(start + Duration::from_secs(5)), Some(true));
-        assert_eq!(tracker.update(start + Duration::from_secs(8)), None);
-        assert_eq!(
-            tracker.record_input(start + Duration::from_secs(9)),
-            Some(false)
-        );
-        assert_eq!(tracker.update(start + Duration::from_secs(13)), None);
-        assert_eq!(tracker.update(start + Duration::from_secs(14)), Some(true));
+        let mut tracker = IdleTracker::new(TIMEOUT, start);
+        assert_eq!(tracker.report(at(start, 4), true), None);
+        assert_eq!(tracker.report(at(start, 5), true), Some(true));
+        assert_eq!(tracker.report(at(start, 8), true), None);
+
+        tracker.record_input(at(start, 9));
+        assert_eq!(tracker.report(at(start, 9), true), Some(false));
+        tracker.record_input(at(start, 10));
+        assert_eq!(tracker.report(at(start, 10), true), None);
+
+        assert_eq!(tracker.report(at(start, 14), true), None);
+        assert_eq!(tracker.report(at(start, 15), true), Some(true));
+    }
+
+    #[test]
+    fn nothing_is_reported_while_signed_out() {
+        let start = Instant::now();
+        let mut tracker = IdleTracker::new(TIMEOUT, start);
+        assert_eq!(tracker.report(at(start, 60), false), None);
+        // Still away when the session starts.
+        assert_eq!(tracker.report(at(start, 61), true), Some(true));
+
+        // Signing out forgets what the old session was told: the next one
+        // starts active, so coming back needs no report.
+        assert_eq!(tracker.report(at(start, 62), false), None);
+        tracker.record_input(at(start, 63));
+        assert_eq!(tracker.report(at(start, 63), true), None);
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use diddy_core::{
     ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
@@ -11,7 +12,9 @@ use gpui::{App, Entity, EventEmitter, Global};
 
 use crate::audio::{AppSound, Audio};
 use crate::call_state::{self, CallUiState};
+use crate::components::IdleTracker;
 use crate::desktop;
+use crate::idle;
 use crate::rail::{self, RailSelection};
 use crate::views::update_banner::Updates;
 
@@ -62,6 +65,7 @@ pub struct AppState {
     /// Closed flows; late events for them must not reopen the dialog.
     dismissed_verifications: HashSet<String>,
     window_focused: bool,
+    idle: IdleTracker,
     pub(crate) updates: Updates,
     pub calls: CallUiState,
     /// The account's notification rules; `None` until the core reports them.
@@ -110,6 +114,7 @@ impl AppState {
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
             window_focused: false,
+            idle: IdleTracker::new(idle::IDLE_AFTER, Instant::now()),
             updates: Updates::default(),
             calls: CallUiState::default(),
             notification_defaults: None,
@@ -281,6 +286,37 @@ impl AppState {
         desktop::unread_total(&self.rooms)
     }
 
+    /// The user did something in the app.
+    pub(crate) fn record_input(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.idle.record_input(now);
+        self.report_idle(now, cx);
+    }
+
+    /// Notices that the user went away; runs on a timer.
+    pub(crate) fn poll_idle(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        // Someone talking in a call is present without touching the app.
+        if self.calls.active_room().is_some() {
+            self.idle.record_input(now);
+        }
+        self.report_idle(now, cx);
+    }
+
+    fn report_idle(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let signed_in =
+            matches!(self.session, SessionState::LoggedIn { .. }) && !self.session_expired;
+        if let Some(idle) = self.idle.report(now, signed_in) {
+            let request = self.core.set_idle(idle);
+            cx.background_spawn(async move {
+                if let Err(err) = request.await {
+                    tracing::warn!("updating the idle presence failed: {err:#}");
+                }
+            })
+            .detach();
+        }
+    }
+
     pub(crate) fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
         self.update_focused_room();
@@ -365,6 +401,7 @@ impl AppState {
                     .detach();
                 }
                 self.session = session;
+                self.report_idle(Instant::now(), cx);
             }
             CoreEvent::Sync(sync) => self.sync = sync,
             CoreEvent::Spaces(spaces) => {
