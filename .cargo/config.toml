@@ -1,0 +1,9 @@
+# The prebuilt libwebrtc that LiveKit ships for Windows is compiled against the
+# static C runtime (/MT). Everything else must use it too, or MSVC refuses to
+# link (LNK2038 RuntimeLibrary mismatch). The cc crate follows this flag, so
+# webrtc-sys's own C++ glue is built with /MT as well.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
