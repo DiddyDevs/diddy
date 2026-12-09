@@ -1,0 +1,681 @@
+//! Plugins on disk: `<plugins dir>/<id>/plugin.json` and its `.wasm`, plus one
+//! `state.json` that remembers which plugins are enabled and which permissions
+//! the user granted.
+//!
+//! A plugin is exactly its manifest and its entry file. Installing copies just
+//! those two, so a folder or archive cannot smuggle in symlinks, odd paths or
+//! a few gigabytes of other files.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::manifest::{MANIFEST_FILE, MAX_MANIFEST_BYTES, Manifest, Permission, validate_id};
+use crate::storage::write_atomic;
+
+/// A single wasm file larger than this is refused.
+pub const MAX_WASM_BYTES: u64 = 32 * 1024 * 1024;
+
+const STATE_FILE: &str = "state.json";
+/// Per-plugin data (the key-value store) lives here and survives updates.
+pub(crate) const DATA_DIR: &str = "data";
+
+/// Where a candidate plugin was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Folder(PathBuf),
+    Archive(PathBuf),
+}
+
+/// A plugin that was read and validated but is not installed yet. The UI shows
+/// its permissions and then asks to [`PluginStore::install`] it.
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub manifest: Manifest,
+    source: Source,
+    /// Folder inside the archive that holds `plugin.json` ("" or "name/").
+    archive_prefix: String,
+    /// Set when a plugin with this id is already installed.
+    pub replaces: Option<Manifest>,
+}
+
+impl Candidate {
+    /// Permissions the installed version does not have yet. Empty for a new
+    /// plugin, whose full list is shown instead.
+    pub fn added_permissions(&self) -> Vec<Permission> {
+        match &self.replaces {
+            Some(old) => self
+                .manifest
+                .permissions
+                .iter()
+                .copied()
+                .filter(|p| !old.permissions.contains(p))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct StateFile {
+    #[serde(default)]
+    plugins: BTreeMap<String, PluginState>,
+}
+
+/// What the user decided about one plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginState {
+    pub enabled: bool,
+    /// Permissions the user accepted at install time. A plugin only ever gets
+    /// the intersection of this and what its manifest asks for.
+    pub granted: Vec<Permission>,
+}
+
+#[derive(Clone, Debug)]
+pub struct InstalledPlugin {
+    pub manifest: Manifest,
+    pub state: PluginState,
+    pub dir: PathBuf,
+}
+
+impl InstalledPlugin {
+    /// What the plugin may actually do.
+    pub fn effective_permissions(&self) -> Vec<Permission> {
+        self.manifest
+            .permissions
+            .iter()
+            .copied()
+            .filter(|p| self.state.granted.contains(p))
+            .collect()
+    }
+
+    pub fn entry_path(&self) -> PathBuf {
+        self.dir
+            .join(self.manifest.entry.split('/').collect::<PathBuf>())
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.dir.join(DATA_DIR)
+    }
+}
+
+/// The plugins folder.
+#[derive(Clone, Debug)]
+pub struct PluginStore {
+    root: PathBuf,
+}
+
+impl PluginStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.root.join(STATE_FILE)
+    }
+
+    fn load_state(&self) -> StateFile {
+        fs::read(self.state_path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_state(&self, state: &StateFile) -> Result<()> {
+        write_atomic(&self.state_path(), &serde_json::to_vec_pretty(state)?)
+            .context("could not save the plugin state")
+    }
+
+    /// All installed plugins, sorted by id. Folders without a valid manifest
+    /// are skipped (and logged) so one broken plugin hides nothing else.
+    pub fn list(&self) -> Vec<InstalledPlugin> {
+        let state = self.load_state();
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut plugins: Vec<InstalledPlugin> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+            // Staging folders of an install in progress.
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|entry| {
+                let dir = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                match read_installed_manifest(&dir, &name) {
+                    Ok(manifest) => {
+                        let plugin_state = state
+                            .plugins
+                            .get(&manifest.id)
+                            .cloned()
+                            // Present on disk but never granted anything:
+                            // listed so it can be removed, but off.
+                            .unwrap_or(PluginState {
+                                enabled: false,
+                                granted: Vec::new(),
+                            });
+                        Some(InstalledPlugin {
+                            manifest,
+                            state: plugin_state,
+                            dir,
+                        })
+                    }
+                    Err(err) => {
+                        tracing::warn!(folder = %name, "ignoring plugin folder: {err:#}");
+                        None
+                    }
+                }
+            })
+            .collect();
+        plugins.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+        plugins
+    }
+
+    pub fn get(&self, id: &str) -> Option<InstalledPlugin> {
+        self.list().into_iter().find(|p| p.manifest.id == id)
+    }
+
+    /// Reads and validates a plugin from a folder or a `.zip` without
+    /// installing anything.
+    pub fn inspect(&self, path: &Path) -> Result<Candidate> {
+        let meta = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let mut candidate = if meta.is_dir() {
+            inspect_folder(path)?
+        } else {
+            inspect_archive(path)?
+        };
+        candidate.replaces = self.get(&candidate.manifest.id).map(|p| p.manifest);
+        Ok(candidate)
+    }
+
+    /// Installs a candidate and grants it the permissions its manifest lists;
+    /// the caller shows them to the user first. A new plugin starts enabled.
+    /// Updating keeps the plugin's data and its enabled state.
+    pub fn install(&self, candidate: &Candidate) -> Result<InstalledPlugin> {
+        let manifest = &candidate.manifest;
+        validate_id(&manifest.id)?;
+        fs::create_dir_all(&self.root)?;
+
+        let staging = tempdir_in(&self.root)?;
+        let result = (|| -> Result<()> {
+            let manifest_bytes = serde_json::to_vec_pretty(manifest)?;
+            let wasm = read_candidate_wasm(candidate)?;
+            fs::write(staging.join(MANIFEST_FILE), manifest_bytes)?;
+            let entry = staging.join(manifest.entry.split('/').collect::<PathBuf>());
+            if let Some(parent) = entry.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(entry, wasm)?;
+            Ok(())
+        })();
+        if let Err(err) = result {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err);
+        }
+
+        let target = self.root.join(&manifest.id);
+        let previous_data = target.join(DATA_DIR);
+        if previous_data.is_dir()
+            && let Err(err) = fs::rename(&previous_data, staging.join(DATA_DIR))
+        {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err).context("could not keep the plugin's data");
+        }
+        if target.exists() {
+            fs::remove_dir_all(&target).context("could not remove the old version")?;
+        }
+        if let Err(err) = fs::rename(&staging, &target) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err).context("could not move the plugin into place");
+        }
+
+        let mut state = self.load_state();
+        let enabled = state.plugins.get(&manifest.id).is_none_or(|s| s.enabled);
+        let plugin_state = PluginState {
+            enabled,
+            granted: manifest.permissions.clone(),
+        };
+        state
+            .plugins
+            .insert(manifest.id.clone(), plugin_state.clone());
+        self.save_state(&state)?;
+        Ok(InstalledPlugin {
+            manifest: manifest.clone(),
+            state: plugin_state,
+            dir: target,
+        })
+    }
+
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        let plugin = self
+            .get(id)
+            .with_context(|| format!("plugin {id} is not installed"))?;
+        let mut state = self.load_state();
+        let entry = state
+            .plugins
+            .entry(id.to_owned())
+            .or_insert_with(|| PluginState {
+                enabled,
+                granted: plugin.state.granted.clone(),
+            });
+        entry.enabled = enabled;
+        self.save_state(&state)
+    }
+
+    /// Removes the plugin, its state and its data.
+    pub fn uninstall(&self, id: &str) -> Result<()> {
+        validate_id(id)?;
+        let dir = self.root.join(id);
+        if dir.exists() {
+            fs::remove_dir_all(&dir).context("could not remove the plugin folder")?;
+        }
+        let mut state = self.load_state();
+        if state.plugins.remove(id).is_some() {
+            self.save_state(&state)?;
+        }
+        Ok(())
+    }
+}
+
+fn tempdir_in(root: &Path) -> Result<PathBuf> {
+    // A leading dot keeps staging folders out of `list` (not valid plugin ids).
+    for attempt in 0..100u32 {
+        let path = root.join(format!(".staging-{}-{attempt}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                // Left over from a crashed install.
+                let _ = fs::remove_dir_all(&path);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    bail!("could not create a staging folder")
+}
+
+fn read_installed_manifest(dir: &Path, folder_name: &str) -> Result<Manifest> {
+    let bytes = read_limited(&dir.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?;
+    let manifest = Manifest::parse(&bytes)?;
+    if manifest.id != folder_name {
+        bail!(
+            "the folder is named {folder_name} but the plugin id is {}",
+            manifest.id
+        );
+    }
+    Ok(manifest)
+}
+
+/// Reads a regular file (not a symlink) of at most `limit` bytes.
+fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let meta =
+        fs::symlink_metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if !meta.is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    if meta.len() > limit {
+        bail!("{} is larger than {limit} bytes", path.display());
+    }
+    Ok(fs::read(path)?)
+}
+
+fn inspect_folder(dir: &Path) -> Result<Candidate> {
+    let manifest = Manifest::parse(&read_limited(&dir.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?)?;
+    let entry = dir.join(manifest.entry.split('/').collect::<PathBuf>());
+    let meta = fs::symlink_metadata(&entry)
+        .with_context(|| format!("the entry file {} is missing", manifest.entry))?;
+    if !meta.is_file() {
+        bail!("the entry {} is not a regular file", manifest.entry);
+    }
+    if meta.len() > MAX_WASM_BYTES {
+        bail!("the entry file is larger than {MAX_WASM_BYTES} bytes");
+    }
+    Ok(Candidate {
+        manifest,
+        source: Source::Folder(dir.to_path_buf()),
+        archive_prefix: String::new(),
+        replaces: None,
+    })
+}
+
+/// Finds `plugin.json` at the archive root or inside the single top-level
+/// folder most zip tools create, returning the folder prefix.
+fn find_manifest_in_archive(names: &[String]) -> Option<String> {
+    if names.iter().any(|n| n == MANIFEST_FILE) {
+        return Some(String::new());
+    }
+    let mut found = None;
+    for name in names {
+        if let Some(prefix) = name.strip_suffix(MANIFEST_FILE)
+            && prefix.ends_with('/')
+            && prefix.matches('/').count() == 1
+        {
+            if found.is_some() {
+                // Two plugins in one archive: ambiguous.
+                return None;
+            }
+            found = Some(prefix.to_owned());
+        }
+    }
+    found
+}
+
+fn inspect_archive(path: &Path) -> Result<Candidate> {
+    let file = fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut archive = zip::ZipArchive::new(file).context("not a valid zip archive")?;
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .map(|name| name.into_owned())
+        .collect();
+    let prefix = find_manifest_in_archive(&names)
+        .with_context(|| format!("the archive has no single {MANIFEST_FILE}"))?;
+    let manifest_bytes = read_archive_entry(
+        &mut archive,
+        &format!("{prefix}{MANIFEST_FILE}"),
+        MAX_MANIFEST_BYTES,
+    )?;
+    let manifest = Manifest::parse(&manifest_bytes)?;
+    let entry_name = format!("{prefix}{}", manifest.entry);
+    let entry = archive
+        .by_name(&entry_name)
+        .with_context(|| format!("the entry file {} is missing", manifest.entry))?;
+    if !entry.is_file() {
+        bail!("the entry {} is not a regular file", manifest.entry);
+    }
+    if entry.size() > MAX_WASM_BYTES {
+        bail!("the entry file is larger than {MAX_WASM_BYTES} bytes");
+    }
+    Ok(Candidate {
+        manifest,
+        source: Source::Archive(path.to_path_buf()),
+        archive_prefix: prefix,
+        replaces: None,
+    })
+}
+
+/// Reads one named archive entry, trusting the real decompressed length
+/// instead of the size the archive claims.
+fn read_archive_entry(
+    archive: &mut zip::ZipArchive<fs::File>,
+    name: &str,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    let entry = archive
+        .by_name(name)
+        .with_context(|| format!("{name} is missing from the archive"))?;
+    if !entry.is_file() {
+        bail!("{name} is not a regular file");
+    }
+    let mut bytes = Vec::new();
+    entry.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        bail!("{name} is larger than {limit} bytes");
+    }
+    Ok(bytes)
+}
+
+fn read_candidate_wasm(candidate: &Candidate) -> Result<Vec<u8>> {
+    let entry = &candidate.manifest.entry;
+    match &candidate.source {
+        Source::Folder(dir) => read_limited(
+            &dir.join(entry.split('/').collect::<PathBuf>()),
+            MAX_WASM_BYTES,
+        ),
+        Source::Archive(path) => {
+            let file = fs::File::open(path)?;
+            let mut archive = zip::ZipArchive::new(file)?;
+            read_archive_entry(
+                &mut archive,
+                &format!("{}{entry}", candidate.archive_prefix),
+                MAX_WASM_BYTES,
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    const WASM: &[u8] = b"\0asm\x01\0\0\0";
+
+    fn manifest_json(id: &str, permissions: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","name":"Test {id}","version":"1.0.0","author":"Ada","entry":"{id}.wasm","permissions":[{permissions}]}}"#
+        )
+    }
+
+    fn write_folder(parent: &Path, id: &str, permissions: &str) -> PathBuf {
+        let dir = parent.join(format!("src-{id}"));
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join(MANIFEST_FILE), manifest_json(id, permissions)).expect("manifest");
+        fs::write(dir.join(format!("{id}.wasm")), WASM).expect("wasm");
+        dir
+    }
+
+    fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
+        let mut writer = zip::ZipWriter::new(fs::File::create(path).expect("create zip"));
+        for (name, bytes) in files {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .expect("start");
+            writer.write_all(bytes).expect("write");
+        }
+        writer.finish().expect("finish");
+    }
+
+    #[test]
+    fn install_from_folder_lists_and_grants_manifest_permissions() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store = PluginStore::new(tmp.path().join("plugins"));
+        let source = write_folder(tmp.path(), "hello", r#""commands","storage""#);
+
+        let candidate = store.inspect(&source).expect("inspect");
+        assert_eq!(candidate.manifest.id, "hello");
+        assert!(candidate.replaces.is_none());
+        let installed = store.install(&candidate).expect("install");
+        assert!(installed.state.enabled);
+        assert_eq!(
+            installed.effective_permissions(),
+            [Permission::Commands, Permission::Storage]
+        );
+        assert!(installed.entry_path().is_file());
+
+        let listed = store.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].manifest.name, "Test hello");
+    }
+
+    #[test]
+    fn install_from_zip_root_and_nested_folder() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store = PluginStore::new(tmp.path().join("plugins"));
+
+        let flat = tmp.path().join("flat.zip");
+        write_zip(
+            &flat,
+            &[
+                (MANIFEST_FILE, manifest_json("flat", "").as_bytes()),
+                ("flat.wasm", WASM),
+            ],
+        );
+        store
+            .install(&store.inspect(&flat).expect("inspect"))
+            .expect("install");
+
+        let nested = tmp.path().join("nested.zip");
+        write_zip(
+            &nested,
+            &[
+                (
+                    "nested-1.0/plugin.json",
+                    manifest_json("nested", "").as_bytes(),
+                ),
+                ("nested-1.0/nested.wasm", WASM),
+                ("nested-1.0/README.md", b"ignored"),
+            ],
+        );
+        let installed = store
+            .install(&store.inspect(&nested).expect("inspect"))
+            .expect("install");
+
+        let ids: Vec<_> = store.list().into_iter().map(|p| p.manifest.id).collect();
+        assert_eq!(ids, ["flat", "nested"]);
+        // Only the manifest and the entry are copied.
+        let mut files: Vec<_> = fs::read_dir(&installed.dir)
+            .expect("read_dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["nested.wasm", "plugin.json"]);
+    }
+
+    #[test]
+    fn archive_with_two_plugins_or_none_is_rejected() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store = PluginStore::new(tmp.path().join("plugins"));
+        let two = tmp.path().join("two.zip");
+        write_zip(
+            &two,
+            &[
+                ("a/plugin.json", manifest_json("a", "").as_bytes()),
+                ("a/a.wasm", WASM),
+                ("b/plugin.json", manifest_json("b", "").as_bytes()),
+                ("b/b.wasm", WASM),
+            ],
+        );
+        assert!(store.inspect(&two).is_err());
+        let none = tmp.path().join("none.zip");
+        write_zip(&none, &[("readme.txt", b"hi")]);
+        assert!(store.inspect(&none).is_err());
+        let not_zip = tmp.path().join("x.zip");
+        fs::write(&not_zip, "nope").expect("write");
+        assert!(store.inspect(&not_zip).is_err());
+    }
+
+    #[test]
+    fn missing_entry_and_invalid_manifest_are_rejected() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store = PluginStore::new(tmp.path().join("plugins"));
+        let source = write_folder(tmp.path(), "hello", "");
+        fs::remove_file(source.join("hello.wasm")).expect("rm");
+        assert!(store.inspect(&source).is_err());
+
+        let bad = tmp.path().join("bad");
+        fs::create_dir_all(&bad).expect("mkdir");
+        fs::write(bad.join(MANIFEST_FILE), r#"{"id":"../x"}"#).expect("write");
+        assert!(store.inspect(&bad).is_err());
+        assert!(store.inspect(&tmp.path().join("missing")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_entry_is_rejected() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store = PluginStore::new(tmp.path().join("plugins"));
+        let source = write_folder(tmp.path(), "hello", "");
+        fs::remove_file(source.join("hello.wasm")).expect("rm");
+        let outside = tmp.path().join("outside.wasm");
+        fs::write(&outside, WASM).expect("write");
+        std::os::unix::fs::symlink(&outside, source.join("hello.wasm")).expect("symlink");
+        assert!(store.inspect(&source).is_err());
+    }
+
+    #[test]
+    fn enable_disable_and_uninstall_persist() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("plugins");
+        let store = PluginStore::new(&root);
+        let source = write_folder(tmp.path(), "hello", r#""storage""#);
+        store
+            .install(&store.inspect(&source).expect("inspect"))
+            .expect("install");
+
+        store.set_enabled("hello", false).expect("disable");
+        // A fresh store object reads the persisted state.
+        let reloaded = PluginStore::new(&root);
+        assert!(!reloaded.get("hello").expect("installed").state.enabled);
+        reloaded.set_enabled("hello", true).expect("enable");
+        assert!(
+            PluginStore::new(&root)
+                .get("hello")
+                .expect("installed")
+                .state
+                .enabled
+        );
+
+        assert!(store.set_enabled("ghost", true).is_err());
+
+        store.uninstall("hello").expect("uninstall");
+        assert!(store.list().is_empty());
+        assert!(!root.join("hello").exists());
+        assert!(store.get("hello").is_none());
+        // Idempotent.
+        store.uninstall("hello").expect("uninstall again");
+        assert!(store.uninstall("../escape").is_err());
+    }
+
+    #[test]
+    fn update_keeps_data_and_enabled_state_and_reports_new_permissions() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let store = PluginStore::new(tmp.path().join("plugins"));
+        let v1 = write_folder(tmp.path(), "hello", r#""storage""#);
+        let installed = store
+            .install(&store.inspect(&v1).expect("inspect"))
+            .expect("install");
+        fs::create_dir_all(installed.data_dir()).expect("data dir");
+        fs::write(installed.data_dir().join("storage.json"), "{}").expect("data");
+        store.set_enabled("hello", false).expect("disable");
+
+        fs::write(
+            v1.join(MANIFEST_FILE),
+            manifest_json("hello", r#""storage","send-messages""#),
+        )
+        .expect("manifest v2");
+        let candidate = store.inspect(&v1).expect("inspect v2");
+        assert!(candidate.replaces.is_some());
+        assert_eq!(candidate.added_permissions(), [Permission::SendMessages]);
+        let updated = store.install(&candidate).expect("update");
+        assert!(!updated.state.enabled, "an update does not re-enable");
+        assert_eq!(updated.state.granted.len(), 2);
+        assert!(updated.data_dir().join("storage.json").is_file());
+    }
+
+    #[test]
+    fn folder_with_a_mismatching_id_is_not_listed_and_staging_is_hidden() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("plugins");
+        let store = PluginStore::new(&root);
+        let wrong = root.join("other");
+        fs::create_dir_all(&wrong).expect("mkdir");
+        fs::write(wrong.join(MANIFEST_FILE), manifest_json("hello", "")).expect("manifest");
+        fs::create_dir_all(root.join(".staging-1-0")).expect("staging");
+        assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn effective_permissions_are_the_intersection_of_grant_and_manifest() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let manifest =
+            Manifest::parse(manifest_json("hello", r#""storage","commands""#).as_bytes())
+                .expect("manifest");
+        let plugin = InstalledPlugin {
+            manifest,
+            state: PluginState {
+                enabled: true,
+                granted: vec![Permission::Storage, Permission::UserId],
+            },
+            dir: tmp.path().to_path_buf(),
+        };
+        assert_eq!(plugin.effective_permissions(), [Permission::Storage]);
+    }
+}

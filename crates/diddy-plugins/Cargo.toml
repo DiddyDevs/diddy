@@ -1,0 +1,32 @@
+[package]
+name = "diddy-plugins"
+description = "Sandboxed WebAssembly plugins for Diddy, without UI or Matrix dependencies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+semver = "1"
+# Only what hosting a component needs: Cranelift to compile it, the component
+# model for the typed WIT interface, `async` because wasmtime-wasi's preview 2
+# implementation is built on it. No cache, profiling, threads or GC.
+wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std"] }
+# Preview 2 only, so that components built for `wasm32-wasip2` find the WASI
+# imports Rust's standard library emits. The context grants nothing.
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
+# Plugins can ship as a .zip; deflate in pure Rust so every platform builds it.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+tempfile = "3"
+wat = "1"

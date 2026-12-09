@@ -1,0 +1,22 @@
+[package]
+name = "diddy-plugin-hello"
+description = "Example Diddy plugin: /shrug, /hello and a message counter"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+# Not part of the Diddy workspace: it targets WebAssembly, and building the
+# application must not need the wasm target.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.57"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

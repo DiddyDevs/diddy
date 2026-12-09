@@ -1,0 +1,10 @@
+{
+  "id": "hello",
+  "name": "Hello",
+  "version": "0.1.0",
+  "author": "Diddy contributors",
+  "description": "Example plugin: /shrug appends a shrug, /hello greets you and counts the messages it has seen.",
+  "permissions": ["commands", "read-messages", "storage", "notifications"],
+  "entry": "hello.wasm",
+  "api_version": 1
+}

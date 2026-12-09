@@ -1,0 +1,25 @@
+//! Sandboxed WebAssembly plugins for Diddy.
+//!
+//! This crate knows nothing about GPUI or Matrix. The application feeds it
+//! plain-data events and performs the [`Effect`]s plugins ask for; see
+//! `docs/plugins.md` for the design and the plugin author's guide.
+
+mod api;
+mod host;
+pub mod manager;
+pub mod manifest;
+mod runtime;
+pub mod storage;
+pub mod store;
+
+mod bindings {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "plugin",
+    });
+}
+
+pub use api::{CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent};
+pub use host::{HostConfig, RateLimiter};
+pub use manifest::{Manifest, ManifestError, Permission};
+pub use runtime::{CallError, Limits, LoadedPlugin, Runtime};

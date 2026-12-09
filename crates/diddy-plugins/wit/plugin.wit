@@ -1,0 +1,105 @@
+/// Diddy plugin interface, version 1.
+///
+/// A plugin is a WebAssembly component built for this world. It runs inside a
+/// sandbox with no access to the file system, network or clock of the host
+/// beyond what the `host` interface below offers, and every function in `host`
+/// except `log` is checked against the permissions the user accepted when
+/// installing the plugin (see `docs/plugins.md`).
+package diddy:plugin@1.0.0;
+
+interface types {
+    /// A message of a room the user has open, as plain data.
+    record message-event {
+        room-id: string,
+        /// Absent for local echoes that the server has not acknowledged yet.
+        event-id: option<string>,
+        /// Matrix user id of the sender.
+        sender: string,
+        /// Display name of the sender, as the timeline shows it.
+        sender-name: string,
+        /// "text", "notice" or "emote".
+        kind: string,
+        /// The message as plain text.
+        body: string,
+        /// Milliseconds since the Unix epoch.
+        timestamp-ms: u64,
+        /// The user's own message (typed in this client or another session).
+        is-own: bool,
+    }
+
+    /// A slash command a plugin handles, e.g. `shrug` for `/shrug`.
+    record command-spec {
+        /// Lower-case letters, digits, `-` and `_`, at most 32 characters,
+        /// without the leading slash.
+        name: string,
+        /// One line shown next to the command.
+        description: string,
+        /// Argument hint such as `<text>`; empty when there are none.
+        usage: string,
+    }
+
+    /// The user submitted `/name args` in the composer.
+    record command-invocation {
+        name: string,
+        /// Everything after the command name, trimmed.
+        args: string,
+        room-id: string,
+    }
+
+    variant command-result {
+        /// Send this text to the room instead of the typed command. The text
+        /// is sent as it is, so a plugin that wants Markdown writes Markdown.
+        send(string),
+        /// The plugin dealt with the command; nothing is sent.
+        handled,
+        /// Show this message to the user and keep the typed text.
+        failed(string),
+    }
+}
+
+interface host {
+    enum log-level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// Writes to the application log. Needs no permission; long messages are cut.
+    log: func(level: log-level, message: string);
+
+    /// Permission `user-id`.
+    own-user-id: func() -> result<string, string>;
+
+    /// Sends a message to the room the current call is about: the room of the
+    /// message being handled or of the command being run. Permission
+    /// `send-messages`. Rate limited.
+    send-message: func(body: string) -> result<_, string>;
+
+    /// Shows a notification to the user. Permission `notifications`.
+    notify: func(title: string, body: string) -> result<_, string>;
+
+    /// Per-plugin key-value store. Permission `storage`. Keys up to 128 bytes,
+    /// values up to 64 KiB, 1 MiB in total.
+    storage-get: func(key: string) -> result<option<string>, string>;
+    storage-set: func(key: string, value: string) -> result<_, string>;
+    storage-delete: func(key: string) -> result<_, string>;
+}
+
+world plugin {
+    use types.{message-event, command-spec, command-invocation, command-result};
+
+    import host;
+
+    /// Called once after the plugin is loaded. Returns the slash commands it
+    /// wants to handle; ignored without the `commands` permission.
+    export init: func() -> list<command-spec>;
+
+    /// A message arrived in a room the user has open. Only called with the
+    /// `read-messages` permission.
+    export on-message: func(message: message-event);
+
+    /// The user ran one of the plugin's slash commands. Only called with the
+    /// `commands` permission.
+    export on-command: func(invocation: command-invocation) -> command-result;
+}
