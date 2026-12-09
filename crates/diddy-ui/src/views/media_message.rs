@@ -12,10 +12,13 @@ use gpui::{
     SharedString, div, img, px,
 };
 
+use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
 use crate::components::{Button, Spinner, h_flex, v_flex};
 use crate::media_cache::{self, SaveState};
-use crate::media_model::{detail_line, file_badge, inline_box, upload_fraction, upload_label};
+use crate::media_model::{
+    detail_line, file_badge, fit_within, inline_box, upload_fraction, upload_label,
+};
 use crate::rich_text::{RichText, rich_text_element};
 use crate::theme::ActiveTheme as _;
 
@@ -24,12 +27,18 @@ use crate::theme::ActiveTheme as _;
 pub struct OpenViewer(pub MediaContent);
 
 impl EventEmitter<OpenViewer> for TimelineView {}
+impl EventEmitter<OpenViewer> for ThreadPanel {}
 
-/// The body of a media message: picture or card, then the caption.
-pub(super) fn render_media(
+/// Width of a file card, where there is room for it.
+const CARD_WIDTH: f32 = 340.;
+
+/// The body of a media message: picture or card, then the caption. Nothing is
+/// drawn wider than `max_width`. Used by the room timeline and thread panel.
+pub(super) fn render_media<V: EventEmitter<OpenViewer> + 'static>(
     event: &EventItem,
     media: &MediaContent,
-    cx: &mut Context<TimelineView>,
+    max_width: f32,
+    cx: &mut Context<V>,
 ) -> AnyElement {
     let key = format!(
         "{}:{}",
@@ -41,9 +50,11 @@ pub(super) fn render_media(
         media.source.uri()
     );
     let body = match media.kind {
-        MediaKind::Image | MediaKind::Sticker => render_picture(&key, media, cx),
-        MediaKind::Video if media.preview.is_some() => render_poster(&key, media, cx),
-        MediaKind::Video | MediaKind::Audio | MediaKind::File => render_card(&key, media, cx),
+        MediaKind::Image | MediaKind::Sticker => render_picture(&key, media, max_width, cx),
+        MediaKind::Video if media.preview.is_some() => render_poster(&key, media, max_width, cx),
+        MediaKind::Video | MediaKind::Audio | MediaKind::File => {
+            render_card(&key, media, max_width, cx)
+        }
     };
     v_flex()
         .gap_1()
@@ -53,7 +64,7 @@ pub(super) fn render_media(
         .into_any_element()
 }
 
-fn render_caption(caption: &Caption, cx: &mut Context<TimelineView>) -> AnyElement {
+fn render_caption<V: 'static>(caption: &Caption, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let rich = match &caption.formatted_html {
         Some(html) => RichText::from_html(html),
@@ -64,16 +75,16 @@ fn render_caption(caption: &Caption, cx: &mut Context<TimelineView>) -> AnyEleme
         .into_any_element()
 }
 
-/// Opens the viewer; a click on a picture that has not loaded yet still opens it.
-fn open_viewer(media: &MediaContent, cx: &mut Context<TimelineView>) {
-    cx.emit(OpenViewer(media.clone()));
-}
-
 /// A picture in a box of its final size: blurhash while loading, the picture
 /// when it has arrived, and an upload bar for a local echo.
-fn render_picture(key: &str, media: &MediaContent, cx: &mut Context<TimelineView>) -> AnyElement {
+fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
+    key: &str,
+    media: &MediaContent,
+    max_width: f32,
+    cx: &mut Context<V>,
+) -> AnyElement {
     let theme = cx.theme().clone();
-    let (width, height) = inline_box(media);
+    let (width, height) = fit_within(inline_box(media), (max_width, f32::MAX));
     let image = media
         .preview
         .as_ref()
@@ -84,7 +95,7 @@ fn render_picture(key: &str, media: &MediaContent, cx: &mut Context<TimelineView
         .is_some_and(|p| media_cache::failed(&p.source, p.format, cx));
     if failed {
         // Not a picture we can decode (SVG, HEIC, …): offer it as a file.
-        return render_card(key, media, cx);
+        return render_card(key, media, max_width, cx);
     }
     let blur = (image.is_none())
         .then(|| {
@@ -145,15 +156,21 @@ fn render_picture(key: &str, media: &MediaContent, cx: &mut Context<TimelineView
         .when_some(uploading, |el, progress| {
             el.child(upload_overlay(progress, &theme))
         })
-        .on_click(cx.listener(move |_, _, _, cx| open_viewer(&owned, cx)))
+        // A picture that has not loaded yet opens in the viewer too.
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenViewer(owned.clone()))))
         .into_any_element()
 }
 
 /// A video with a poster frame: the picture, a play glyph and the save button
 /// underneath. Playing is not supported yet.
-fn render_poster(key: &str, media: &MediaContent, cx: &mut Context<TimelineView>) -> AnyElement {
+fn render_poster<V: 'static>(
+    key: &str,
+    media: &MediaContent,
+    max_width: f32,
+    cx: &mut Context<V>,
+) -> AnyElement {
     let theme = cx.theme().clone();
-    let (width, height) = inline_box(media);
+    let (width, height) = fit_within(inline_box(media), (max_width, f32::MAX));
     let image = media
         .preview
         .as_ref()
@@ -203,13 +220,18 @@ fn render_poster(key: &str, media: &MediaContent, cx: &mut Context<TimelineView>
 }
 
 /// Icon badge, name, details and the save button.
-fn render_card(key: &str, media: &MediaContent, cx: &mut Context<TimelineView>) -> AnyElement {
+fn render_card<V: 'static>(
+    key: &str,
+    media: &MediaContent,
+    max_width: f32,
+    cx: &mut Context<V>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     v_flex()
         .gap_1()
         .child(
             div()
-                .w(px(340.))
+                .w(px(CARD_WIDTH.min(max_width)))
                 .max_w_full()
                 .p_2()
                 .rounded_md()
@@ -232,7 +254,7 @@ fn render_card(key: &str, media: &MediaContent, cx: &mut Context<TimelineView>) 
         .into_any_element()
 }
 
-fn file_row(key: &str, media: &MediaContent, cx: &mut Context<TimelineView>) -> AnyElement {
+fn file_row<V: 'static>(key: &str, media: &MediaContent, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let state = media_cache::save_state(&media.source, cx);
     let status = match (&media.upload, &state) {

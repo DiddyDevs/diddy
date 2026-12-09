@@ -8,8 +8,9 @@ use gpui::{AnyElement, Entity, Focusable, Window, div};
 use super::Workspace;
 use crate::components::{Button, InputEvent, Modal, TextInput, v_flex};
 use crate::emoji;
-use crate::message_model::{ComposerMode, message_text, outgoing_text};
+use crate::message_model::{ComposerMode, message_text, outgoing_text, preview_text};
 use crate::theme::ActiveTheme as _;
+use crate::views::media_message::OpenViewer;
 use crate::views::message_actions::{self as bars, MessageIntent};
 use crate::views::thread_panel::{ThreadPanel, ThreadPanelEvent};
 
@@ -126,6 +127,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether the composer holds the new text of an existing message.
+    pub(super) fn is_editing(&self) -> bool {
+        matches!(self.message_ui.mode, ComposerMode::Edit { .. })
+    }
+
+    /// Ends reply mode and returns the message that was being answered, for a
+    /// send that does not go through [`Workspace::send_in_mode`].
+    pub(super) fn take_reply_target(&mut self) -> Option<String> {
+        let ComposerMode::Reply { event_id, .. } = &self.message_ui.mode else {
+            return None;
+        };
+        let event_id = event_id.clone();
+        self.message_ui.mode = ComposerMode::Send;
+        Some(event_id)
+    }
+
     /// Sends in reply or edit mode. Returns `false` in plain mode, where the
     /// caller sends an ordinary message.
     pub(super) fn send_in_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -196,7 +213,7 @@ impl Workspace {
         )
         .detach();
         reason.focus_handle(cx).focus(window, cx);
-        let preview = message_text(event)
+        let preview = preview_text(event)
             .map(|text| quote_snippet(&text, 200))
             .unwrap_or_default();
         self.message_ui.delete = Some(PendingDelete {
@@ -261,6 +278,14 @@ impl Workspace {
             &panel,
             window,
             |this, _, intent: &MessageIntent, window, cx| this.on_intent(intent, window, cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, OpenViewer(media): &OpenViewer, window, cx| {
+                this.open_viewer(media.clone(), window, cx)
+            },
         )
         .detach();
         let request = self.state.read(cx).core().room_permissions(room_id);

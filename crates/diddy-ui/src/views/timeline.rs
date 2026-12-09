@@ -16,9 +16,11 @@ use gpui::{
     div, list, px,
 };
 
+use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use crate::media_model::IMAGE_MAX;
 use crate::message_model::{Available, index_of_event, last_editable, message_text};
 
 use crate::components::{Avatar, Button, Spinner, h_flex, v_flex};
@@ -705,7 +707,7 @@ fn render_content(
                 })
                 .into_any_element()
         }
-        EventContent::Media(media) => super::media_message::render_media(event, media, cx),
+        EventContent::Media(media) => render_media(event, media, IMAGE_MAX.0, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         EventContent::Redacted => italic_line("Message deleted".into(), muted),
         EventContent::UnableToDecrypt => italic_line(

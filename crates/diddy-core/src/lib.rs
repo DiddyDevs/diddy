@@ -37,7 +37,7 @@ pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, 
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
-    format_size, kind_for_mime, kind_label,
+    format_size, kind_for_mime, kind_label, media_summary,
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,

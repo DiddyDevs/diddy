@@ -275,9 +275,15 @@ impl Attachments {
     }
 
     /// Uploads the staged files to `room_id`, in order, `caption` under the
-    /// first. The messages appear as local echoes with progress; a failure
+    /// first, which is also the one that answers `in_reply_to`. The messages appear as local echoes with progress; a failure
     /// that happens before that (too large, unreadable) shows up as a notice.
-    pub fn send(&mut self, room_id: String, caption: Option<String>, cx: &mut Context<Self>) {
+    pub fn send(
+        &mut self,
+        room_id: String,
+        caption: Option<String>,
+        in_reply_to: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.staged.is_empty() {
             return;
         }
@@ -290,7 +296,8 @@ impl Attachments {
                     staged.name,
                     AttachmentRequest {
                         source: staged.source,
-                        caption: if index == 0 { caption.clone() } else { None },
+                        caption: caption.clone().filter(|_| index == 0),
+                        in_reply_to: in_reply_to.clone().filter(|_| index == 0),
                     },
                 )
             })

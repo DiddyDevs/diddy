@@ -348,11 +348,12 @@ impl Render for Workspace {
 
 /// Sending and receiving media: attachments and the picture viewer.
 impl Workspace {
-    /// Sends the staged files with the composer text as caption. Returns
-    /// whether there was anything staged, in which case the text is not sent
-    /// as a separate message.
+    /// Sends the staged files with the composer text as caption, as a reply
+    /// if one is being written. Returns whether it did, in which case the text
+    /// is not sent as a separate message. While a message is being edited,
+    /// Enter saves the edit and the files wait for the next one.
     fn send_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.attachments.read(cx).has_staged() {
+        if self.is_editing() || !self.attachments.read(cx).has_staged() {
             return false;
         }
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
@@ -360,11 +361,14 @@ impl Workspace {
         };
         let text = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
         let caption = (!text.is_empty()).then_some(text);
-        self.attachments
-            .update(cx, |attachments, cx| attachments.send(room_id, caption, cx));
+        let reply_to = self.take_reply_target();
+        self.attachments.update(cx, |attachments, cx| {
+            attachments.send(room_id, caption, reply_to, cx)
+        });
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.stop_typing(cx);
+        cx.notify();
         true
     }
 

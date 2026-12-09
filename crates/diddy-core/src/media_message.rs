@@ -17,7 +17,7 @@ use matrix_sdk::ruma::events::room::message::{
     FormattedBody, MessageFormat, MessageType, TextMessageEventContent,
 };
 use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
-use matrix_sdk::ruma::{RoomId, UInt};
+use matrix_sdk::ruma::{EventId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
 
 use crate::service::{Core, CoreFuture};
@@ -422,6 +422,15 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+/// One line standing for a media message where it is quoted: its caption, or
+/// else what it is and its name ("[Photo] cat.png").
+pub fn media_summary(media: &MediaContent) -> String {
+    match &media.caption {
+        Some(caption) => caption.body.clone(),
+        None => format!("[{}] {}", kind_label(media.kind), media.filename),
+    }
+}
+
 /// Fails if the file is larger than the server accepts. A server that does not
 /// say what it accepts never blocks an upload.
 pub fn check_upload_size(size: u64, max: Option<u64>) -> Result<()> {
@@ -551,6 +560,8 @@ pub struct AttachmentRequest {
     pub source: AttachmentSource,
     /// Markdown shown under the file.
     pub caption: Option<String>,
+    /// Event id of the message this file answers.
+    pub in_reply_to: Option<String>,
 }
 
 /// Everything needed for the upload, computed off the async runtime.
@@ -683,6 +694,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
+            let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
             let max = core.max_upload_size().await.ok().flatten();
             let prepared = tokio::task::spawn_blocking(move || prepare(request.source, max))
                 .await
@@ -697,6 +709,7 @@ impl Core {
                 info: Some(prepared.info),
                 thumbnail: prepared.thumbnail,
                 caption,
+                in_reply_to,
                 ..Default::default()
             };
             timeline
@@ -757,6 +770,23 @@ mod tests {
             caption.and_then(|c| c.formatted_html).as_deref(),
             Some("<b>My</b> cat")
         );
+    }
+
+    #[test]
+    fn quoted_media_shows_its_caption_or_name() {
+        let mut content =
+            ImageMessageEventContent::plain("cat.png".into(), owned_mxc_uri!("mxc://a/b"));
+        let summary = |content: ImageMessageEventContent| {
+            let Some(EventContent::Media(media)) = map_media_message(&MessageType::Image(content))
+            else {
+                panic!("expected media");
+            };
+            media_summary(&media)
+        };
+        assert_eq!(summary(content.clone()), "[Photo] cat.png");
+        content.filename = Some("cat.png".into());
+        content.body = "My cat".into();
+        assert_eq!(summary(content), "My cat");
     }
 
     #[test]
