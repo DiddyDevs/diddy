@@ -1,8 +1,7 @@
 //! User preferences, stored as `settings.json` in the data directory.
 //!
-//! The UI applies the theme mode, accent and text size; the core enforces the
-//! privacy and notification switches. Only the compact layout is stored
-//! without effect so far.
+//! The UI applies the theme mode, accent, text size and compact layout; the
+//! core enforces the privacy and notification switches.
 //!
 //! Loading is forward compatible: unknown keys are ignored, missing keys take
 //! their defaults, and unknown enum values fall back to the default variant, so
@@ -107,7 +106,7 @@ pub struct Settings {
     /// Text size in percent of the default size.
     #[serde(deserialize_with = "deserialize_font_scale")]
     pub font_scale: u16,
-    /// Denser message rows. Stored only, the timeline does not read it yet.
+    /// Denser timeline rows: no avatars, timestamps in the gutter, less spacing.
     pub compact_layout: bool,
     /// Off: only "stopped typing" is sent.
     pub send_typing_notifications: bool,

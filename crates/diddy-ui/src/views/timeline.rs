@@ -25,6 +25,7 @@ use crate::message_model::{Available, index_of_event, last_editable, message_tex
 
 use crate::components::{Avatar, Button, Spinner, h_flex, v_flex};
 use crate::rich_text::{RichText, rich_text_element};
+use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{
@@ -70,6 +71,8 @@ pub struct TimelineView {
     /// The right-click menu: where it opened and for which message.
     menu: Option<(Point<Pixels>, Box<EventItem>)>,
     picker: Option<ReactionPicker>,
+    /// Mirrors the `compact_layout` setting; the rows are remeasured when it changes.
+    compact: bool,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -87,6 +90,8 @@ impl TimelineView {
             this.mark_read(window.is_window_active(), cx)
         })
         .detach();
+        cx.observe(&prefs::store(cx), |this, _, cx| this.apply_layout(cx))
+            .detach();
 
         let list = ListState::new(0, ListAlignment::Bottom, OVERDRAW);
         list.set_follow_mode(FollowMode::Tail);
@@ -113,6 +118,18 @@ impl TimelineView {
             permissions: RoomPermissions::default(),
             menu: None,
             picker: None,
+            compact: prefs::current(cx).compact_layout,
+        }
+    }
+
+    /// Follows the `compact_layout` setting. Row heights change with it, so the
+    /// list is remeasured; nothing happens when the setting is unchanged.
+    fn apply_layout(&mut self, cx: &mut Context<Self>) {
+        let compact = prefs::current(cx).compact_layout;
+        if compact != self.compact {
+            self.compact = compact;
+            self.list.remeasure();
+            cx.notify();
         }
     }
 
@@ -513,10 +530,11 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
+        let compact = self.compact;
         if let EventContent::State(text) = &event.content {
             return h_flex()
                 .px_4()
-                .py_0p5()
+                .when(!compact, |row| row.py_0p5())
                 .gap_2()
                 .pl(GUTTER + px(16.))
                 .text_xs()
@@ -529,7 +547,9 @@ impl TimelineView {
         let sending = event.send_state == SendState::Sending;
         let time = model::local_clock_label(event.timestamp_ms);
 
-        let gutter = if group_start {
+        // Compact rows drop the avatar and keep the time in the gutter on every
+        // row, so the header only carries the name.
+        let gutter = if group_start && !compact {
             div().w(GUTTER).flex_none().child(
                 Avatar::new(event.sender.name.clone())
                     .image(event.sender.avatar_url.clone())
@@ -553,12 +573,14 @@ impl TimelineView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(event.sender.name.clone()),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(time),
-                )
+                .when(!compact, |row| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(time),
+                    )
+                })
         });
 
         let failed = match &event.send_state {
@@ -621,7 +643,11 @@ impl TimelineView {
             .items_start()
             .w_full()
             .px_4()
-            .pt(if group_start { px(10.) } else { px(0.) })
+            .pt(match (group_start, compact) {
+                (true, false) => px(10.),
+                (true, true) => px(4.),
+                (false, _) => px(0.),
+            })
             .gap_0()
             .when(sending, |row| row.opacity(0.6))
             .when(available.any(), |row| {
