@@ -49,3 +49,13 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Used by CI: no debug info and unoptimised dependencies compile and link much
+# faster, and the tests need neither.
+[profile.ci]
+inherits = "dev"
+debug = false
+incremental = false
+
+[profile.ci.package."*"]
+opt-level = 0
