@@ -16,6 +16,7 @@ matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
 tokio.workspace = true
 async-channel.workspace = true
+futures-util.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

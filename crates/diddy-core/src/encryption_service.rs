@@ -1,0 +1,772 @@
+//! Commands and background tasks for device verification, recovery and key
+//! backup. Everything here is `impl Core`; the data types live in
+//! [`crate::encryption`].
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use futures_util::StreamExt as _;
+use matrix_sdk::Client;
+use matrix_sdk::encryption::CrossSigningResetAuthType;
+use matrix_sdk::encryption::recovery::{RecoveryError, RecoveryState};
+use matrix_sdk::encryption::verification::{
+    QrVerificationState, SasState, SasVerification, Verification, VerificationRequest,
+    VerificationRequestState,
+};
+use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
+use matrix_sdk::ruma::api::client::uiaa::{
+    AuthData, MatrixUserIdentifier, Password, UiaaInfo, UserIdentifier,
+};
+use matrix_sdk::ruma::events::key::verification::VerificationMethod;
+use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
+use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tracing::{debug, warn};
+
+use crate::encryption::{
+    CrossSigningStatus, DeviceVerification, EncryptionStatus, LogoutCheck, PasswordRequired,
+    QrImage, RecoveryStatus, VerificationFlow, VerificationStage, cancelled_stage, describe_device,
+    emoji_entries, format_recovery_key, is_request_fresh, recovery_input,
+};
+use crate::events::CoreEvent;
+use crate::service::{Core, CoreFuture};
+
+/// How often the status is re-read even without a change notification:
+/// private cross-signing keys can arrive through to-device messages that no
+/// stream reports.
+const STATUS_POLL: Duration = Duration::from_secs(30);
+
+/// Methods we advertise. Scanning is left out on purpose: a desktop client
+/// has no camera path, so the other device must scan *our* code instead.
+fn our_methods() -> Vec<VerificationMethod> {
+    vec![
+        VerificationMethod::SasV1,
+        VerificationMethod::QrCodeShowV1,
+        VerificationMethod::ReciprocateV1,
+    ]
+}
+
+/// Verification requests being followed, and the signal that asks the status
+/// watcher to re-read the SDK state.
+#[derive(Default)]
+pub(crate) struct EncryptionRuntime {
+    flows: Mutex<HashMap<String, TrackedFlow>>,
+    refresh: Notify,
+}
+
+struct TrackedFlow {
+    request: VerificationRequest,
+    task: JoinHandle<()>,
+}
+
+impl EncryptionRuntime {
+    fn flows(&self) -> std::sync::MutexGuard<'_, HashMap<String, TrackedFlow>> {
+        self.flows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Options for [`Core::setup_recovery`].
+#[derive(Clone, Default)]
+pub struct SetupRecovery {
+    /// Lets the user unlock recovery with a passphrase as well as the key.
+    pub passphrase: Option<String>,
+    /// Account password, for servers that ask for it when creating the
+    /// cross-signing keys. Leave empty first and retry when
+    /// [`PasswordRequired`] comes back.
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for SetupRecovery {
+    // Keeps the passphrase and the password out of logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupRecovery").finish_non_exhaustive()
+    }
+}
+
+impl Core {
+    // ---- status ---------------------------------------------------------
+
+    /// Re-reads the encryption status and emits it if it changed.
+    fn refresh_encryption(&self) {
+        self.encryption_runtime().refresh.notify_one();
+    }
+
+    /// Forgets every verification flow; called on logout.
+    pub(crate) fn reset_encryption(&self) {
+        for (_, flow) in self.encryption_runtime().flows().drain() {
+            flow.task.abort();
+        }
+        self.emit(CoreEvent::Encryption(EncryptionStatus::default()));
+    }
+
+    /// Emits [`CoreEvent::Encryption`] whenever the status changes.
+    pub(crate) async fn watch_encryption(self, client: Client) {
+        let encryption = client.encryption();
+        let mut verification = encryption.verification_state();
+        let mut recovery = Box::pin(encryption.recovery().state_stream());
+        let mut backup = Box::pin(encryption.backups().state_stream());
+        let mut last = None;
+        loop {
+            let status = status_snapshot(&client).await;
+            if last != Some(status) {
+                last = Some(status);
+                self.emit(CoreEvent::Encryption(status));
+            }
+            tokio::select! {
+                update = verification.next() => if update.is_none() { break },
+                update = recovery.next() => if update.is_none() { break },
+                update = backup.next() => if update.is_none() { break },
+                () = self.encryption_runtime().refresh.notified() => {},
+                () = tokio::time::sleep(STATUS_POLL) => {},
+            }
+        }
+    }
+
+    /// Whether signing out now would lose access to the encrypted history.
+    pub fn logout_check(&self) -> CoreFuture<LogoutCheck> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let recovery = client.encryption().recovery();
+            let recovery_enabled = recovery.state() == RecoveryState::Enabled;
+            let last_session = if recovery_enabled {
+                false
+            } else {
+                // If the server cannot be asked, assume the worst: a spurious
+                // warning costs a click, a missed one costs the history.
+                recovery.is_last_device().await.unwrap_or_else(|err| {
+                    warn!("could not count the account's sessions: {err:#}");
+                    true
+                })
+            };
+            Ok(LogoutCheck {
+                last_session,
+                recovery_enabled,
+            })
+        })
+    }
+
+    // ---- verification ---------------------------------------------------
+
+    /// Asks this account's other sessions to verify this one.
+    pub fn request_own_verification(&self) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let user_id = client.user_id().context("not logged in")?.to_owned();
+            let identity = client
+                .encryption()
+                .get_user_identity(&user_id)
+                .await?
+                .context(
+                    "This account has no cross-signing identity yet. Set up recovery first.",
+                )?;
+            let request = identity
+                .request_verification_with_methods(our_methods())
+                .await?;
+            core.track_request(request);
+            Ok(())
+        })
+    }
+
+    /// Accepts an incoming request.
+    pub fn accept_verification(&self, flow_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let request = core.tracked_request(&flow_id)?;
+            request.accept_with_methods(our_methods()).await?;
+            Ok(())
+        })
+    }
+
+    /// Switches a ready request to emoji comparison.
+    pub fn start_emoji_verification(&self, flow_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let request = core.tracked_request(&flow_id)?;
+            request
+                .start_sas()
+                .await?
+                .context("Emoji verification is not available for this request.")?;
+            Ok(())
+        })
+    }
+
+    /// The emojis match, or the other side's QR scan was acknowledged.
+    pub fn confirm_verification(&self, flow_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            match core.live_verification(&flow_id).await? {
+                Verification::SasV1(sas) => sas.confirm().await?,
+                Verification::QrV1(qr) => qr.confirm().await?,
+                _ => bail!("nothing to confirm"),
+            }
+            Ok(())
+        })
+    }
+
+    /// The emojis do not match: aborts the flow and warns the other side.
+    pub fn emoji_mismatch(&self, flow_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            match core.live_verification(&flow_id).await? {
+                Verification::SasV1(sas) => sas.mismatch().await?,
+                _ => bail!("not an emoji verification"),
+            }
+            Ok(())
+        })
+    }
+
+    /// Declines or aborts a flow.
+    pub fn cancel_verification(&self, flow_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let request = core.tracked_request(&flow_id)?;
+            request.cancel().await?;
+            Ok(())
+        })
+    }
+
+    /// Stops following a flow after the UI closed its dialog.
+    pub fn dismiss_verification(&self, flow_id: String) {
+        if let Some(flow) = self.encryption_runtime().flows().remove(&flow_id) {
+            flow.task.abort();
+        }
+    }
+
+    fn tracked_request(&self, flow_id: &str) -> Result<VerificationRequest> {
+        self.encryption_runtime()
+            .flows()
+            .get(flow_id)
+            .map(|flow| flow.request.clone())
+            .context("this verification is no longer active")
+    }
+
+    async fn live_verification(&self, flow_id: &str) -> Result<Verification> {
+        let request = self.tracked_request(flow_id)?;
+        let client = self.client().await?;
+        client
+            .encryption()
+            .get_verification(request.other_user_id(), flow_id)
+            .await
+            .context("the verification has not started yet")
+    }
+
+    /// Listens for requests from the account's other sessions and other users.
+    pub(crate) fn register_verification_handlers(&self, client: &Client) {
+        let core = self.clone();
+        client.add_event_handler(
+            move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
+                let core = core.clone();
+                async move {
+                    let sent = u64::from(event.content.timestamp.get());
+                    if !is_request_fresh(sent, now_ms()) {
+                        return;
+                    }
+                    let request = client
+                        .encryption()
+                        .get_verification_request(&event.sender, &event.content.transaction_id)
+                        .await;
+                    if let Some(request) = request {
+                        core.track_incoming(request);
+                    }
+                }
+            },
+        );
+
+        let core = self.clone();
+        client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
+            let core = core.clone();
+            async move {
+                if !matches!(event.content.msgtype, MessageType::VerificationRequest(_)) {
+                    return;
+                }
+                if !is_request_fresh(u64::from(event.origin_server_ts.get()), now_ms()) {
+                    return;
+                }
+                let request = client
+                    .encryption()
+                    .get_verification_request(&event.sender, event.event_id.as_str())
+                    .await;
+                if let Some(request) = request {
+                    core.track_incoming(request);
+                }
+            }
+        });
+    }
+
+    /// Requests that are already answered elsewhere, finished or started by
+    /// us are not worth interrupting the user for.
+    fn track_incoming(&self, request: VerificationRequest) {
+        if request.is_done() || request.is_cancelled() || request.is_passive() {
+            debug!(flow_id = request.flow_id(), "ignoring a settled request");
+            return;
+        }
+        self.track_request(request);
+    }
+
+    fn track_request(&self, request: VerificationRequest) {
+        let flow_id = request.flow_id().to_owned();
+        let mut flows = self.encryption_runtime().flows();
+        if flows.contains_key(&flow_id) {
+            return;
+        }
+        let task = self.spawn(self.clone().run_flow(request.clone()));
+        flows.insert(flow_id, TrackedFlow { request, task });
+    }
+
+    /// Follows one request through its states and emits them.
+    async fn run_flow(self, request: VerificationRequest) {
+        let mut meta = FlowMeta::new(&request);
+        let mut child: Option<JoinHandle<()>> = None;
+        let mut qr_tried = false;
+        let mut changes = Box::pin(request.changes());
+        // The stream may not replay the current state, so start from it.
+        let mut next = Some(request.state());
+        loop {
+            let state = match next.take() {
+                Some(state) => state,
+                None => match changes.next().await {
+                    Some(state) => state,
+                    None => break,
+                },
+            };
+            if self
+                .handle_request_state(&request, &mut meta, state, &mut child, &mut qr_tried)
+                .await
+            {
+                break;
+            }
+        }
+        if let Some(child) = child {
+            child.abort();
+        }
+    }
+
+    /// Returns `true` once the flow is over.
+    async fn handle_request_state(
+        &self,
+        request: &VerificationRequest,
+        meta: &mut FlowMeta,
+        state: VerificationRequestState,
+        child: &mut Option<JoinHandle<()>>,
+        qr_tried: &mut bool,
+    ) -> bool {
+        match state {
+            VerificationRequestState::Created { .. } => {
+                self.emit_flow(meta, VerificationStage::Requested)
+            }
+            VerificationRequestState::Requested {
+                other_device_data, ..
+            } => {
+                meta.other_device = Some(describe_device(
+                    other_device_data.display_name(),
+                    other_device_data.device_id().as_str(),
+                ));
+                self.emit_flow(meta, VerificationStage::Incoming);
+            }
+            VerificationRequestState::Ready {
+                their_methods,
+                our_methods,
+                other_device_data,
+            } => {
+                meta.other_device = Some(describe_device(
+                    other_device_data.display_name(),
+                    other_device_data.device_id().as_str(),
+                ));
+                meta.emoji_available = their_methods.contains(&VerificationMethod::SasV1)
+                    && our_methods.contains(&VerificationMethod::SasV1);
+                let can_show_qr = their_methods.contains(&VerificationMethod::QrCodeScanV1)
+                    && our_methods.contains(&VerificationMethod::QrCodeShowV1);
+                // Generating the code moves the request into a QR flow, which
+                // arrives as the next state and is reported by `run_qr`.
+                let generated = can_show_qr && !*qr_tried && {
+                    *qr_tried = true;
+                    match request.generate_qr_code().await {
+                        Ok(qr) => qr.is_some(),
+                        Err(err) => {
+                            warn!("could not create a QR code: {err:#}");
+                            false
+                        }
+                    }
+                };
+                if !generated {
+                    self.emit_flow(
+                        meta,
+                        VerificationStage::Ready {
+                            qr: None,
+                            emoji_available: meta.emoji_available,
+                        },
+                    );
+                }
+            }
+            VerificationRequestState::Transitioned { verification } => {
+                if let Some(old) = child.take() {
+                    old.abort();
+                }
+                *child = match verification {
+                    Verification::SasV1(sas) => {
+                        Some(self.spawn(self.clone().run_sas(meta.clone(), sas)))
+                    }
+                    Verification::QrV1(qr) => {
+                        Some(self.spawn(self.clone().run_qr(meta.clone(), qr)))
+                    }
+                    _ => None,
+                };
+            }
+            VerificationRequestState::Done => {
+                self.emit_flow(meta, VerificationStage::Done);
+                self.refresh_encryption();
+                return true;
+            }
+            VerificationRequestState::Cancelled(info) => {
+                self.emit_flow(meta, cancelled_stage(&info));
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn run_sas(self, meta: FlowMeta, sas: SasVerification) {
+        let mut changes = Box::pin(sas.changes());
+        let mut next = Some(sas.state());
+        let mut accepted = false;
+        loop {
+            let state = match next.take() {
+                Some(state) => state,
+                None => match changes.next().await {
+                    Some(state) => state,
+                    None => break,
+                },
+            };
+            let stage = match state {
+                SasState::Created { .. } | SasState::Accepted { .. } => {
+                    VerificationStage::EmojiWaiting
+                }
+                SasState::Started { .. } => {
+                    // The other side picked emojis; agree so keys get exchanged.
+                    if !sas.we_started() && !accepted {
+                        accepted = true;
+                        if let Err(err) = sas.accept().await {
+                            warn!("could not accept the emoji verification: {err:#}");
+                        }
+                    }
+                    VerificationStage::EmojiWaiting
+                }
+                SasState::KeysExchanged { decimals, .. } => VerificationStage::Emoji {
+                    emojis: sas
+                        .emoji()
+                        .map(|emojis| emoji_entries(&emojis))
+                        .unwrap_or_default(),
+                    decimals,
+                },
+                SasState::Confirmed => VerificationStage::Confirming,
+                SasState::Done { .. } => VerificationStage::Done,
+                SasState::Cancelled(info) => cancelled_stage(&info),
+            };
+            let finished = stage.is_finished();
+            self.emit_flow(&meta, stage);
+            if finished {
+                self.refresh_encryption();
+                break;
+            }
+        }
+    }
+
+    async fn run_qr(
+        self,
+        meta: FlowMeta,
+        qr: matrix_sdk::encryption::verification::QrVerification,
+    ) {
+        let mut changes = Box::pin(qr.changes());
+        let mut next = Some(qr.state());
+        loop {
+            let state = match next.take() {
+                Some(state) => state,
+                None => match changes.next().await {
+                    Some(state) => state,
+                    None => break,
+                },
+            };
+            let stage = match state {
+                QrVerificationState::Started => VerificationStage::Ready {
+                    qr: qr.to_qr_code().ok().and_then(|code| {
+                        QrImage::from_modules(
+                            code.width(),
+                            code.to_colors()
+                                .into_iter()
+                                .map(|color| color.select(true, false))
+                                .collect(),
+                        )
+                    }),
+                    emoji_available: meta.emoji_available,
+                },
+                QrVerificationState::Scanned => VerificationStage::QrScanned,
+                QrVerificationState::Confirmed | QrVerificationState::Reciprocated => {
+                    VerificationStage::Confirming
+                }
+                QrVerificationState::Done { .. } => VerificationStage::Done,
+                QrVerificationState::Cancelled(info) => cancelled_stage(&info),
+            };
+            let finished = stage.is_finished();
+            self.emit_flow(&meta, stage);
+            if finished {
+                self.refresh_encryption();
+                break;
+            }
+        }
+    }
+
+    fn emit_flow(&self, meta: &FlowMeta, stage: VerificationStage) {
+        self.emit(CoreEvent::Verification(VerificationFlow {
+            flow_id: meta.flow_id.clone(),
+            other_user_id: meta.other_user_id.clone(),
+            other_device: meta.other_device.clone(),
+            is_self_verification: meta.is_self_verification,
+            we_started: meta.we_started,
+            stage,
+        }));
+    }
+
+    // ---- recovery -------------------------------------------------------
+
+    /// Creates the recovery key (and the cross-signing identity and key backup
+    /// if the account has none). Resolves to the key, formatted for display;
+    /// it is shown once and never stored.
+    pub fn setup_recovery(&self, options: SetupRecovery) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            ensure_cross_signing(&client, options.password).await?;
+            let status = status_snapshot(&client).await;
+            if !status.cross_signing.is_complete() {
+                bail!(
+                    "This session does not have the account's cross-signing keys. Verify it with \
+                     another session or enter the recovery key first."
+                );
+            }
+            let recovery = client.encryption().recovery();
+            let enable = recovery.enable();
+            let key = match options.passphrase.as_deref().filter(|p| !p.is_empty()) {
+                Some(passphrase) => enable.with_passphrase(passphrase).await,
+                None => enable.await,
+            }
+            .map_err(recovery_error)?;
+            core.refresh_encryption();
+            Ok(format_recovery_key(&key))
+        })
+    }
+
+    /// Unlocks secret storage with a recovery key or passphrase. This imports
+    /// the cross-signing keys, which verifies this session, and the backup
+    /// key, which starts downloading the room keys.
+    pub fn recover(&self, key_or_passphrase: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let input = recovery_input(&key_or_passphrase);
+            if input.is_empty() {
+                bail!("Enter your recovery key or passphrase.");
+            }
+            let client = core.client().await?;
+            client
+                .encryption()
+                .recovery()
+                .recover(&input)
+                .await
+                .map_err(recovery_error)
+                .context("That recovery key or passphrase did not work")?;
+            core.refresh_encryption();
+            Ok(())
+        })
+    }
+
+    /// Replaces the recovery key. The old one stops working. Resolves to the
+    /// new key.
+    pub fn change_recovery_key(&self, passphrase: Option<String>) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let recovery = client.encryption().recovery();
+            let reset = recovery.reset_key();
+            let key = match passphrase.as_deref().filter(|p| !p.is_empty()) {
+                Some(passphrase) => reset.with_passphrase(passphrase).await,
+                None => reset.await,
+            }
+            .map_err(recovery_error)?;
+            core.refresh_encryption();
+            Ok(format_recovery_key(&key))
+        })
+    }
+
+    /// Deletes secret storage and the key backup. Sessions that lose their
+    /// keys cannot be restored from the server afterwards.
+    pub fn disable_recovery(&self) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            client
+                .encryption()
+                .recovery()
+                .disable()
+                .await
+                .map_err(recovery_error)?;
+            core.refresh_encryption();
+            Ok(())
+        })
+    }
+
+    /// For a lost recovery key: creates a new cross-signing identity, which
+    /// leaves every other session unverified, and deletes the old backup.
+    pub fn reset_identity(&self, password: Option<String>) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let handle = client
+                .encryption()
+                .recovery()
+                .reset_identity()
+                .await
+                .map_err(recovery_error)?;
+            if let Some(handle) = handle {
+                match handle.auth_type() {
+                    CrossSigningResetAuthType::Uiaa(info) => {
+                        let Some(password) = password.filter(|p| !p.is_empty()) else {
+                            handle.cancel().await;
+                            return Err(PasswordRequired.into());
+                        };
+                        let auth = password_auth(&client, info.session().to_owned(), password)?;
+                        handle.reset(auth).await.map_err(uiaa_failure)?;
+                    }
+                    CrossSigningResetAuthType::OAuth(info) => {
+                        handle.cancel().await;
+                        bail!(
+                            "Your account is managed by an OAuth provider. Approve the reset at \
+                             {} and try again.",
+                            info.approval_url
+                        );
+                    }
+                }
+            }
+            core.refresh_encryption();
+            Ok(())
+        })
+    }
+}
+
+/// What a flow looks like independent of its stage.
+#[derive(Clone)]
+struct FlowMeta {
+    flow_id: String,
+    other_user_id: String,
+    other_device: Option<String>,
+    is_self_verification: bool,
+    we_started: bool,
+    emoji_available: bool,
+}
+
+impl FlowMeta {
+    fn new(request: &VerificationRequest) -> Self {
+        Self {
+            flow_id: request.flow_id().to_owned(),
+            other_user_id: request.other_user_id().to_string(),
+            other_device: None,
+            is_self_verification: request.is_self_verification(),
+            we_started: request.we_started(),
+            emoji_available: false,
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    u64::from(MilliSecondsSinceUnixEpoch::now().get())
+}
+
+async fn status_snapshot(client: &Client) -> EncryptionStatus {
+    let encryption = client.encryption();
+    let device = DeviceVerification::from(encryption.verification_state().get());
+    let cross_signing = encryption
+        .cross_signing_status()
+        .await
+        .map(|status| CrossSigningStatus {
+            has_master: status.has_master,
+            has_self_signing: status.has_self_signing,
+            has_user_signing: status.has_user_signing,
+        })
+        .unwrap_or_default();
+    let has_identity = match client.user_id() {
+        Some(user_id) => matches!(encryption.get_user_identity(user_id).await, Ok(Some(_))),
+        None => false,
+    };
+    // Only worth a lookup (and a first key query) while the answer matters.
+    let other_sessions = device == DeviceVerification::Unverified
+        && encryption
+            .has_devices_to_verify_against()
+            .await
+            .unwrap_or(false);
+    EncryptionStatus {
+        device,
+        cross_signing,
+        recovery: RecoveryStatus::from(encryption.recovery().state()),
+        backup: encryption.backups().state().into(),
+        has_identity,
+        other_sessions,
+    }
+}
+
+/// Creates the cross-signing identity if the account has none. The server may
+/// ask for the account password; without one this fails with
+/// [`PasswordRequired`].
+async fn ensure_cross_signing(client: &Client, password: Option<String>) -> Result<()> {
+    let encryption = client.encryption();
+    let err = match encryption.bootstrap_cross_signing_if_needed(None).await {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    let Some(info) = err.as_uiaa_response() else {
+        return Err(err.into());
+    };
+    let Some(password) = password.filter(|p| !p.is_empty()) else {
+        return Err(PasswordRequired.into());
+    };
+    let auth = password_auth(client, info.session.clone().unwrap_or_default(), password)?;
+    encryption
+        .bootstrap_cross_signing(Some(auth))
+        .await
+        .map_err(uiaa_failure)
+}
+
+fn password_auth(client: &Client, session: String, password: String) -> Result<AuthData> {
+    let user_id = client.user_id().context("not logged in")?;
+    let identifier = UserIdentifier::Matrix(MatrixUserIdentifier::new(user_id.to_string()));
+    let mut auth = Password::new(identifier, password);
+    auth.session = Some(session).filter(|session| !session.is_empty());
+    Ok(AuthData::Password(auth))
+}
+
+/// A wrong password comes back as a fresh UIAA challenge with an error in it.
+fn uiaa_failure(err: impl Into<anyhow::Error>) -> anyhow::Error {
+    let err: anyhow::Error = err.into();
+    let sdk_error = match err.downcast_ref::<RecoveryError>() {
+        Some(RecoveryError::Sdk(sdk)) => Some(sdk),
+        Some(_) => None,
+        None => err.downcast_ref::<matrix_sdk::Error>(),
+    };
+    let info: Option<&UiaaInfo> = sdk_error.and_then(|err| err.as_uiaa_response());
+    match info.and_then(|info| info.auth_error.as_ref()) {
+        Some(body) => anyhow!("The server did not accept the password: {}", body.message),
+        None => err,
+    }
+}
+
+fn recovery_error(err: RecoveryError) -> anyhow::Error {
+    match err {
+        RecoveryError::BackupExistsOnServer => anyhow!(
+            "This account already has a key backup that this session cannot use. Verify this \
+             session with another session, enter the recovery key, or reset the identity."
+        ),
+        other => other.into(),
+    }
+}

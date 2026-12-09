@@ -1,0 +1,1112 @@
+//! Device verification, recovery key and key backup: the "verify this
+//! session" banner, the Security panel and every dialog they lead to.
+
+use diddy_core::{
+    BackupStatus, DeviceVerification, EncryptionStatus, RecoveryStatus, SetupRecovery,
+    VerificationFlow, VerificationStage, is_password_required,
+};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ClipboardItem, Entity, Focusable as _, FontWeight, Hsla, SharedString, Window, div,
+    px,
+};
+
+use crate::components::{Button, InputEvent, Modal, Spinner, TextInput, h_flex, qr_code, v_flex};
+use crate::state::AppState;
+use crate::theme::ActiveTheme as _;
+
+#[cfg(target_os = "macos")]
+const MONO_FONT: &str = "Menlo";
+#[cfg(target_os = "windows")]
+const MONO_FONT: &str = "Consolas";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const MONO_FONT: &str = "monospace";
+
+/// Edge of one QR module in pixels; 5 keeps a typical code near 300 px.
+const QR_MODULE: f32 = 5.;
+
+enum Dialog {
+    /// Overview with the actions that fit the current state.
+    Panel,
+    /// Choose how to verify this session.
+    VerifyChoice,
+    /// Unlock secret storage with the recovery key or passphrase.
+    EnterKey,
+    SetupRecovery,
+    /// The new key, shown exactly once.
+    ShowKey {
+        key: String,
+        changed: bool,
+    },
+    ChangeKey,
+    DisableRecovery,
+    ResetIdentity,
+    /// Signing out would lose the only copy of the keys.
+    LogoutWarning,
+}
+
+pub struct SecurityCenter {
+    state: Entity<AppState>,
+    dialog: Option<Dialog>,
+    key_input: Entity<TextInput>,
+    passphrase_input: Entity<TextInput>,
+    password_input: Entity<TextInput>,
+    busy: bool,
+    error: Option<SharedString>,
+    /// The server asked for the account password; show its field.
+    needs_password: bool,
+    copied: bool,
+    banner_dismissed: bool,
+    /// Error from the last verification action, shown in its dialog.
+    flow_error: Option<SharedString>,
+    /// Opened from the Security panel, so Cancel goes back to it.
+    from_panel: bool,
+}
+
+impl SecurityCenter {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = AppState::global(cx);
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+
+        let key_input =
+            cx.new(|cx| TextInput::new(window, cx).placeholder("Recovery key or passphrase"));
+        let passphrase_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Passphrase (optional)")
+                .masked(true)
+        });
+        let password_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Account password")
+                .masked(true)
+        });
+        for input in [&key_input, &passphrase_input, &password_input] {
+            cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.submit(window, cx);
+                }
+            })
+            .detach();
+        }
+
+        Self {
+            state,
+            dialog: None,
+            key_input,
+            passphrase_input,
+            password_input,
+            busy: false,
+            error: None,
+            needs_password: false,
+            copied: false,
+            banner_dismissed: false,
+            flow_error: None,
+            from_panel: false,
+        }
+    }
+
+    pub fn open_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.from_panel = true;
+        self.open(Dialog::Panel, window, cx);
+    }
+
+    /// Signs out, after warning if that would lose the encrypted history.
+    pub fn request_logout(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let check = state.core().logout_check();
+        let logout = state.core().clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            // A failed check must not trap the user in the app.
+            let warn = check
+                .await
+                .map(|check| check.should_warn())
+                .unwrap_or(false);
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if warn {
+                    this.dialog = Some(Dialog::LogoutWarning);
+                    this.reset_form_state();
+                } else {
+                    Self::sign_out(&logout, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn sign_out(core: &diddy_core::Core, cx: &mut gpui::App) {
+        let logout = core.logout();
+        cx.background_spawn(async move {
+            if let Err(err) = logout.await {
+                tracing::warn!("logout failed: {err:#}");
+            }
+        })
+        .detach();
+    }
+
+    // ---- dialog plumbing --------------------------------------------------
+
+    fn open(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [
+            &self.key_input,
+            &self.passphrase_input,
+            &self.password_input,
+        ] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        let focus = match dialog {
+            Dialog::EnterKey => Some(&self.key_input),
+            Dialog::SetupRecovery | Dialog::ChangeKey => Some(&self.passphrase_input),
+            Dialog::ResetIdentity => Some(&self.password_input),
+            _ => None,
+        };
+        if let Some(input) = focus {
+            window.focus(&input.focus_handle(cx), cx);
+        }
+        self.dialog = Some(dialog);
+        self.reset_form_state();
+        cx.notify();
+    }
+
+    fn reset_form_state(&mut self) {
+        self.error = None;
+        self.needs_password = false;
+        self.copied = false;
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        // Drops a shown recovery key from memory.
+        self.dialog = None;
+        self.from_panel = false;
+        self.reset_form_state();
+        cx.notify();
+    }
+
+    fn fail(&mut self, err: &anyhow::Error) {
+        if is_password_required(err) {
+            self.needs_password = true;
+            self.error = Some("Your server needs your account password to continue.".into());
+        } else {
+            self.error = Some(format!("{err:#}").into());
+        }
+    }
+
+    /// Runs a core command for the open dialog: disables its buttons while it
+    /// works, shows its error, and hands the result to `done` on success.
+    fn run<T: 'static>(
+        &mut self,
+        task: impl Future<Output = anyhow::Result<T>> + 'static,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(value) => done(this, value, cx),
+                    Err(err) => this.fail(&err),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn password(&self, cx: &Context<Self>) -> Option<String> {
+        let password = self.password_input.read(cx).value().to_owned();
+        (!password.is_empty()).then_some(password)
+    }
+
+    fn passphrase(&self, cx: &Context<Self>) -> Option<String> {
+        let passphrase = self.passphrase_input.read(cx).value().to_owned();
+        (!passphrase.is_empty()).then_some(passphrase)
+    }
+
+    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let core = self.state.read(cx).core().clone();
+        match self.dialog {
+            Some(Dialog::EnterKey) => {
+                let input = self.key_input.read(cx).value().to_owned();
+                self.run(core.recover(input), cx, |this, (), cx| this.close(cx));
+            }
+            Some(Dialog::SetupRecovery) => {
+                let options = SetupRecovery {
+                    passphrase: self.passphrase(cx),
+                    password: self.password(cx),
+                };
+                self.run(core.setup_recovery(options), cx, |this, key, cx| {
+                    this.dialog = Some(Dialog::ShowKey {
+                        key,
+                        changed: false,
+                    });
+                    this.reset_form_state();
+                    cx.notify();
+                });
+            }
+            Some(Dialog::ChangeKey) => {
+                let passphrase = self.passphrase(cx);
+                self.run(core.change_recovery_key(passphrase), cx, |this, key, cx| {
+                    this.dialog = Some(Dialog::ShowKey { key, changed: true });
+                    this.reset_form_state();
+                    cx.notify();
+                });
+            }
+            Some(Dialog::DisableRecovery) => {
+                self.run(core.disable_recovery(), cx, |this, (), cx| {
+                    this.dialog = Some(Dialog::Panel);
+                    cx.notify();
+                });
+            }
+            Some(Dialog::ResetIdentity) => {
+                let password = self.password(cx);
+                self.run(core.reset_identity(password), cx, |this, (), cx| {
+                    this.dialog = Some(Dialog::Panel);
+                    cx.notify();
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // ---- verification flows -------------------------------------------------
+
+    /// Runs a verification command and shows its error in the flow dialog.
+    fn flow_action(
+        &mut self,
+        task: impl Future<Output = anyhow::Result<()>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.flow_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = task.await {
+                this.update(cx, |this, cx| {
+                    this.flow_error = Some(format!("{err:#}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn start_own_verification(&mut self, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().request_own_verification();
+        self.run(request, cx, |this, (), cx| this.close(cx));
+    }
+
+    /// Declines or aborts, then closes the dialog without waiting for the
+    /// cancellation to be acknowledged.
+    fn cancel_flow(&mut self, flow_id: &str, cx: &mut Context<Self>) {
+        let cancel = self
+            .state
+            .read(cx)
+            .core()
+            .cancel_verification(flow_id.to_owned());
+        self.flow_action(cancel, cx);
+        let flow_id = flow_id.to_owned();
+        self.state
+            .update(cx, |state, cx| state.dismiss_verification(&flow_id, cx));
+    }
+
+    fn close_flow(&mut self, flow_id: &str, cx: &mut Context<Self>) {
+        self.flow_error = None;
+        let flow_id = flow_id.to_owned();
+        self.state
+            .update(cx, |state, cx| state.dismiss_verification(&flow_id, cx));
+    }
+
+    // ---- banner ---------------------------------------------------------------
+
+    /// A slim, non-blocking prompt above the workspace while this session is
+    /// unverified.
+    pub fn banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.state.read(cx);
+        if !state.encryption.needs_verification()
+            || self.banner_dismissed
+            || !state.verifications.is_empty()
+        {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        Some(
+            h_flex()
+                .px_4()
+                .py_2()
+                .gap_3()
+                .bg(theme.warning)
+                .text_color(gpui::black())
+                .text_sm()
+                .child(div().flex_1().child(
+                    "This session is not verified. Verify it to read your encrypted history.",
+                ))
+                .child(
+                    Button::new("banner-verify", "Verify this session")
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open(Dialog::VerifyChoice, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("banner-later", "Later")
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.banner_dismissed = true;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // ---- shared dialog pieces -----------------------------------------------
+
+    fn error_line(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let danger = cx.theme().danger;
+        self.error.clone().map(|error| {
+            div()
+                .text_sm()
+                .text_color(danger)
+                .child(error)
+                .into_any_element()
+        })
+    }
+
+    fn password_field(&self) -> Option<AnyElement> {
+        self.needs_password
+            .then(|| self.password_input.clone().into_any_element())
+    }
+
+    fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("dialog-cancel", "Cancel")
+            .ghost()
+            .disabled(self.busy)
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.from_panel {
+                    this.open(Dialog::Panel, window, cx);
+                } else {
+                    this.close(cx);
+                }
+            }))
+    }
+
+    fn muted(&self, cx: &Context<Self>, text: impl Into<SharedString>) -> AnyElement {
+        div()
+            .text_color(cx.theme().muted_foreground)
+            .child(text.into())
+            .into_any_element()
+    }
+
+    // ---- dialogs ------------------------------------------------------------
+
+    fn render_panel(&self, cx: &mut Context<Self>) -> Modal {
+        let theme = cx.theme().clone();
+        let state = self.state.read(cx);
+        let status = state.encryption;
+        let device_id = match &state.session {
+            diddy_core::SessionState::LoggedIn { device_id, .. } => device_id.clone(),
+            _ => String::new(),
+        };
+
+        let rows = status_rows(
+            &status,
+            &theme.success,
+            &theme.warning,
+            &theme.muted_foreground,
+        );
+        let rows = rows.into_iter().map(|(label, value, color)| {
+            h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(120.))
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                )
+                .child(div().flex_1().text_color(color).child(value))
+        });
+
+        let mut actions = Vec::new();
+        if status.needs_verification() {
+            actions.push(
+                Button::new("panel-verify", "Verify this session")
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open(Dialog::VerifyChoice, window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        match status.recovery {
+            RecoveryStatus::Disabled if status.can_set_up_recovery() => actions.push(
+                Button::new("panel-setup", "Set up recovery")
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open(Dialog::SetupRecovery, window, cx)
+                    }))
+                    .into_any_element(),
+            ),
+            RecoveryStatus::Disabled => actions.push(self.muted(
+                cx,
+                "To set up recovery, first verify this session or enter the recovery key.",
+            )),
+            RecoveryStatus::Incomplete => actions.push(
+                Button::new("panel-recover", "Enter recovery key")
+                    .primary()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open(Dialog::EnterKey, window, cx)),
+                    )
+                    .into_any_element(),
+            ),
+            RecoveryStatus::Enabled => {
+                actions.push(
+                    Button::new("panel-change", "Change recovery key")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open(Dialog::ChangeKey, window, cx)
+                        }))
+                        .into_any_element(),
+                );
+                actions.push(
+                    Button::new("panel-disable", "Turn off recovery")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open(Dialog::DisableRecovery, window, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+            RecoveryStatus::Unknown => {}
+        }
+        if status.has_identity {
+            actions.push(
+                Button::new("panel-reset", "Reset identity…")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open(Dialog::ResetIdentity, window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        Modal::new("security-panel", "Security")
+            .width(px(480.))
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .w(px(120.))
+                                    .text_color(theme.muted_foreground)
+                                    .child("Session ID"),
+                            )
+                            .child(div().flex_1().font_family(MONO_FONT).child(device_id)),
+                    )
+                    .children(rows),
+            )
+            .child(h_flex().flex_wrap().gap_2().children(actions))
+            .footer(
+                Button::new("panel-close", "Close")
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+    }
+
+    fn render_verify_choice(&self, cx: &mut Context<Self>) -> Modal {
+        let other_sessions = self.state.read(cx).encryption.other_sessions;
+        let hint = if other_sessions {
+            "Accept the request on another session that is already verified, such as Element on \
+             your phone, and compare the emojis or scan the code."
+        } else {
+            "No other verified session was found. Use your recovery key instead."
+        };
+        Modal::new("verify-choice", "Verify this session")
+            .child(self.muted(
+                cx,
+                "Verifying proves this session is yours and gives it your message keys.",
+            ))
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(
+                        Button::new("choice-device", "Use another device")
+                            .primary()
+                            .loading(self.busy)
+                            .disabled(!other_sessions)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.start_own_verification(cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(hint),
+                    ),
+            )
+            .child(
+                Button::new("choice-key", "Enter recovery key")
+                    .disabled(self.busy)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open(Dialog::EnterKey, window, cx)),
+                    ),
+            )
+            .children(self.error_line(cx))
+            .footer(
+                Button::new("choice-close", "Close")
+                    .ghost()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+    }
+
+    fn render_enter_key(&self, cx: &mut Context<Self>) -> Modal {
+        Modal::new("enter-key", "Enter recovery key")
+            .child(self.muted(
+                cx,
+                "Enter your recovery key or passphrase. This verifies the session and \
+                 downloads your message keys from the backup.",
+            ))
+            .child(self.key_input.clone())
+            .children(self.error_line(cx))
+            .footer(self.cancel_button(cx))
+            .footer(
+                Button::new("enter-key-submit", "Recover")
+                    .primary()
+                    .loading(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
+    }
+
+    fn render_setup(&self, cx: &mut Context<Self>) -> Modal {
+        Modal::new("setup-recovery", "Set up recovery")
+            .child(self.muted(
+                cx,
+                "Diddy creates a recovery key and a backup of your message keys. With the key you \
+                 can restore your history after signing out of every session. A passphrase is \
+                 optional and lets you unlock recovery without the key.",
+            ))
+            .child(self.passphrase_input.clone())
+            .children(self.password_field())
+            .children(self.error_line(cx))
+            .footer(self.cancel_button(cx))
+            .footer(
+                Button::new("setup-submit", "Create recovery key")
+                    .primary()
+                    .loading(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
+    }
+
+    fn render_show_key(&self, key: &str, changed: bool, cx: &mut Context<Self>) -> Modal {
+        let theme = cx.theme().clone();
+        let copy_key = key.to_owned();
+        let title = if changed {
+            "Your new recovery key"
+        } else {
+            "Your recovery key"
+        };
+        Modal::new("show-key", title)
+            .child(self.muted(
+                cx,
+                "Store this key somewhere safe, like a password manager. It is shown only once \
+                 and cannot be recovered. Anyone with it can read your message history.",
+            ))
+            .child(
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.input_border)
+                    .bg(theme.input_background)
+                    .font_family(MONO_FONT)
+                    .text_base()
+                    .child(key.to_owned()),
+            )
+            .footer(
+                Button::new(
+                    "key-copy",
+                    if self.copied {
+                        "Copied"
+                    } else {
+                        "Copy to clipboard"
+                    },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_key.clone()));
+                    this.copied = true;
+                    cx.notify();
+                })),
+            )
+            .footer(
+                Button::new("key-done", "I have saved it")
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+    }
+
+    fn render_change_key(&self, cx: &mut Context<Self>) -> Modal {
+        Modal::new("change-key", "Change recovery key")
+            .child(self.muted(
+                cx,
+                "A new recovery key replaces the current one, which stops working. Add a \
+                 passphrase if you want to be able to unlock recovery with it.",
+            ))
+            .child(self.passphrase_input.clone())
+            .children(self.error_line(cx))
+            .footer(self.cancel_button(cx))
+            .footer(
+                Button::new("change-submit", "Create new key")
+                    .primary()
+                    .loading(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
+    }
+
+    fn render_disable(&self, cx: &mut Context<Self>) -> Modal {
+        Modal::new("disable-recovery", "Turn off recovery?")
+            .child(self.muted(
+                cx,
+                "This deletes your recovery key and the key backup from the server. If you sign \
+                 out of all your sessions afterwards, your encrypted history is gone for good.",
+            ))
+            .children(self.error_line(cx))
+            .footer(self.cancel_button(cx))
+            .footer(
+                Button::new("disable-submit", "Turn off recovery")
+                    .primary()
+                    .loading(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
+    }
+
+    fn render_reset(&self, cx: &mut Context<Self>) -> Modal {
+        Modal::new("reset-identity", "Reset identity?")
+            .child(self.muted(
+                cx,
+                "Use this only if you lost your recovery key and have no verified session. \
+                 Diddy creates a new cross-signing identity and deletes the old key backup. Your \
+                 other sessions become unverified, and encrypted messages that only exist in the \
+                 old backup are lost.",
+            ))
+            .child(self.muted(
+                cx,
+                "Enter your account password if your server asks for it.",
+            ))
+            .child(self.password_input.clone())
+            .children(self.error_line(cx))
+            .footer(self.cancel_button(cx))
+            .footer(
+                Button::new("reset-submit", "Reset identity")
+                    .primary()
+                    .loading(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+            )
+    }
+
+    fn render_logout_warning(&self, cx: &mut Context<Self>) -> Modal {
+        let core = self.state.read(cx).core().clone();
+        Modal::new("logout-warning", "Sign out without recovery?")
+            .child(self.muted(
+                cx,
+                "This is your only session and recovery is not set up. If you sign out, you lose \
+                 access to your encrypted messages for good.",
+            ))
+            .footer(
+                Button::new("logout-cancel", "Cancel")
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+            .footer(
+                Button::new("logout-setup", "Set up recovery first")
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open(Dialog::SetupRecovery, window, cx)
+                    })),
+            )
+            .footer(
+                Button::new("logout-anyway", "Sign out anyway").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.close(cx);
+                        Self::sign_out(&core, cx);
+                    },
+                )),
+            )
+    }
+
+    // ---- verification dialog --------------------------------------------------
+
+    fn render_flow(&self, flow: &VerificationFlow, cx: &mut Context<Self>) -> Modal {
+        let theme = cx.theme().clone();
+        let flow_id = flow.flow_id.clone();
+        let core = self.state.read(cx).core().clone();
+        let other = if flow.is_self_verification {
+            match &flow.other_device {
+                Some(device) => format!("your session {device}"),
+                None => "another session of yours".to_owned(),
+            }
+        } else {
+            flow.other_user_id.clone()
+        };
+        let title = if flow.is_self_verification {
+            "Verify this session".to_owned()
+        } else {
+            format!("Verify {}", flow.other_user_id)
+        };
+        let id = SharedString::from(format!("verification-{}", flow.flow_id));
+        let mut modal = Modal::new(id, title).width(px(460.));
+
+        let cancel = |label: &'static str, cx: &mut Context<Self>| {
+            let flow_id = flow_id.clone();
+            Button::new("flow-cancel", label)
+                .ghost()
+                .on_click(cx.listener(move |this, _, _, cx| this.cancel_flow(&flow_id, cx)))
+        };
+        let waiting = |text: &str| {
+            h_flex()
+                .gap_3()
+                .child(Spinner::new())
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(text.to_owned()),
+                )
+                .into_any_element()
+        };
+
+        match &flow.stage {
+            VerificationStage::Incoming => {
+                let text = if flow.is_self_verification {
+                    format!("{other} wants to verify. Accept to continue on both sessions.")
+                } else {
+                    format!("{other} wants to verify with you.")
+                };
+                let accept_id = flow_id.clone();
+                modal =
+                    modal
+                        .child(self.muted(cx, text))
+                        .footer(cancel("Decline", cx))
+                        .footer(Button::new("flow-accept", "Accept").primary().on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let accept = core.accept_verification(accept_id.clone());
+                                this.flow_action(accept, cx);
+                            }),
+                        ));
+            }
+            VerificationStage::Requested => {
+                modal = modal
+                    .child(waiting("Waiting for the other session to accept…"))
+                    .child(self.muted(
+                        cx,
+                        "Open Diddy or Element on your other device and accept the request there.",
+                    ))
+                    .footer(cancel("Cancel", cx));
+            }
+            VerificationStage::Ready {
+                qr,
+                emoji_available,
+            } => {
+                if let Some(qr) = qr {
+                    modal = modal
+                        .child(self.muted(
+                            cx,
+                            "Scan this code with your other device. Scanning with this computer \
+                             is not supported.",
+                        ))
+                        .child(h_flex().justify_center().child(qr_code(qr, QR_MODULE)));
+                } else {
+                    modal = modal.child(self.muted(
+                        cx,
+                        "Compare a short list of emojis on both sessions to verify.",
+                    ));
+                }
+                if *emoji_available {
+                    let start_id = flow_id.clone();
+                    let label = if qr.is_some() {
+                        "Compare emojis instead"
+                    } else {
+                        "Compare emojis"
+                    };
+                    let mut button = Button::new("flow-emoji", label).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let start = core.start_emoji_verification(start_id.clone());
+                            this.flow_action(start, cx);
+                        },
+                    ));
+                    if qr.is_none() {
+                        button = button.primary();
+                    }
+                    modal = modal.footer(button);
+                }
+                modal = modal.footer(cancel("Cancel", cx));
+            }
+            VerificationStage::QrScanned => {
+                let confirm_id = flow_id.clone();
+                modal = modal
+                    .child(self.muted(
+                        cx,
+                        "Your other device scanned the code. Confirm that it says the \
+                         verification worked.",
+                    ))
+                    .footer(cancel("Cancel", cx))
+                    .footer(
+                        Button::new("flow-qr-confirm", "Confirm")
+                            .primary()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let confirm = core.confirm_verification(confirm_id.clone());
+                                this.flow_action(confirm, cx);
+                            })),
+                    );
+            }
+            VerificationStage::EmojiWaiting => {
+                modal = modal
+                    .child(waiting("Waiting for the other session…"))
+                    .footer(cancel("Cancel", cx));
+            }
+            VerificationStage::Emoji { emojis, decimals } => {
+                let confirm_id = flow_id.clone();
+                let mismatch_id = flow_id.clone();
+                let confirm_core = core.clone();
+                modal =
+                    modal
+                        .child(self.muted(
+                            cx,
+                            "Check that the same emojis appear, in the same order, on the other \
+                         session.",
+                        ))
+                        .child(if emojis.is_empty() {
+                            h_flex()
+                                .justify_center()
+                                .gap_4()
+                                .text_2xl()
+                                .font_family(MONO_FONT)
+                                .child(decimals.0.to_string())
+                                .child(decimals.1.to_string())
+                                .child(decimals.2.to_string())
+                                .into_any_element()
+                        } else {
+                            emoji_grid(emojis, theme.muted_foreground)
+                        })
+                        .footer(Button::new("flow-mismatch", "They don't match").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let mismatch = core.emoji_mismatch(mismatch_id.clone());
+                                this.flow_action(mismatch, cx);
+                            }),
+                        ))
+                        .footer(Button::new("flow-match", "They match").primary().on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let confirm = confirm_core.confirm_verification(confirm_id.clone());
+                                this.flow_action(confirm, cx);
+                            }),
+                        ));
+            }
+            VerificationStage::Confirming => {
+                modal = modal
+                    .child(waiting("Waiting for the other session to confirm…"))
+                    .footer(cancel("Cancel", cx));
+            }
+            VerificationStage::Done => {
+                let close_id = flow_id.clone();
+                modal = modal
+                    .child(
+                        div()
+                            .text_color(theme.success)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Verified"),
+                    )
+                    .child(self.muted(
+                        cx,
+                        if flow.is_self_verification {
+                            "This session is now verified."
+                        } else {
+                            "The verification worked."
+                        },
+                    ))
+                    .footer(Button::new("flow-done", "Done").primary().on_click(
+                        cx.listener(move |this, _, _, cx| this.close_flow(&close_id, cx)),
+                    ));
+            }
+            VerificationStage::Cancelled { reason, .. } => {
+                let close_id = flow_id.clone();
+                modal = modal
+                    .child(div().text_color(theme.danger).child("Verification stopped"))
+                    .child(self.muted(cx, reason.clone()))
+                    .footer(Button::new("flow-close", "Close").primary().on_click(
+                        cx.listener(move |this, _, _, cx| this.close_flow(&close_id, cx)),
+                    ));
+            }
+        }
+        if let Some(error) = &self.flow_error {
+            modal = modal.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child(error.clone()),
+            );
+        }
+        modal
+    }
+}
+
+fn emoji_grid(emojis: &[diddy_core::EmojiEntry], muted: Hsla) -> AnyElement {
+    h_flex()
+        .flex_wrap()
+        .justify_center()
+        .gap_3()
+        .children(emojis.iter().map(|emoji| {
+            v_flex()
+                .w(px(76.))
+                .items_center()
+                .gap_0p5()
+                .child(div().text_3xl().child(emoji.symbol.clone()))
+                .child(div().text_xs().text_color(muted).child(emoji.name.clone()))
+        }))
+        .into_any_element()
+}
+
+/// Label, text and colour for each line of the Security panel.
+fn status_rows(
+    status: &EncryptionStatus,
+    good: &Hsla,
+    bad: &Hsla,
+    neutral: &Hsla,
+) -> Vec<(&'static str, &'static str, Hsla)> {
+    let session = match status.device {
+        DeviceVerification::Verified => ("Verified", *good),
+        DeviceVerification::Unverified => ("Not verified", *bad),
+        DeviceVerification::Unknown => ("Checking…", *neutral),
+    };
+    let cross_signing = if status.cross_signing.is_complete() {
+        ("Keys on this session", *good)
+    } else if status.has_identity {
+        ("Keys missing on this session", *bad)
+    } else {
+        ("Not set up", *neutral)
+    };
+    let recovery = match status.recovery {
+        RecoveryStatus::Enabled => ("On", *good),
+        RecoveryStatus::Disabled => ("Off", *bad),
+        RecoveryStatus::Incomplete => ("On, but this session needs the key", *bad),
+        RecoveryStatus::Unknown => ("Checking…", *neutral),
+    };
+    let backup = match status.backup {
+        BackupStatus::Enabled => ("On", *good),
+        BackupStatus::Downloading => ("On, restoring keys…", *good),
+        BackupStatus::Busy => ("Working…", *neutral),
+        BackupStatus::Inactive => ("Off", *neutral),
+    };
+    vec![
+        ("This session", session.0, session.1),
+        ("Cross-signing", cross_signing.0, cross_signing.1),
+        ("Recovery", recovery.0, recovery.1),
+        ("Key backup", backup.0, backup.1),
+    ]
+}
+
+impl Render for SecurityCenter {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A verification request outranks whatever dialog is open: it expires
+        // on its own and the other side is waiting.
+        let flow = {
+            let flows = &self.state.read(cx).verifications;
+            flows
+                .iter()
+                .find(|flow| !flow.stage.is_finished())
+                .or_else(|| flows.first())
+                .cloned()
+        };
+        if let Some(flow) = flow {
+            return self.render_flow(&flow, cx).into_any_element();
+        }
+        match &self.dialog {
+            None => div().into_any_element(),
+            Some(Dialog::Panel) => self.render_panel(cx).into_any_element(),
+            Some(Dialog::VerifyChoice) => self.render_verify_choice(cx).into_any_element(),
+            Some(Dialog::EnterKey) => self.render_enter_key(cx).into_any_element(),
+            Some(Dialog::SetupRecovery) => self.render_setup(cx).into_any_element(),
+            Some(Dialog::ShowKey { key, changed }) => {
+                let (key, changed) = (key.clone(), *changed);
+                self.render_show_key(&key, changed, cx).into_any_element()
+            }
+            Some(Dialog::ChangeKey) => self.render_change_key(cx).into_any_element(),
+            Some(Dialog::DisableRecovery) => self.render_disable(cx).into_any_element(),
+            Some(Dialog::ResetIdentity) => self.render_reset(cx).into_any_element(),
+            Some(Dialog::LogoutWarning) => self.render_logout_warning(cx).into_any_element(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diddy_core::CrossSigningStatus;
+    use gpui::hsla;
+
+    fn colors() -> (Hsla, Hsla, Hsla) {
+        (
+            hsla(0.3, 1., 0.5, 1.),
+            hsla(0.1, 1., 0.5, 1.),
+            hsla(0., 0., 0.5, 1.),
+        )
+    }
+
+    #[test]
+    fn rows_describe_a_fresh_unverified_session() {
+        let (good, bad, neutral) = colors();
+        let status = EncryptionStatus {
+            device: DeviceVerification::Unverified,
+            recovery: RecoveryStatus::Disabled,
+            ..Default::default()
+        };
+        let rows = status_rows(&status, &good, &bad, &neutral);
+        assert_eq!(rows[0], ("This session", "Not verified", bad));
+        assert_eq!(rows[1], ("Cross-signing", "Not set up", neutral));
+        assert_eq!(rows[2], ("Recovery", "Off", bad));
+        assert_eq!(rows[3], ("Key backup", "Off", neutral));
+    }
+
+    #[test]
+    fn rows_describe_a_fully_set_up_session() {
+        let (good, bad, neutral) = colors();
+        let status = EncryptionStatus {
+            device: DeviceVerification::Verified,
+            recovery: RecoveryStatus::Enabled,
+            backup: BackupStatus::Enabled,
+            has_identity: true,
+            cross_signing: CrossSigningStatus {
+                has_master: true,
+                has_self_signing: true,
+                has_user_signing: true,
+            },
+            other_sessions: false,
+        };
+        let rows = status_rows(&status, &good, &bad, &neutral);
+        assert!(rows.iter().all(|row| row.2 == good));
+    }
+
+    #[test]
+    fn missing_keys_are_called_out() {
+        let (good, bad, neutral) = colors();
+        let status = EncryptionStatus {
+            device: DeviceVerification::Unverified,
+            recovery: RecoveryStatus::Incomplete,
+            has_identity: true,
+            ..Default::default()
+        };
+        let rows = status_rows(&status, &good, &bad, &neutral);
+        assert_eq!(rows[1].1, "Keys missing on this session");
+        assert_eq!(rows[2].1, "On, but this session needs the key");
+    }
+}

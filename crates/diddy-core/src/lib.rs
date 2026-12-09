@@ -3,6 +3,8 @@
 //! The UI talks to [`Core`] through commands (futures) and receives
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
+pub mod encryption;
+mod encryption_service;
 pub mod events;
 pub mod paths;
 mod room_state;
@@ -10,6 +12,12 @@ mod service;
 mod session;
 mod spaces;
 
+pub use encryption::{
+    BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
+    LogoutCheck, PasswordRequired, QrImage, RecoveryStatus, VerificationFlow, VerificationStage,
+    format_recovery_key, is_password_required, looks_like_recovery_key,
+};
+pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState};
 pub use paths::AppPaths;
 pub use service::{Core, LoginRequest};

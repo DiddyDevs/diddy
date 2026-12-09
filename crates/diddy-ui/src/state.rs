@@ -1,6 +1,9 @@
 use std::collections::HashSet;
 
-use diddy_core::{Core, CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState};
+use diddy_core::{
+    Core, CoreEvent, EncryptionStatus, RoomSummary, SessionState, SpaceSummary, SyncState,
+    VerificationFlow, VerificationStage,
+};
 use gpui::prelude::*;
 use gpui::{App, Entity, Global};
 
@@ -24,6 +27,12 @@ pub struct AppState {
     pub collapsed_spaces: HashSet<String>,
     /// A room we created and want to select as soon as it shows up in `rooms`.
     pending_room: Option<String>,
+    pub encryption: EncryptionStatus,
+    /// Verification flows in the order they started, finished ones included
+    /// until the user closes their dialog.
+    pub verifications: Vec<VerificationFlow>,
+    /// Closed flows; late events for them must not reopen the dialog.
+    dismissed_verifications: HashSet<String>,
 }
 
 impl AppState {
@@ -59,6 +68,9 @@ impl AppState {
             rail: RailSelection::default(),
             collapsed_spaces: HashSet::new(),
             pending_room: None,
+            encryption: EncryptionStatus::default(),
+            verifications: Vec::new(),
+            dismissed_verifications: HashSet::new(),
         }
     }
 
@@ -102,6 +114,14 @@ impl AppState {
         }
     }
 
+    /// Closes a flow's dialog and tells the core to stop following it.
+    pub fn dismiss_verification(&mut self, flow_id: &str, cx: &mut Context<Self>) {
+        self.verifications.retain(|flow| flow.flow_id != flow_id);
+        self.dismissed_verifications.insert(flow_id.to_owned());
+        self.core.dismiss_verification(flow_id.to_owned());
+        cx.notify();
+    }
+
     fn apply(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         match event {
             CoreEvent::Session(session) => {
@@ -112,6 +132,9 @@ impl AppState {
                     self.rail = RailSelection::default();
                     self.collapsed_spaces.clear();
                     self.pending_room = None;
+                    self.encryption = EncryptionStatus::default();
+                    self.verifications.clear();
+                    self.dismissed_verifications.clear();
                 }
                 if matches!(session, SessionState::LoggedIn { .. }) {
                     self.session_expired = false;
@@ -140,6 +163,25 @@ impl AppState {
                 self.rooms = rooms;
             }
             CoreEvent::SessionExpired => self.session_expired = true,
+            CoreEvent::Encryption(status) => self.encryption = status,
+            CoreEvent::Verification(flow) => {
+                if self.dismissed_verifications.contains(&flow.flow_id) {
+                    return;
+                }
+                // Declining or aborting needs no further dialog.
+                if matches!(flow.stage, VerificationStage::Cancelled { by_us: true, .. }) {
+                    self.dismiss_verification(&flow.flow_id, cx);
+                    return;
+                }
+                match self
+                    .verifications
+                    .iter_mut()
+                    .find(|known| known.flow_id == flow.flow_id)
+                {
+                    Some(known) => *known = flow,
+                    None => self.verifications.push(flow),
+                }
+            }
         }
         cx.notify();
     }

@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Entity, FontWeight, Window, div, px};
 
-use super::Sidebar;
+use super::{SecurityCenter, Sidebar};
 use crate::components::{Avatar, InputEvent, TextInput, h_flex, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -10,6 +10,7 @@ pub struct Workspace {
     state: Entity<AppState>,
     composer: Entity<TextInput>,
     sidebar: Entity<Sidebar>,
+    security: Entity<SecurityCenter>,
 }
 
 impl Workspace {
@@ -29,12 +30,15 @@ impl Workspace {
         )
         .detach();
 
-        let sidebar = cx.new(|cx| Sidebar::new(window, cx));
+        let security = cx.new(|cx| SecurityCenter::new(window, cx));
+        cx.observe(&security, |_, _, cx| cx.notify()).detach();
+        let sidebar = cx.new(|cx| Sidebar::new(security.clone(), window, cx));
 
         Self {
             state,
             composer,
             sidebar,
+            security,
         }
     }
 
@@ -114,12 +118,20 @@ impl Render for Workspace {
                 .text_color(theme.danger_foreground)
                 .child("Your session has expired. Sign out and sign in again.")
         });
-        v_flex().size_full().children(expired).child(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .child(self.sidebar.clone())
-                .child(self.render_room(cx)),
-        )
+        let verify_banner = self.security.update(cx, |security, cx| security.banner(cx));
+        v_flex()
+            .size_full()
+            .relative()
+            .children(expired)
+            .children(verify_banner)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar.clone())
+                    .child(self.render_room(cx)),
+            )
+            // Dialogs fill the whole workspace, so they come last.
+            .child(self.security.clone())
     }
 }

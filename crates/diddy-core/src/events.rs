@@ -51,6 +51,8 @@ pub struct SpaceSummary {
     pub children: Vec<String>,
 }
 
+use crate::encryption::{EncryptionStatus, VerificationFlow};
+
 #[derive(Clone, Debug)]
 pub enum CoreEvent {
     Session(SessionState),
@@ -62,4 +64,8 @@ pub enum CoreEvent {
     Spaces(Vec<SpaceSummary>),
     /// The homeserver rejected the access token; the user must log in again.
     SessionExpired,
+    /// End-to-end encryption state of this session changed.
+    Encryption(EncryptionStatus),
+    /// A verification flow started or advanced; replaces the flow with the same id.
+    Verification(VerificationFlow),
 }

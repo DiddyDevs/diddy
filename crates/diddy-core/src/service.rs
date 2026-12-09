@@ -9,6 +9,8 @@ use tokio::sync::{Mutex, broadcast::error::RecvError};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::encryption;
+use crate::encryption_service::EncryptionRuntime;
 use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState};
 use crate::paths::AppPaths;
 use crate::room_state;
@@ -39,6 +41,7 @@ struct Inner {
     paths: AppPaths,
     events: async_channel::Sender<CoreEvent>,
     active: Mutex<Option<Active>>,
+    encryption: EncryptionRuntime,
 }
 
 impl Drop for Inner {
@@ -58,7 +61,7 @@ struct Active {
     tasks: Vec<JoinHandle<()>>,
 }
 
-type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
+pub(crate) type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
 impl Core {
     /// The receiver must be drained by the UI for as long as the app runs.
@@ -75,6 +78,7 @@ impl Core {
                 paths,
                 events,
                 active: Mutex::new(None),
+                encryption: EncryptionRuntime::default(),
             }),
         };
         Ok((core, receiver))
@@ -146,7 +150,7 @@ impl Core {
         })
     }
 
-    fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    pub(crate) fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -155,7 +159,7 @@ impl Core {
         runtime.spawn(future)
     }
 
-    fn run<T: Send + 'static>(
+    pub(crate) fn run<T: Send + 'static>(
         &self,
         future: impl Future<Output = Result<T>> + Send + 'static,
     ) -> CoreFuture<T> {
@@ -163,12 +167,16 @@ impl Core {
         Box::pin(async move { handle.await.context("core task aborted")? })
     }
 
-    fn emit(&self, event: CoreEvent) {
+    pub(crate) fn emit(&self, event: CoreEvent) {
         // An error means the UI is gone; nothing left to tell.
         let _ = self.inner.events.try_send(event);
     }
 
-    async fn client(&self) -> Result<Client> {
+    pub(crate) fn encryption_runtime(&self) -> &EncryptionRuntime {
+        &self.inner.encryption
+    }
+
+    pub(crate) async fn client(&self) -> Result<Client> {
         let active = self.inner.active.lock().await;
         Ok(active.as_ref().context("not logged in")?.client.clone())
     }
@@ -184,6 +192,7 @@ impl Core {
             .homeserver_url(&stored.homeserver)
             .sqlite_store(&stored.store_dir, Some(&stored.store_passphrase))
             .handle_refresh_tokens()
+            .with_encryption_settings(encryption::encryption_settings())
             .build()
             .await?;
         client.restore_session(stored.session.clone()).await?;
@@ -207,6 +216,7 @@ impl Core {
                 .server_name_or_homeserver_url(request.homeserver.trim())
                 .sqlite_store(&store_dir, Some(&passphrase))
                 .handle_refresh_tokens()
+                .with_encryption_settings(encryption::encryption_settings())
                 .build()
                 .await
                 .context("homeserver not found")?;
@@ -251,7 +261,10 @@ impl Core {
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(self.clone().watch_sync(sync.clone())),
             self.spawn(self.clone().watch_session(client.clone(), stored.clone())),
+            self.spawn(self.clone().watch_encryption(client.clone())),
         ];
+        // Before the first sync, so no incoming verification request is missed.
+        self.register_verification_handlers(&client);
         sync.start().await;
 
         let meta = &stored.session.meta;
@@ -324,6 +337,7 @@ impl Core {
         for task in &active.tasks {
             task.abort();
         }
+        self.reset_encryption();
         if let Err(err) = active.client.logout().await {
             // Log out locally anyway; the device stays listed on the server.
             warn!("server-side logout failed: {err:#}");

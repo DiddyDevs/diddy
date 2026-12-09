@@ -4,6 +4,7 @@ use diddy_core::{RoomSummary, SessionState, SpaceSummary, SyncState};
 use gpui::prelude::*;
 use gpui::{ElementId, Entity, FontWeight, SharedString, Window, div, px, svg};
 
+use super::SecurityCenter;
 use crate::assets::LOGO_MARK;
 use crate::components::{Avatar, Button, InputEvent, TextInput, Tooltip, h_flex, v_flex};
 use crate::rail::{self, ListEntry, RailSelection, Unread};
@@ -15,6 +16,8 @@ const LIST_WIDTH: f32 = 240.;
 
 pub struct Sidebar {
     state: Entity<AppState>,
+    /// Owns the security panel and the guarded sign-out.
+    security: Entity<SecurityCenter>,
     /// Matrix ID field of the "new direct message" form.
     dm_input: Entity<TextInput>,
     dm_form_open: bool,
@@ -23,7 +26,11 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        security: Entity<SecurityCenter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
 
@@ -41,6 +48,7 @@ impl Sidebar {
 
         Self {
             state,
+            security,
             dm_input,
             dm_form_open: false,
             dm_busy: false,
@@ -48,14 +56,10 @@ impl Sidebar {
         }
     }
 
+    /// Warns first if signing out would lose the encrypted history.
     fn logout(&mut self, cx: &mut Context<Self>) {
-        let logout = self.state.read(cx).core().logout();
-        cx.background_spawn(async move {
-            if let Err(err) = logout.await {
-                tracing::warn!("logout failed: {err:#}");
-            }
-        })
-        .detach();
+        self.security
+            .update(cx, |security, cx| security.request_logout(cx));
     }
 
     fn toggle_dm_form(&mut self, cx: &mut Context<Self>) {
@@ -441,6 +445,14 @@ impl Sidebar {
             .border_color(theme.sidebar_border)
             .child(Avatar::new(user_id.clone()).size(px(28.)))
             .child(div().text_sm().flex_1().min_w_0().truncate().child(user_id))
+            .child(
+                Button::new("security", "Security")
+                    .ghost()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.security
+                            .update(cx, |security, cx| security.open_panel(window, cx));
+                    })),
+            )
             .child(
                 Button::new("logout", "Sign out")
                     .ghost()
