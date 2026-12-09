@@ -1,0 +1,257 @@
+//! Pure helpers for showing and sending media: sizes, labels and file names.
+//! Kept apart from the views so they can be unit-tested.
+
+use diddy_core::{MediaContent, MediaKind, UploadProgress, format_size};
+
+/// Largest box an inline picture is shown in, in logical pixels.
+pub const IMAGE_MAX: (f32, f32) = (420., 320.);
+/// Stickers are drawn smaller than photos.
+pub const STICKER_MAX: (f32, f32) = (160., 160.);
+/// The box used before the real size is known, so the row keeps its height.
+pub const UNKNOWN_BOX: (f32, f32) = (320., 240.);
+
+/// Scales `natural` down to fit into `max`, keeping the aspect ratio. Never
+/// scales up: a 32 px icon stays 32 px. Zero sizes give a zero box.
+pub fn fit_within(natural: (f32, f32), max: (f32, f32)) -> (f32, f32) {
+    let (w, h) = natural;
+    if w <= 0. || h <= 0. || max.0 <= 0. || max.1 <= 0. {
+        return (0., 0.);
+    }
+    let scale = (max.0 / w).min(max.1 / h).min(1.);
+    ((w * scale).round().max(1.), (h * scale).round().max(1.))
+}
+
+/// The box for an inline picture or sticker with the dimensions the sender
+/// declared (which may be missing or nonsense).
+pub fn inline_box(media: &MediaContent) -> (f32, f32) {
+    let max = if media.kind == MediaKind::Sticker {
+        STICKER_MAX
+    } else {
+        IMAGE_MAX
+    };
+    match (media.width, media.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => fit_within((w as f32, h as f32), max),
+        _ => UNKNOWN_BOX,
+    }
+}
+
+/// Upload progress as a fraction between 0 and 1; `None` if nothing is known.
+pub fn upload_fraction(progress: UploadProgress) -> Option<f32> {
+    if progress.total == 0 {
+        return None;
+    }
+    Some((progress.sent as f32 / progress.total as f32).clamp(0., 1.))
+}
+
+/// "Uploading 45%" or just "Uploading…" if the total is unknown.
+pub fn upload_label(progress: UploadProgress) -> String {
+    match upload_fraction(progress) {
+        Some(fraction) => format!("Uploading {}%", (fraction * 100.).floor() as u32),
+        None => "Uploading…".to_owned(),
+    }
+}
+
+/// "1:05" or "1:02:03" for a duration in milliseconds.
+pub fn format_duration(ms: u64) -> String {
+    let total = ms / 1000;
+    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Up to four capitals for the badge on a file card: the extension ("PDF").
+pub fn file_badge(media: &MediaContent) -> String {
+    match media.kind {
+        MediaKind::Audio => return "♪".to_owned(),
+        MediaKind::Video => return "▶".to_owned(),
+        _ => {}
+    }
+    let extension = media
+        .filename
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .filter(|ext| !ext.is_empty() && ext.len() <= 4 && ext.chars().all(char::is_alphanumeric));
+    match extension {
+        Some(ext) => ext.to_uppercase(),
+        None => "FILE".to_owned(),
+    }
+}
+
+/// "1.4 MB · 0:32" style detail line of a file card.
+pub fn detail_line(media: &MediaContent) -> String {
+    let mut parts = Vec::new();
+    if let Some(size) = media.size {
+        parts.push(format_size(size));
+    }
+    if let Some(ms) = media.duration_ms {
+        parts.push(format_duration(ms));
+    }
+    if let (Some(w), Some(h)) = (media.width, media.height)
+        && media.kind == MediaKind::Video
+    {
+        parts.push(format!("{w}×{h}"));
+    }
+    parts.join(" · ")
+}
+
+/// A file name that is safe to suggest in a save dialog: no directories, no
+/// control characters, never empty. Senders choose these names.
+pub fn safe_file_name(name: &str) -> String {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>();
+    let base = base.trim().trim_start_matches('.').trim();
+    if base.is_empty() {
+        "download".to_owned()
+    } else {
+        base.to_owned()
+    }
+}
+
+/// The picture file extensions we offer a thumbnail for when staging a file.
+pub fn is_previewable_image(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+        )
+    })
+}
+
+/// Expands a blurhash to a tiny RGBA picture, or `None` if it is malformed.
+/// The size is small on purpose: the blur is stretched over the picture box.
+pub fn blurhash_rgba(hash: &str, width: u32, height: u32) -> Option<Vec<u8>> {
+    let pixels = blurhash::decode(hash, width, height, 1.0).ok()?;
+    (pixels.len() == (width * height * 4) as usize).then_some(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diddy_core::MediaSourceRef;
+
+    fn media(kind: MediaKind, filename: &str) -> MediaContent {
+        MediaContent {
+            kind,
+            filename: filename.into(),
+            caption: None,
+            mimetype: None,
+            size: None,
+            width: None,
+            height: None,
+            blurhash: None,
+            duration_ms: None,
+            source: MediaSourceRef::Plain("mxc://a/b".into()),
+            preview: None,
+            animated: false,
+            upload: None,
+        }
+    }
+
+    #[test]
+    fn big_pictures_shrink_to_the_box() {
+        assert_eq!(fit_within((1680., 840.), (420., 320.)), (420., 210.));
+        assert_eq!(fit_within((600., 1200.), (420., 320.)), (160., 320.));
+    }
+
+    #[test]
+    fn small_pictures_are_not_enlarged() {
+        assert_eq!(fit_within((32., 32.), (420., 320.)), (32., 32.));
+    }
+
+    #[test]
+    fn degenerate_sizes_give_an_empty_box() {
+        assert_eq!(fit_within((0., 10.), (420., 320.)), (0., 0.));
+        assert_eq!(fit_within((10., 10.), (0., 320.)), (0., 0.));
+    }
+
+    #[test]
+    fn extreme_aspect_ratios_keep_a_visible_box() {
+        let (w, h) = fit_within((10000., 1.), (420., 320.));
+        assert_eq!((w, h), (420., 1.));
+    }
+
+    #[test]
+    fn inline_box_uses_sender_dimensions_or_the_fallback() {
+        let mut image = media(MediaKind::Image, "a.png");
+        assert_eq!(inline_box(&image), UNKNOWN_BOX);
+        image.width = Some(840);
+        image.height = Some(420);
+        assert_eq!(inline_box(&image), (420., 210.));
+        image.width = Some(0);
+        assert_eq!(inline_box(&image), UNKNOWN_BOX);
+        let mut sticker = media(MediaKind::Sticker, "s");
+        sticker.width = Some(512);
+        sticker.height = Some(512);
+        assert_eq!(inline_box(&sticker), (160., 160.));
+    }
+
+    #[test]
+    fn upload_progress_text() {
+        let progress = |sent, total| UploadProgress { sent, total };
+        assert_eq!(upload_fraction(progress(1, 4)), Some(0.25));
+        assert_eq!(upload_fraction(progress(9, 4)), Some(1.0));
+        assert_eq!(upload_fraction(progress(0, 0)), None);
+        assert_eq!(upload_label(progress(459, 1000)), "Uploading 45%");
+        assert_eq!(upload_label(progress(0, 0)), "Uploading…");
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(format_duration(0), "0:00");
+        assert_eq!(format_duration(65_000), "1:05");
+        assert_eq!(format_duration(3_723_000), "1:02:03");
+    }
+
+    #[test]
+    fn badges_come_from_the_extension() {
+        assert_eq!(file_badge(&media(MediaKind::File, "report.pdf")), "PDF");
+        assert_eq!(file_badge(&media(MediaKind::File, "archive.tar.gz")), "GZ");
+        assert_eq!(file_badge(&media(MediaKind::File, "Makefile")), "FILE");
+        assert_eq!(file_badge(&media(MediaKind::File, "x.toolong")), "FILE");
+        assert_eq!(file_badge(&media(MediaKind::Audio, "a.ogg")), "♪");
+    }
+
+    #[test]
+    fn detail_line_joins_what_is_known() {
+        let mut video = media(MediaKind::Video, "v.mp4");
+        assert_eq!(detail_line(&video), "");
+        video.size = Some(2_500_000);
+        video.duration_ms = Some(32_000);
+        video.width = Some(1920);
+        video.height = Some(1080);
+        assert_eq!(detail_line(&video), "2.5 MB · 0:32 · 1920×1080");
+    }
+
+    #[test]
+    fn suggested_names_cannot_escape_the_folder() {
+        assert_eq!(safe_file_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_file_name("C:\\Users\\x\\a.txt"), "a.txt");
+        assert_eq!(safe_file_name(".bashrc"), "bashrc");
+        assert_eq!(safe_file_name("   "), "download");
+        assert_eq!(safe_file_name("a\nb.txt"), "ab.txt");
+        assert_eq!(safe_file_name("photo.png"), "photo.png");
+    }
+
+    #[test]
+    fn previewable_images_by_extension() {
+        assert!(is_previewable_image("a.PNG"));
+        assert!(!is_previewable_image("a.svg"));
+        assert!(!is_previewable_image("png"));
+    }
+
+    #[test]
+    fn blurhash_decodes_to_rgba() {
+        let hash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
+        let pixels = blurhash_rgba(hash, 8, 6).expect("valid hash");
+        assert_eq!(pixels.len(), 8 * 6 * 4);
+        assert!(blurhash_rgba("not a hash", 8, 6).is_none());
+    }
+}

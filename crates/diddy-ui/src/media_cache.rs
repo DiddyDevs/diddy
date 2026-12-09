@@ -1,0 +1,199 @@
+//! Decoded pictures of timeline media, blurhash placeholders and the state of
+//! "Save" downloads.
+//!
+//! The core caches the downloaded bytes; this keeps the `gpui::Image` per
+//! source so a render pass never asks twice, and refreshes the windows when a
+//! picture arrives. Like [`crate::images`], but keyed by media source and
+//! format instead of an avatar URI and size.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
+use gpui::{App, AppContext as _, Global, Image, RenderImage};
+use image::{Frame, RgbaImage};
+
+use crate::images::sniff_format;
+use crate::media_model::{blurhash_rgba, safe_file_name};
+use crate::state::AppState;
+
+/// Decoded pictures kept at once; older ones are reloaded from the core's
+/// byte cache on demand.
+const MAX_IMAGES: usize = 200;
+
+enum Entry {
+    Loading,
+    Ready(Arc<Image>),
+    /// Not retried this session.
+    Failed,
+}
+
+/// What happened to the last "Save" of a file.
+#[derive(Clone, Debug)]
+pub enum SaveState {
+    Saving,
+    Saved(PathBuf),
+    Failed(String),
+}
+
+#[derive(Default)]
+struct MediaUi {
+    images: HashMap<(MediaSourceRef, FetchFormat), Entry>,
+    blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
+    saves: HashMap<MediaSourceRef, SaveState>,
+}
+
+impl Global for MediaUi {}
+
+/// The decoded picture, or `None` while it loads or if it failed.
+pub fn image(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Option<Arc<Image>> {
+    let key = (source.clone(), format);
+    let ui = cx.default_global::<MediaUi>();
+    match ui.images.get(&key) {
+        Some(Entry::Ready(image)) => return Some(image.clone()),
+        Some(Entry::Loading | Entry::Failed) => return None,
+        None => {}
+    }
+    let evicted: Vec<_> = if ui.images.len() >= MAX_IMAGES {
+        ui.images
+            .extract_if(|_, entry| matches!(entry, Entry::Ready(_)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    ui.images.insert(key.clone(), Entry::Loading);
+    // GPUI keeps the decoded pixels until told otherwise.
+    for (_, entry) in evicted {
+        if let Entry::Ready(image) = entry {
+            image.remove_asset(cx);
+        }
+    }
+
+    let request = AppState::global(cx)
+        .read(cx)
+        .core()
+        .fetch_media_source(source.clone(), format);
+    cx.spawn(async move |cx| {
+        let entry = match request.await {
+            Ok(bytes) => match sniff_format(&bytes) {
+                Some(format) => Entry::Ready(Arc::new(Image::from_bytes(format, bytes.to_vec()))),
+                None => Entry::Failed,
+            },
+            Err(err) => {
+                tracing::debug!("loading {} failed: {err:#}", key.0.uri());
+                Entry::Failed
+            }
+        };
+        cx.update(|cx| {
+            cx.default_global::<MediaUi>().images.insert(key, entry);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+    None
+}
+
+/// Whether loading the picture failed for good, e.g. because it is an SVG.
+pub fn failed(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> bool {
+    matches!(
+        cx.default_global::<MediaUi>()
+            .images
+            .get(&(source.clone(), format)),
+        Some(Entry::Failed)
+    )
+}
+
+/// A blurred stand-in for a picture, decoded once per hash and box size.
+pub fn blurhash_image(hash: &str, size: (f32, f32), cx: &mut App) -> Option<Arc<RenderImage>> {
+    // The blur is smooth, so a few dozen pixels per side are plenty.
+    let width = 32;
+    let height = ((width as f32 * size.1 / size.0.max(1.)).round() as u32).clamp(8, 64);
+    let key = (hash.to_owned(), width, height);
+    if let Some(cached) = cx.default_global::<MediaUi>().blurs.get(&key) {
+        return cached.clone();
+    }
+    let image = blurhash_rgba(hash, width, height).and_then(|mut rgba| {
+        // GPUI paints BGRA.
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let buffer = RgbaImage::from_raw(width, height, rgba)?;
+        Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
+    });
+    cx.default_global::<MediaUi>()
+        .blurs
+        .insert(key, image.clone());
+    image
+}
+
+pub fn save_state(source: &MediaSourceRef, cx: &mut App) -> Option<SaveState> {
+    cx.default_global::<MediaUi>().saves.get(source).cloned()
+}
+
+fn set_save_state(source: &MediaSourceRef, state: SaveState, cx: &mut App) {
+    cx.default_global::<MediaUi>()
+        .saves
+        .insert(source.clone(), state);
+    cx.refresh_windows();
+}
+
+/// Asks where to save the file, downloads it (decrypting if needed) and
+/// writes it there. Progress and errors show up on the file's card.
+pub fn save(media: &MediaContent, cx: &mut App) {
+    let source = media.source.clone();
+    if matches!(
+        cx.default_global::<MediaUi>().saves.get(&source),
+        Some(SaveState::Saving)
+    ) {
+        return;
+    }
+    let name = safe_file_name(&media.filename);
+    let directory = diddy_core::default_download_dir();
+    let prompt = cx.prompt_for_new_path(&directory, Some(&name));
+    // Downloaded only once the user has picked a place, so cancelling is free.
+    let core = AppState::global(cx).read(cx).core().clone();
+    set_save_state(&source, SaveState::Saving, cx);
+    cx.spawn(async move |cx| {
+        let path = match prompt.await {
+            Ok(Ok(Some(path))) => path,
+            Ok(Ok(None)) => {
+                // Cancelled: forget the attempt.
+                cx.update(|cx| {
+                    cx.default_global::<MediaUi>().saves.remove(&source);
+                    cx.refresh_windows();
+                });
+                return;
+            }
+            Ok(Err(err)) => {
+                cx.update(|cx| set_save_state(&source, SaveState::Failed(format!("{err:#}")), cx));
+                return;
+            }
+            Err(_) => {
+                cx.update(|cx| {
+                    cx.default_global::<MediaUi>().saves.remove(&source);
+                });
+                return;
+            }
+        };
+        let result = async {
+            let bytes = core
+                .fetch_media_source(source.clone(), FetchFormat::File)
+                .await?;
+            let target = path.clone();
+            cx.background_spawn(async move { std::fs::write(&target, bytes.as_slice()) })
+                .await?;
+            anyhow::Ok(())
+        }
+        .await;
+        let state = match result {
+            Ok(()) => SaveState::Saved(path),
+            Err(err) => {
+                tracing::warn!("saving a file failed: {err:#}");
+                SaveState::Failed(format!("{err:#}"))
+            }
+        };
+        cx.update(|cx| set_save_state(&source, state, cx));
+    })
+    .detach();
+}

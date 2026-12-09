@@ -57,7 +57,7 @@ pub fn rounded_thumbnail_size(size: u32) -> u32 {
         .find(|bucket| size <= *bucket)
         .unwrap_or(256)
 }
-fn validate_mxc(uri: &str) -> Result<OwnedMxcUri> {
+pub(crate) fn validate_mxc(uri: &str) -> Result<OwnedMxcUri> {
     if !uri.starts_with("mxc://")
         || uri[6..].split('/').count() != 2
         || uri[6..].split('/').any(str::is_empty)
@@ -114,27 +114,34 @@ impl Core {
         self.run(async move {
             let parsed = validate_mxc(&uri)?;
             let key = format!("{uri}:{format_key}");
-            let mut cache = CACHE
-                .get_or_init(|| Mutex::new(Lru::default()))
-                .lock()
-                .await;
-            if let Some(bytes) = cache.get(&key) {
-                return Ok(bytes);
-            }
-            let request = MediaRequestParameters {
-                source: MediaSource::Plain(parsed),
-                format,
-            };
-            let bytes = core
-                .client()
-                .await?
-                .media()
-                .get_media_content(&request, true)
-                .await?;
-            let bytes = Arc::new(bytes);
-            cache.insert(key, bytes.clone());
-            Ok(bytes)
+            core.fetch_cached_source(key, MediaSource::Plain(parsed), format)
+                .await
         })
+    }
+
+    /// Looks `key` up in the cache and downloads `source` on a miss. The cache
+    /// lock is not held during the download, so a big file does not stall
+    /// avatars; two requests for the same file may both download it.
+    pub(crate) async fn fetch_cached_source(
+        &self,
+        key: String,
+        source: MediaSource,
+        format: MediaFormat,
+    ) -> Result<Arc<Vec<u8>>> {
+        let cache = CACHE.get_or_init(|| Mutex::new(Lru::default()));
+        if let Some(bytes) = cache.lock().await.get(&key) {
+            return Ok(bytes);
+        }
+        let request = MediaRequestParameters { source, format };
+        let bytes = self
+            .client()
+            .await?
+            .media()
+            .get_media_content(&request, true)
+            .await?;
+        let bytes = Arc::new(bytes);
+        cache.lock().await.insert(key, bytes.clone());
+        Ok(bytes)
     }
 }
 

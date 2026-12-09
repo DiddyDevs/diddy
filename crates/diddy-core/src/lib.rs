@@ -9,6 +9,7 @@ mod encryption_service;
 pub mod events;
 mod keychain;
 pub mod media;
+pub mod media_message;
 pub mod message_actions;
 mod notifications;
 pub mod paths;
@@ -33,6 +34,11 @@ pub use encryption::{
 };
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use media_message::{
+    AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
+    MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
+    format_size, kind_for_mime, kind_label, media_summary,
+};
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
     ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,

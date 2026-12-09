@@ -3,7 +3,7 @@
 
 use diddy_core::{
     EventContent, EventItem, ItemKind, ReactionGroup, RoomPermissions, SendState, ThreadSummary,
-    TimelineItem, can_delete_message, strip_reply_fallback,
+    TimelineItem, can_delete_message, media_summary, strip_reply_fallback,
 };
 
 /// Offered in the hover bar of every message.
@@ -33,7 +33,7 @@ impl ComposerMode {
         Some(Self::Reply {
             event_id: event.event_id.clone()?,
             sender: event.sender.name.clone(),
-            snippet: message_text(event)
+            snippet: preview_text(event)
                 .map(|text| {
                     diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS)
                 })
@@ -100,6 +100,15 @@ pub fn message_text(event: &EventItem) -> Option<String> {
     match &event.content {
         EventContent::Message { body, .. } => Some(strip_reply_fallback(body).to_owned()),
         _ => None,
+    }
+}
+
+/// What stands for a message where it is quoted: its text, or for a file its
+/// caption or name.
+pub fn preview_text(event: &EventItem) -> Option<String> {
+    match &event.content {
+        EventContent::Media(media) => Some(media_summary(media)),
+        _ => message_text(event),
     }
 }
 
@@ -208,6 +217,38 @@ mod tests {
             own: false,
             senders: names.iter().map(|n| (*n).into()).collect(),
         }
+    }
+
+    #[test]
+    fn a_reply_to_a_file_quotes_its_name() {
+        let TimelineItem {
+            kind: ItemKind::Event(mut file),
+            ..
+        } = event("$file", false, false)
+        else {
+            panic!("expected an event");
+        };
+        file.content = EventContent::Media(Box::new(diddy_core::MediaContent {
+            kind: diddy_core::MediaKind::File,
+            filename: "report.pdf".into(),
+            caption: None,
+            mimetype: None,
+            size: None,
+            width: None,
+            height: None,
+            blurhash: None,
+            duration_ms: None,
+            source: diddy_core::MediaSourceRef::Plain("mxc://a/b".into()),
+            preview: None,
+            animated: false,
+            upload: None,
+        }));
+        let Some(ComposerMode::Reply { snippet, .. }) = ComposerMode::reply_to(&file) else {
+            panic!("expected a reply");
+        };
+        assert_eq!(snippet, "[File] report.pdf");
+        // There is no text to copy or to edit.
+        assert_eq!(message_text(&file), None);
     }
 
     #[test]

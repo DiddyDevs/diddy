@@ -40,6 +40,11 @@ semver = "1"
 sha2 = "0.11"
 hex = "0.4"
 tempfile = "3"
+# Attachments: image size/thumbnail/blurhash on upload, MIME types by extension.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+blurhash = "0.2"
+mime = "0.3"
+mime_guess = "2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

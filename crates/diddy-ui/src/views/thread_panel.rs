@@ -16,6 +16,7 @@ use gpui::{
     div, list, px,
 };
 
+use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
@@ -33,6 +34,8 @@ use crate::timeline_model::{self as model, RowChange, apply_diff, is_group_start
 const PANEL_WIDTH: Pixels = px(380.);
 const OVERDRAW: Pixels = px(400.);
 const AVATAR_SIZE: Pixels = px(28.);
+/// Widest picture or file card that fits beside the avatar in the panel.
+const MEDIA_WIDTH: f32 = 296.;
 const PAGINATE_WITHIN_ROWS: usize = 4;
 /// Replies requested per back-pagination.
 const BATCH: u16 = 30;
@@ -567,6 +570,7 @@ impl ThreadPanel {
                     })
                     .into_any_element()
             }
+            EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),
             EventContent::Placeholder(text) => div()
                 .italic()
                 .text_color(muted)

@@ -47,7 +47,9 @@ pub enum EventContent {
         formatted_html: Option<String>,
         edited: bool,
     },
-    /// Message types we cannot show yet (images, files, polls, …) as one line.
+    /// An image, sticker, video, audio clip or file.
+    Media(Box<crate::media_message::MediaContent>),
+    /// Message types we cannot show yet (polls, locations, …) as one line.
     Placeholder(String),
     Redacted,
     /// Keys are missing; the SDK retries when they arrive.
@@ -303,6 +305,18 @@ impl NameCache {
             .collect();
         order_receipts(&mut receipts);
 
+        let mut content = map_content(event.content(), &sender_name);
+        if let Some(EventSendState::NotSentYet {
+            progress: Some(progress),
+        }) = event.send_state()
+        {
+            crate::media_message::set_upload_progress(
+                &mut content,
+                progress.progress.current,
+                progress.progress.total,
+            );
+        }
+
         EventItem {
             event_id: event.event_id().map(ToString::to_string),
             transaction_id: event.transaction_id().map(ToString::to_string),
@@ -315,7 +329,7 @@ impl NameCache {
             is_own: event.is_own(),
             send_state: event.send_state().map_or(SendState::Sent, map_send_state),
             read_receipts: receipts.into_iter().map(|(_, user)| user).collect(),
-            content: map_content(event.content(), &sender_name),
+            content,
             relations: message_actions::map_relations(event, &self.own_user_id, &|user| {
                 self.cached(user).name
             }),
@@ -352,7 +366,12 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
                 map_message_type(message.msgtype(), message.is_edited())
             }
             MsgLikeKind::Sticker(sticker) => {
-                EventContent::Placeholder(format!("[Sticker] {}", sticker.content().body))
+                let content = sticker.content();
+                crate::media_message::map_sticker(
+                    &content.body,
+                    &content.info,
+                    &content.source.clone().into(),
+                )
             }
             MsgLikeKind::Poll(_) => EventContent::Placeholder("[Poll]".into()),
             MsgLikeKind::Redacted => EventContent::Redacted,
@@ -393,8 +412,8 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
     }
 }
 
-/// Text, notices and emotes keep their text; everything else becomes a
-/// one-line placeholder until media is supported.
+/// Text, notices and emotes keep their text, media becomes
+/// [`EventContent::Media`]; everything else a one-line placeholder.
 pub(crate) fn map_message_type(msgtype: &MessageType, edited: bool) -> EventContent {
     let message = |style, body: &str, formatted: Option<&_>| EventContent::Message {
         style,
@@ -402,6 +421,9 @@ pub(crate) fn map_message_type(msgtype: &MessageType, edited: bool) -> EventCont
         formatted_html: formatted_html(formatted),
         edited,
     };
+    if let Some(media) = crate::media_message::map_media_message(msgtype) {
+        return media;
+    }
     match msgtype {
         MessageType::Text(text) => message(MessageStyle::Text, &text.body, text.formatted.as_ref()),
         MessageType::Notice(text) => {
@@ -411,10 +433,6 @@ pub(crate) fn map_message_type(msgtype: &MessageType, edited: bool) -> EventCont
             message(MessageStyle::Emote, &text.body, text.formatted.as_ref())
         }
         MessageType::ServerNotice(notice) => message(MessageStyle::Notice, &notice.body, None),
-        MessageType::Image(c) => EventContent::Placeholder(format!("[Image] {}", c.body)),
-        MessageType::File(c) => EventContent::Placeholder(format!("[File] {}", c.body)),
-        MessageType::Audio(c) => EventContent::Placeholder(format!("[Audio] {}", c.body)),
-        MessageType::Video(c) => EventContent::Placeholder(format!("[Video] {}", c.body)),
         MessageType::Location(c) => EventContent::Placeholder(format!("[Location] {}", c.body)),
         other => EventContent::Placeholder(format!("[Unsupported message] {}", other.body())),
     }
@@ -574,15 +592,16 @@ mod tests {
     }
 
     #[test]
-    fn media_becomes_a_placeholder() {
+    fn images_map_to_media() {
         let image = MessageType::Image(ImageMessageEventContent::plain(
             "cat.png".into(),
             owned_mxc_uri!("mxc://example.org/abc"),
         ));
-        assert_eq!(
-            map_message_type(&image, false),
-            EventContent::Placeholder("[Image] cat.png".into())
-        );
+        let EventContent::Media(media) = map_message_type(&image, false) else {
+            panic!("expected media");
+        };
+        assert_eq!(media.filename, "cat.png");
+        assert_eq!(media.kind, crate::media_message::MediaKind::Image);
     }
 
     #[test]

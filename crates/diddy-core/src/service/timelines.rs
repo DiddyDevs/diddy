@@ -268,7 +268,7 @@ impl Core {
         Ok(())
     }
 
-    pub(super) async fn timeline_for(&self, room_id: &RoomId) -> Result<(Arc<Timeline>, Room)> {
+    pub(crate) async fn timeline_for(&self, room_id: &RoomId) -> Result<(Arc<Timeline>, Room)> {
         let client = self.client().await?;
         let room = client.get_room(room_id).context("unknown room")?;
         if room.state() != RoomState::Joined {

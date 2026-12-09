@@ -6,12 +6,12 @@
 use std::ops::Range;
 
 use gpui::{
-    Action, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, KeyBinding, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, Subscription, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative,
-    size,
+    Action, App, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, GlobalElementId, KeyBinding, LayoutId, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
+    Subscription, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point,
+    prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -138,6 +138,20 @@ pub enum InputEvent {
     PressUp,
     /// Escape, when no context menu was open to close. Still reaches parents.
     PressEscape,
+    /// Paste found pictures or files on the clipboard on an input that
+    /// [accepts attachments](TextInput::accepts_attachments). Nothing was
+    /// inserted; the owner decides what to do and can insert the text itself.
+    PasteAttachments(ClipboardItem),
+}
+
+/// Whether the clipboard holds a picture or files.
+fn holds_attachments(item: &ClipboardItem) -> bool {
+    item.entries.iter().any(|entry| {
+        matches!(
+            entry,
+            ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)
+        )
+    })
 }
 
 pub struct TextInput {
@@ -145,6 +159,8 @@ pub struct TextInput {
     content: SharedString,
     placeholder: SharedString,
     masked: bool,
+    /// Paste hands pictures and files to the owner instead of ignoring them.
+    accepts_attachments: bool,
     /// Byte offsets into `content`.
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -198,6 +214,7 @@ impl TextInput {
             content: SharedString::default(),
             placeholder: SharedString::default(),
             masked: false,
+            accepts_attachments: false,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -227,6 +244,12 @@ impl TextInput {
     /// Shows a bullet per character and keeps the text off the clipboard.
     pub fn masked(mut self, masked: bool) -> Self {
         self.masked = masked;
+        self
+    }
+
+    /// Reports pastes of pictures and files as [`InputEvent::PasteAttachments`].
+    pub fn accepts_attachments(mut self, accepts: bool) -> Self {
+        self.accepts_attachments = accepts;
         self
     }
 
@@ -527,7 +550,15 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let item = cx.read_from_clipboard();
+        if self.accepts_attachments
+            && let Some(item) = &item
+            && holds_attachments(item)
+        {
+            cx.emit(InputEvent::PasteAttachments(item.clone()));
+            return;
+        }
+        if let Some(text) = item.and_then(|item| item.text()) {
             let range = self.selected_range.clone();
             self.edit(range, &text, EditKind::Atomic, window, cx);
         }
@@ -639,10 +670,10 @@ impl TextInput {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> ContextMenu {
-        let can_paste = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .is_some_and(|text| !text.is_empty());
+        let can_paste = cx.read_from_clipboard().is_some_and(|item| {
+            item.text().is_some_and(|text| !text.is_empty())
+                || (self.accepts_attachments && holds_attachments(&item))
+        });
         let keys = |action: &dyn Action| shortcut(action, &self.focus_handle, window, cx);
         let this = cx.entity().downgrade();
         ContextMenu::new(position, move |_, cx| {

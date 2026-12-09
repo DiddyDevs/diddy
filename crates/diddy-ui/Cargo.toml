@@ -28,3 +28,5 @@ tempfile = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Remote video frames are handed to GPUI as `RenderImage`s.
 image = { version = "0.25", default-features = false }
+# Blurhash placeholders while an image loads.
+blurhash = "0.2"

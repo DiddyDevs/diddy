@@ -1,0 +1,1070 @@
+//! Images, stickers, videos, audio and files in the timeline, and sending them.
+//!
+//! The mapping from Matrix message types to plain DTOs is split into small
+//! pure functions (caption rules, MIME → kind, preview choice) so it can be
+//! tested without a homeserver. Fetching and uploading live at the bottom.
+
+use std::io::Cursor;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+use matrix_sdk::attachment::{
+    AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
+};
+use matrix_sdk::media::{MediaFormat, MediaThumbnailSettings};
+use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
+use matrix_sdk::ruma::events::room::message::{
+    FormattedBody, MessageFormat, MessageType, TextMessageEventContent,
+};
+use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
+use matrix_sdk::ruma::{EventId, RoomId, UInt};
+use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
+
+use crate::service::{Core, CoreFuture};
+use crate::timeline::EventContent;
+
+/// Largest side of the thumbnail we upload next to an image.
+const THUMBNAIL_MAX: (u32, u32) = (800, 600);
+/// Images this small are previewed from the original instead of a server-made
+/// thumbnail: the request is cheap and the picture is not downscaled twice.
+const SMALL_IMAGE: u64 = 512 * 1024;
+/// Animated images are previewed from the original so they move, up to this size.
+const ANIMATED_PREVIEW_MAX: u64 = 12 * 1024 * 1024;
+/// Largest side asked of the server for a preview thumbnail (2× for HiDPI).
+const PREVIEW_PIXELS: u32 = 640;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Sticker,
+    Video,
+    Audio,
+    File,
+}
+
+/// Where the bytes of a media file live. Opaque to the UI: hand it back to
+/// [`Core::fetch_media_source`], which decrypts if needed.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MediaSourceRef {
+    Plain(String),
+    /// An encrypted file; `json` is the serialised key material, kept as text
+    /// so no matrix-sdk type crosses into the UI.
+    Encrypted {
+        url: String,
+        json: String,
+    },
+}
+
+impl MediaSourceRef {
+    /// The `mxc://` URI, which identifies the file in caches.
+    pub fn uri(&self) -> &str {
+        match self {
+            Self::Plain(url) | Self::Encrypted { url, .. } => url,
+        }
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        matches!(self, Self::Encrypted { .. })
+    }
+
+    fn from_sdk(source: &MediaSource) -> Self {
+        match source {
+            MediaSource::Plain(uri) => Self::Plain(uri.to_string()),
+            MediaSource::Encrypted(file) => Self::Encrypted {
+                url: file.url.to_string(),
+                json: serde_json::to_string(source).unwrap_or_default(),
+            },
+        }
+    }
+
+    fn to_sdk(&self) -> Result<MediaSource> {
+        match self {
+            Self::Plain(url) => crate::media::validate_mxc(url).map(MediaSource::Plain),
+            Self::Encrypted { json, .. } => {
+                serde_json::from_str(json).context("invalid encryption info of the file")
+            }
+        }
+    }
+}
+
+/// How much of a file to download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FetchFormat {
+    File,
+    /// A server-side scaled copy. Only valid for plain sources: encrypted
+    /// files cannot be scaled by the server and are fetched whole.
+    Thumbnail {
+        width: u32,
+        height: u32,
+    },
+}
+
+/// What to download to show a picture inline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaPreview {
+    pub source: MediaSourceRef,
+    pub format: FetchFormat,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caption {
+    pub body: String,
+    pub formatted_html: Option<String>,
+}
+
+/// Upload progress of a local echo, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UploadProgress {
+    pub sent: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaContent {
+    pub kind: MediaKind,
+    pub filename: String,
+    pub caption: Option<Caption>,
+    pub mimetype: Option<String>,
+    pub size: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub blurhash: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub source: MediaSourceRef,
+    /// Present for images, stickers and anything with a thumbnail.
+    pub preview: Option<MediaPreview>,
+    /// Whether the picture may be animated (GIF, animated WebP).
+    pub animated: bool,
+    /// Set while this is a local echo that is still uploading.
+    pub upload: Option<UploadProgress>,
+}
+
+/// The caption of a media message as defined by the spec: the `body` counts
+/// as a caption only if a `filename` is set and differs from it. Formatted
+/// text is kept only as HTML.
+pub fn caption_of(
+    body: &str,
+    filename: Option<&str>,
+    formatted: Option<&FormattedBody>,
+) -> Option<Caption> {
+    let filename = filename?;
+    if filename == body || body.trim().is_empty() {
+        return None;
+    }
+    Some(Caption {
+        body: body.to_owned(),
+        formatted_html: formatted
+            .filter(|f| f.format == MessageFormat::Html)
+            .map(|f| f.body.clone()),
+    })
+}
+
+/// The kind of attachment for a MIME type, as sent in `msgtype`.
+pub fn kind_for_mime(mime: &str) -> MediaKind {
+    let essence = mime
+        .split(';')
+        .next()
+        .unwrap_or(mime)
+        .trim()
+        .to_ascii_lowercase();
+    match essence.split('/').next() {
+        Some("image") => MediaKind::Image,
+        Some("video") => MediaKind::Video,
+        Some("audio") => MediaKind::Audio,
+        _ => MediaKind::File,
+    }
+}
+
+/// Whether the MIME type is a format that may hold several frames.
+pub fn may_animate(mime: &str) -> bool {
+    matches!(
+        mime.trim().to_ascii_lowercase().as_str(),
+        "image/gif" | "image/webp" | "image/apng"
+    )
+}
+
+/// Decides what to download to show an image inline.
+///
+/// Small files and animations come whole; for big pictures a thumbnail the
+/// sender uploaded wins, otherwise the server scales one. Encrypted files
+/// cannot be scaled by the server, so they use the sender's thumbnail or the
+/// whole file.
+pub fn choose_preview(
+    source: &MediaSourceRef,
+    thumbnail: Option<&MediaSourceRef>,
+    size: Option<u64>,
+    animated: bool,
+) -> MediaPreview {
+    let whole = MediaPreview {
+        source: source.clone(),
+        format: FetchFormat::File,
+    };
+    if animated && size.is_none_or(|s| s <= ANIMATED_PREVIEW_MAX) {
+        return whole;
+    }
+    if size.is_some_and(|s| s <= SMALL_IMAGE) {
+        return whole;
+    }
+    if let Some(thumbnail) = thumbnail {
+        return MediaPreview {
+            source: thumbnail.clone(),
+            format: FetchFormat::File,
+        };
+    }
+    if source.is_encrypted() {
+        return whole;
+    }
+    MediaPreview {
+        source: source.clone(),
+        format: FetchFormat::Thumbnail {
+            width: PREVIEW_PIXELS,
+            height: PREVIEW_PIXELS,
+        },
+    }
+}
+
+fn uint(value: Option<UInt>) -> Option<u64> {
+    value.map(u64::from)
+}
+
+fn dimension(value: Option<UInt>) -> Option<u32> {
+    value.and_then(|v| u32::try_from(u64::from(v)).ok())
+}
+
+/// The metadata shared by all media message types.
+struct Parts<'a> {
+    kind: MediaKind,
+    body: &'a str,
+    filename: Option<&'a str>,
+    formatted: Option<&'a FormattedBody>,
+    source: &'a MediaSource,
+    mimetype: Option<&'a String>,
+    size: Option<UInt>,
+    width: Option<UInt>,
+    height: Option<UInt>,
+    blurhash: Option<&'a String>,
+    duration: Option<std::time::Duration>,
+    thumbnail: Option<&'a MediaSource>,
+}
+
+fn build(parts: Parts<'_>) -> MediaContent {
+    let source = MediaSourceRef::from_sdk(parts.source);
+    let thumbnail = parts.thumbnail.map(MediaSourceRef::from_sdk);
+    let size = uint(parts.size);
+    let animated = parts.mimetype.is_some_and(|m| may_animate(m));
+    let preview = match parts.kind {
+        MediaKind::Image => Some(choose_preview(&source, thumbnail.as_ref(), size, animated)),
+        // Stickers are small; never scale them.
+        MediaKind::Sticker => Some(MediaPreview {
+            source: source.clone(),
+            format: FetchFormat::File,
+        }),
+        // A video's poster frame, if the sender uploaded one.
+        MediaKind::Video => thumbnail.clone().map(|source| MediaPreview {
+            source,
+            format: FetchFormat::File,
+        }),
+        MediaKind::Audio | MediaKind::File => None,
+    };
+    MediaContent {
+        kind: parts.kind,
+        filename: parts.filename.unwrap_or(parts.body).to_owned(),
+        caption: caption_of(parts.body, parts.filename, parts.formatted),
+        mimetype: parts.mimetype.cloned(),
+        size,
+        width: dimension(parts.width),
+        height: dimension(parts.height),
+        blurhash: parts.blurhash.cloned(),
+        duration_ms: parts
+            .duration
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        source,
+        preview,
+        animated,
+        upload: None,
+    }
+}
+
+/// Maps `m.image`, `m.video`, `m.audio` and `m.file` messages. Other message
+/// types return `None`.
+pub(crate) fn map_media_message(msgtype: &MessageType) -> Option<EventContent> {
+    let content = match msgtype {
+        MessageType::Image(c) => {
+            let info = c.info.as_deref();
+            build(Parts {
+                kind: MediaKind::Image,
+                body: &c.body,
+                filename: c.filename.as_deref(),
+                formatted: c.formatted.as_ref(),
+                source: &c.source,
+                mimetype: info.and_then(|i| i.mimetype.as_ref()),
+                size: info.and_then(|i| i.size),
+                width: info.and_then(|i| i.width),
+                height: info.and_then(|i| i.height),
+                blurhash: info.and_then(|i| i.blurhash.as_ref()),
+                duration: None,
+                thumbnail: info.and_then(|i| i.thumbnail_source.as_ref()),
+            })
+        }
+        MessageType::Video(c) => {
+            let info = c.info.as_deref();
+            build(Parts {
+                kind: MediaKind::Video,
+                body: &c.body,
+                filename: c.filename.as_deref(),
+                formatted: c.formatted.as_ref(),
+                source: &c.source,
+                mimetype: info.and_then(|i| i.mimetype.as_ref()),
+                size: info.and_then(|i| i.size),
+                width: info.and_then(|i| i.width),
+                height: info.and_then(|i| i.height),
+                blurhash: info.and_then(|i| i.blurhash.as_ref()),
+                duration: info.and_then(|i| i.duration),
+                thumbnail: info.and_then(|i| i.thumbnail_source.as_ref()),
+            })
+        }
+        MessageType::Audio(c) => {
+            let info = c.info.as_deref();
+            build(Parts {
+                kind: MediaKind::Audio,
+                body: &c.body,
+                filename: c.filename.as_deref(),
+                formatted: c.formatted.as_ref(),
+                source: &c.source,
+                mimetype: info.and_then(|i| i.mimetype.as_ref()),
+                size: info.and_then(|i| i.size),
+                width: None,
+                height: None,
+                blurhash: None,
+                duration: info.and_then(|i| i.duration),
+                thumbnail: None,
+            })
+        }
+        MessageType::File(c) => {
+            let info = c.info.as_deref();
+            build(Parts {
+                kind: MediaKind::File,
+                body: &c.body,
+                filename: c.filename.as_deref(),
+                formatted: c.formatted.as_ref(),
+                source: &c.source,
+                mimetype: info.and_then(|i| i.mimetype.as_ref()),
+                size: info.and_then(|i| i.size),
+                width: None,
+                height: None,
+                blurhash: None,
+                duration: None,
+                thumbnail: None,
+            })
+        }
+        _ => return None,
+    };
+    Some(EventContent::Media(Box::new(content)))
+}
+
+/// Maps an `m.sticker`. The sticker's `body` is its description, never a caption.
+pub(crate) fn map_sticker(body: &str, info: &ImageInfo, source: &MediaSource) -> EventContent {
+    let mut content = build(Parts {
+        kind: MediaKind::Sticker,
+        body,
+        filename: None,
+        formatted: None,
+        source,
+        mimetype: info.mimetype.as_ref(),
+        size: info.size,
+        width: info.width,
+        height: info.height,
+        blurhash: info.blurhash.as_ref(),
+        duration: None,
+        thumbnail: None,
+    });
+    content.animated = content.mimetype.as_deref().is_some_and(may_animate);
+    EventContent::Media(Box::new(content))
+}
+
+/// Fills in the upload progress of a local echo.
+pub(crate) fn set_upload_progress(content: &mut EventContent, current: usize, total: usize) {
+    if let EventContent::Media(media) = content {
+        media.upload = Some(UploadProgress {
+            sent: current as u64,
+            total: total as u64,
+        });
+    }
+}
+
+/// A short label for lists and notifications, e.g. "Photo".
+pub fn kind_label(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Image => "Photo",
+        MediaKind::Sticker => "Sticker",
+        MediaKind::Video => "Video",
+        MediaKind::Audio => "Audio",
+        MediaKind::File => "File",
+    }
+}
+
+/// "1.4 MB", "820 KB", "12 B" with decimal units, as file managers show them.
+pub fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 999.95 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if value >= 10.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// One line standing for a media message where it is quoted: its caption, or
+/// else what it is and its name ("[Photo] cat.png").
+pub fn media_summary(media: &MediaContent) -> String {
+    match &media.caption {
+        Some(caption) => caption.body.clone(),
+        None => format!("[{}] {}", kind_label(media.kind), media.filename),
+    }
+}
+
+/// Fails if the file is larger than the server accepts. A server that does not
+/// say what it accepts never blocks an upload.
+pub fn check_upload_size(size: u64, max: Option<u64>) -> Result<()> {
+    match max {
+        Some(max) if size > max => bail!(
+            "The file is too large: {} (this server accepts up to {}).",
+            format_size(size),
+            format_size(max)
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// The MIME type of a file: the content for pictures (the extension of a
+/// pasted or renamed file is unreliable), the extension for everything else.
+pub fn guess_mime(filename: &str, bytes: &[u8]) -> String {
+    if let Ok(format) = image::guess_format(bytes) {
+        return format.to_mime_type().to_owned();
+    }
+    mime_guess::from_path(filename)
+        .first()
+        .map(|m| m.to_string())
+        .unwrap_or_else(|| "application/octet-stream".to_owned())
+}
+
+/// What we learn about a picture before uploading it.
+pub struct ImagePlan {
+    pub width: u32,
+    pub height: u32,
+    pub blurhash: Option<String>,
+    pub animated: bool,
+    pub thumbnail: Option<Thumbnail>,
+}
+
+/// Decodes `bytes` to find the size (with the EXIF rotation applied, as
+/// viewers show it), a blurhash, and a JPEG/PNG thumbnail if the picture is
+/// bigger than [`THUMBNAIL_MAX`]. `None` if the format is not decodable, in
+/// which case the file is sent without these.
+pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
+    use image::ImageDecoder as _;
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let format = reader.format()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok();
+    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        picture.apply_orientation(orientation);
+    }
+    let (width, height) = (picture.width(), picture.height());
+    let animated = match format {
+        image::ImageFormat::Gif => is_animated_gif(bytes),
+        image::ImageFormat::WebP => is_animated_webp(bytes),
+        _ => false,
+    };
+
+    let blurhash = {
+        let small = picture.thumbnail(32, 32).to_rgba8();
+        blurhash::encode(4, 3, small.width(), small.height(), small.as_raw()).ok()
+    };
+
+    // An animation loses its motion when rescaled, so it goes up as it is.
+    let thumbnail = (!animated && (width > THUMBNAIL_MAX.0 || height > THUMBNAIL_MAX.1))
+        .then(|| encode_thumbnail(&picture, bytes.len()))
+        .flatten();
+    Some(ImagePlan {
+        width,
+        height,
+        blurhash,
+        animated,
+        thumbnail,
+    })
+}
+
+fn is_animated_gif(bytes: &[u8]) -> bool {
+    use image::AnimationDecoder as _;
+    image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+        .map(|d| d.into_frames().take(2).count() > 1)
+        .unwrap_or(false)
+}
+
+fn is_animated_webp(bytes: &[u8]) -> bool {
+    image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
+        .map(|d| d.has_animation())
+        .unwrap_or(false)
+}
+
+/// Pictures with transparency stay PNG; everything else is JPEG, which is
+/// much smaller for photos. Skipped if it would not be smaller than the original.
+fn encode_thumbnail(picture: &image::DynamicImage, original_len: usize) -> Option<Thumbnail> {
+    let scaled = picture.thumbnail(THUMBNAIL_MAX.0, THUMBNAIL_MAX.1);
+    let mut data = Vec::new();
+    let content_type = if scaled.color().has_alpha() {
+        scaled
+            .write_to(&mut Cursor::new(&mut data), image::ImageFormat::Png)
+            .ok()?;
+        mime::IMAGE_PNG
+    } else {
+        let rgb = scaled.to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 80)
+            .encode_image(&rgb)
+            .ok()?;
+        mime::IMAGE_JPEG
+    };
+    if data.len() >= original_len {
+        return None;
+    }
+    Some(Thumbnail {
+        size: UInt::new(data.len() as u64)?,
+        width: UInt::new(u64::from(scaled.width()))?,
+        height: UInt::new(u64::from(scaled.height()))?,
+        data,
+        content_type,
+    })
+}
+
+/// A file to send, either on disk or already in memory (pasted pictures).
+#[derive(Clone, Debug)]
+pub enum AttachmentSource {
+    Path(PathBuf),
+    Bytes { filename: String, bytes: Vec<u8> },
+}
+
+#[derive(Clone, Debug)]
+pub struct AttachmentRequest {
+    pub source: AttachmentSource,
+    /// Markdown shown under the file.
+    pub caption: Option<String>,
+    /// Event id of the message this file answers.
+    pub in_reply_to: Option<String>,
+}
+
+/// Everything needed for the upload, computed off the async runtime.
+struct Prepared {
+    filename: String,
+    mime: mime::Mime,
+    bytes: Vec<u8>,
+    info: AttachmentInfo,
+    thumbnail: Option<Thumbnail>,
+}
+
+fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> {
+    let (filename, bytes) = match source {
+        AttachmentSource::Bytes { filename, bytes } => (filename, bytes),
+        AttachmentSource::Path(path) => {
+            let filename = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .context("the file has no usable name")?
+                .to_owned();
+            let unreadable = || format!("could not read {}", path.display());
+            // Checked before reading, so a huge file is never loaded into memory.
+            let size = std::fs::metadata(&path).with_context(unreadable)?.len();
+            check_upload_size(size, max_size)?;
+            let bytes = std::fs::read(&path).with_context(unreadable)?;
+            (filename, bytes)
+        }
+    };
+    if bytes.is_empty() {
+        bail!("The file is empty.");
+    }
+    check_upload_size(bytes.len() as u64, max_size)?;
+    let mime_text = guess_mime(&filename, &bytes);
+    let mime: mime::Mime = mime_text.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
+    let size = UInt::new(bytes.len() as u64);
+    let (info, thumbnail) = match kind_for_mime(&mime_text) {
+        MediaKind::Image => match plan_image(&bytes) {
+            Some(plan) => (
+                AttachmentInfo::Image(BaseImageInfo {
+                    width: UInt::new(u64::from(plan.width)),
+                    height: UInt::new(u64::from(plan.height)),
+                    size,
+                    blurhash: plan.blurhash,
+                    is_animated: Some(plan.animated),
+                }),
+                plan.thumbnail,
+            ),
+            None => (
+                AttachmentInfo::Image(BaseImageInfo {
+                    size,
+                    ..Default::default()
+                }),
+                None,
+            ),
+        },
+        MediaKind::Video => (
+            AttachmentInfo::Video(BaseVideoInfo {
+                size,
+                ..Default::default()
+            }),
+            None,
+        ),
+        MediaKind::Audio => (
+            AttachmentInfo::Audio(BaseAudioInfo {
+                size,
+                ..Default::default()
+            }),
+            None,
+        ),
+        MediaKind::File | MediaKind::Sticker => (AttachmentInfo::File(BaseFileInfo { size }), None),
+    };
+    Ok(Prepared {
+        filename,
+        mime,
+        bytes,
+        info,
+        thumbnail,
+    })
+}
+
+/// The SDK format of a request, and the part of the cache key that names it.
+fn media_format(format: FetchFormat, encrypted: bool) -> (String, MediaFormat) {
+    match (format, encrypted) {
+        (FetchFormat::Thumbnail { width, height }, false) => (
+            format!("scale:{width}x{height}"),
+            MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+                Method::Scale,
+                UInt::from(width),
+                UInt::from(height),
+            )),
+        ),
+        _ => ("file".to_owned(), MediaFormat::File),
+    }
+}
+
+impl Core {
+    /// Downloads (and decrypts) a media file. Cached in memory; the SDK also
+    /// keeps its own store.
+    pub fn fetch_media_source(
+        &self,
+        source: MediaSourceRef,
+        format: FetchFormat,
+    ) -> CoreFuture<std::sync::Arc<Vec<u8>>> {
+        let core = self.clone();
+        self.run(async move {
+            let sdk_source = source.to_sdk()?;
+            let (format_key, format) = media_format(format, source.is_encrypted());
+            // Plain and encrypted sources of one URI hold different bytes.
+            let key = format!("{}:{format_key}:{}", source.uri(), source.is_encrypted());
+            core.fetch_cached_source(key, sdk_source, format).await
+        })
+    }
+
+    /// The largest upload the homeserver accepts, if it says.
+    pub fn max_upload_size(&self) -> CoreFuture<Option<u64>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            Ok(client
+                .load_or_fetch_max_upload_size()
+                .await
+                .ok()
+                .map(u64::from))
+        })
+    }
+
+    /// Uploads a file as a message of the room (encrypted in encrypted rooms).
+    /// The message shows up as a local echo with upload progress right away.
+    pub fn send_attachment(&self, room_id: String, request: AttachmentRequest) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let room_id = RoomId::parse(&room_id)?;
+            let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
+            let max = core.max_upload_size().await.ok().flatten();
+            let prepared = tokio::task::spawn_blocking(move || prepare(request.source, max))
+                .await
+                .context("preparing the file was interrupted")??;
+            let (timeline, _) = core.timeline_for(&room_id).await?;
+            let caption = request
+                .caption
+                .map(|c| c.trim().to_owned())
+                .filter(|c| !c.is_empty())
+                .map(TextMessageEventContent::markdown);
+            let config = AttachmentConfig {
+                info: Some(prepared.info),
+                thumbnail: prepared.thumbnail,
+                caption,
+                in_reply_to,
+                ..Default::default()
+            };
+            timeline
+                .send_attachment(
+                    SdkSource::Data {
+                        bytes: prepared.bytes,
+                        filename: prepared.filename,
+                    },
+                    prepared.mime,
+                    config,
+                )
+                .use_send_queue()
+                .await?;
+            Ok(())
+        })
+    }
+}
+
+/// Where the user's downloads go by default.
+pub fn default_download_dir() -> PathBuf {
+    directories::UserDirs::new()
+        .and_then(|dirs| dirs.download_dir().map(PathBuf::from))
+        .or_else(|| directories::UserDirs::new().map(|d| d.home_dir().to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use matrix_sdk::ruma::events::room::message::{
+        FileMessageEventContent, ImageMessageEventContent,
+    };
+    use matrix_sdk::ruma::owned_mxc_uri;
+
+    fn plain(uri: &str) -> MediaSourceRef {
+        MediaSourceRef::Plain(uri.to_owned())
+    }
+
+    #[test]
+    fn caption_needs_a_filename_that_differs() {
+        assert_eq!(caption_of("cat.png", Some("cat.png"), None), None);
+        assert_eq!(caption_of("cat.png", None, None), None);
+        assert_eq!(caption_of("   ", Some("cat.png"), None), None);
+        assert_eq!(
+            caption_of("My cat", Some("cat.png"), None),
+            Some(Caption {
+                body: "My cat".into(),
+                formatted_html: None
+            })
+        );
+    }
+
+    #[test]
+    fn caption_keeps_only_html() {
+        let html = FormattedBody::html("<b>My</b> cat");
+        let caption = caption_of("My cat", Some("cat.png"), Some(&html));
+        assert_eq!(
+            caption.and_then(|c| c.formatted_html).as_deref(),
+            Some("<b>My</b> cat")
+        );
+    }
+
+    #[test]
+    fn quoted_media_shows_its_caption_or_name() {
+        let mut content =
+            ImageMessageEventContent::plain("cat.png".into(), owned_mxc_uri!("mxc://a/b"));
+        let summary = |content: ImageMessageEventContent| {
+            let Some(EventContent::Media(media)) = map_media_message(&MessageType::Image(content))
+            else {
+                panic!("expected media");
+            };
+            media_summary(&media)
+        };
+        assert_eq!(summary(content.clone()), "[Photo] cat.png");
+        content.filename = Some("cat.png".into());
+        content.body = "My cat".into();
+        assert_eq!(summary(content), "My cat");
+    }
+
+    #[test]
+    fn mime_types_map_to_kinds() {
+        assert_eq!(kind_for_mime("image/png"), MediaKind::Image);
+        assert_eq!(kind_for_mime("IMAGE/JPEG; charset=x"), MediaKind::Image);
+        assert_eq!(kind_for_mime("video/mp4"), MediaKind::Video);
+        assert_eq!(kind_for_mime("audio/ogg"), MediaKind::Audio);
+        assert_eq!(kind_for_mime("application/pdf"), MediaKind::File);
+        assert_eq!(kind_for_mime("text/plain"), MediaKind::File);
+        assert_eq!(kind_for_mime(""), MediaKind::File);
+    }
+
+    #[test]
+    fn sizes_use_decimal_units() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(999), "999 B");
+        assert_eq!(format_size(1_000), "1.0 KB");
+        assert_eq!(format_size(1_450), "1.4 KB");
+        assert_eq!(format_size(820_000), "820 KB");
+        assert_eq!(format_size(1_400_000), "1.4 MB");
+        assert_eq!(format_size(999_999), "1.0 MB");
+        assert_eq!(format_size(52_428_800), "52 MB");
+        assert_eq!(format_size(3_200_000_000), "3.2 GB");
+    }
+
+    #[test]
+    fn size_limit_is_enforced_only_when_known() {
+        assert!(check_upload_size(10, Some(10)).is_ok());
+        assert!(check_upload_size(11, None).is_ok());
+        let err = check_upload_size(60_000_000, Some(50_000_000)).unwrap_err();
+        assert!(err.to_string().contains("60 MB"));
+        assert!(err.to_string().contains("50 MB"));
+    }
+
+    #[test]
+    fn preview_uses_the_original_when_small_or_animated() {
+        let src = plain("mxc://a/b");
+        let thumb = plain("mxc://a/t");
+        let whole = |s: &MediaSourceRef| MediaPreview {
+            source: s.clone(),
+            format: FetchFormat::File,
+        };
+        assert_eq!(
+            choose_preview(&src, Some(&thumb), Some(10_000), false),
+            whole(&src)
+        );
+        assert_eq!(
+            choose_preview(&src, Some(&thumb), Some(5_000_000), true),
+            whole(&src)
+        );
+        // Too big to animate: use the thumbnail.
+        assert_eq!(
+            choose_preview(&src, Some(&thumb), Some(50_000_000), true),
+            whole(&thumb)
+        );
+    }
+
+    #[test]
+    fn big_pictures_prefer_sender_thumbnail_then_server_scaling() {
+        let src = plain("mxc://a/b");
+        let thumb = plain("mxc://a/t");
+        assert_eq!(
+            choose_preview(&src, Some(&thumb), Some(4_000_000), false).source,
+            thumb
+        );
+        assert!(matches!(
+            choose_preview(&src, None, Some(4_000_000), false).format,
+            FetchFormat::Thumbnail { .. }
+        ));
+        // Unknown size: scale, do not download a possible 40 MB original.
+        assert!(matches!(
+            choose_preview(&src, None, None, false).format,
+            FetchFormat::Thumbnail { .. }
+        ));
+    }
+
+    #[test]
+    fn encrypted_pictures_are_never_scaled_by_the_server() {
+        let src = MediaSourceRef::Encrypted {
+            url: "mxc://a/b".into(),
+            json: "{}".into(),
+        };
+        assert_eq!(
+            choose_preview(&src, None, Some(4_000_000), false).format,
+            FetchFormat::File
+        );
+    }
+
+    #[test]
+    fn image_message_maps_dimensions_and_caption() {
+        let mut content = ImageMessageEventContent::plain(
+            "Look at this".into(),
+            owned_mxc_uri!("mxc://example.org/abc"),
+        );
+        content.filename = Some("cat.png".into());
+        let mut info = ImageInfo::new();
+        info.width = UInt::new(640);
+        info.height = UInt::new(480);
+        info.size = UInt::new(1_000_000);
+        info.mimetype = Some("image/png".into());
+        content.info = Some(Box::new(info));
+        let Some(EventContent::Media(media)) = map_media_message(&MessageType::Image(content))
+        else {
+            panic!("expected media");
+        };
+        assert_eq!(media.kind, MediaKind::Image);
+        assert_eq!(media.filename, "cat.png");
+        assert_eq!(
+            media.caption.map(|c| c.body).as_deref(),
+            Some("Look at this")
+        );
+        assert_eq!((media.width, media.height), (Some(640), Some(480)));
+        assert_eq!(media.size, Some(1_000_000));
+        assert!(media.preview.is_some());
+    }
+
+    #[test]
+    fn legacy_image_body_is_the_filename() {
+        let content =
+            ImageMessageEventContent::plain("cat.png".into(), owned_mxc_uri!("mxc://a/b"));
+        let Some(EventContent::Media(media)) = map_media_message(&MessageType::Image(content))
+        else {
+            panic!("expected media");
+        };
+        assert_eq!(media.filename, "cat.png");
+        assert_eq!(media.caption, None);
+    }
+
+    #[test]
+    fn files_have_no_preview() {
+        let content = FileMessageEventContent::plain("a.pdf".into(), owned_mxc_uri!("mxc://a/b"));
+        let Some(EventContent::Media(media)) = map_media_message(&MessageType::File(content))
+        else {
+            panic!("expected media");
+        };
+        assert_eq!(media.kind, MediaKind::File);
+        assert!(media.preview.is_none());
+    }
+
+    #[test]
+    fn text_is_not_media() {
+        let text = MessageType::text_plain("hi");
+        assert!(map_media_message(&text).is_none());
+    }
+
+    #[test]
+    fn source_round_trips_through_text() {
+        let source = MediaSource::Plain(owned_mxc_uri!("mxc://example.org/abc"));
+        let reference = MediaSourceRef::from_sdk(&source);
+        assert_eq!(reference.uri(), "mxc://example.org/abc");
+        assert!(matches!(reference.to_sdk(), Ok(MediaSource::Plain(_))));
+        assert!(plain("https://evil/x").to_sdk().is_err());
+        // The SDK's stand-in URI for a file that is still uploading.
+        assert!(plain("mxc://send-queue.localhost/abc123").to_sdk().is_ok());
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8])
+        });
+        let mut out = Vec::new();
+        image
+            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .expect("encode");
+        out
+    }
+
+    #[test]
+    fn planning_a_big_picture_makes_a_thumbnail_and_blurhash() {
+        let bytes = png(2000, 1000);
+        let plan = plan_image(&bytes).expect("decodable");
+        assert_eq!((plan.width, plan.height), (2000, 1000));
+        assert!(!plan.animated);
+        assert!(plan.blurhash.is_some_and(|h| h.len() > 6));
+        let thumbnail = plan.thumbnail.expect("thumbnail");
+        assert!(u64::from(thumbnail.width) <= 800 && u64::from(thumbnail.height) <= 600);
+        assert_eq!(u64::from(thumbnail.width), 800);
+        assert_eq!(u64::from(thumbnail.height), 400);
+    }
+
+    #[test]
+    fn small_pictures_need_no_thumbnail() {
+        let plan = plan_image(&png(64, 48)).expect("decodable");
+        assert_eq!((plan.width, plan.height), (64, 48));
+        assert!(plan.thumbnail.is_none());
+    }
+
+    #[test]
+    fn garbage_is_not_a_picture() {
+        assert!(plan_image(b"not an image").is_none());
+    }
+
+    #[test]
+    fn mime_comes_from_content_then_extension() {
+        assert_eq!(guess_mime("whatever.bin", &png(2, 2)), "image/png");
+        assert_eq!(guess_mime("notes.pdf", b"%PDF-1.7"), "application/pdf");
+        assert_eq!(guess_mime("blob", b"zzz"), "application/octet-stream");
+    }
+
+    #[test]
+    fn preparing_an_in_memory_picture_fills_the_info() {
+        let pasted = AttachmentSource::Bytes {
+            filename: "pasted.png".into(),
+            bytes: png(100, 50),
+        };
+        let prepared = prepare(pasted, None).expect("prepared");
+        assert_eq!(prepared.mime, mime::IMAGE_PNG);
+        let AttachmentInfo::Image(info) = prepared.info else {
+            panic!("expected image info");
+        };
+        assert_eq!(info.width, UInt::new(100));
+        assert_eq!(info.height, UInt::new(50));
+        assert!(info.blurhash.is_some());
+        let empty = AttachmentSource::Bytes {
+            filename: "empty".into(),
+            bytes: Vec::new(),
+        };
+        assert!(prepare(empty, None).is_err());
+    }
+
+    #[test]
+    fn files_over_the_server_limit_are_refused() {
+        let file = tempfile::NamedTempFile::new().expect("temp file");
+        std::fs::write(file.path(), [0u8; 100]).expect("write");
+        let on_disk = || AttachmentSource::Path(file.path().to_path_buf());
+        let error = prepare(on_disk(), Some(99)).err().expect("too large");
+        assert!(error.to_string().contains("too large"));
+        assert!(prepare(on_disk(), Some(100)).is_ok());
+
+        let in_memory = AttachmentSource::Bytes {
+            filename: "a.bin".into(),
+            bytes: vec![0; 100],
+        };
+        assert!(prepare(in_memory, Some(99)).is_err());
+    }
+
+    #[test]
+    fn previews_are_requested_at_their_full_size() {
+        let preview = choose_preview(&plain("mxc://a/b"), None, Some(4_000_000), false);
+        let (key, format) = media_format(preview.format, false);
+        assert_eq!(key, "scale:640x640");
+        let MediaFormat::Thumbnail(settings) = format else {
+            panic!("expected a thumbnail request");
+        };
+        assert_eq!(settings.width, UInt::from(PREVIEW_PIXELS));
+        assert_eq!(settings.height, UInt::from(PREVIEW_PIXELS));
+        // The server cannot scale what it cannot read.
+        assert!(matches!(
+            media_format(preview.format, true).1,
+            MediaFormat::File
+        ));
+    }
+
+    #[test]
+    fn encrypted_source_round_trips_through_text() {
+        let source: MediaSource = serde_json::from_value(serde_json::json!({
+            "file": {
+                "url": "mxc://example.org/secret",
+                "key": {
+                    "kty": "oct",
+                    "key_ops": ["encrypt", "decrypt"],
+                    "alg": "A256CTR",
+                    "k": "aWF6-32KGYaC3A_FEUCk1Bt0JA37zP0wrStgmdCaW-0",
+                    "ext": true
+                },
+                "iv": "w+sE15fzSc0AAAAAAAAAAA",
+                "hashes": { "sha256": "fdSLu/YkRx3Wyh3KQabP3rd6+SFiKg5lsJZQHtkSAYA" },
+                "v": "v2"
+            }
+        }))
+        .expect("valid encrypted source");
+        let reference = MediaSourceRef::from_sdk(&source);
+        assert!(reference.is_encrypted());
+        assert_eq!(reference.uri(), "mxc://example.org/secret");
+        let Ok(MediaSource::Encrypted(file)) = reference.to_sdk() else {
+            panic!("the key material must survive");
+        };
+        assert_eq!(file.url.as_str(), "mxc://example.org/secret");
+    }
+}

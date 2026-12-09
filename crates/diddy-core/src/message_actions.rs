@@ -11,6 +11,7 @@ use matrix_sdk_ui::timeline::{
     TimelineItemContent,
 };
 
+use crate::media_message::media_summary;
 use crate::timeline::{EventContent, MessageStyle, map_message_type};
 
 /// Longest quoted text shown in a reply preview or thread summary.
@@ -201,6 +202,9 @@ fn embedded_snippet(event: &EmbeddedEvent) -> String {
                         } else {
                             snippet
                         }
+                    }
+                    EventContent::Media(media) => {
+                        quote_snippet(&media_summary(&media), SNIPPET_CHARS)
                     }
                     EventContent::Placeholder(text) => text,
                     _ => String::new(),

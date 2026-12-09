@@ -410,6 +410,9 @@ impl Core {
             }
         });
 
+        // Off by default in the SDK; without it attachments show no progress.
+        client.send_queue().enable_upload_progress(true);
+
         let sync = Arc::new(
             SyncService::builder(client.clone())
                 .with_offline_mode()

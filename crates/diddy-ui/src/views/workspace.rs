@@ -1,8 +1,11 @@
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{Entity, Focusable, FontWeight, Window, div, px};
+use gpui::{Entity, ExternalPaths, Focusable, FontWeight, Window, div, px};
 
+use super::attachments::{Attachments, AttachmentsEvent};
+use super::image_viewer::{ImageViewer, ViewerEvent};
+use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
 use super::timeline::TimelineView;
 use super::{CallPanel, SecurityCenter, Sidebar, call};
@@ -28,6 +31,10 @@ pub struct Workspace {
     call_panel: Entity<CallPanel>,
     /// Reply/edit mode, the thread panel and the delete dialog.
     message_ui: actions::MessageUi,
+    /// Files waiting to be sent, shown above the composer.
+    attachments: Entity<Attachments>,
+    /// The full-size picture overlay, open while the user looks at one.
+    viewer: Option<Entity<ImageViewer>>,
 }
 
 impl Workspace {
@@ -40,7 +47,11 @@ impl Workspace {
         })
         .detach();
 
-        let composer = cx.new(|cx| TextInput::new(window, cx).placeholder("Write a message"));
+        let composer = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Write a message")
+                .accepts_attachments(true)
+        });
         cx.subscribe_in(
             &composer,
             window,
@@ -50,6 +61,7 @@ impl Workspace {
                 InputEvent::PressUp | InputEvent::PressEscape => {
                     this.on_composer_key(event, window, cx)
                 }
+                InputEvent::PasteAttachments(item) => this.paste_attachments(item, window, cx),
                 _ => {}
             },
         )
@@ -68,6 +80,36 @@ impl Workspace {
         )
         .detach();
 
+        let attachments = cx.new(Attachments::new);
+        cx.subscribe_in(
+            &attachments,
+            window,
+            |this, attachments, event: &AttachmentsEvent, window, cx| {
+                match event {
+                    AttachmentsEvent::Sent => this
+                        .timeline
+                        .update(cx, |timeline, cx| timeline.jump_to_latest(cx)),
+                    // Enter in the composer sends, so it needs the focus after
+                    // a drop or the file dialog.
+                    AttachmentsEvent::Changed => {
+                        if attachments.read(cx).has_staged() {
+                            this.composer.focus_handle(cx).focus(window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &timeline,
+            window,
+            |this, _, OpenViewer(media): &OpenViewer, window, cx| {
+                this.open_viewer(media.clone(), window, cx)
+            },
+        )
+        .detach();
+
         let mut this = Self {
             state,
             composer,
@@ -79,6 +121,8 @@ impl Workspace {
             emoji_picker: None,
             call_panel,
             message_ui: Default::default(),
+            attachments,
+            viewer: None,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -164,7 +208,7 @@ impl Workspace {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.send_in_mode(window, cx) {
+        if self.send_attachments(window, cx) || self.send_in_mode(window, cx) {
             return;
         }
         let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
@@ -208,6 +252,12 @@ impl Workspace {
         v_flex()
             .flex_1()
             .h_full()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.attachments.update(cx, |attachments, cx| {
+                    attachments.stage_paths(paths.paths(), cx)
+                });
+            }))
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().list_hover))
             .child(
                 h_flex()
                     .h(px(52.))
@@ -231,11 +281,20 @@ impl Workspace {
             .child(self.call_panel.clone())
             .child(self.timeline.clone())
             .children(self.render_mode_bar(cx))
+            .child(self.attachments.clone())
             .child(
                 h_flex()
                     .relative()
                     .p_3()
                     .gap_2()
+                    .child(
+                        Button::new("attach", "Attach")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.attachments
+                                    .update(cx, |attachments, cx| attachments.pick_files(cx));
+                            })),
+                    )
                     .child(div().flex_1().min_w_0().child(self.composer.clone()))
                     .child(Button::new("emoji", "☺").ghost().on_click(
                         cx.listener(|this, _, window, cx| this.toggle_emoji_picker(window, cx)),
@@ -283,5 +342,71 @@ impl Render for Workspace {
             // Dialogs fill the whole workspace, so they come last.
             .child(self.security.clone())
             .children(self.render_delete_dialog(cx))
+            .children(self.viewer.clone())
+    }
+}
+
+/// Sending and receiving media: attachments and the picture viewer.
+impl Workspace {
+    /// Sends the staged files with the composer text as caption, as a reply
+    /// if one is being written. Returns whether it did, in which case the text
+    /// is not sent as a separate message. While a message is being edited,
+    /// Enter saves the edit and the files wait for the next one.
+    fn send_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_editing() || !self.attachments.read(cx).has_staged() {
+            return false;
+        }
+        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
+            return false;
+        };
+        let text = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
+        let caption = (!text.is_empty()).then_some(text);
+        let reply_to = self.take_reply_target();
+        self.attachments.update(cx, |attachments, cx| {
+            attachments.send(room_id, caption, reply_to, cx)
+        });
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.stop_typing(cx);
+        cx.notify();
+        true
+    }
+
+    /// Paste found pictures or files: stage them, or insert the text if it
+    /// turns out there is nothing to attach.
+    fn paste_attachments(
+        &mut self,
+        item: &gpui::ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let staged = self
+            .attachments
+            .update(cx, |attachments, cx| attachments.stage_clipboard(item, cx));
+        if !staged && let Some(text) = item.text() {
+            self.composer
+                .update(cx, |input, cx| input.insert(&text, window, cx));
+        }
+    }
+
+    fn open_viewer(
+        &mut self,
+        media: diddy_core::MediaContent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer = cx.new(|cx| ImageViewer::new(media, window, cx));
+        cx.subscribe_in(
+            &viewer,
+            window,
+            |this, _, ViewerEvent::Closed, window, cx| {
+                this.viewer = None;
+                this.composer.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            },
+        )
+        .detach();
+        self.viewer = Some(viewer);
+        cx.notify();
     }
 }

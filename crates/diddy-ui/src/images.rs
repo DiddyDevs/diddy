@@ -65,7 +65,7 @@ pub fn thumbnail(mxc_uri: &str, size: u32, cx: &mut App) -> Option<Arc<Image>> {
 
 /// Thumbnails are whatever the server produced, so trust the bytes rather
 /// than a content type we do not get.
-fn sniff_format(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn sniff_format(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(ImageFormat::Png)
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
