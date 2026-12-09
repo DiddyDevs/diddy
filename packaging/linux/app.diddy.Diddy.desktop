@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Diddy
+GenericName=Matrix Client
+Comment=Chat over Matrix
+Exec=diddy %U
+Icon=app.diddy.Diddy
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=Matrix;Chat;Messenger;
+StartupWMClass=app.diddy.Diddy
+MimeType=x-scheme-handler/matrix;

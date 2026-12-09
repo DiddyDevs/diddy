@@ -1,0 +1,48 @@
+use diddy_core::SessionState;
+use gpui_kit::component::{ActiveTheme as _, label::Label, spinner::Spinner, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{Entity, Window, div};
+
+use super::{LoginView, Workspace};
+use crate::state::AppState;
+
+pub struct DiddyRoot {
+    state: Entity<AppState>,
+    login: Entity<LoginView>,
+    workspace: Entity<Workspace>,
+}
+
+impl DiddyRoot {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = AppState::global(cx);
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        Self {
+            state,
+            login: cx.new(|cx| LoginView::new(window, cx)),
+            workspace: cx.new(|cx| Workspace::new(window, cx)),
+        }
+    }
+}
+
+impl Render for DiddyRoot {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let content = match &self.state.read(cx).session {
+            SessionState::LoggedOut => self.login.clone().into_any_element(),
+            SessionState::LoggedIn { .. } => self.workspace.clone().into_any_element(),
+            SessionState::Restoring => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(Spinner::new())
+                .child(Label::new("Loading session…").text_color(theme.muted_foreground))
+                .into_any_element(),
+        };
+        div()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(content)
+    }
+}

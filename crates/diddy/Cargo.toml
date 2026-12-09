@@ -1,0 +1,24 @@
+[package]
+name = "diddy"
+description = "Diddy, a Matrix client for Linux, macOS and Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "diddy"
+path = "src/main.rs"
+
+[dependencies]
+diddy-core.workspace = true
+diddy-ui.workspace = true
+gpui-kit.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

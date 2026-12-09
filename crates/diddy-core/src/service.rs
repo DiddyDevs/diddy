@@ -1,0 +1,368 @@
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use matrix_sdk::ruma::{RoomId, events::room::message::RoomMessageEventContent};
+use matrix_sdk::{Client, SessionChange};
+use matrix_sdk_ui::sync_service::{self, SyncService};
+use tokio::runtime::Runtime;
+use tokio::sync::{Mutex, broadcast::error::RecvError};
+use tokio::task::JoinHandle;
+use tracing::{info, warn};
+
+use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState};
+use crate::paths::AppPaths;
+use crate::session::{self, StoredSession};
+
+#[derive(Clone, Debug)]
+pub struct LoginRequest {
+    /// Server name (`matrix.org`) or URL (`https://matrix.org`).
+    pub homeserver: String,
+    /// Localpart or full Matrix ID.
+    pub username: String,
+    pub password: String,
+}
+
+/// Owns the Tokio runtime and the logged-in session. Cheap to clone.
+///
+/// Every command starts immediately on the core's runtime and returns a
+/// future that only awaits the result, so callers on any executor (GPUI)
+/// can await it without touching Tokio.
+#[derive(Clone)]
+pub struct Core {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    /// `None` only while dropping.
+    runtime: Option<Runtime>,
+    paths: AppPaths,
+    events: async_channel::Sender<CoreEvent>,
+    active: Mutex<Option<Active>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // The last `Core` may be dropped inside one of the runtime's own tasks,
+        // where a blocking shutdown would panic.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+struct Active {
+    client: Client,
+    stored: StoredSession,
+    sync: Arc<SyncService>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
+
+impl Core {
+    /// The receiver must be drained by the UI for as long as the app runs.
+    pub fn new(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .thread_name("diddy-core")
+            .enable_all()
+            .build()
+            .context("failed to start the Tokio runtime")?;
+        let (events, receiver) = async_channel::unbounded();
+        let core = Self {
+            inner: Arc::new(Inner {
+                runtime: Some(runtime),
+                paths,
+                events,
+                active: Mutex::new(None),
+            }),
+        };
+        Ok((core, receiver))
+    }
+
+    /// Resolves to `true` if a stored session was restored and sync started.
+    pub fn restore(&self) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move {
+            let result = core.restore_inner().await;
+            match &result {
+                Ok(true) => {}
+                Ok(false) => core.emit(CoreEvent::Session(SessionState::LoggedOut)),
+                Err(err) => {
+                    warn!("restoring the session failed: {err:#}");
+                    core.emit(CoreEvent::Session(SessionState::LoggedOut));
+                }
+            }
+            result
+        })
+    }
+
+    pub fn login(&self, request: LoginRequest) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.login_inner(request).await })
+    }
+
+    pub fn logout(&self) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.logout_inner().await })
+    }
+
+    /// Sends `body` as Markdown.
+    pub fn send_text(&self, room_id: String, body: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room_id = RoomId::parse(&room_id)?;
+            let room = client.get_room(&room_id).context("unknown room")?;
+            room.send(RoomMessageEventContent::text_markdown(body))
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let runtime = self.inner.runtime.as_ref().expect("runtime is alive");
+        runtime.spawn(future)
+    }
+
+    fn run<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = Result<T>> + Send + 'static,
+    ) -> CoreFuture<T> {
+        let handle = self.spawn(future);
+        Box::pin(async move { handle.await.context("core task aborted")? })
+    }
+
+    fn emit(&self, event: CoreEvent) {
+        // An error means the UI is gone; nothing left to tell.
+        let _ = self.inner.events.try_send(event);
+    }
+
+    async fn client(&self) -> Result<Client> {
+        let active = self.inner.active.lock().await;
+        Ok(active.as_ref().context("not logged in")?.client.clone())
+    }
+
+    async fn restore_inner(&self) -> Result<bool> {
+        let Some(stored) = session::load(&self.inner.paths.session_file())? else {
+            return Ok(false);
+        };
+        self.emit(CoreEvent::Session(SessionState::Restoring));
+        info!(?stored, "restoring session");
+
+        let client = Client::builder()
+            .homeserver_url(&stored.homeserver)
+            .sqlite_store(&stored.store_dir, Some(&stored.store_passphrase))
+            .handle_refresh_tokens()
+            .build()
+            .await?;
+        client.restore_session(stored.session.clone()).await?;
+        self.activate(client, stored).await?;
+        Ok(true)
+    }
+
+    async fn login_inner(&self, request: LoginRequest) -> Result<()> {
+        if self.inner.active.lock().await.is_some() {
+            bail!("already logged in");
+        }
+        let store_dir = self
+            .inner
+            .paths
+            .stores_dir()
+            .join(session::random_string(16));
+        let passphrase = session::random_string(32);
+
+        let result: Result<(Client, StoredSession)> = async {
+            let client = Client::builder()
+                .server_name_or_homeserver_url(request.homeserver.trim())
+                .sqlite_store(&store_dir, Some(&passphrase))
+                .handle_refresh_tokens()
+                .build()
+                .await
+                .context("homeserver not found")?;
+            client
+                .matrix_auth()
+                .login_username(request.username.trim(), &request.password)
+                .initial_device_display_name(crate::DEVICE_DISPLAY_NAME)
+                .request_refresh_token()
+                .await?;
+            let session = client
+                .matrix_auth()
+                .session()
+                .context("no session after login")?;
+            let stored = StoredSession {
+                homeserver: client.homeserver().to_string(),
+                store_dir: store_dir.clone(),
+                store_passphrase: passphrase.clone(),
+                session,
+            };
+            session::save(&self.inner.paths.session_file(), &stored)?;
+            Ok((client, stored))
+        }
+        .await;
+
+        match result {
+            Ok((client, stored)) => self.activate(client, stored).await,
+            Err(err) => {
+                let _ = tokio::fs::remove_dir_all(&store_dir).await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn activate(&self, client: Client, stored: StoredSession) -> Result<()> {
+        let sync = Arc::new(
+            SyncService::builder(client.clone())
+                .with_offline_mode()
+                .build()
+                .await?,
+        );
+        let tasks = vec![
+            self.spawn(self.clone().watch_rooms(client.clone())),
+            self.spawn(self.clone().watch_sync(sync.clone())),
+            self.spawn(self.clone().watch_session(client.clone(), stored.clone())),
+        ];
+        sync.start().await;
+
+        let meta = &stored.session.meta;
+        self.emit(CoreEvent::Session(SessionState::LoggedIn {
+            user_id: meta.user_id.to_string(),
+            device_id: meta.device_id.to_string(),
+        }));
+        *self.inner.active.lock().await = Some(Active {
+            client,
+            stored,
+            sync,
+            tasks,
+        });
+        Ok(())
+    }
+
+    async fn watch_rooms(self, client: Client) {
+        let mut updates = client.subscribe_to_all_room_updates();
+        self.emit(CoreEvent::Rooms(room_summaries(&client).await));
+        while let Ok(_) | Err(RecvError::Lagged(_)) = updates.recv().await {
+            self.emit(CoreEvent::Rooms(room_summaries(&client).await));
+        }
+    }
+
+    async fn watch_sync(self, sync: Arc<SyncService>) {
+        let mut states = sync.state();
+        while let Some(state) = states.next().await {
+            self.emit(CoreEvent::Sync(match state {
+                sync_service::State::Idle | sync_service::State::Terminated => SyncState::Idle,
+                sync_service::State::Running => SyncState::Running,
+                sync_service::State::Offline => SyncState::Offline,
+                sync_service::State::Error(err) => SyncState::Error(err.to_string()),
+            }));
+        }
+    }
+
+    /// Persists refreshed tokens and reports an expired session.
+    async fn watch_session(self, client: Client, mut stored: StoredSession) {
+        let mut changes = client.subscribe_to_session_changes();
+        loop {
+            match changes.recv().await {
+                Ok(SessionChange::TokensRefreshed) => {
+                    let Some(session) = client.matrix_auth().session() else {
+                        continue;
+                    };
+                    stored.session = session;
+                    if let Err(err) = session::save(&self.inner.paths.session_file(), &stored) {
+                        warn!("failed to persist refreshed tokens: {err:#}");
+                    }
+                }
+                Ok(SessionChange::UnknownToken(_)) => self.emit(CoreEvent::SessionExpired),
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
+    }
+
+    async fn logout_inner(&self) -> Result<()> {
+        let Some(active) = self.inner.active.lock().await.take() else {
+            return Ok(());
+        };
+        active.sync.stop().await;
+        for task in &active.tasks {
+            task.abort();
+        }
+        if let Err(err) = active.client.logout().await {
+            // Log out locally anyway; the device stays listed on the server.
+            warn!("server-side logout failed: {err:#}");
+        }
+        drop(active.client);
+        session::remove(&self.inner.paths.session_file())?;
+        if let Err(err) = tokio::fs::remove_dir_all(&active.stored.store_dir).await {
+            warn!("failed to delete the store: {err}");
+        }
+        self.emit(CoreEvent::Rooms(Vec::new()));
+        self.emit(CoreEvent::Session(SessionState::LoggedOut));
+        Ok(())
+    }
+}
+
+async fn room_summaries(client: &Client) -> Vec<RoomSummary> {
+    let mut rooms = Vec::new();
+    for room in client.joined_rooms() {
+        let name = match room.cached_display_name() {
+            Some(name) => name.to_string(),
+            None => match room.display_name().await {
+                Ok(name) => name.to_string(),
+                Err(_) => room.room_id().to_string(),
+            },
+        };
+        let counts = room.unread_notification_counts();
+        rooms.push(RoomSummary {
+            id: room.room_id().to_string(),
+            name,
+            is_direct: room.is_direct().await.unwrap_or(false),
+            unread_notifications: counts.notification_count,
+            unread_highlights: counts.highlight_count,
+            recency: room.recency_stamp().map(u64::from),
+        });
+    }
+    sort_rooms(&mut rooms);
+    rooms
+}
+
+/// Most recent activity first, then by name.
+fn sort_rooms(rooms: &mut [RoomSummary]) {
+    rooms.sort_by(|a, b| {
+        b.recency
+            .cmp(&a.recency)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(name: &str, recency: Option<u64>) -> RoomSummary {
+        RoomSummary {
+            id: format!("!{name}:example.org"),
+            name: name.into(),
+            is_direct: false,
+            unread_notifications: 0,
+            unread_highlights: 0,
+            recency,
+        }
+    }
+
+    #[test]
+    fn rooms_sorted_by_recency_then_name() {
+        let mut rooms = vec![
+            room("beta", None),
+            room("Alpha", None),
+            room("old", Some(1)),
+            room("new", Some(5)),
+        ];
+        sort_rooms(&mut rooms);
+        let names: Vec<_> = rooms.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["new", "old", "Alpha", "beta"]);
+    }
+}

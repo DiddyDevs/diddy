@@ -1,0 +1,46 @@
+//! GPUI front end. Views read [`AppState`] and call commands on
+//! [`diddy_core::Core`]; this crate never sees matrix-sdk types.
+
+pub mod assets;
+pub mod state;
+pub mod theme;
+pub mod views;
+
+use diddy_core::{Core, CoreEvent};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+
+pub use assets::DiddyAssets;
+pub use state::AppState;
+
+/// Wayland `app_id`, desktop file name and bundle identifier.
+pub const APP_ID: &str = "app.diddy.Diddy";
+
+/// Call once before opening the first window.
+pub fn init(core: Core, events: async_channel::Receiver<CoreEvent>, cx: &mut App) {
+    gpui_kit::init(cx);
+    theme::init(cx);
+    let state = cx.new(|cx| AppState::new(core, events, cx));
+    cx.set_global(state::GlobalAppState(state));
+}
+
+pub fn open_main_window(cx: &mut App) {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1100.), px(720.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(720.), px(480.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Diddy".into()),
+            ..Default::default()
+        }),
+        app_id: Some(APP_ID.into()),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| views::DiddyRoot::new(window, cx))
+    })
+    .detach_and_log_err(cx);
+}
