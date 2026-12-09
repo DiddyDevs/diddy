@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template for Diddy.app. packaging/macos/build-app.sh replaces __VERSION__. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Diddy</string>
+	<key>CFBundleName</key>
+	<string>Diddy</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.diddy.Diddy</string>
+	<key>CFBundleExecutable</key>
+	<string>diddy</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERSION__</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.social-networking</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- Shown by macOS the first time a call uses the microphone or camera. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Diddy uses the microphone for voice calls.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Diddy uses the camera for video calls.</string>
+</dict>
+</plist>
