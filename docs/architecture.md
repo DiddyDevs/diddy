@@ -20,6 +20,7 @@ diddy (binary) ──> diddy-ui ──> diddy-core ──> diddy-call
 | `diddy-ui` | `crates/diddy-ui` | The GPUI 0.3.0 front end (upstream Zed GPUI, not gpui-component/gpui-kit). Views read [`AppState`](../crates/diddy-ui/src/state.rs) and call `Core` commands; it has no matrix-sdk dependency at all. |
 | `diddy-call` | `crates/diddy-call` | A thin adapter between Element's MatrixRTC SDK (`matrix-rust-rtc`) and the UI: call roster as plain data, microphone/speaker I/O, screen capture, video conversion. The `livekit` feature (default) pulls in the media stack; without it every call command fails with a clear message. See [calls.md](calls.md). |
 | `diddy-audio` | `crates/diddy-audio` | App sounds (synthesised) and the local soundboard, independent of the UI and Matrix. Playback runs on its own thread via `rodio`. |
+| `xtask` | `crates/xtask` | Release tooling run by `release.yml` (`cargo xtask plan`, `cargo xtask set-version`). Not linked into the app; see [RELEASING.md](RELEASING.md). |
 
 Dependency rules that keep this honest:
 
@@ -354,7 +355,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/media.rs`](../crates/diddy-core/src/media.rs) — Authenticated media/thumbnail fetches with a 64 MiB process-wide LRU byte cache.
 - [`src/encryption.rs`](../crates/diddy-core/src/encryption.rs) — Plain-data encryption model: status enums, verification stages, recovery-key helpers, QR image, cancel messages.
 - [`src/encryption_service.rs`](../crates/diddy-core/src/encryption_service.rs) — `impl Core`: status watcher, verification flows (SAS/QR), recovery commands, logout check.
-- [`src/call.rs`](../crates/diddy-core/src/call.rs) — `impl Core`: call commands (join/leave/mute/deafen/share/devices), room-call indicator, TLS provider installation; `livekit`-gated.
+- [`src/call.rs`](../crates/diddy-core/src/call.rs) — `impl Core`: call commands (join/leave/mute/deafen/share/devices), room-call indicator, TLS provider installation; the join and media paths are `livekit`-gated.
 - [`src/update.rs`](../crates/diddy-core/src/update.rs) — GitHub release checker: semver comparison, platform asset selection, `UpdateAvailable`.
 - [`src/update/install.rs`](../crates/diddy-core/src/update/install.rs) — Update installation: SHA-256 verification, AppImage replacement, Windows installer, macOS disk image.
 
@@ -420,3 +421,12 @@ One line per file. Paths are relative to the repository root.
 - [`src/decode.rs`](../crates/diddy-audio/src/decode.rs) — Symphonia decoding of clips to interleaved PCM (≤ 5 s).
 - [`src/soundboard.rs`](../crates/diddy-audio/src/soundboard.rs) — The clip library in `<data dir>/soundboard`: metadata JSON, import/rename/emoji/volume/delete, lock file.
 - [`src/synthesis.rs`](../crates/diddy-audio/src/synthesis.rs) — Synthesised app sounds (sine/triangle waveforms) as rodio sources.
+
+### `crates/xtask` (release tooling)
+
+- [`src/main.rs`](../crates/xtask/src/main.rs) — `cargo xtask` entry point: `plan` and `set-version <ver> [--if-newer]`.
+- [`src/plan.rs`](../crates/xtask/src/plan.rs) — `plan`: reads the workflow environment, asks GitHub (through `gh`) for releases and CI runs, writes channel, commit, version and tag.
+- [`src/gate.rs`](../crates/xtask/src/gate.rs) — Pure release decisions: whether an automatic run publishes a nightly, whether a commit's checks have to run again.
+- [`src/version.rs`](../crates/xtask/src/version.rs) — Versions, tags and names of the stable, nightly and preview channels.
+- [`src/files.rs`](../crates/xtask/src/files.rs) — Reads and rewrites the version in `Cargo.toml` and `Cargo.lock` as plain text edits, keeping formatting.
+- [`src/time.rs`](../crates/xtask/src/time.rs) — UTC calendar arithmetic, so the tooling needs no date crate.

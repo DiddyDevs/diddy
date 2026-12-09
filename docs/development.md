@@ -24,7 +24,7 @@ system packages:
 
 The clang requirement comes from `webrtc-sys` inside the `livekit` feature: it
 compiles against libwebrtc's hermetic libc++, which needs clang ≥ 21. CI does
-exactly this ([.github/workflows/ci.yml](../.github/workflows/ci.yml)).
+exactly this ([.github/workflows/checks.yml](../.github/workflows/checks.yml)).
 
 ### The `livekit` feature
 
@@ -141,7 +141,7 @@ Taken from [AGENTS.md](../AGENTS.md) and the existing code:
   and why in the commit message.
 - **Style:** small modules; doc comments that explain *why*, not *what*;
   no `unwrap()` outside tests (the workspace lint `unwrap_used` is a warning,
-  `rustfmt.toml` allows it in tests); clippy clean with `-D warnings`;
+  `clippy.toml` allows it in tests); clippy clean with `-D warnings`;
   `unsafe_code` is forbidden workspace-wide.
 - **English** for code, comments, commit messages and UI strings.
 - **Shared hot files stay small and additive.** `crates/diddy-core/src/service.rs`,
