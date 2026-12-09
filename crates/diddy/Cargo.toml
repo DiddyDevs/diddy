@@ -43,3 +43,37 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSS
 # platforms never compile it.
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+# Linux packaging. Build from the repository root:
+#   cargo deb -p diddy                     -> target/debian/diddy_*.deb   (cargo-deb)
+#   cargo generate-rpm -p crates/diddy     -> target/generate-rpm/*.rpm   (cargo-generate-rpm)
+# Asset source paths are relative to this crate's directory (that is how both
+# tools resolve them: cargo-deb always, cargo-generate-rpm via its fallback),
+# except the "target/release/" prefix which both resolve against the Cargo
+# target directory.
+[package.metadata.deb]
+maintainer = "Lndr2501 <lndr2501@users.noreply.github.com>"
+extended-description = "Diddy is a Matrix client written in pure Rust with a native GPUI front end. It connects to your homeserver, keeps a room list with unread counts and lets you chat with Markdown formatting."
+# $auto resolves the shared libraries the binary links against (dpkg-shlibdeps).
+# The rest are loaded at runtime through dlopen or as GPU drivers, so the
+# linker never sees them and they must be declared here.
+depends = ["$auto", "libxkbcommon-x11-0", "libvulkan1", "libfontconfig1"]
+assets = [
+    ["target/release/diddy", "usr/bin/diddy", "755"],
+    ["../../packaging/linux/app.diddy.Diddy.desktop", "usr/share/applications/app.diddy.Diddy.desktop", "644"],
+    ["../../packaging/linux/app.diddy.Diddy.metainfo.xml", "usr/share/metainfo/app.diddy.Diddy.metainfo.xml", "644"],
+    ["../../assets/icons/diddy-pink-rounded.svg", "usr/share/icons/hicolor/scalable/apps/app.diddy.Diddy.svg", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/diddy", dest = "/usr/bin/diddy", mode = "755" },
+    { source = "../../packaging/linux/app.diddy.Diddy.desktop", dest = "/usr/share/applications/app.diddy.Diddy.desktop", mode = "644" },
+    { source = "../../packaging/linux/app.diddy.Diddy.metainfo.xml", dest = "/usr/share/metainfo/app.diddy.Diddy.metainfo.xml", mode = "644" },
+    { source = "../../assets/icons/diddy-pink-rounded.svg", dest = "/usr/share/icons/hicolor/scalable/apps/app.diddy.Diddy.svg", mode = "644" },
+]
+# Same runtime libraries as the .deb: loaded at runtime, invisible to the linker.
+[package.metadata.generate-rpm.requires]
+libxkbcommon-x11 = "*"
+vulkan-loader = "*"
+fontconfig = "*"

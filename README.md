@@ -31,6 +31,13 @@ System packages:
 | `DIDDY_LOG` | Log filter, e.g. `debug,matrix_sdk=info` |
 | `DIDDY_PROFILE_DIR` | Use this directory instead of the system data directory |
 
+## Packaging
+
+Linux packages (.deb, .rpm, AppImage, Flatpak) and the Nix flake are
+documented in [docs/packaging.md](docs/packaging.md). Tags matching `v*`
+build and publish them automatically via
+[.github/workflows/release-linux.yml](.github/workflows/release-linux.yml).
+
 ## License
 
 AGPL-3.0-only

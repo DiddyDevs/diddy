@@ -1,0 +1,93 @@
+name: Release Linux
+
+# Builds the Linux packages on a tag (or on demand) and attaches them to the
+# GitHub release. ubuntu-22.04 keeps the glibc of the binaries old enough for
+# older distributions.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# A new push to the same ref supersedes the running build.
+concurrency:
+  group: release-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  build:
+    name: .deb, .rpm and AppImage
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev \
+            libfontconfig-dev libfreetype-dev libssl-dev librsvg2-bin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release
+      - name: Build .deb
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb -p diddy
+      - name: Build .rpm
+        run: |
+          cargo install cargo-generate-rpm --locked
+          cargo generate-rpm -p crates/diddy
+      - name: Build AppImage
+        run: packaging/linux/build-appimage.sh target/release/diddy
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diddy-linux
+          path: |
+            target/debian/*.deb
+            target/generate-rpm/*.rpm
+            target/appimage/*.AppImage
+
+  flatpak:
+    name: Flatpak
+    runs-on: ubuntu-22.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: diddy.flatpak
+          manifest-path: packaging/flatpak/app.diddy.Diddy.yml
+          artifact-name: diddy-linux.flatpak
+          cache-key: flatpak-builder-${{ github.sha }}
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, flatpak]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: diddy-*
+          merge-multiple: true
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
