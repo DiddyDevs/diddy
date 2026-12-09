@@ -31,7 +31,11 @@ impl CallUiState {
                 }
             }
             CallEvent::Session(session) => {
-                if session.is_some() {
+                if session.as_ref().is_some_and(|new| {
+                    self.session
+                        .as_ref()
+                        .is_none_or(|old| old.room_id != new.room_id)
+                }) {
                     self.error = None;
                 }
                 self.session = session;

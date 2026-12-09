@@ -415,6 +415,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/security.rs`](../crates/diddy-ui/src/views/security.rs) — Security center: verify banner, verification dialogs (emoji/QR), recovery key and backup dialogs, logout warning.
 - [`src/views/settings.rs`](../crates/diddy-ui/src/views/settings.rs) — Settings modal: appearance (theme, accent, text size), privacy, notifications, about.
 - [`src/views/call.rs`](../crates/diddy-ui/src/views/call.rs) — Room-header call control and the call panel: participants, video tiles, mute/deafen/share controls.
+- [`src/views/call_devices.rs`](../crates/diddy-ui/src/views/call_devices.rs) — Shared camera/microphone/speaker pickers for the call panel's Devices popover and the Voice & video settings.
 - [`src/views/update_banner.rs`](../crates/diddy-ui/src/views/update_banner.rs) — Update banner and its install/download/restart state machine.
 
 ### `crates/diddy-call` (call adapter)
@@ -425,8 +426,11 @@ One line per file. Paths are relative to the repository root.
 - [`src/pcm.rs`](../crates/diddy-call/src/pcm.rs) — Pure sample handling: downmixing, resampling, 10 ms framing, playback mixing with a bounded queue.
 - [`src/video.rs`](../crates/diddy-call/src/video.rs) — Pure I420→BGRA conversion with subsampling of large frames.
 - [`src/session.rs`](../crates/diddy-call/src/session.rs) — The call actor (`livekit`): joins through the MatrixRTC SDK, owns the audio and screen pipelines, serves commands and SDK events, emits `CallEvent`s.
+- [`src/session/camera_track.rs`](../crates/diddy-call/src/session/camera_track.rs) — The published camera track: feeds captured I420 frames to LiveKit at the frame interval and keeps the local preview slot.
 - [`src/audio.rs`](../crates/diddy-call/src/audio.rs) — Microphone capture and participant playback on dedicated threads (`rodio`/`cpal`), libwebrtc echo cancellation and noise suppression in between.
 - [`src/screen.rs`](../crates/diddy-call/src/screen.rs) — Screen/window capture via libwebrtc's desktop capturer (X11/PipeWire, ScreenCaptureKit, DXGI/GDI), converted to I420.
+- [`src/camera.rs`](../crates/diddy-call/src/camera.rs) — Camera capture via `camera-rs` (V4L2, AVFoundation, Media Foundation), device listing, JPEG/RGB decoding and I420 conversion.
+- [`src/camera_unsupported.rs`](../crates/diddy-call/src/camera_unsupported.rs) — Stub camera backend for other targets: no devices, capture fails with a clear error.
 
 ### `crates/diddy-audio` (app sounds)
 

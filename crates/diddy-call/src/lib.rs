@@ -22,17 +22,27 @@ pub mod view;
 #[cfg(feature = "livekit")]
 pub mod audio;
 #[cfg(feature = "livekit")]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
+    path = "camera_unsupported.rs"
+)]
+mod camera;
+#[cfg(feature = "livekit")]
 pub mod screen;
 #[cfg(feature = "livekit")]
 pub mod session;
 
-/// Whether this build can capture a camera. The SDK takes camera frames from
-/// the host, and no platform capture backend is wired up yet, so this stays
-/// `false` and the UI disables the button. [`session::CallSession::publish_camera_frame`]
-/// is where a backend would push frames.
-pub const CAMERA_CAPTURE_AVAILABLE: bool = false;
+/// Whether this build includes a native camera backend.
+pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
+    feature = "livekit",
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    )
+));
 
 pub use view::{
     AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
-    ShareSource, VideoFrame, VideoSource, VideoStream,
+    MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
 };

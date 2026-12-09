@@ -1,5 +1,5 @@
 //! One running call: joins through the MatrixRTC SDK, runs the audio and
-//! screen pipelines and keeps the UI's view of the call up to date.
+//! camera and screen pipelines and keeps the UI's view of the call up to date.
 //!
 //! The session is an actor. [`join`] does the slow part (slot, membership,
 //! key exchange, SFU connection, devices) and returns a [`CallHandle`];
@@ -27,12 +27,17 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::audio::{self, Capture, Playback, PlaybackMix, Processing};
+use crate::camera;
 use crate::model::{self, LocalFlags, SessionInputs};
 use crate::screen::{self, ScreenCapture};
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
 use crate::view::{
-    AudioDevices, CallEvent, CallSessionView, FrameSlot, ShareSource, VideoSource, VideoStream,
+    AudioDevices, CallEvent, CallSessionView, FrameSlot, MediaDevice, ShareSource, VideoSource,
+    VideoStream,
 };
+
+mod camera_track;
+use camera_track::CameraTrack;
 
 /// Where [`CallEvent`]s go.
 pub type EventSink = async_channel::Sender<CallEvent>;
@@ -49,6 +54,8 @@ pub struct JoinOptions {
     /// Device names from [`list_audio_devices`]; `None` is the system default.
     pub input_device: Option<String>,
     pub output_device: Option<String>,
+    /// Persistent ID from [`list_camera_devices`]. Cameras start off.
+    pub camera_device: Option<String>,
 }
 
 enum Command {
@@ -60,11 +67,19 @@ enum Command {
     },
     StopScreenShare,
     InputDevice {
-        id: String,
+        id: Option<String>,
         reply: oneshot::Sender<Result<()>>,
     },
     OutputDevice {
-        id: String,
+        id: Option<String>,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    Camera {
+        on: bool,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    CameraDevice {
+        id: Option<String>,
         reply: oneshot::Sender<Result<()>>,
     },
     Leave(oneshot::Sender<()>),
@@ -107,13 +122,26 @@ impl CallHandle {
         self.send(Command::StopScreenShare)
     }
 
-    pub async fn set_input_device(&self, id: String) -> Result<()> {
+    pub async fn set_input_device(&self, id: Option<String>) -> Result<()> {
         self.request(|reply| Command::InputDevice { id, reply })
             .await
     }
 
-    pub async fn set_output_device(&self, id: String) -> Result<()> {
+    pub async fn set_output_device(&self, id: Option<String>) -> Result<()> {
         self.request(|reply| Command::OutputDevice { id, reply })
+            .await
+    }
+
+    pub async fn set_camera(&self, on: bool) -> Result<()> {
+        if on {
+            // The permission dialog must not block other call commands.
+            camera::request_permission().await?;
+        }
+        self.request(|reply| Command::Camera { on, reply }).await
+    }
+
+    pub async fn set_camera_device(&self, id: Option<String>) -> Result<()> {
+        self.request(|reply| Command::CameraDevice { id, reply })
             .await
     }
 
@@ -147,6 +175,10 @@ impl CallHandle {
 /// Microphones and speakers; call from a blocking thread.
 pub fn list_audio_devices() -> Result<AudioDevices> {
     audio::list_devices()
+}
+
+pub async fn list_camera_devices() -> Result<Vec<MediaDevice>> {
+    camera::list_devices().await
 }
 
 /// Screens and windows that can be shared; call from a blocking thread.
@@ -201,6 +233,7 @@ pub async fn join(
         options.input_device.as_deref(),
         processing.clone(),
         frames_tx.clone(),
+        true,
     ) {
         Ok(capture) => Some(capture),
         Err(err) => {
@@ -209,7 +242,8 @@ pub async fn join(
             None
         }
     };
-    let playback = match Playback::start(options.output_device.as_deref(), processing.clone()) {
+    let playback = match Playback::start(options.output_device.as_deref(), processing.clone(), true)
+    {
         Ok(playback) => Some(playback),
         Err(err) => {
             warn!("speakers unavailable: {err:#}");
@@ -229,6 +263,7 @@ pub async fn join(
         speaking: HashSet::new(),
         processing,
         input_device: options.input_device,
+        output_device: options.output_device,
         frames_tx,
         muted,
         mic,
@@ -238,6 +273,9 @@ pub async fn join(
         remote: HashMap::new(),
         video: HashMap::new(),
         screen: None,
+        camera_device: options.camera_device,
+        camera: None,
+        camera_notice: None,
     };
     tokio::spawn(actor.run(commands_rx));
     Ok(CallHandle {
@@ -348,6 +386,7 @@ struct Actor {
     speaking: HashSet<String>,
     processing: Processing,
     input_device: Option<String>,
+    output_device: Option<String>,
     frames_tx: async_channel::Sender<matrix_rtc_transport::AudioFrame>,
     muted: Arc<AtomicBool>,
     mic: Arc<dyn LocalTrackHandle>,
@@ -358,6 +397,9 @@ struct Actor {
     remote: HashMap<(String, MediaStreamKind), JoinHandle<()>>,
     video: HashMap<(String, VideoSource), RemoteVideo>,
     screen: Option<Screen>,
+    camera_device: Option<String>,
+    camera: Option<CameraTrack>,
+    camera_notice: Option<&'static str>,
 }
 
 impl Actor {
@@ -401,6 +443,23 @@ impl Actor {
                     if changed.is_err() || self.status_ended(&status) {
                         break;
                     }
+                    self.publish();
+                }
+                result = async {
+                    match self.camera.as_mut() {
+                        Some(camera) => (&mut camera.task).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match result {
+                        Ok(Err(err)) => warn!("camera capture stopped: {err:#}"),
+                        Err(err) => warn!("camera task stopped: {err}"),
+                        Ok(Ok(())) => {}
+                    }
+                    if let Some(camera) = self.camera.take() {
+                        camera.finish().await;
+                    }
+                    self.camera_notice = Some("The camera stopped. Turn it on to try again.");
                     self.publish();
                 }
             }
@@ -449,6 +508,16 @@ impl Actor {
                 let _ = reply.send(result);
                 self.publish();
             }
+            Command::Camera { on, reply } => {
+                let result = self.set_camera(on).await;
+                let _ = reply.send(result);
+                self.publish();
+            }
+            Command::CameraDevice { id, reply } => {
+                let result = self.switch_camera(id).await;
+                let _ = reply.send(result);
+                self.publish();
+            }
             // Handled by the loop.
             Command::Leave(done) => {
                 let _ = done.send(());
@@ -456,14 +525,22 @@ impl Actor {
         }
     }
 
-    fn switch_input(&mut self, id: String) -> Result<()> {
+    fn switch_input(&mut self, id: Option<String>) -> Result<()> {
         // Release the old device first: some systems allow one capture stream.
         self.capture = None;
-        let capture = Capture::start(Some(&id), self.processing.clone(), self.frames_tx.clone());
-        self.input_device = Some(id);
+        let open = |id: Option<&str>, fallback| {
+            Capture::start(
+                id,
+                self.processing.clone(),
+                self.frames_tx.clone(),
+                fallback,
+            )
+        };
+        let capture = open(id.as_deref(), false);
         match capture {
             Ok(capture) => {
                 self.capture = Some(capture);
+                self.input_device = id;
                 if self
                     .notice
                     .as_deref()
@@ -473,20 +550,81 @@ impl Actor {
                 }
                 Ok(())
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                self.capture = open(self.input_device.as_deref(), true).ok();
+                Err(err)
+            }
         }
     }
 
-    fn switch_output(&mut self, id: String) -> Result<()> {
+    fn switch_output(&mut self, id: Option<String>) -> Result<()> {
         self.playback = None;
-        let playback = Playback::start(Some(&id), self.processing.clone())?;
-        playback.set_deafened(self.local.deafened);
-        self.playback = Some(playback);
+        let open =
+            |id: Option<&str>, fallback| Playback::start(id, self.processing.clone(), fallback);
+        let result = match open(id.as_deref(), false) {
+            Ok(playback) => {
+                self.playback = Some(playback);
+                self.output_device = id;
+                if self
+                    .notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("speakers"))
+                {
+                    self.notice = None;
+                }
+                Ok(())
+            }
+            Err(err) => {
+                self.playback = open(self.output_device.as_deref(), true).ok();
+                Err(err)
+            }
+        };
+        if let Some(playback) = &self.playback {
+            playback.set_deafened(self.local.deafened);
+        }
         // Running receive tasks hold the old mix; restart them on the new one.
-        for (_, task) in self.remote.drain() {
-            task.abort();
+        let microphones: Vec<_> = self
+            .remote
+            .keys()
+            .filter(|(_, kind)| *kind == MediaStreamKind::Microphone)
+            .cloned()
+            .collect();
+        for (member, kind) in microphones {
+            self.stop_receiving(&member, kind);
         }
         self.sync_streams();
+        result
+    }
+
+    async fn set_camera(&mut self, on: bool) -> Result<()> {
+        self.camera_notice = None;
+        if on && self.camera.is_none() {
+            let call = self.call.as_ref().context("The call has ended.")?;
+            self.camera = Some(CameraTrack::start(call, self.camera_device.as_deref()).await?);
+        } else if !on && let Some(camera) = self.camera.take() {
+            camera.stop().await;
+        }
+        Ok(())
+    }
+
+    async fn switch_camera(&mut self, id: Option<String>) -> Result<()> {
+        if self.camera_device == id {
+            return Ok(());
+        }
+        if self.camera.is_some() {
+            self.set_camera(false).await?;
+            let old = std::mem::replace(&mut self.camera_device, id);
+            if let Err(error) = self.set_camera(true).await {
+                self.camera_device = old;
+                if let Err(restore) = self.set_camera(true).await {
+                    warn!("could not restore the previous camera: {restore:#}");
+                    self.camera_notice = Some("The previous camera could not be restarted.");
+                }
+                return Err(error);
+            }
+        } else {
+            self.camera_device = id;
+        }
         Ok(())
     }
 
@@ -670,7 +808,7 @@ impl Actor {
         let call = self.call.as_ref()?;
         let participants = call.participants();
         let status = call.status();
-        let video = self
+        let mut video: Vec<_> = self
             .video
             .iter()
             .map(|((member_id, source), video)| VideoStream {
@@ -678,8 +816,25 @@ impl Actor {
                 user_id: video.user_id.clone(),
                 source: *source,
                 slot: video.slot.clone(),
+                is_local: false,
             })
             .collect();
+        if let Some(camera) = &self.camera {
+            video.insert(
+                0,
+                VideoStream {
+                    member_id: self.local_member.clone(),
+                    user_id: participants
+                        .iter()
+                        .find(|p| p.is_local)
+                        .map(|p| p.user_id.clone())
+                        .unwrap_or_default(),
+                    source: VideoSource::Camera,
+                    slot: camera.slot.clone(),
+                    is_local: true,
+                },
+            );
+        }
         let mut view = model::session_view(SessionInputs {
             room_id: &self.room_id,
             status: &status,
@@ -689,7 +844,14 @@ impl Actor {
             video,
             encrypted: true,
         });
-        view.notice = self.notice.clone();
+        view.camera_on = self.camera.is_some();
+        if let Some(local) = view.participants.iter_mut().find(|p| p.is_local) {
+            local.camera_on = view.camera_on;
+        }
+        view.notice = self
+            .camera_notice
+            .map(str::to_owned)
+            .or_else(|| self.notice.clone());
         Some(view)
     }
 
@@ -700,6 +862,9 @@ impl Actor {
     }
 
     async fn finish(mut self, leaving: Option<oneshot::Sender<()>>) {
+        if let Some(camera) = self.camera.take() {
+            camera.stop().await;
+        }
         self.stop_screen_share().await;
         for (_, task) in self.remote.drain() {
             task.abort();

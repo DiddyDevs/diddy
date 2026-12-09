@@ -77,6 +77,7 @@ pub struct VideoStream {
     pub user_id: String,
     pub source: VideoSource,
     pub slot: FrameSlot,
+    pub is_local: bool,
 }
 
 /// One row in the call panel.
@@ -129,12 +130,14 @@ pub struct CallSessionView {
     pub notice: Option<String>,
 }
 
-/// An audio input or output.
+/// A camera, microphone, or speaker and the identifier used to select it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AudioDevice {
+pub struct MediaDevice {
     pub id: String,
     pub name: String,
 }
+
+pub type AudioDevice = MediaDevice;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioDevices {

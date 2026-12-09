@@ -115,6 +115,8 @@ impl Render for DiddyRoot {
             .text_color(theme.foreground)
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.settings_open = true;
+                this.settings
+                    .update(cx, |settings, cx| settings.refresh_devices(cx));
                 cx.notify();
             }))
             .child(content)

@@ -5,14 +5,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use diddy_core::{CallParticipant, CallSessionView, CallStatus, FrameSlot, VideoSource};
+use diddy_core::{
+    CallParticipant, CallSessionView, CallStatus, FrameSlot, VideoSource, VideoStream,
+};
 use gpui::prelude::*;
 use gpui::{
-    App, Entity, FontWeight, ImageSource, ObjectFit, RenderImage, SharedString, Window, div, img,
-    px,
+    App, Entity, FontWeight, ImageSource, ObjectFit, Pixels, Point, RenderImage, SharedString,
+    Window, anchored, deferred, div, img, px,
 };
 use image::{Frame, RgbaImage};
 
+use super::call_devices::DevicePicker;
 use crate::components::{Avatar, Button, h_flex, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -34,6 +37,10 @@ fn run_command(
     command: impl FnOnce(&diddy_core::Core) -> diddy_core::CoreFuture<()>,
 ) {
     let future = command(state.read(cx).core());
+    state.update(cx, |state, cx| {
+        state.calls.error = None;
+        cx.notify();
+    });
     let state = state.clone();
     cx.spawn(async move |cx| {
         if let Some(message) = report(future).await {
@@ -120,6 +127,8 @@ pub struct CallPanel {
     /// The painted image per video stream, replaced when a newer frame arrives.
     images: HashMap<(String, VideoSource), PaintedFrame>,
     repainting: bool,
+    devices: Entity<DevicePicker>,
+    device_position: Option<Point<Pixels>>,
 }
 
 struct PaintedFrame {
@@ -140,6 +149,8 @@ impl CallPanel {
             state,
             images: HashMap::new(),
             repainting: false,
+            devices: cx.new(DevicePicker::new),
+            device_position: None,
         }
     }
 
@@ -191,6 +202,9 @@ impl CallPanel {
         if !entry.slot.same_as(slot) {
             entry.slot = slot.clone();
             entry.generation = 0;
+            if let Some(old) = entry.image.take() {
+                let _ = window.drop_image(old);
+            }
         }
         if let Some((generation, frame)) = entry.slot.newer_than(entry.generation) {
             entry.generation = generation;
@@ -206,19 +220,53 @@ impl CallPanel {
         entry.image.clone()
     }
 
-    fn forget_stale(&mut self, session: &CallSessionView, window: &mut Window) {
-        let live: Vec<_> = session
-            .video
-            .iter()
-            .map(|v| (v.member_id.clone(), v.source))
-            .collect();
-        self.images.retain(|key, painted| {
-            let keep = live.contains(key);
+    fn forget_stale(&mut self, streams: &[VideoStream], window: &mut Window) {
+        self.images.retain(|(member, source), painted| {
+            let keep = streams
+                .iter()
+                .any(|v| v.member_id == *member && v.source == *source);
             if !keep && let Some(old) = painted.image.take() {
                 let _ = window.drop_image(old);
             }
             keep
         });
+    }
+
+    fn device_popover(&self, position: Point<Pixels>, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let close = cx.listener(|this, _, _, cx| {
+            this.device_position = None;
+            cx.notify();
+        });
+        deferred(
+            anchored()
+                .position(position)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    v_flex()
+                        .id("call-device-popover")
+                        .occlude()
+                        .w(px(340.))
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.popover)
+                        .text_color(theme.foreground)
+                        .shadow_lg()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.device_position = None;
+                            cx.notify();
+                        }))
+                        .child(self.devices.clone())
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .child(Button::new("close-call-devices", "Done").on_click(close)),
+                        ),
+                ),
+        )
+        .with_priority(1)
     }
 }
 
@@ -245,23 +293,37 @@ impl Render for CallPanel {
         };
 
         let Some(session) = session else {
-            self.images.clear();
+            self.forget_stale(&[], window);
+            self.device_position = None;
             return match error {
                 Some(message) => notice_bar(&theme, message, &state).into_any_element(),
                 None => div().into_any_element(),
             };
         };
-        self.forget_stale(&session, window);
+        self.forget_stale(&session.video, window);
         let ended = matches!(session.status, CallStatus::Ended(_));
+        if ended {
+            self.device_position = None;
+        }
+        let devices = Button::new("call-devices", "Devices").on_click(cx.listener(
+            |this, event: &gpui::ClickEvent, _, cx| {
+                let mut position = event.position();
+                position.y += px(18.);
+                this.device_position = Some(position);
+                this.devices.update(cx, DevicePicker::refresh);
+                cx.notify();
+            },
+        ));
 
         let tiles: Vec<_> = session
             .video
             .iter()
             .map(|stream| {
                 let image = self.frame(&stream.member_id, stream.source, &stream.slot, window);
-                let label = match stream.source {
-                    VideoSource::Camera => stream.user_id.clone(),
-                    VideoSource::ScreenShare => format!("{} · screen", stream.user_id),
+                let label = match (stream.source, stream.is_local) {
+                    (VideoSource::Camera, true) => "You".to_owned(),
+                    (VideoSource::Camera, false) => stream.user_id.clone(),
+                    (VideoSource::ScreenShare, _) => format!("{} · screen", stream.user_id),
                 };
                 video_tile(
                     &theme,
@@ -315,7 +377,11 @@ impl Render for CallPanel {
                 el.child(h_flex().gap_2().flex_wrap().children(tiles))
             })
             .child(h_flex().gap_3().flex_wrap().children(participants))
-            .child(controls(&session, &state, ended))
+            .child(controls(&session, &state, ended, devices))
+            .children(
+                self.device_position
+                    .map(|position| self.device_popover(position, cx)),
+            )
             .into_any_element()
     }
 }
@@ -442,7 +508,12 @@ fn participant_chip(theme: &crate::theme::Theme, p: &CallParticipant) -> impl In
         )
 }
 
-fn controls(session: &CallSessionView, state: &Entity<AppState>, ended: bool) -> impl IntoElement {
+fn controls(
+    session: &CallSessionView,
+    state: &Entity<AppState>,
+    ended: bool,
+    devices: Button,
+) -> impl IntoElement {
     if ended {
         let state = state.clone();
         return h_flex()
@@ -484,15 +555,21 @@ fn controls(session: &CallSessionView, state: &Entity<AppState>, ended: bool) ->
             }),
         )
         .child(
-            // No camera capture backend yet; the button says so instead of failing silently.
-            Button::new("call-camera", "Camera")
-                .ghost()
-                .disabled(!diddy_core::CAMERA_CAPTURE_AVAILABLE)
-                .on_click({
-                    let state = state.clone();
-                    let on = !session.camera_on;
-                    move |_, _, cx| run_command(&state, cx, |core| core.set_call_camera(on))
-                }),
+            toggle(
+                "call-camera",
+                if session.camera_on {
+                    "Turn camera off"
+                } else {
+                    "Turn camera on"
+                },
+                session.camera_on,
+            )
+            .disabled(!diddy_core::CAMERA_CAPTURE_AVAILABLE)
+            .on_click({
+                let state = state.clone();
+                let on = !session.camera_on;
+                move |_, _, cx| run_command(&state, cx, |core| core.set_call_camera(on))
+            }),
         )
         .child(
             toggle(
@@ -515,6 +592,7 @@ fn controls(session: &CallSessionView, state: &Entity<AppState>, ended: bool) ->
                 }
             }),
         )
+        .child(devices)
         .child(div().flex_1())
         .child(Button::new("call-leave", "Leave").primary().on_click({
             let state = state.clone();

@@ -41,6 +41,7 @@ pub fn init(
     cx: &mut App,
 ) {
     settings::init(settings_file, cx);
+    core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
     components::init(cx);
     apply_settings_to_core(&core, &settings::current(cx));

@@ -12,7 +12,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
-use diddy_call::{AudioDevices, CallEvent, ShareSource};
+use diddy_call::{AudioDevices, CallEvent, MediaDevice, ShareSource};
 use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::{Client, Room};
 use std::collections::HashMap;
@@ -22,6 +22,7 @@ use tracing::{debug, warn};
 
 use crate::events::CoreEvent;
 use crate::service::{Core, CoreFuture};
+use crate::settings::{CallDeviceKind, CallDevicePreferences};
 
 #[cfg(feature = "livekit")]
 use diddy_call::session::{self, CallHandle, JoinOptions};
@@ -35,14 +36,7 @@ pub(crate) struct Calls {
     /// The running call, readable while another join is still in flight.
     #[cfg(feature = "livekit")]
     current: StdMutex<Option<CallHandle>>,
-    /// Chosen devices (names), applied to calls started later.
-    devices: StdMutex<DevicePreferences>,
-}
-
-#[derive(Default, Clone)]
-struct DevicePreferences {
-    input: Option<String>,
-    output: Option<String>,
+    devices: StdMutex<CallDevicePreferences>,
 }
 
 /// Installs the process-wide rustls provider. The tree contains both `ring`
@@ -72,7 +66,7 @@ impl Calls {
 
 #[cfg(feature = "livekit")]
 impl Calls {
-    fn devices(&self) -> DevicePreferences {
+    fn devices(&self) -> CallDevicePreferences {
         self.devices
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -123,47 +117,62 @@ impl Core {
         self.run(async move { core.with_call(|call| call.stop_screen_share()) })
     }
 
-    /// Camera capture is not available in this build (the SDK takes frames
-    /// from the host and no platform capture backend is wired up).
     pub fn set_call_camera(&self, on: bool) -> CoreFuture<()> {
-        self.run(async move {
-            if on && !diddy_call::CAMERA_CAPTURE_AVAILABLE {
-                anyhow::bail!("Camera capture is not available in this version of Diddy yet.");
-            }
-            Ok(())
-        })
+        let core = self.clone();
+        self.run(async move { core.set_camera_inner(on).await })
+    }
+
+    /// Loads the saved device preferences before calls can be started.
+    pub fn initialize_call_devices(&self, preferences: CallDevicePreferences) {
+        *self
+            .calls()
+            .devices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = preferences;
     }
 
     /// Switches the microphone, now and for later calls (`None`: default).
     pub fn set_call_input_device(&self, name: Option<String>) -> CoreFuture<()> {
-        let core = self.clone();
-        self.run(async move {
-            core.calls()
-                .devices
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .input
-                .clone_from(&name);
-            core.switch_device(name, true).await
-        })
+        self.set_call_device(CallDeviceKind::Microphone, name)
     }
 
     /// Switches the speakers, now and for later calls (`None`: default).
     pub fn set_call_output_device(&self, name: Option<String>) -> CoreFuture<()> {
+        self.set_call_device(CallDeviceKind::Speakers, name)
+    }
+
+    /// Switches devices in the active call before changing the preference.
+    /// Selecting a camera while video is off never opens it.
+    pub fn set_call_device(&self, kind: CallDeviceKind, id: Option<String>) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            #[cfg(feature = "livekit")]
+            let _lifecycle = core.calls().lifecycle.lock().await;
+            core.switch_device(kind, id.clone()).await?;
             core.calls()
                 .devices
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .output
-                .clone_from(&name);
-            core.switch_device(name, false).await
+                .set_device(kind, id);
+            Ok(())
         })
     }
 
     pub fn call_audio_devices(&self) -> CoreFuture<AudioDevices> {
         self.run(async move { blocking_audio_devices().await })
+    }
+
+    pub fn call_camera_devices(&self) -> CoreFuture<Vec<MediaDevice>> {
+        self.run(async move {
+            #[cfg(feature = "livekit")]
+            {
+                session::list_camera_devices().await
+            }
+            #[cfg(not(feature = "livekit"))]
+            {
+                Ok(Vec::new())
+            }
+        })
     }
 
     /// Screens and windows that can be shared.
@@ -252,8 +261,9 @@ impl Core {
             room,
             JoinOptions {
                 legacy_format: false,
-                input_device: devices.input,
-                output_device: devices.output,
+                input_device: devices.microphone,
+                output_device: devices.speakers,
+                camera_device: devices.camera,
             },
             call_events,
         )
@@ -289,16 +299,19 @@ impl Core {
         call.start_screen_share(source).await
     }
 
-    async fn switch_device(&self, name: Option<String>, input: bool) -> Result<()> {
-        // Without a running call (or with the default chosen) the preference is
-        // enough; it applies at the next join.
-        let (Some(call), Some(name)) = (self.calls().current(), name) else {
+    async fn set_camera_inner(&self, on: bool) -> Result<()> {
+        let call = self.calls().current().context("You are not in a call.")?;
+        call.set_camera(on).await
+    }
+
+    async fn switch_device(&self, kind: CallDeviceKind, id: Option<String>) -> Result<()> {
+        let Some(call) = self.calls().current() else {
             return Ok(());
         };
-        if input {
-            call.set_input_device(name).await
-        } else {
-            call.set_output_device(name).await
+        match kind {
+            CallDeviceKind::Microphone => call.set_input_device(id).await,
+            CallDeviceKind::Speakers => call.set_output_device(id).await,
+            CallDeviceKind::Camera => call.set_camera_device(id).await,
         }
     }
 }
@@ -358,7 +371,11 @@ impl Core {
         bail!(UNSUPPORTED)
     }
 
-    async fn switch_device(&self, _name: Option<String>, _input: bool) -> Result<()> {
+    async fn set_camera_inner(&self, _on: bool) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    async fn switch_device(&self, _kind: CallDeviceKind, _id: Option<String>) -> Result<()> {
         Ok(())
     }
 }
