@@ -12,6 +12,7 @@ use tracing::{info, warn};
 use crate::encryption;
 use crate::encryption_service::EncryptionRuntime;
 use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState};
+use crate::notifications::Notifications;
 use crate::paths::AppPaths;
 use crate::room_state;
 use crate::session::{self, StoredSession};
@@ -42,6 +43,7 @@ struct Inner {
     events: async_channel::Sender<CoreEvent>,
     active: Mutex<Option<Active>>,
     encryption: EncryptionRuntime,
+    notifications: Arc<Notifications>,
 }
 
 impl Drop for Inner {
@@ -79,9 +81,24 @@ impl Core {
                 events,
                 active: Mutex::new(None),
                 encryption: EncryptionRuntime::default(),
+                notifications: Arc::new(Notifications::new()),
             }),
         };
         Ok((core, receiver))
+    }
+
+    pub fn set_notifications_enabled(&self, enabled: bool) {
+        self.inner.notifications.set_enabled(enabled);
+    }
+
+    /// The room in the foreground window, if that window is focused.
+    pub fn set_focused_room(&self, room_id: Option<String>) {
+        self.inner.notifications.set_focused_room(room_id);
+    }
+
+    /// Check again at presentation time in case the window or setting changed.
+    pub fn notifications_allowed_in(&self, room_id: &str) -> bool {
+        self.inner.notifications.allows_room(room_id)
     }
 
     /// Resolves to `true` if a stored session was restored and sync started.
@@ -254,9 +271,15 @@ impl Core {
         let sync = Arc::new(
             SyncService::builder(client.clone())
                 .with_offline_mode()
+                // A burst of messages can arrive between sync responses.
+                .with_room_list_timeline_limit(20)
                 .build()
                 .await?,
         );
+        self.inner
+            .notifications
+            .register(&client, self.inner.events.clone())
+            .await;
         let tasks = vec![
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(self.clone().watch_sync(sync.clone())),

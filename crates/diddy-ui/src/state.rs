@@ -7,6 +7,7 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{App, Entity, Global};
 
+use crate::desktop;
 use crate::rail::{self, RailSelection};
 
 pub struct GlobalAppState(pub Entity<AppState>);
@@ -33,6 +34,7 @@ pub struct AppState {
     pub verifications: Vec<VerificationFlow>,
     /// Closed flows; late events for them must not reopen the dialog.
     dismissed_verifications: HashSet<String>,
+    window_focused: bool,
 }
 
 impl AppState {
@@ -71,6 +73,7 @@ impl AppState {
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
+            window_focused: false,
         }
     }
 
@@ -89,6 +92,7 @@ impl AppState {
 
     pub fn select_room(&mut self, room_id: String, cx: &mut Context<Self>) {
         self.selected_room = Some(room_id);
+        self.update_focused_room();
         cx.notify();
     }
 
@@ -122,11 +126,29 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn unread_total(&self) -> u64 {
+        desktop::unread_total(&self.rooms)
+    }
+
+    pub(crate) fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+        self.update_focused_room();
+    }
+
+    fn update_focused_room(&self) {
+        self.core.set_focused_room(if self.window_focused {
+            self.selected_room.clone()
+        } else {
+            None
+        });
+    }
+
     fn apply(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         match event {
             CoreEvent::Session(session) => {
                 if !matches!(session, SessionState::LoggedIn { .. }) {
                     self.selected_room = None;
+                    self.update_focused_room();
                     self.sync = SyncState::Idle;
                     self.spaces.clear();
                     self.rail = RailSelection::default();
@@ -159,6 +181,7 @@ impl AppState {
                     && !rooms.iter().any(|room| &room.id == id)
                 {
                     self.selected_room = None;
+                    self.update_focused_room();
                 }
                 self.rooms = rooms;
             }
@@ -181,6 +204,17 @@ impl AppState {
                     Some(known) => *known = flow,
                     None => self.verifications.push(flow),
                 }
+            }
+            CoreEvent::Notification {
+                room_id,
+                title,
+                body,
+                ..
+            } => {
+                if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
+                    desktop::show_notification(room_id, title, body, cx);
+                }
+                return;
             }
         }
         cx.notify();

@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod audio;
 pub mod components;
+mod desktop;
 pub mod rail;
 pub mod state;
 pub mod theme;
@@ -25,9 +26,11 @@ pub fn init(core: Core, events: async_channel::Receiver<CoreEvent>, cx: &mut App
     components::init(cx);
     let state = cx.new(|cx| AppState::new(core, events, cx));
     cx.set_global(state::GlobalAppState(state));
+    desktop::init(cx);
 }
 
 pub fn open_main_window(cx: &mut App) {
+    let title = desktop::window_title(AppState::global(cx).read(cx).unread_total());
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -36,7 +39,7 @@ pub fn open_main_window(cx: &mut App) {
         ))),
         window_min_size: Some(size(px(720.), px(480.))),
         titlebar: Some(TitlebarOptions {
-            title: Some("Diddy".into()),
+            title: Some(title.into()),
             ..Default::default()
         }),
         app_id: Some(APP_ID.into()),
@@ -47,4 +50,13 @@ pub fn open_main_window(cx: &mut App) {
         cx.new(|cx| views::DiddyRoot::new(window, cx))
     })
     .detach_and_log_err(cx);
+}
+
+pub fn show_main_window(cx: &mut App) {
+    if let Some(window) = cx.windows().first() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    } else {
+        open_main_window(cx);
+    }
+    cx.activate(true);
 }

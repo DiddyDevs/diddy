@@ -16,7 +16,25 @@ pub struct DiddyRoot {
 impl DiddyRoot {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let mut unread = state.read(cx).unread_total();
+        cx.observe_in(&state, window, move |_, state, window, cx| {
+            let total = state.read(cx).unread_total();
+            if unread != total {
+                unread = total;
+                window.set_window_title(&crate::desktop::window_title(total));
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.state.update(cx, |state, _| {
+                state.set_window_focused(window.is_window_active());
+            });
+        })
+        .detach();
+        state.update(cx, |state, _| {
+            state.set_window_focused(window.is_window_active())
+        });
         Self {
             state,
             login: cx.new(|cx| LoginView::new(window, cx)),

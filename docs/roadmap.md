@@ -17,7 +17,7 @@ Feature reference: the [previous client](https://github.com/Lndr2501/diddy).
 - [x] Spaces in the sidebar, direct messages
 - [ ] Replies, edits, redactions, reactions, threads
 - [ ] Images, files, avatars, media cache
-- [ ] System notifications, badge and tray
+- [x] System notifications, badge and tray
 - [ ] Settings, themes, translations
 - [ ] OIDC login, registration
 - [ ] Tokens and store passphrase in the OS keychain

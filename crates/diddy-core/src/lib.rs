@@ -6,6 +6,7 @@
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+mod notifications;
 pub mod paths;
 mod room_state;
 mod service;

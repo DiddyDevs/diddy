@@ -7,6 +7,8 @@ use diddy_core::{AppPaths, Core};
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 use tracing_subscriber::EnvFilter;
 
+mod desktop;
+
 actions!(diddy, [Quit]);
 
 fn main() -> Result<()> {
@@ -27,15 +29,17 @@ fn main() -> Result<()> {
     let audio = diddy_ui::audio::Audio::new(paths.data_dir());
     let (core, events) = Core::new(paths)?;
 
-    gpui_platform::application()
-        .with_assets(diddy_ui::DiddyAssets)
-        .run(move |cx: &mut App| {
-            cx.set_global(audio);
-            diddy_ui::init(core, events, cx);
-            install_actions(cx);
-            diddy_ui::open_main_window(cx);
-            cx.activate(true);
-        });
+    let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
+    #[cfg(target_os = "macos")]
+    app.on_reopen(diddy_ui::show_main_window);
+    app.run(move |cx: &mut App| {
+        cx.set_global(audio);
+        diddy_ui::init(core, events, cx);
+        install_actions(cx);
+        diddy_ui::open_main_window(cx);
+        desktop::init(cx);
+        cx.activate(true);
+    });
     Ok(())
 }
 
@@ -53,11 +57,4 @@ fn install_actions(cx: &mut App) {
         items: vec![MenuItem::action("Quit Diddy", Quit)],
         disabled: false,
     }]);
-    #[cfg(not(target_os = "macos"))]
-    cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
-            cx.quit();
-        }
-    })
-    .detach();
 }

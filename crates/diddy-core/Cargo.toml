@@ -23,6 +23,7 @@ serde_json.workspace = true
 directories.workspace = true
 rand.workspace = true
 tracing.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

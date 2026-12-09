@@ -14,7 +14,7 @@ pub enum SyncState {
     Error(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RoomSummary {
     pub id: String,
     pub name: String,
@@ -68,4 +68,12 @@ pub enum CoreEvent {
     Encryption(EncryptionStatus),
     /// A verification flow started or advanced; replaces the flow with the same id.
     Verification(VerificationFlow),
+    /// A live message that matched the user's Matrix push rules.
+    Notification {
+        room_id: String,
+        event_id: String,
+        title: String,
+        body: String,
+        is_highlight: bool,
+    },
 }
