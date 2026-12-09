@@ -1,17 +1,20 @@
 use diddy_core::Presence;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, FontWeight, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    div, hsla, px,
+    div, hsla, img, px,
 };
 
 use crate::theme::ActiveTheme;
 
-/// Initials on a color derived from the name, until we load real avatars.
+/// The avatar image if there is one and it has loaded, otherwise initials on
+/// a colour derived from the name.
 #[derive(IntoElement)]
 pub struct Avatar {
     name: SharedString,
     size: Pixels,
     presence: Option<Presence>,
+    image: Option<SharedString>,
 }
 
 impl Avatar {
@@ -20,11 +23,18 @@ impl Avatar {
             name: name.into(),
             size: px(28.),
             presence: None,
+            image: None,
         }
     }
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
+        self
+    }
+
+    /// The `mxc://` URI of the avatar image.
+    pub fn image(mut self, mxc_uri: Option<impl Into<SharedString>>) -> Self {
+        self.image = mxc_uri.map(Into::into);
         self
     }
 
@@ -36,6 +46,11 @@ impl Avatar {
 
 impl RenderOnce for Avatar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let image = self
+            .image
+            .as_ref()
+            .and_then(|uri| crate::images::thumbnail(uri, u32::from(self.size), cx));
+        let image_missing = image.is_none();
         let theme = cx.theme();
         let badge_color = self.presence.map(|presence| match presence {
             Presence::Online => theme.success,
@@ -46,20 +61,25 @@ impl RenderOnce for Avatar {
         div()
             .relative()
             .size(self.size)
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(self.size)
-                    .rounded_full()
-                    .bg(hsla(hue(&self.name), 0.55, 0.5, 1.))
-                    .text_color(gpui::white())
-                    .text_size(self.size * 0.42)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(initials(&self.name)),
-            )
+            .when_some(image, |el, image| {
+                el.child(img(image).size(self.size).rounded_full())
+            })
+            .when(image_missing, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(self.size)
+                        .rounded_full()
+                        .bg(hsla(hue(&self.name), 0.55, 0.5, 1.))
+                        .text_color(gpui::white())
+                        .text_size(self.size * 0.42)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(initials(&self.name)),
+                )
+            })
             .children(badge_color.map(|color| {
                 div()
                     .absolute()

@@ -13,6 +13,7 @@ use crate::events::SpaceSummary;
 pub struct RawSpace {
     pub id: String,
     pub name: String,
+    pub avatar_url: Option<String>,
     pub children: Vec<RawChild>,
 }
 
@@ -81,6 +82,7 @@ pub fn build_spaces(raw: Vec<RawSpace>, rooms: &HashSet<String>) -> Vec<SpaceSum
         summaries.push(SpaceSummary {
             id: space.id.clone(),
             name: space.name.clone(),
+            avatar_url: space.avatar_url.clone(),
             parent_ids: Vec::new(),
             children: kept.into_iter().map(str::to_owned).collect(),
         });
@@ -189,6 +191,7 @@ mod tests {
         RawSpace {
             id: id.into(),
             name: id.trim_start_matches('!').into(),
+            avatar_url: None,
             children,
         }
     }

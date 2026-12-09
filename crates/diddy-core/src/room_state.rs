@@ -25,6 +25,7 @@ pub(crate) async fn load(client: &Client) -> RoomState {
             raw_spaces.push(RawSpace {
                 id: room.room_id().to_string(),
                 name,
+                avatar_url: room.avatar_url().map(|url| url.to_string()),
                 children: space_children(&room).await,
             });
             continue;

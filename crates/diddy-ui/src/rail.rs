@@ -275,6 +275,7 @@ mod tests {
     fn space(id: &str, parents: &[&str], children: &[&str]) -> SpaceSummary {
         SpaceSummary {
             id: id.into(),
+            avatar_url: None,
             name: id.trim_start_matches('!').into(),
             parent_ids: parents.iter().map(|p| p.to_string()).collect(),
             children: children.iter().map(|c| c.to_string()).collect(),

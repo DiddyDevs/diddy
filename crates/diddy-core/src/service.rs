@@ -422,17 +422,19 @@ impl Core {
         self.register_verification_handlers(&client);
         sync.start().await;
 
-        let meta = &stored.session.meta;
-        self.emit(CoreEvent::Session(SessionState::LoggedIn {
-            user_id: meta.user_id.to_string(),
-            device_id: meta.device_id.to_string(),
-        }));
+        let logged_in = SessionState::LoggedIn {
+            user_id: stored.session.meta.user_id.to_string(),
+            device_id: stored.session.meta.device_id.to_string(),
+        };
         *self.inner.active.lock().await = Some(Active {
             client,
             stored,
             sync,
             tasks,
         });
+        // Only now: the UI issues commands as soon as it sees this, and they
+        // need the active client.
+        self.emit(CoreEvent::Session(logged_in));
         Ok(())
     }
 

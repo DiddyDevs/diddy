@@ -259,6 +259,7 @@ mod tests {
         UserRef {
             id: format!("@{name}:example.org"),
             name: name.into(),
+            avatar_url: None,
         }
     }
 

@@ -22,6 +22,8 @@ pub struct AppState {
     pub rooms: Vec<RoomSummary>,
     pub presences: HashMap<String, UserPresence>,
     pub own_presence: PresenceSettings,
+    /// MXC URI of the user's own avatar, fetched after signing in.
+    pub own_avatar_url: Option<String>,
     pub selected_room: Option<String>,
     pub session_expired: bool,
     pub spaces: Vec<SpaceSummary>,
@@ -74,6 +76,7 @@ impl AppState {
             rooms: Vec::new(),
             presences: HashMap::new(),
             own_presence: PresenceSettings::default(),
+            own_avatar_url: None,
             selected_room: None,
             session_expired: false,
             spaces: Vec::new(),
@@ -170,9 +173,21 @@ impl AppState {
                     self.dismissed_verifications.clear();
                     self.presences.clear();
                     self.own_presence = PresenceSettings::default();
+                    self.own_avatar_url = None;
                 }
-                if matches!(session, SessionState::LoggedIn { .. }) {
+                if let SessionState::LoggedIn { user_id, .. } = &session {
                     self.session_expired = false;
+                    let request = self.core.user_avatar_url(user_id.clone());
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(url) = request.await {
+                            this.update(cx, |state, cx| {
+                                state.own_avatar_url = url;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    })
+                    .detach();
                 }
                 self.session = session;
             }

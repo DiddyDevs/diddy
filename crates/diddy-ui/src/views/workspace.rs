@@ -189,7 +189,11 @@ impl Workspace {
                     .gap_3()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(Avatar::new(room.name.clone()).size(px(28.)))
+                    .child(
+                        Avatar::new(room.name.clone())
+                            .image(room.avatar_url.clone())
+                            .size(px(28.)),
+                    )
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)

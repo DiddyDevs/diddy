@@ -397,10 +397,11 @@ impl TimelineView {
         let time = model::local_clock_label(event.timestamp_ms);
 
         let gutter = if group_start {
-            div()
-                .w(GUTTER)
-                .flex_none()
-                .child(Avatar::new(event.sender.name.clone()).size(AVATAR_SIZE))
+            div().w(GUTTER).flex_none().child(
+                Avatar::new(event.sender.name.clone())
+                    .image(event.sender.avatar_url.clone())
+                    .size(AVATAR_SIZE),
+            )
         } else {
             div()
                 .w(GUTTER)

@@ -25,6 +25,8 @@ pub struct UserRef {
     pub id: String,
     /// Display name, or the local part of the Matrix ID if none is known.
     pub name: String,
+    /// MXC URI of the avatar, where the timeline knows it (senders).
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +184,7 @@ impl NameCache {
                 .get(user_id)
                 .cloned()
                 .unwrap_or_else(|| fallback_name(user_id.as_str())),
+            avatar_url: None,
         }
     }
 
@@ -256,11 +259,14 @@ impl NameCache {
 
     fn map_event(&self, event: &EventTimelineItem) -> EventItem {
         let sender_id = event.sender();
-        let sender_name = match event.sender_profile() {
-            TimelineDetails::Ready(profile) => profile.display_name.clone(),
-            _ => None,
-        }
-        .unwrap_or_else(|| self.cached(sender_id).name);
+        let (sender_name, sender_avatar) = match event.sender_profile() {
+            TimelineDetails::Ready(profile) => (
+                profile.display_name.clone(),
+                profile.avatar_url.as_ref().map(ToString::to_string),
+            ),
+            _ => (None, None),
+        };
+        let sender_name = sender_name.unwrap_or_else(|| self.cached(sender_id).name);
 
         let mut receipts: Vec<_> = event
             .read_receipts()
@@ -276,6 +282,7 @@ impl NameCache {
             sender: UserRef {
                 id: sender_id.to_string(),
                 name: sender_name.clone(),
+                avatar_url: sender_avatar,
             },
             timestamp_ms: u64::from(event.timestamp().0),
             is_own: event.is_own(),
@@ -604,6 +611,7 @@ mod tests {
         let user = |name: &str| UserRef {
             id: format!("@{name}:example.org"),
             name: name.into(),
+            avatar_url: None,
         };
         let mut receipts = vec![
             (None, user("none")),

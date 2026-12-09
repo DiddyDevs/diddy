@@ -1,0 +1,106 @@
+//! Images from the homeserver (avatars, thumbnails) for GPUI elements.
+//!
+//! The core caches the bytes; this keeps the decoded `gpui::Image` per URI and
+//! size so a render pass never asks the core twice, and redraws the windows
+//! once an image arrives.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::{App, Global, Image, ImageFormat};
+
+use crate::state::AppState;
+
+enum Entry {
+    Loading,
+    Ready(Arc<Image>),
+    /// Not retried during this session; the initials stay.
+    Failed,
+}
+
+#[derive(Default)]
+struct ImageCache {
+    entries: HashMap<(String, u32), Entry>,
+}
+
+impl Global for ImageCache {}
+
+/// The thumbnail of `mxc_uri` at `size` logical pixels, or `None` while it
+/// loads or if it failed. Asks for twice the size so HiDPI screens stay sharp.
+pub fn thumbnail(mxc_uri: &str, size: u32, cx: &mut App) -> Option<Arc<Image>> {
+    let key = (mxc_uri.to_owned(), size);
+    let cache = cx.default_global::<ImageCache>();
+    match cache.entries.get(&key) {
+        Some(Entry::Ready(image)) => return Some(image.clone()),
+        Some(Entry::Loading | Entry::Failed) => return None,
+        None => {}
+    }
+    cache.entries.insert(key.clone(), Entry::Loading);
+
+    let pixels = size.saturating_mul(2);
+    let request =
+        AppState::global(cx)
+            .read(cx)
+            .core()
+            .fetch_thumbnail(key.0.clone(), pixels, pixels);
+    cx.spawn(async move |cx| {
+        let entry = match request.await {
+            Ok(bytes) => match sniff_format(&bytes) {
+                Some(format) => Entry::Ready(Arc::new(Image::from_bytes(format, bytes.to_vec()))),
+                None => Entry::Failed,
+            },
+            Err(err) => {
+                tracing::debug!("loading {} failed: {err:#}", key.0);
+                Entry::Failed
+            }
+        };
+        cx.update(|cx| {
+            cx.default_global::<ImageCache>().entries.insert(key, entry);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+    None
+}
+
+/// Thumbnails are whatever the server produced, so trust the bytes rather
+/// than a content type we do not get.
+fn sniff_format(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(ImageFormat::Png)
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(ImageFormat::Gif)
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ImageFormat::Webp)
+    } else if bytes.starts_with(b"BM") {
+        Some(ImageFormat::Bmp)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognises_common_thumbnail_formats() {
+        assert_eq!(
+            sniff_format(b"\x89PNG\r\n\x1a\n...."),
+            Some(ImageFormat::Png)
+        );
+        assert_eq!(
+            sniff_format(&[0xff, 0xd8, 0xff, 0xe0]),
+            Some(ImageFormat::Jpeg)
+        );
+        assert_eq!(sniff_format(b"GIF89a.."), Some(ImageFormat::Gif));
+        assert_eq!(
+            sniff_format(b"RIFF\0\0\0\0WEBPVP8 "),
+            Some(ImageFormat::Webp)
+        );
+        assert_eq!(sniff_format(b"<svg"), None);
+        assert_eq!(sniff_format(b""), None);
+    }
+}

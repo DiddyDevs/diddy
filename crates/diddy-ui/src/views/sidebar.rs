@@ -201,7 +201,9 @@ impl Sidebar {
                     space.name.clone().into(),
                     selection == target,
                     rail::unread_for(&target, &rooms, &spaces),
-                    Avatar::new(space.name.clone()).size(px(40.)),
+                    Avatar::new(space.name.clone())
+                        .image(space.avatar_url.clone())
+                        .size(px(40.)),
                     target,
                     &theme,
                     cx,
@@ -473,7 +475,11 @@ impl Sidebar {
             .cursor_pointer()
             .when(active, |el| el.bg(theme.list_active))
             .hover(|el| el.bg(theme.list_hover))
-            .child(Avatar::new(title.clone()).size(px(28.)))
+            .child(
+                Avatar::new(title.clone())
+                    .image(room.avatar_url.clone())
+                    .size(px(28.)),
+            )
             .child(div().flex_1().min_w_0().truncate().child(title))
             .children((unread.notifications > 0).then(|| unread_badge(unread, &theme)))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -491,6 +497,7 @@ impl Sidebar {
             _ => String::new(),
         };
         let own = state.own_presence.clone();
+        let own_avatar = state.own_avatar_url.clone();
         h_flex()
             .p_3()
             .gap_2()
@@ -510,6 +517,7 @@ impl Sidebar {
                     )
                     .child(
                         Avatar::new(user_id.clone())
+                            .image(own_avatar)
                             .size(px(28.))
                             .presence(own.presence),
                     )
