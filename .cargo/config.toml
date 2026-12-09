@@ -7,3 +7,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+[alias]
+# Release tooling (crates/xtask): `cargo xtask plan`, `cargo xtask set-version <version>`.
+xtask = "run --package xtask --"

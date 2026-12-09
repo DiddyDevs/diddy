@@ -1,0 +1,276 @@
+//! `cargo xtask plan`: decides what a run of `release.yml` releases (see docs/RELEASING.md).
+//!
+//! The decision itself lives in [`crate::gate`] and [`crate::version`]; this module reads the
+//! workflow's environment and asks GitHub (through the `gh` CLI) for releases and CI runs.
+
+use std::{
+    env, fs,
+    io::Write as _,
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use crate::{
+    files,
+    gate::{CiRun, LastNightly, checks_decision, ci_state, is_automatic_nightly, nightly_gate},
+    time,
+    version::{
+        Channel, channel_of_tag, is_plain_release, next_patch, nightly_target_version, parse,
+        prerelease_version, previous_tag, release_name, stable_version,
+    },
+};
+
+fn var(name: &str) -> Result<String> {
+    env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .with_context(|| format!("Missing environment variable {name}"))
+}
+
+fn optional_var(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Prints `key=value` lines and appends them to `$GITHUB_OUTPUT`.
+pub fn output(values: &[(&str, String)]) -> Result<()> {
+    let lines: String = values
+        .iter()
+        .map(|(key, value)| format!("{key}={value}\n"))
+        .collect();
+    print!("{lines}");
+    if let Some(path) = optional_var("GITHUB_OUTPUT") {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)?;
+        file.write_all(lines.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn notice(message: &str) {
+    if env::var_os("GITHUB_ACTIONS").is_some() {
+        println!("::notice::{message}");
+    } else {
+        println!("{message}");
+    }
+}
+
+fn gh(args: &[&str]) -> Result<String> {
+    let result = Command::new("gh")
+        .args(args)
+        .output()
+        .context("Cannot run the gh CLI")?;
+    if !result.status.success() {
+        bail!(
+            "gh {} failed: {}{}",
+            args.join(" "),
+            String::from_utf8_lossy(&result.stderr),
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+    Ok(String::from_utf8_lossy(&result.stdout).trim().to_owned())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Release {
+    tag_name: String,
+    published_at: String,
+}
+
+/// Published (non-draft) releases. Drafts have no git tag yet.
+fn published_releases() -> Result<Vec<Release>> {
+    let json = gh(&[
+        "release",
+        "list",
+        "--exclude-drafts",
+        "--limit",
+        "500",
+        "--json",
+        "tagName,publishedAt",
+    ])?;
+    Ok(serde_json::from_str(&json)?)
+}
+
+fn latest_nightly(releases: &[Release]) -> Result<Option<LastNightly>> {
+    let mut newest: Option<LastNightly> = None;
+    for release in releases
+        .iter()
+        .filter(|r| channel_of_tag(&r.tag_name) == Some(Channel::Nightly))
+    {
+        let published_at = time::parse_utc_timestamp(&release.published_at)?;
+        if newest
+            .as_ref()
+            .is_none_or(|n| published_at > n.published_at)
+        {
+            newest = Some(LastNightly {
+                tag: release.tag_name.clone(),
+                published_at,
+            });
+        }
+    }
+    Ok(newest)
+}
+
+fn compare_status(repo: &str, base: &str, head: &str) -> Result<String> {
+    gh(&[
+        "api",
+        &format!("repos/{repo}/compare/{base}...{head}"),
+        "--jq",
+        ".status",
+    ])
+}
+
+/// The `ci.yml` runs started by pushes (to the default branch) of one commit.
+fn ci_runs(repo: &str, sha: &str) -> Result<Vec<CiRun>> {
+    let path =
+        format!("repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=20");
+    let json = gh(&[
+        "api",
+        &path,
+        "--jq",
+        "[.workflow_runs[] | {status, conclusion}]",
+    ])?;
+    Ok(serde_json::from_str(&json)?)
+}
+
+fn assert_on_default_branch(repo: &str, sha: &str, branch: &str) -> Result<()> {
+    let status = compare_status(repo, sha, branch)?;
+    if status != "ahead" && status != "identical" {
+        bail!("Commit {sha} is not contained in {branch} ({status}).");
+    }
+    Ok(())
+}
+
+pub fn run() -> Result<()> {
+    let event = var("GITHUB_EVENT_NAME")?;
+    let repo = var("GITHUB_REPOSITORY")?;
+    let sha = var("GITHUB_SHA")?;
+    let default_branch = var("DEFAULT_BRANCH")?;
+    let run_number: u64 = var("GITHUB_RUN_NUMBER")?
+        .parse()
+        .context("Invalid GITHUB_RUN_NUMBER")?;
+
+    let channel = if is_automatic_nightly(&event) {
+        Channel::Nightly
+    } else if event == "workflow_dispatch" {
+        Channel::parse(&optional_var("INPUT_CHANNEL").unwrap_or_else(|| "preview".into()))?
+    } else {
+        Channel::Stable
+    };
+
+    if event == "workflow_dispatch" && channel != Channel::Preview {
+        let git_ref = var("GITHUB_REF")?;
+        if git_ref != format!("refs/heads/{default_branch}") {
+            bail!(
+                "{channel} releases must be dispatched from {default_branch} (selected {git_ref}). \
+                 Use the preview channel for branch builds."
+            );
+        }
+    }
+    if channel == Channel::Nightly {
+        assert_on_default_branch(&repo, &sha, &default_branch)?;
+    }
+
+    let releases = published_releases()?;
+    let mut git_ref = sha.clone();
+
+    if is_automatic_nightly(&event) {
+        let last = latest_nightly(&releases)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        let gate = nightly_gate(last.as_ref(), now, || {
+            compare_status(
+                &repo,
+                &last.as_ref().map(|l| l.tag.clone()).unwrap_or_default(),
+                &sha,
+            )
+        })?;
+        notice(&gate.reason);
+        if !gate.release {
+            return output(&[("release", "false".into())]);
+        }
+    }
+
+    let version = if channel == Channel::Stable {
+        let version = if event == "workflow_dispatch" {
+            // Stable ships what nightly users already ran: the commit of the latest nightly.
+            let nightly = latest_nightly(&releases)?
+                .context("No published nightly: a stable release promotes one.")?;
+            git_ref = gh(&[
+                "api",
+                &format!("repos/{repo}/commits/{}", nightly.tag),
+                "--jq",
+                ".sha",
+            ])?;
+            assert_on_default_branch(&repo, &git_ref, &default_branch)?;
+            let version = match optional_var("INPUT_VERSION") {
+                Some(input) => stable_version(&input)?,
+                None => stable_version(&nightly_target_version(&nightly.tag)?)?,
+            };
+            notice(&format!(
+                "Stable v{version} builds {git_ref}, the commit shipped by {}.",
+                nightly.tag
+            ));
+            version
+        } else {
+            stable_version(&var("GITHUB_REF_NAME")?)?
+        };
+        if releases.iter().any(|r| r.tag_name == format!("v{version}")) {
+            bail!("Release v{version} already exists.");
+        }
+        let newest = releases
+            .iter()
+            .filter(|r| channel_of_tag(&r.tag_name) == Some(Channel::Stable))
+            .filter(|r| is_plain_release(&r.tag_name))
+            .filter_map(|r| parse(&r.tag_name).ok().map(|v| (v, &r.tag_name)))
+            .max_by(|(a, _), (b, _)| a.cmp(b));
+        if let Some((newest, tag)) = newest
+            && parse(&version)? <= newest
+        {
+            bail!("v{version} is not newer than the latest stable release {tag}.");
+        }
+        version
+    } else {
+        let manifest = fs::read_to_string("Cargo.toml").context("Cannot read Cargo.toml")?;
+        let date = time::yyyymmdd(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64);
+        prerelease_version(
+            &next_patch(&files::workspace_version(&manifest)?)?,
+            channel,
+            &date,
+            run_number,
+        )
+    };
+
+    let checks = checks_decision(channel, &event, || Ok(ci_state(&ci_runs(&repo, &git_ref)?)))?;
+    notice(&checks.reason);
+    if !checks.release {
+        return output(&[("release", "false".into())]);
+    }
+
+    let tag = format!("v{version}");
+    let short_sha: String = git_ref.chars().take(12).collect();
+    let plain = channel == Channel::Stable && is_plain_release(&version);
+    let tags: Vec<String> = releases.iter().map(|r| r.tag_name.clone()).collect();
+    output(&[
+        ("release", "true".into()),
+        ("verified", checks.verified.to_string()),
+        ("channel", channel.to_string()),
+        ("ref", git_ref),
+        ("version", version.clone()),
+        ("name", release_name(channel, &version, &short_sha)),
+        (
+            "previous_tag",
+            previous_tag(&tags, channel, &tag).unwrap_or_default(),
+        ),
+        ("tag", tag),
+        ("prerelease", (!plain).to_string()),
+        ("latest", plain.to_string()),
+    ])
+}
