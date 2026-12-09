@@ -7,6 +7,7 @@ pub mod encryption;
 mod encryption_service;
 pub mod events;
 mod keychain;
+pub mod media;
 mod notifications;
 pub mod paths;
 pub mod presence;

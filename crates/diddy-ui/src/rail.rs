@@ -268,6 +268,7 @@ mod tests {
             parent_space_ids: parents.iter().map(|p| p.to_string()).collect(),
             dm_user_id: None,
             dm_display_name: None,
+            ..Default::default()
         }
     }
 

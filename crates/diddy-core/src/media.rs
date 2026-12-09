@@ -1,0 +1,163 @@
+//! Authenticated Matrix media requests and a bounded process-wide byte cache.
+use crate::service::{Core, CoreFuture};
+use anyhow::{Result, bail};
+use matrix_sdk::{
+    media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
+    ruma::{
+        OwnedMxcUri, UInt,
+        api::client::{media::get_content_thumbnail::v3::Method, profile::get_profile},
+        events::room::MediaSource,
+    },
+};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, OnceLock},
+};
+use tokio::sync::Mutex;
+
+const CACHE_LIMIT: usize = 64 * 1024 * 1024;
+static CACHE: OnceLock<Mutex<Lru>> = OnceLock::new();
+#[derive(Default)]
+struct Lru {
+    entries: VecDeque<(String, Arc<Vec<u8>>)>,
+    bytes: usize,
+}
+impl Lru {
+    fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
+        let index = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(index)?;
+        let value = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(value)
+    }
+    fn insert(&mut self, key: String, value: Arc<Vec<u8>>) {
+        if let Some(i) = self.entries.iter().position(|(k, _)| k == &key) {
+            let (_, old) = self.entries.remove(i).expect("index exists");
+            self.bytes -= old.len();
+        }
+        if value.len() > CACHE_LIMIT {
+            return;
+        }
+        while self.bytes + value.len() > CACHE_LIMIT {
+            if let Some((_, old)) = self.entries.pop_front() {
+                self.bytes -= old.len();
+            } else {
+                break;
+            }
+        }
+        self.bytes += value.len();
+        self.entries.push_back((key, value));
+    }
+}
+
+/// Rounds requested dimensions up to stable sizes to improve media cache hits.
+pub fn rounded_thumbnail_size(size: u32) -> u32 {
+    [32, 64, 96, 128, 256]
+        .into_iter()
+        .find(|bucket| size <= *bucket)
+        .unwrap_or(256)
+}
+fn validate_mxc(uri: &str) -> Result<OwnedMxcUri> {
+    if !uri.starts_with("mxc://")
+        || uri[6..].split('/').count() != 2
+        || uri[6..].split('/').any(str::is_empty)
+    {
+        bail!("invalid MXC URI");
+    }
+    Ok(OwnedMxcUri::from(uri))
+}
+
+impl Core {
+    /// Fetches a cropped thumbnail with authenticated access and cache deduplication.
+    pub fn fetch_thumbnail(
+        &self,
+        mxc_uri: String,
+        width: u32,
+        height: u32,
+    ) -> CoreFuture<Arc<Vec<u8>>> {
+        let width = rounded_thumbnail_size(width);
+        let height = rounded_thumbnail_size(height);
+        self.fetch_cached(
+            mxc_uri,
+            format!("thumb:{width}x{height}"),
+            MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+                Method::Crop,
+                UInt::new(u64::from(width)).unwrap_or(UInt::MAX),
+                UInt::new(u64::from(height)).unwrap_or(UInt::MAX),
+            )),
+        )
+    }
+    pub fn fetch_media(&self, mxc_uri: String) -> CoreFuture<Arc<Vec<u8>>> {
+        self.fetch_cached(mxc_uri, "file".into(), MediaFormat::File)
+    }
+    pub fn user_avatar_url(&self, user_id: String) -> CoreFuture<Option<String>> {
+        let core = self.clone();
+        self.run(async move {
+            let user = matrix_sdk::ruma::UserId::parse(&user_id)?;
+            let client = core.client().await?;
+            Ok(client
+                .send(get_profile::v3::Request::new(user))
+                .await?
+                .data
+                .get("avatar_url")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned))
+        })
+    }
+    fn fetch_cached(
+        &self,
+        uri: String,
+        format_key: String,
+        format: MediaFormat,
+    ) -> CoreFuture<Arc<Vec<u8>>> {
+        let core = self.clone();
+        self.run(async move {
+            let parsed = validate_mxc(&uri)?;
+            let key = format!("{uri}:{format_key}");
+            let mut cache = CACHE
+                .get_or_init(|| Mutex::new(Lru::default()))
+                .lock()
+                .await;
+            if let Some(bytes) = cache.get(&key) {
+                return Ok(bytes);
+            }
+            let request = MediaRequestParameters {
+                source: MediaSource::Plain(parsed),
+                format,
+            };
+            let bytes = core
+                .client()
+                .await?
+                .media()
+                .get_media_content(&request, true)
+                .await?;
+            let bytes = Arc::new(bytes);
+            cache.insert(key, bytes.clone());
+            Ok(bytes)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lru_is_bounded_and_evicts_oldest_access() {
+        let mut lru = Lru::default();
+        lru.insert("a".into(), Arc::new(vec![0; CACHE_LIMIT / 2]));
+        lru.insert("b".into(), Arc::new(vec![0; CACHE_LIMIT / 2]));
+        assert!(lru.get("a").is_some());
+        lru.insert("c".into(), Arc::new(vec![0; CACHE_LIMIT / 2]));
+        assert!(lru.get("b").is_none());
+        assert!(lru.bytes <= CACHE_LIMIT);
+    }
+    #[test]
+    fn mxc_validation_rejects_non_mxc() {
+        assert!(validate_mxc("https://example.org/a").is_err());
+    }
+    #[test]
+    fn thumbnail_sizes_round_up_to_buckets() {
+        assert_eq!(rounded_thumbnail_size(33), 64);
+        assert_eq!(rounded_thumbnail_size(100), 128);
+    }
+}

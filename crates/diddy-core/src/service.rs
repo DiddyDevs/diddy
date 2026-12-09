@@ -562,6 +562,7 @@ mod tests {
             parent_space_ids: Vec::new(),
             dm_user_id: None,
             dm_display_name: None,
+            avatar_url: None,
         }
     }
 

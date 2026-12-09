@@ -41,6 +41,7 @@ pub(crate) async fn load(client: &Client) -> RoomState {
             parent_space_ids: Vec::new(),
             dm_user_id,
             dm_display_name,
+            avatar_url: room.avatar_url().map(|url| url.to_string()),
         });
     }
 

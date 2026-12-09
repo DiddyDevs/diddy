@@ -30,6 +30,8 @@ pub struct RoomSummary {
     pub dm_user_id: Option<String>,
     /// Their profile name in this room, if they have set one.
     pub dm_display_name: Option<String>,
+    /// MXC URI for the room avatar, when set.
+    pub avatar_url: Option<String>,
 }
 
 impl RoomSummary {
