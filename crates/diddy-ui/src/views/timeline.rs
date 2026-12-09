@@ -11,8 +11,9 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, FollowMode, FontWeight, ListAlignment, ListScrollEvent,
-    ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window, div, list, px,
+    AnyElement, ElementId, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment,
+    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
+    div, list, px,
 };
 
 use super::message_actions::{
@@ -413,7 +414,7 @@ impl TimelineView {
                 .state
                 .read(cx)
                 .core()
-                .retry_send(room_id, transaction_id);
+                .retry_send(room_id, None, transaction_id);
             detach_logged(cx, request, "retrying to send");
         }
     }
@@ -424,7 +425,7 @@ impl TimelineView {
                 .state
                 .read(cx)
                 .core()
-                .abort_send(room_id, transaction_id);
+                .abort_send(room_id, None, transaction_id);
             detach_logged(cx, request, "removing the unsent message");
         }
     }

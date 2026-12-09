@@ -11,7 +11,7 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, Focusable, FollowMode, FontWeight, ListAlignment,
+    AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight, ListAlignment,
     ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
     div, list, px,
 };
@@ -22,7 +22,8 @@ use super::message_actions::{
 use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::message_model::{
-    Available, ComposerMode, index_of_event, last_editable, message_text, outgoing_text,
+    Available, ComposerMode, index_of_event, last_editable, message_text, newest_reply,
+    outgoing_text,
 };
 use crate::rich_text::{RichText, rich_text_element};
 use crate::state::AppState;
@@ -44,7 +45,6 @@ pub enum ThreadPanelEvent {
 }
 
 pub struct ThreadPanel {
-    state: Entity<AppState>,
     core: Core,
     room_id: String,
     root_event_id: String,
@@ -54,6 +54,8 @@ pub struct ThreadPanel {
     paginating: bool,
     reached_start: bool,
     pagination_failed: bool,
+    at_bottom: bool,
+    last_read_event: Option<String>,
     composer: Entity<TextInput>,
     mode: ComposerMode,
     permissions: RoomPermissions,
@@ -85,7 +87,7 @@ impl ThreadPanel {
     ) -> Self {
         let state = AppState::global(cx);
         let core = state.read(cx).core().clone();
-        cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, _, cx| {
+        cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
             if let CoreEvent::Thread {
                 room_id,
                 root_event_id,
@@ -95,12 +97,16 @@ impl ThreadPanel {
                 && *root_event_id == this.root_event_id
             {
                 this.apply_update(update, cx);
+                this.mark_read(window.is_window_active(), cx);
             }
         })
         .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.mark_read(window.is_window_active(), cx)
+        })
+        .detach();
 
-        let composer =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Reply in thread"));
+        let composer = cx.new(|cx| TextInput::new(window, cx).placeholder("Reply in thread"));
         cx.subscribe_in(
             &composer,
             window,
@@ -117,8 +123,10 @@ impl ThreadPanel {
         let list = ListState::new(0, ListAlignment::Bottom, OVERDRAW);
         list.set_follow_mode(FollowMode::Tail);
         let view = cx.weak_entity();
-        list.set_scroll_handler(move |event, _, cx| {
-            view.update(cx, |this, cx| this.on_scroll(event, cx)).ok();
+        list.set_scroll_handler(move |event, window, cx| {
+            let active = window.is_window_active();
+            view.update(cx, |this, cx| this.on_scroll(event, active, cx))
+                .ok();
         });
 
         let request = core.open_thread(room_id.clone(), root_event_id.clone());
@@ -130,7 +138,6 @@ impl ThreadPanel {
         .detach();
 
         Self {
-            state,
             core,
             room_id,
             root_event_id,
@@ -140,6 +147,8 @@ impl ThreadPanel {
             paginating: false,
             reached_start: false,
             pagination_failed: false,
+            at_bottom: true,
+            last_read_event: None,
             composer,
             mode: ComposerMode::Send,
             permissions,
@@ -215,12 +224,50 @@ impl ThreadPanel {
         }
     }
 
-    fn on_scroll(&mut self, event: &ListScrollEvent, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, event: &ListScrollEvent, window_active: bool, cx: &mut Context<Self>) {
         // Must not touch `self.list` here: the list is borrowed while calling us.
+        self.at_bottom = !event.is_scrolled || event.is_following_tail;
         self.pagination_failed = false;
         if event.visible_range.start <= PAGINATE_WITHIN_ROWS {
             self.paginate(cx);
         }
+        self.mark_read(window_active, cx);
+    }
+
+    /// Marks the thread as read when its newest reply is on screen.
+    fn mark_read(&mut self, window_active: bool, cx: &mut Context<Self>) {
+        if !(self.at_bottom && window_active && self.loaded) {
+            return;
+        }
+        let Some(latest) = newest_reply(&self.items, &self.root_event_id) else {
+            return;
+        };
+        if self.last_read_event.as_deref() == Some(latest) {
+            return;
+        }
+        self.last_read_event = Some(latest.to_owned());
+        let request = self
+            .core
+            .mark_thread_read(self.room_id.clone(), self.root_event_id.clone());
+        Self::detach(cx, request, "marking the thread as read");
+    }
+
+    fn retry(&self, transaction_id: String, cx: &mut Context<Self>) {
+        let request = self.core.retry_send(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            transaction_id,
+        );
+        Self::detach(cx, request, "retrying to send");
+    }
+
+    fn discard(&self, transaction_id: String, cx: &mut Context<Self>) {
+        let request = self.core.abort_send(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            transaction_id,
+        );
+        Self::detach(cx, request, "removing the unsent message");
     }
 
     fn paginate(&mut self, cx: &mut Context<Self>) {
@@ -229,9 +276,9 @@ impl ThreadPanel {
         }
         self.paginating = true;
         cx.notify();
-        let request = self
-            .core
-            .paginate_thread(self.room_id.clone(), self.root_event_id.clone(), BATCH);
+        let request =
+            self.core
+                .paginate_thread(self.room_id.clone(), self.root_event_id.clone(), BATCH);
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
@@ -298,6 +345,7 @@ impl ThreadPanel {
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.list.set_follow_mode(FollowMode::Tail);
+        self.at_bottom = true;
         cx.notify();
     }
 
@@ -398,6 +446,7 @@ impl ThreadPanel {
             MessageAction::ScrollTo(target) => {
                 if let Some(ix) = index_of_event(&self.items, &target) {
                     self.list.scroll_to_reveal_item(ix);
+                    self.at_bottom = false;
                     cx.notify();
                 }
             }
@@ -438,7 +487,8 @@ impl ThreadPanel {
             Some(html) => RichText::from_html(html),
             None => RichText::from_plain(body),
         });
-        self.rich.insert(id.to_owned(), (source.clone(), rich.clone()));
+        self.rich
+            .insert(id.to_owned(), (source.clone(), rich.clone()));
         Some(rich)
     }
 
@@ -548,12 +598,36 @@ impl ThreadPanel {
             &theme,
         );
         let failed = match &event.send_state {
-            SendState::Failed { error } => Some(
-                div()
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(format!("Not sent: {error}")),
-            ),
+            SendState::Failed { error } => {
+                let retry_id = event.transaction_id.clone();
+                let discard_id = event.transaction_id.clone();
+                Some(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(format!("Not sent: {error}"))
+                        .when_some(retry_id, |row, id| {
+                            let retry = cx.listener(move |this: &mut Self, _, _, cx| {
+                                this.retry(id.clone(), cx)
+                            });
+                            row.child(
+                                Button::new(ElementId::named_usize("thread-retry", ix), "Retry")
+                                    .on_click(retry),
+                            )
+                        })
+                        .when_some(discard_id, |row, id| {
+                            let discard = cx.listener(move |this: &mut Self, _, _, cx| {
+                                this.discard(id.clone(), cx)
+                            });
+                            row.child(
+                                Button::new(ElementId::named_usize("thread-discard", ix), "Remove")
+                                    .on_click(discard),
+                            )
+                        }),
+                )
+            }
             _ => None,
         };
         let context_event = event.clone();
@@ -659,7 +733,9 @@ impl Render for ThreadPanel {
 
         let mode_bar = match &self.mode {
             ComposerMode::Send => None,
-            ComposerMode::Reply { sender, snippet, .. } => Some((
+            ComposerMode::Reply {
+                sender, snippet, ..
+            } => Some((
                 format!("Replying to {sender}"),
                 Some(snippet.clone()).filter(|s| !s.is_empty()),
             )),
@@ -671,7 +747,8 @@ impl Render for ThreadPanel {
                 label,
                 detail,
                 move |window, cx| {
-                    view.update(cx, |this, cx| this.cancel_mode(window, cx)).ok();
+                    view.update(cx, |this, cx| this.cancel_mode(window, cx))
+                        .ok();
                 },
                 &theme,
             )
@@ -695,11 +772,14 @@ impl Render for ThreadPanel {
                     .border_color(theme.border)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Thread"))
                     .child(div().flex_1())
-                    .child(Button::new("thread-close", "✕").ghost().on_click(
-                        move |_, _, cx| {
-                            view.update(cx, |_, cx| cx.emit(ThreadPanelEvent::Close)).ok();
-                        },
-                    )),
+                    .child(
+                        Button::new("thread-close", "✕")
+                            .ghost()
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |_, cx| cx.emit(ThreadPanelEvent::Close))
+                                    .ok();
+                            }),
+                    ),
             )
             .child(
                 div()

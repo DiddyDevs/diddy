@@ -34,7 +34,9 @@ impl ComposerMode {
             event_id: event.event_id.clone()?,
             sender: event.sender.name.clone(),
             snippet: message_text(event)
-                .map(|text| diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS))
+                .map(|text| {
+                    diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS)
+                })
                 .unwrap_or_default(),
         })
     }
@@ -69,15 +71,20 @@ impl Available {
     pub fn for_event(event: &EventItem, permissions: RoomPermissions, in_thread: bool) -> Self {
         let settled = event.event_id.is_some() && event.send_state == SendState::Sent;
         let is_message = matches!(event.content, EventContent::Message { .. });
-        let replyable = settled && event.relations.can_reply;
+        // A deleted message leaves nothing to answer, change or delete, and
+        // state changes are not messages. The SDK would still allow a reply.
+        let present = settled
+            && !matches!(
+                event.content,
+                EventContent::Redacted | EventContent::State(_)
+            );
+        let replyable = present && event.relations.can_reply;
         Self {
             react: replyable,
             reply: replyable,
             thread: replyable && !in_thread,
-            edit: settled && event.relations.can_edit,
-            delete: settled
-                && !matches!(event.content, EventContent::Redacted | EventContent::State(_))
-                && can_delete_message(event.is_own, permissions),
+            edit: present && event.relations.can_edit,
+            delete: present && can_delete_message(event.is_own, permissions),
             copy: is_message,
         }
     }
@@ -102,6 +109,20 @@ pub fn last_editable(items: &[TimelineItem]) -> Option<&EventItem> {
         ItemKind::Event(event) if event.relations.can_edit => Some(event),
         _ => None,
     })
+}
+
+/// The newest reply of a thread that the server knows, to tell whether there is
+/// something to mark as read. `None` while the thread only has its first
+/// message.
+pub fn newest_reply<'a>(items: &'a [TimelineItem], root_event_id: &str) -> Option<&'a str> {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match &item.kind {
+            ItemKind::Event(event) => event.event_id.as_deref(),
+            _ => None,
+        })
+        .filter(|id| *id != root_event_id)
 }
 
 /// Row of the message with this event id.
@@ -149,7 +170,7 @@ pub fn outgoing_text(input: &str, original: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diddy_core::{MessageStyle, MessageRelations, SendState, UserRef};
+    use diddy_core::{MessageRelations, MessageStyle, SendState, UserRef};
 
     fn event(id: &str, own: bool, editable: bool) -> TimelineItem {
         TimelineItem {
@@ -200,6 +221,14 @@ mod tests {
         assert_eq!(found, Some("$b"));
         assert!(last_editable(&items[2..]).is_none());
         assert!(last_editable(&[]).is_none());
+    }
+
+    #[test]
+    fn newest_reply_is_never_the_root() {
+        let items = [event("root", false, false), event("a", false, false)];
+        assert_eq!(newest_reply(&items, "$root"), Some("$a"));
+        assert_eq!(newest_reply(&items[..1], "$root"), None);
+        assert_eq!(newest_reply(&[], "$root"), None);
     }
 
     #[test]
@@ -257,7 +286,10 @@ mod tests {
             "Alice, Bob and Cy reacted with 👍"
         );
         assert_eq!(
-            reaction_tooltip(&group(15, &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"])),
+            reaction_tooltip(&group(
+                15,
+                &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
+            )),
             "A, B, C, D, E, F, G, H, I, J and 5 more reacted with 👍"
         );
     }

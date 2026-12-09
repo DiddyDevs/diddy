@@ -221,22 +221,38 @@ impl Core {
         })
     }
 
-    /// Sends a failed local echo again.
-    pub fn retry_send(&self, room_id: String, transaction_id: String) -> CoreFuture<()> {
+    /// Sends a failed local echo again. Set `thread_root` if it is in the open
+    /// thread.
+    pub fn retry_send(
+        &self,
+        room_id: String,
+        thread_root: Option<String>,
+        transaction_id: String,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let (timeline, _) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
+                .await?;
             let id = TimelineEventItemId::TransactionId(OwnedTransactionId::from(transaction_id));
             timeline.retry_send(&id, SendTarget::Event).await?;
             Ok(())
         })
     }
 
-    /// Discards a local echo that was not sent.
-    pub fn abort_send(&self, room_id: String, transaction_id: String) -> CoreFuture<()> {
+    /// Discards a local echo that was not sent. Set `thread_root` if it is in
+    /// the open thread.
+    pub fn abort_send(
+        &self,
+        room_id: String,
+        thread_root: Option<String>,
+        transaction_id: String,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let (timeline, _) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
+                .await?;
             let id = TimelineEventItemId::TransactionId(OwnedTransactionId::from(transaction_id));
             timeline.abort_send(&id, SendTarget::Event).await?;
             Ok(())

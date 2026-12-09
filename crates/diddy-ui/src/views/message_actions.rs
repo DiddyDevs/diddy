@@ -123,7 +123,12 @@ pub fn hover_bar(
                 move |window, cx| handler(MessageAction::React(emoji.clone()), window, cx),
             ));
         }
-        bar = bar.child(button("more-reactions", "＋", "More reactions", MessageAction::OpenPicker));
+        bar = bar.child(button(
+            "more-reactions",
+            "＋",
+            "More reactions",
+            MessageAction::OpenPicker,
+        ));
     }
     if available.reply {
         bar = bar.child(button("reply", "↩", "Reply", MessageAction::Reply));
@@ -156,7 +161,7 @@ pub fn context_menu(
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> ContextMenu {
     let mut menu = ContextMenu::new(position, on_dismiss);
-    let mut add = |menu: ContextMenu, label: &'static str, action: MessageAction| {
+    let add = |menu: ContextMenu, label: &'static str, action: MessageAction| {
         let handler = handler.clone();
         menu.item(label, None, false, move |_, window, cx| {
             handler(action.clone(), window, cx)
@@ -277,7 +282,9 @@ pub fn reply_quote(
         .text_color(muted)
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .on_click(move |_, window, cx| handler(MessageAction::ScrollTo(event_id.clone()), window, cx))
+        .on_click(move |_, window, cx| {
+            handler(MessageAction::ScrollTo(event_id.clone()), window, cx)
+        })
         .when(!who.is_empty(), |el| {
             el.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(who))
         })
@@ -324,7 +331,6 @@ pub fn thread_summary(
 /// An emoji picker floating at the click that opened it, to choose a reaction
 /// for one message.
 pub struct ReactionPicker {
-    pub event_id: String,
     picker: Entity<EmojiPicker>,
     position: Point<Pixels>,
     _subscription: Subscription,
@@ -342,7 +348,7 @@ impl ReactionPicker {
         on_event: impl Fn(&mut V, &str, &EmojiPickerEvent, &mut Window, &mut Context<V>) + 'static,
     ) -> Self {
         let picker = cx.new(|cx| EmojiPicker::new(recents, window, cx));
-        let target = event_id.clone();
+        let target = event_id;
         let subscription = cx.subscribe_in(
             &picker,
             window,
@@ -351,7 +357,6 @@ impl ReactionPicker {
             },
         );
         Self {
-            event_id,
             picker,
             position,
             _subscription: subscription,

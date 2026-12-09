@@ -5,12 +5,14 @@
 //! timeline when a `thread_root` is given: a thread's events are not in the
 //! room's timeline, so they can only be found through the thread's own.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
 use matrix_sdk::Room;
 use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::room::message::{
     RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
@@ -27,12 +29,16 @@ use crate::timeline::{NameCache, TimelineUpdate};
 /// closes the first.
 #[derive(Default)]
 pub(super) struct Threads {
-    open: Mutex<Option<OpenThread>>,
+    slot: Mutex<Slot<ThreadKey, OpenThread>>,
+}
+
+type ThreadKey = (OwnedRoomId, OwnedEventId);
+
+fn thread_key(room_id: &str, root_event_id: &str) -> Result<ThreadKey> {
+    Ok((RoomId::parse(room_id)?, EventId::parse(root_event_id)?))
 }
 
 struct OpenThread {
-    room_id: OwnedRoomId,
-    root: OwnedEventId,
     timeline: Arc<Timeline>,
     forwarder: JoinHandle<()>,
 }
@@ -43,35 +49,76 @@ impl Drop for OpenThread {
     }
 }
 
-impl Threads {
-    fn lock(&self) -> MutexGuard<'_, Option<OpenThread>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+/// Holds the one thing that was asked for last. Building it takes a while, and
+/// by then the user may have closed it or asked for another one; such a late
+/// result is thrown away.
+struct Slot<K, T> {
+    /// The key asked for last, with the ticket of that request.
+    wanted: Option<(K, u64)>,
+    /// Set once the wanted thing is ready.
+    ready: Option<T>,
+    last_ticket: u64,
+}
 
-    fn get(&self, room_id: &RoomId, root: &EventId) -> Option<Arc<Timeline>> {
-        self.lock()
-            .as_ref()
-            .filter(|open| open.room_id == room_id && open.root == root)
-            .map(|open| open.timeline.clone())
-    }
-
-    fn replace(&self, thread: OpenThread) {
-        *self.lock() = Some(thread);
-    }
-
-    fn close_if(&self, room_id: &RoomId, root: &EventId) {
-        let mut open = self.lock();
-        if open
-            .as_ref()
-            .is_some_and(|open| open.room_id == room_id && open.root == root)
-        {
-            *open = None;
+impl<K, T> Default for Slot<K, T> {
+    fn default() -> Self {
+        Self {
+            wanted: None,
+            ready: None,
+            last_ticket: 0,
         }
+    }
+}
+
+impl<K: PartialEq, T> Slot<K, T> {
+    /// Asks for `key`. Returns the ticket to [`Slot::fill`] it with, and what
+    /// was there before, for the caller to drop.
+    fn request(&mut self, key: K) -> (u64, Option<T>) {
+        self.last_ticket += 1;
+        self.wanted = Some((key, self.last_ticket));
+        (self.last_ticket, self.ready.take())
+    }
+
+    /// Stores the result of `build`, unless the request is outdated.
+    fn fill(&mut self, ticket: u64, build: impl FnOnce() -> T) {
+        if self.wanted.as_ref().is_some_and(|(_, t)| *t == ticket) {
+            self.ready = Some(build());
+        }
+    }
+
+    fn get(&self, key: &K) -> Option<&T> {
+        let (wanted, _) = self.wanted.as_ref()?;
+        self.ready.as_ref().filter(|_| wanted == key)
+    }
+
+    /// Forgets `key` if it is the one asked for last.
+    fn close_if(&mut self, key: &K) -> Option<T> {
+        if self.wanted.as_ref().is_some_and(|(k, _)| k == key) {
+            self.close()
+        } else {
+            None
+        }
+    }
+
+    fn close(&mut self) -> Option<T> {
+        self.wanted = None;
+        self.ready.take()
+    }
+}
+
+impl Threads {
+    fn lock(&self) -> MutexGuard<'_, Slot<ThreadKey, OpenThread>> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self, key: &ThreadKey) -> Option<Arc<Timeline>> {
+        self.lock().get(key).map(|open| open.timeline.clone())
     }
 
     /// Closes whatever thread is open.
     pub(super) fn close(&self) {
-        *self.lock() = None;
+        let closed = self.lock().close();
+        drop(closed);
     }
 }
 
@@ -81,18 +128,17 @@ fn markdown(body: String) -> RoomMessageEventContentWithoutRelation {
 
 impl Core {
     /// The room's timeline, or the open thread's if `thread_root` is set.
-    async fn scoped_timeline(
+    pub(super) async fn scoped_timeline(
         &self,
         room_id: &str,
         thread_root: Option<&str>,
     ) -> Result<Arc<Timeline>> {
-        let room_id = RoomId::parse(room_id)?;
         match thread_root {
-            None => Ok(self.timeline_for(&room_id).await?.0),
+            None => Ok(self.timeline_for(&RoomId::parse(room_id)?).await?.0),
             Some(root) => self
                 .inner
                 .threads
-                .get(&room_id, &EventId::parse(root)?)
+                .get(&thread_key(room_id, root)?)
                 .context("the thread is not open"),
         }
     }
@@ -204,10 +250,16 @@ impl Core {
     /// diffs. Replaces the thread that was open before. Older replies come
     /// with [`Core::paginate_thread`].
     pub fn open_thread(&self, room_id: String, root_event_id: String) -> CoreFuture<()> {
+        // Registered here and not in the task, so that opening and closing take
+        // effect in the order they were called.
+        let request = thread_key(&room_id, &root_event_id).map(|key| {
+            let (ticket, previous) = self.inner.threads.lock().request(key.clone());
+            (key, ticket, previous)
+        });
         let core = self.clone();
         self.run(async move {
-            let room_id = RoomId::parse(&room_id)?;
-            let root = EventId::parse(&root_event_id)?;
+            let ((room_id, root), ticket, previous) = request?;
+            drop(previous);
             let (_, room) = core.timeline_for(&room_id).await?;
             let timeline = Arc::new(
                 room.timeline_builder()
@@ -217,17 +269,16 @@ impl Core {
                     .build()
                     .await?,
             );
-            let forwarder = core.spawn(core.clone().forward_thread(
-                room_id.clone(),
-                root.clone(),
-                timeline.clone(),
-                room,
-            ));
-            core.inner.threads.replace(OpenThread {
-                room_id,
-                root,
+            // The lock is held while the forwarder starts, so the thread is
+            // there by the time the UI reacts to the first snapshot.
+            core.inner.threads.lock().fill(ticket, || OpenThread {
+                forwarder: core.spawn(core.clone().forward_thread(
+                    room_id,
+                    root,
+                    timeline.clone(),
+                    room,
+                )),
                 timeline,
-                forwarder,
             });
             Ok(())
         })
@@ -235,11 +286,28 @@ impl Core {
 
     /// Stops the stream of [`Core::open_thread`].
     pub fn close_thread(&self, room_id: String, root_event_id: String) -> CoreFuture<()> {
+        let closed = thread_key(&room_id, &root_event_id)
+            .map(|key| self.inner.threads.lock().close_if(&key));
+        // The timeline is dropped on the runtime, not on the caller's thread.
+        self.run(async move {
+            closed?;
+            Ok(())
+        })
+    }
+
+    /// Sends a read receipt for the newest event of the open thread. The room's
+    /// own receipt stops at the last message outside of threads, so without
+    /// this a room with a new thread reply would stay unread.
+    pub fn mark_thread_read(&self, room_id: String, root_event_id: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            core.inner
-                .threads
-                .close_if(&RoomId::parse(&room_id)?, &EventId::parse(&root_event_id)?);
+            let timeline = core.scoped_timeline(&room_id, Some(&root_event_id)).await?;
+            let kind = if core.inner.public_receipts.load(Ordering::Relaxed) {
+                ReceiptType::Read
+            } else {
+                ReceiptType::ReadPrivate
+            };
+            timeline.mark_as_read(kind).await?;
             Ok(())
         })
     }
@@ -254,9 +322,7 @@ impl Core {
     ) -> CoreFuture<bool> {
         let core = self.clone();
         self.run(async move {
-            let timeline = core
-                .scoped_timeline(&room_id, Some(&root_event_id))
-                .await?;
+            let timeline = core.scoped_timeline(&room_id, Some(&root_event_id)).await?;
             Ok(timeline.paginate_backwards(count).await?)
         })
     }
@@ -270,9 +336,7 @@ impl Core {
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let timeline = core
-                .scoped_timeline(&room_id, Some(&root_event_id))
-                .await?;
+            let timeline = core.scoped_timeline(&room_id, Some(&root_event_id)).await?;
             if !timeline.is_threaded() {
                 bail!("not a thread timeline");
             }
@@ -325,5 +389,51 @@ impl Core {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_keeps_the_latest_request() {
+        let mut slot = Slot::default();
+        let (first, _) = slot.request("a");
+        let (second, _) = slot.request("b");
+        slot.fill(second, || 2);
+        // The older request finishes late and must not replace the newer one.
+        slot.fill(first, || 1);
+        assert_eq!(slot.get(&"b"), Some(&2));
+        assert_eq!(slot.get(&"a"), None);
+    }
+
+    #[test]
+    fn slot_ignores_a_result_that_was_closed_meanwhile() {
+        let mut slot = Slot::default();
+        let (ticket, _) = slot.request("a");
+        assert_eq!(slot.close_if(&"a"), None);
+        slot.fill(ticket, || 1);
+        assert_eq!(slot.get(&"a"), None);
+    }
+
+    #[test]
+    fn closing_another_key_changes_nothing() {
+        let mut slot = Slot::default();
+        let (ticket, _) = slot.request("b");
+        slot.fill(ticket, || 2);
+        assert_eq!(slot.close_if(&"a"), None);
+        assert_eq!(slot.get(&"b"), Some(&2));
+        assert_eq!(slot.close_if(&"b"), Some(2));
+    }
+
+    #[test]
+    fn a_new_request_hands_back_the_old_value() {
+        let mut slot = Slot::default();
+        let (ticket, previous) = slot.request("a");
+        assert_eq!(previous, None);
+        slot.fill(ticket, || 1);
+        assert_eq!(slot.request("b").1, Some(1));
+        assert_eq!(slot.get(&"b"), None);
     }
 }

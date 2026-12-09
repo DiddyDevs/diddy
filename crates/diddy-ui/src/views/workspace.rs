@@ -4,7 +4,6 @@ use gpui::prelude::*;
 use gpui::{Entity, Focusable, FontWeight, Window, div, px};
 
 use super::message_actions::MessageIntent;
-use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
 use super::{CallPanel, SecurityCenter, Sidebar, call};
 use crate::components::{Avatar, Button, InputEvent, TextInput, h_flex, v_flex};
@@ -34,9 +33,9 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |this, _, cx| {
+        cx.observe_in(&state, window, |this, _, window, cx| {
             this.stop_typing_outside_selected_room(cx);
-            this.sync_message_room(None, cx);
+            this.sync_message_room(window, cx);
             cx.notify()
         })
         .detach();
@@ -69,7 +68,7 @@ impl Workspace {
         )
         .detach();
 
-        Self {
+        let mut this = Self {
             state,
             composer,
             sidebar,
@@ -80,7 +79,10 @@ impl Workspace {
             emoji_picker: None,
             call_panel,
             message_ui: Default::default(),
-        }
+        };
+        // A room may be selected already.
+        this.sync_message_room(window, cx);
+        this
     }
 
     fn on_composer_change(&mut self, cx: &mut Context<Self>) {

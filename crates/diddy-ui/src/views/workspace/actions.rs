@@ -33,7 +33,7 @@ pub(super) struct MessageUi {
 
 impl Workspace {
     /// Drops reply/edit state, the thread panel and dialogs of another room.
-    pub(super) fn sync_message_room(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub(super) fn sync_message_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.state.read(cx).selected_room.clone();
         if self.message_ui.room == selected {
             return;
@@ -43,7 +43,8 @@ impl Workspace {
             room: selected,
             ..MessageUi::default()
         };
-        if was_editing && let Some(window) = window {
+        // The text of an edit must not end up as a new message in another room.
+        if was_editing {
             self.composer
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -147,9 +148,10 @@ impl Workspace {
         let body = emoji::replace_shortcodes(&text);
         let core = self.state.read(cx).core().clone();
         let (request, what) = match mode {
-            ComposerMode::Reply { event_id, .. } => {
-                (core.send_reply(room_id, None, event_id, body), "sending the reply")
-            }
+            ComposerMode::Reply { event_id, .. } => (
+                core.send_reply(room_id, None, event_id, body),
+                "sending the reply",
+            ),
             ComposerMode::Edit { event_id, .. } => (
                 core.edit_message(room_id, None, event_id, body),
                 "editing the message",
@@ -183,11 +185,15 @@ impl Workspace {
             return;
         };
         let reason = cx.new(|cx| TextInput::new(window, cx).placeholder("Reason (optional)"));
-        cx.subscribe_in(&reason, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.confirm_delete(cx);
-            }
-        })
+        cx.subscribe_in(
+            &reason,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.confirm_delete(window, cx),
+                InputEvent::PressEscape => this.close_delete(window, cx),
+                _ => {}
+            },
+        )
         .detach();
         reason.focus_handle(cx).focus(window, cx);
         let preview = message_text(event)
@@ -202,11 +208,16 @@ impl Workspace {
         cx.notify();
     }
 
-    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
-        let (Some(pending), Some(room_id)) = (
-            self.message_ui.delete.take(),
-            self.message_ui.room.clone(),
-        ) else {
+    fn close_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.message_ui.delete = None;
+        self.composer.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(pending), Some(room_id)) =
+            (self.message_ui.delete.take(), self.message_ui.room.clone())
+        else {
             return;
         };
         let reason = pending.reason.read(cx).value().trim().to_owned();
@@ -222,7 +233,7 @@ impl Workspace {
             }
         })
         .detach();
-        cx.notify();
+        self.close_delete(window, cx);
     }
 
     fn open_thread(&mut self, root_event_id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -239,21 +250,18 @@ impl Workspace {
         // Drop the old panel first: it closes its thread on drop.
         self.message_ui.thread = None;
         let permissions = RoomPermissions::default();
-        let panel = cx.new(|cx| {
-            ThreadPanel::new(room_id.clone(), root_event_id, permissions, window, cx)
-        });
+        let panel =
+            cx.new(|cx| ThreadPanel::new(room_id.clone(), root_event_id, permissions, window, cx));
+        cx.subscribe_in(&panel, window, |this, _, _: &ThreadPanelEvent, _, cx| {
+            this.message_ui.thread = None;
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(
             &panel,
             window,
-            |this, _, _: &ThreadPanelEvent, _, cx| {
-                this.message_ui.thread = None;
-                cx.notify();
-            },
+            |this, _, intent: &MessageIntent, window, cx| this.on_intent(intent, window, cx),
         )
-        .detach();
-        cx.subscribe_in(&panel, window, |this, _, intent: &MessageIntent, window, cx| {
-            this.on_intent(intent, window, cx)
-        })
         .detach();
         let request = self.state.read(cx).core().room_permissions(room_id);
         let weak = panel.downgrade();
@@ -286,7 +294,8 @@ impl Workspace {
             label,
             detail,
             move |window, cx| {
-                view.update(cx, |this, cx| this.cancel_mode(window, cx)).ok();
+                view.update(cx, |this, cx| this.cancel_mode(window, cx))
+                    .ok();
             },
             &theme,
         ))
@@ -300,15 +309,12 @@ impl Workspace {
     pub(super) fn render_delete_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pending = self.message_ui.delete.as_ref()?;
         let theme = cx.theme().clone();
-        let cancel = Button::new("delete-cancel", "Cancel").ghost().on_click(cx.listener(
-            |this, _, _, cx| {
-                this.message_ui.delete = None;
-                cx.notify();
-            },
-        ));
+        let cancel = Button::new("delete-cancel", "Cancel")
+            .ghost()
+            .on_click(cx.listener(|this, _, window, cx| this.close_delete(window, cx)));
         let confirm = Button::new("delete-confirm", "Delete")
             .primary()
-            .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)));
         Some(
             Modal::new("delete-message", "Delete message?")
                 .child(

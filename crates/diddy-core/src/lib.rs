@@ -33,6 +33,10 @@ pub use encryption::{
 };
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use message_actions::{
+    MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
+    ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
+};
 pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
 pub use service::{
@@ -43,10 +47,6 @@ pub use service::{
 pub use timeline::{
     EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
     TimelineUpdate, UserRef,
-};
-pub use message_actions::{
-    MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
-    ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
 

@@ -8,12 +8,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::message_actions::{self, MessageRelations};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::StateEventContentChange;
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
 use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
-use crate::message_actions::{self, MessageRelations};
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EventSendState, EventTimelineItem, MembershipChange,
     MsgLikeKind, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
@@ -139,7 +139,9 @@ pub(crate) struct NameCache {
     own_user_id: OwnedUserId,
     names: HashMap<OwnedUserId, String>,
     /// Events whose replied-to message still has to be fetched, and those that
-    /// were already asked for, so each is requested once.
+    /// were already asked for, so each is requested once. An event leaves the
+    /// second set when its quote has arrived, so it is requested again if the
+    /// timeline is rebuilt and loses it.
     wanted_replies: Vec<OwnedEventId>,
     requested_replies: HashSet<OwnedEventId>,
 }
@@ -190,11 +192,12 @@ impl NameCache {
                 for user_id in message_actions::related_users(event) {
                     self.resolve(&user_id).await;
                 }
-                if message_actions::needs_reply_details(event)
-                    && let Some(event_id) = event.event_id()
-                    && self.requested_replies.insert(event_id.to_owned())
-                {
-                    self.wanted_replies.push(event_id.to_owned());
+                if let Some(event_id) = event.event_id() {
+                    if !message_actions::needs_reply_details(event) {
+                        self.requested_replies.remove(event_id);
+                    } else if self.requested_replies.insert(event_id.to_owned()) {
+                        self.wanted_replies.push(event_id.to_owned());
+                    }
                 }
             }
         }

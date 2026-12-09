@@ -242,13 +242,17 @@ fn map_reply(details: &InReplyToDetails, name_of: &dyn Fn(&UserId) -> String) ->
 }
 
 /// Whether the SDK has not looked up the replied-to event yet, so the caller
-/// should request it (`Timeline::fetch_details_for_event`).
+/// should request it (`Timeline::fetch_details_for_event`). The SDK can only do
+/// that for events the server has sent back, not for local echoes.
 pub(crate) fn needs_reply_details(event: &EventTimelineItem) -> bool {
     match event.content() {
-        TimelineItemContent::MsgLike(msg) => msg
-            .in_reply_to
-            .as_ref()
-            .is_some_and(|reply| matches!(reply.event, TimelineDetails::Unavailable)),
+        TimelineItemContent::MsgLike(msg) => {
+            event.is_remote_event()
+                && msg
+                    .in_reply_to
+                    .as_ref()
+                    .is_some_and(|reply| matches!(reply.event, TimelineDetails::Unavailable))
+        }
         _ => false,
     }
 }
@@ -406,7 +410,10 @@ mod tests {
 
     #[test]
     fn plain_quotes_are_not_fallbacks() {
-        assert_eq!(strip_reply_fallback("> a quote\n\nanswer"), "> a quote\n\nanswer");
+        assert_eq!(
+            strip_reply_fallback("> a quote\n\nanswer"),
+            "> a quote\n\nanswer"
+        );
         assert_eq!(strip_reply_fallback("no quote"), "no quote");
         assert_eq!(strip_reply_fallback(""), "");
     }
