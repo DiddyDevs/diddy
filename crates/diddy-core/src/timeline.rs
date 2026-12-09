@@ -5,13 +5,14 @@
 //! The conversion is split into small pure functions so the wording and the
 //! mapping rules can be unit-tested without a homeserver.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::message_actions::{self, MessageRelations};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::StateEventContentChange;
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
-use matrix_sdk::ruma::{OwnedUserId, UserId};
+use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EventSendState, EventTimelineItem, MembershipChange,
@@ -79,6 +80,8 @@ pub struct EventItem {
     /// Other users whose read receipt sits on this event, most recent first.
     pub read_receipts: Vec<UserRef>,
     pub content: EventContent,
+    /// Reactions, the quoted message and thread information.
+    pub relations: MessageRelations,
 }
 
 // Events dominate the list, so boxing them would add an allocation to the common case.
@@ -135,6 +138,12 @@ pub(crate) struct NameCache {
     room: Room,
     own_user_id: OwnedUserId,
     names: HashMap<OwnedUserId, String>,
+    /// Events whose replied-to message still has to be fetched, and those that
+    /// were already asked for, so each is requested once. An event leaves the
+    /// second set when its quote has arrived, so it is requested again if the
+    /// timeline is rebuilt and loses it.
+    wanted_replies: Vec<OwnedEventId>,
+    requested_replies: HashSet<OwnedEventId>,
 }
 
 impl NameCache {
@@ -143,7 +152,15 @@ impl NameCache {
             own_user_id: room.own_user_id().to_owned(),
             room,
             names: HashMap::new(),
+            wanted_replies: Vec::new(),
+            requested_replies: HashSet::new(),
         }
+    }
+
+    /// Events (the replies, not the originals) whose quoted message the SDK has
+    /// not looked up. Pass each to `Timeline::fetch_details_for_event`.
+    pub(crate) fn take_wanted_replies(&mut self) -> Vec<OwnedEventId> {
+        std::mem::take(&mut self.wanted_replies)
     }
 
     pub(crate) async fn resolve(&mut self, user_id: &UserId) -> String {
@@ -171,6 +188,16 @@ impl NameCache {
                 }
                 for user_id in event.read_receipts().keys() {
                     self.resolve(user_id).await;
+                }
+                for user_id in message_actions::related_users(event) {
+                    self.resolve(&user_id).await;
+                }
+                if let Some(event_id) = event.event_id() {
+                    if !message_actions::needs_reply_details(event) {
+                        self.requested_replies.remove(event_id);
+                    } else if self.requested_replies.insert(event_id.to_owned()) {
+                        self.wanted_replies.push(event_id.to_owned());
+                    }
                 }
             }
         }
@@ -289,6 +316,9 @@ impl NameCache {
             send_state: event.send_state().map_or(SendState::Sent, map_send_state),
             read_receipts: receipts.into_iter().map(|(_, user)| user).collect(),
             content: map_content(event.content(), &sender_name),
+            relations: message_actions::map_relations(event, &self.own_user_id, &|user| {
+                self.cached(user).name
+            }),
         }
     }
 }

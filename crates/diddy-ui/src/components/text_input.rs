@@ -49,6 +49,7 @@ actions!(
         Undo,
         Redo,
         Cancel,
+        MoveUp,
         Enter,
         ShiftEnter,
         FocusNext,
@@ -76,6 +77,7 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, c),
         KeyBinding::new("shift-tab", FocusPrev, c),
         KeyBinding::new("escape", Cancel, c),
+        KeyBinding::new("up", MoveUp, c),
     ]);
 
     // When an action has several bindings, the last one is shown in menus.
@@ -131,6 +133,11 @@ pub enum InputEvent {
     PressEnter {
         shift: bool,
     },
+    /// Up arrow. A single-line field has no use for it, so owners can use it,
+    /// e.g. to edit the last message. Still reaches parents.
+    PressUp,
+    /// Escape, when no context menu was open to close. Still reaches parents.
+    PressEscape,
 }
 
 pub struct TextInput {
@@ -543,8 +550,14 @@ impl TextInput {
         if self.context_menu.take().is_some() {
             cx.notify();
         } else {
+            cx.emit(InputEvent::PressEscape);
             cx.propagate();
         }
+    }
+
+    fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InputEvent::PressUp);
+        cx.propagate();
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
@@ -939,6 +952,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::shift_enter))
             .on_action(cx.listener(Self::focus_next))

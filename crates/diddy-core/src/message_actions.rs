@@ -1,0 +1,461 @@
+//! Replies, reactions, edits, deletions and threads: the plain-data side.
+//!
+//! The DTOs here hang off [`crate::timeline::EventItem`] as
+//! [`MessageRelations`]. The decisions that do not need a homeserver (how
+//! reactions are grouped and ordered, what a quoted message looks like, who may
+//! edit or delete) are small pure functions so they can be unit-tested.
+
+use matrix_sdk::ruma::UserId;
+use matrix_sdk_ui::timeline::{
+    EmbeddedEvent, EventTimelineItem, InReplyToDetails, MsgLikeKind, TimelineDetails,
+    TimelineItemContent,
+};
+
+use crate::timeline::{EventContent, MessageStyle, map_message_type};
+
+/// Longest quoted text shown in a reply preview or thread summary.
+pub const SNIPPET_CHARS: usize = 140;
+
+/// Everyone who used one emoji on a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionGroup {
+    /// The emoji (or other annotation key) as sent.
+    pub key: String,
+    pub count: usize,
+    /// Whether the signed-in user is one of the senders.
+    pub own: bool,
+    /// Display names, first reaction first.
+    pub senders: Vec<String>,
+}
+
+/// One annotation key with the users that sent it, as the SDK stores it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawReaction {
+    pub key: String,
+    /// `(user id, timestamp in ms)`
+    pub senders: Vec<(String, u64)>,
+}
+
+/// Groups reactions for display. The group that was started first comes first
+/// (like Element), so chips do not jump around when counts change; senders
+/// inside a group are ordered the same way. Ties keep the input order.
+pub fn aggregate_reactions(
+    raw: Vec<RawReaction>,
+    own_user_id: &str,
+    name_of: impl Fn(&str) -> String,
+) -> Vec<ReactionGroup> {
+    let mut groups: Vec<(u64, ReactionGroup)> = raw
+        .into_iter()
+        .filter(|reaction| !reaction.key.is_empty() && !reaction.senders.is_empty())
+        .map(|mut reaction| {
+            reaction.senders.sort_by_key(|(_, ts)| *ts);
+            let first = reaction.senders[0].1;
+            let group = ReactionGroup {
+                own: reaction.senders.iter().any(|(id, _)| id == own_user_id),
+                count: reaction.senders.len(),
+                senders: reaction.senders.iter().map(|(id, _)| name_of(id)).collect(),
+                key: reaction.key,
+            };
+            (first, group)
+        })
+        .collect();
+    groups.sort_by_key(|(first, _)| *first);
+    groups.into_iter().map(|(_, group)| group).collect()
+}
+
+/// The message another message answers, as far as it is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyPreview {
+    pub event_id: String,
+    pub state: ReplyState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplyState {
+    /// The original is being fetched.
+    Loading,
+    /// It could not be fetched (not visible to us, deleted on the server, …).
+    Unavailable,
+    Ready {
+        sender: String,
+        /// Short plain text, see [`quote_snippet`].
+        snippet: String,
+    },
+}
+
+/// The latest reply of a thread, for its summary line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadReply {
+    pub sender: String,
+    pub snippet: String,
+}
+
+/// Shown under a message that started a thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadSummary {
+    /// Replies in the thread, not counting the root.
+    pub reply_count: u32,
+    /// `None` while it is loading or if the thread has no visible reply.
+    pub latest: Option<ThreadReply>,
+}
+
+/// Everything about a message that points at other events.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct MessageRelations {
+    pub reactions: Vec<ReactionGroup>,
+    pub in_reply_to: Option<ReplyPreview>,
+    /// Set if this message belongs to a thread (it is not the root itself).
+    pub thread_root: Option<String>,
+    /// Set if this message is the root of a thread.
+    pub thread_summary: Option<ThreadSummary>,
+    /// The server knows the event, so it can be replied to or reacted to.
+    pub can_reply: bool,
+    /// Our own plain text message that may be edited.
+    pub can_edit: bool,
+}
+
+/// What the signed-in user may do in a room, from its power levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct RoomPermissions {
+    pub can_redact_own: bool,
+    pub can_redact_other: bool,
+    pub can_send_message: bool,
+}
+
+/// Whether the delete action is offered: own messages need the permission to
+/// redact own events, everyone else's the permission to redact others'.
+pub fn can_delete_message(is_own: bool, permissions: RoomPermissions) -> bool {
+    if is_own {
+        permissions.can_redact_own
+    } else {
+        permissions.can_redact_other
+    }
+}
+
+/// The kinds of message an edit can replace. Edits are sent as plain text, so
+/// emotes would lose their style; media captions and polls are edited
+/// elsewhere, if at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Editable {
+    Text,
+    Other,
+}
+
+/// Whether the edit action is offered. Only the sender can edit, and only
+/// messages the server has an id for (a local echo has nothing to replace yet).
+pub fn can_edit_message(is_own: bool, has_event_id: bool, kind: Editable) -> bool {
+    is_own && has_event_id && kind == Editable::Text
+}
+
+/// Removes the legacy reply fallback (`> <@alice:example.org> quoted`, then a
+/// blank line) that older clients put in front of a reply's body. The
+/// timeline already strips it for the message itself; this covers quoted
+/// events, edit prefills and copied text. A body that merely starts with a
+/// Markdown quote is left alone, because the fallback always names the user.
+pub fn strip_reply_fallback(body: &str) -> &str {
+    let is_fallback_start = |line: &str| {
+        line.starts_with("> <@")
+            || line
+                .strip_prefix("> * <@")
+                .is_some_and(|rest| rest.contains('>'))
+    };
+    if !body.lines().next().is_some_and(is_fallback_start) {
+        return body;
+    }
+    let mut rest = body;
+    while rest.starts_with('>') {
+        match rest.split_once('\n') {
+            Some((_, after)) => rest = after,
+            None => return "",
+        }
+    }
+    // The fallback is separated from the answer by an empty line.
+    rest.strip_prefix('\n').unwrap_or(rest)
+}
+
+/// One-line plain text for quoting: fallback removed, whitespace collapsed and
+/// cut at `max_chars` with an ellipsis.
+pub fn quote_snippet(body: &str, max_chars: usize) -> String {
+    let text = strip_reply_fallback(body)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.chars().count() <= max_chars {
+        return text;
+    }
+    let mut cut: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    cut
+}
+
+fn embedded_snippet(event: &EmbeddedEvent) -> String {
+    match &event.content {
+        TimelineItemContent::MsgLike(msg) => match &msg.kind {
+            MsgLikeKind::Message(message) => {
+                match map_message_type(message.msgtype(), message.is_edited()) {
+                    EventContent::Message { body, style, .. } => {
+                        let snippet = quote_snippet(&body, SNIPPET_CHARS);
+                        if style == MessageStyle::Emote {
+                            format!("* {snippet}")
+                        } else {
+                            snippet
+                        }
+                    }
+                    EventContent::Placeholder(text) => text,
+                    _ => String::new(),
+                }
+            }
+            MsgLikeKind::Redacted => "Message deleted".to_owned(),
+            MsgLikeKind::UnableToDecrypt(_) => "Unable to decrypt this message".to_owned(),
+            MsgLikeKind::Sticker(_) => "[Sticker]".to_owned(),
+            MsgLikeKind::Poll(_) => "[Poll]".to_owned(),
+            MsgLikeKind::Other(_) | MsgLikeKind::LiveLocation(_) => "[Unsupported message]".into(),
+        },
+        _ => String::new(),
+    }
+}
+
+fn embedded_sender(event: &EmbeddedEvent, name_of: &dyn Fn(&UserId) -> String) -> String {
+    match &event.sender_profile {
+        TimelineDetails::Ready(profile) => profile
+            .display_name
+            .clone()
+            .unwrap_or_else(|| name_of(&event.sender)),
+        _ => name_of(&event.sender),
+    }
+}
+
+fn map_reply(details: &InReplyToDetails, name_of: &dyn Fn(&UserId) -> String) -> ReplyPreview {
+    let state = match &details.event {
+        TimelineDetails::Ready(event) => ReplyState::Ready {
+            sender: embedded_sender(event, name_of),
+            snippet: embedded_snippet(event),
+        },
+        TimelineDetails::Unavailable | TimelineDetails::Pending => ReplyState::Loading,
+        TimelineDetails::Error(_) => ReplyState::Unavailable,
+    };
+    ReplyPreview {
+        event_id: details.event_id.to_string(),
+        state,
+    }
+}
+
+/// Whether the SDK has not looked up the replied-to event yet, so the caller
+/// should request it (`Timeline::fetch_details_for_event`). The SDK can only do
+/// that for events the server has sent back, not for local echoes.
+pub(crate) fn needs_reply_details(event: &EventTimelineItem) -> bool {
+    match event.content() {
+        TimelineItemContent::MsgLike(msg) => {
+            event.is_remote_event()
+                && msg
+                    .in_reply_to
+                    .as_ref()
+                    .is_some_and(|reply| matches!(reply.event, TimelineDetails::Unavailable))
+        }
+        _ => false,
+    }
+}
+
+/// Users whose names the relations of `event` need: reaction senders and the
+/// authors of quoted messages.
+pub(crate) fn related_users(event: &EventTimelineItem) -> Vec<matrix_sdk::ruma::OwnedUserId> {
+    let mut users: Vec<_> = event
+        .reactions()
+        .values()
+        .flat_map(|senders| senders.keys().cloned())
+        .collect();
+    if let TimelineItemContent::MsgLike(msg) = event.content() {
+        if let Some(TimelineDetails::Ready(quoted)) = msg.in_reply_to.as_ref().map(|r| &r.event) {
+            users.push(quoted.sender.clone());
+        }
+        if let Some(TimelineDetails::Ready(latest)) =
+            msg.thread_summary.as_ref().map(|s| &s.latest_event)
+        {
+            users.push(latest.sender.clone());
+        }
+    }
+    users
+}
+
+/// Collects what the UI needs to render reactions, quotes and threads.
+/// `name_of` resolves display names from the member cache.
+pub(crate) fn map_relations(
+    event: &EventTimelineItem,
+    own_user_id: &UserId,
+    name_of: &dyn Fn(&UserId) -> String,
+) -> MessageRelations {
+    let raw = event
+        .reactions()
+        .iter()
+        .map(|(key, senders)| RawReaction {
+            key: key.clone(),
+            senders: senders
+                .iter()
+                .map(|(user, info)| (user.to_string(), u64::from(info.timestamp.0)))
+                .collect(),
+        })
+        .collect();
+    let reactions = aggregate_reactions(raw, own_user_id.as_str(), |id| {
+        UserId::parse(id).map_or_else(|_| id.to_owned(), |id| name_of(&id))
+    });
+
+    let mut relations = MessageRelations {
+        reactions,
+        can_reply: event.can_be_replied_to(),
+        ..MessageRelations::default()
+    };
+
+    if let TimelineItemContent::MsgLike(msg) = event.content() {
+        relations.in_reply_to = msg.in_reply_to.as_ref().map(|r| map_reply(r, name_of));
+        relations.thread_root = msg.thread_root.as_ref().map(ToString::to_string);
+        relations.thread_summary = msg.thread_summary.as_ref().map(|summary| ThreadSummary {
+            reply_count: summary.num_replies,
+            latest: match &summary.latest_event {
+                TimelineDetails::Ready(latest) => Some(ThreadReply {
+                    sender: embedded_sender(latest, name_of),
+                    snippet: embedded_snippet(latest),
+                }),
+                _ => None,
+            },
+        });
+        let kind = match &msg.kind {
+            MsgLikeKind::Message(message) => match map_message_type(message.msgtype(), false) {
+                EventContent::Message {
+                    style: MessageStyle::Text,
+                    ..
+                } => Editable::Text,
+                _ => Editable::Other,
+            },
+            _ => Editable::Other,
+        };
+        relations.can_edit = event.is_editable()
+            && can_edit_message(event.is_own(), event.event_id().is_some(), kind);
+    }
+    relations
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(key: &str, senders: &[(&str, u64)]) -> RawReaction {
+        RawReaction {
+            key: key.into(),
+            senders: senders.iter().map(|(id, ts)| ((*id).into(), *ts)).collect(),
+        }
+    }
+
+    fn upper(id: &str) -> String {
+        id.trim_start_matches('@').to_uppercase()
+    }
+
+    #[test]
+    fn reactions_are_ordered_by_first_use() {
+        let groups = aggregate_reactions(
+            vec![
+                raw("❤️", &[("@a", 30), ("@b", 40), ("@c", 50)]),
+                raw("👍", &[("@b", 10)]),
+                raw("😂", &[("@a", 20)]),
+            ],
+            "@x",
+            upper,
+        );
+        let keys: Vec<_> = groups.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, ["👍", "😂", "❤️"]);
+        assert_eq!(groups[2].count, 3);
+    }
+
+    #[test]
+    fn reaction_senders_are_ordered_and_named() {
+        let groups = aggregate_reactions(vec![raw("👍", &[("@b", 9), ("@a", 3)])], "@x", upper);
+        assert_eq!(groups[0].senders, ["A", "B"]);
+    }
+
+    #[test]
+    fn own_reaction_is_flagged() {
+        let groups = aggregate_reactions(
+            vec![raw("👍", &[("@me", 1), ("@a", 2)]), raw("🙏", &[("@a", 3)])],
+            "@me",
+            upper,
+        );
+        assert!(groups[0].own);
+        assert!(!groups[1].own);
+    }
+
+    #[test]
+    fn equal_timestamps_keep_input_order() {
+        let groups = aggregate_reactions(
+            vec![raw("a", &[("@a", 1)]), raw("b", &[("@a", 1)])],
+            "@x",
+            upper,
+        );
+        assert_eq!(groups[0].key, "a");
+        assert_eq!(groups[1].key, "b");
+    }
+
+    #[test]
+    fn empty_reactions_are_dropped() {
+        let groups = aggregate_reactions(vec![raw("", &[("@a", 1)]), raw("👍", &[])], "@x", upper);
+        assert!(groups.is_empty());
+    }
+
+    #[test]
+    fn fallback_is_stripped() {
+        let body = "> <@alice:example.org> hello\n> second line\n\nthe answer";
+        assert_eq!(strip_reply_fallback(body), "the answer");
+        let emote = "> * <@alice:example.org> waves\n\nhi";
+        assert_eq!(strip_reply_fallback(emote), "hi");
+    }
+
+    #[test]
+    fn plain_quotes_are_not_fallbacks() {
+        assert_eq!(
+            strip_reply_fallback("> a quote\n\nanswer"),
+            "> a quote\n\nanswer"
+        );
+        assert_eq!(strip_reply_fallback("no quote"), "no quote");
+        assert_eq!(strip_reply_fallback(""), "");
+    }
+
+    #[test]
+    fn fallback_without_answer_is_empty() {
+        assert_eq!(strip_reply_fallback("> <@a:b> only a quote"), "");
+    }
+
+    #[test]
+    fn snippet_collapses_and_truncates() {
+        assert_eq!(quote_snippet("a\n  b\tc", 20), "a b c");
+        assert_eq!(quote_snippet("abcdefghij", 5), "abcd…");
+        assert_eq!(quote_snippet("abc", 3), "abc");
+        assert_eq!(quote_snippet("> <@a:b> x\n\nreply text", 50), "reply text");
+        // Cuts on characters, not bytes.
+        assert_eq!(quote_snippet("ééééé", 3), "éé…");
+    }
+
+    #[test]
+    fn edit_needs_own_text_with_an_event_id() {
+        assert!(can_edit_message(true, true, Editable::Text));
+        assert!(!can_edit_message(false, true, Editable::Text));
+        assert!(!can_edit_message(true, false, Editable::Text));
+        assert!(!can_edit_message(true, true, Editable::Other));
+    }
+
+    #[test]
+    fn delete_follows_power_levels() {
+        let member = RoomPermissions {
+            can_redact_own: true,
+            can_redact_other: false,
+            can_send_message: true,
+        };
+        let moderator = RoomPermissions {
+            can_redact_other: true,
+            ..member
+        };
+        assert!(can_delete_message(true, member));
+        assert!(!can_delete_message(false, member));
+        assert!(can_delete_message(false, moderator));
+        let muted = RoomPermissions::default();
+        assert!(!can_delete_message(true, muted));
+    }
+}

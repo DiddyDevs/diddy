@@ -1,0 +1,815 @@
+//! The side panel with one thread: its messages and a composer that sends
+//! into the thread. Opened from a message's "reply in thread" action or its
+//! thread summary; the room's timeline never shows thread replies itself.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use diddy_core::{
+    Core, CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, RoomPermissions, SendState,
+    TimelineItem, TimelineUpdate,
+};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight, ListAlignment,
+    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
+    div, list, px,
+};
+
+use super::message_actions::{
+    self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
+};
+use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
+use crate::emoji::{self, EmojiPickerEvent};
+use crate::message_model::{
+    Available, ComposerMode, index_of_event, last_editable, message_text, newest_reply,
+    outgoing_text,
+};
+use crate::rich_text::{RichText, rich_text_element};
+use crate::state::AppState;
+use crate::theme::ActiveTheme as _;
+use crate::timeline_model::{self as model, RowChange, apply_diff, is_group_start, neighbours};
+
+const PANEL_WIDTH: Pixels = px(380.);
+const OVERDRAW: Pixels = px(400.);
+const AVATAR_SIZE: Pixels = px(28.);
+const PAGINATE_WITHIN_ROWS: usize = 4;
+/// Replies requested per back-pagination.
+const BATCH: u16 = 30;
+/// A thread with fewer events than this loads more on its own.
+const MIN_EVENTS_ON_OPEN: usize = 25;
+
+/// What the panel asks of the workspace besides [`MessageIntent`].
+pub enum ThreadPanelEvent {
+    Close,
+}
+
+pub struct ThreadPanel {
+    core: Core,
+    room_id: String,
+    root_event_id: String,
+    items: Vec<TimelineItem>,
+    list: ListState,
+    loaded: bool,
+    paginating: bool,
+    reached_start: bool,
+    pagination_failed: bool,
+    at_bottom: bool,
+    last_read_event: Option<String>,
+    composer: Entity<TextInput>,
+    mode: ComposerMode,
+    permissions: RoomPermissions,
+    menu: Option<(Point<Pixels>, Box<EventItem>)>,
+    picker: Option<ReactionPicker>,
+    rich: HashMap<String, (String, Rc<RichText>)>,
+}
+
+impl EventEmitter<ThreadPanelEvent> for ThreadPanel {}
+impl EventEmitter<MessageIntent> for ThreadPanel {}
+
+impl Drop for ThreadPanel {
+    fn drop(&mut self) {
+        // Commands start right away; nothing has to await the result.
+        drop(
+            self.core
+                .close_thread(self.room_id.clone(), self.root_event_id.clone()),
+        );
+    }
+}
+
+impl ThreadPanel {
+    pub fn new(
+        room_id: String,
+        root_event_id: String,
+        permissions: RoomPermissions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let state = AppState::global(cx);
+        let core = state.read(cx).core().clone();
+        cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
+            if let CoreEvent::Thread {
+                room_id,
+                root_event_id,
+                update,
+            } = event
+                && *room_id == this.room_id
+                && *root_event_id == this.root_event_id
+            {
+                this.apply_update(update, cx);
+                this.mark_read(window.is_window_active(), cx);
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.mark_read(window.is_window_active(), cx)
+        })
+        .detach();
+
+        let composer = cx.new(|cx| TextInput::new(window, cx).placeholder("Reply in thread"));
+        cx.subscribe_in(
+            &composer,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false } => this.submit(window, cx),
+                InputEvent::PressUp => this.edit_last(window, cx),
+                InputEvent::PressEscape => this.cancel_mode(window, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        composer.focus_handle(cx).focus(window, cx);
+
+        let list = ListState::new(0, ListAlignment::Bottom, OVERDRAW);
+        list.set_follow_mode(FollowMode::Tail);
+        let view = cx.weak_entity();
+        list.set_scroll_handler(move |event, window, cx| {
+            let active = window.is_window_active();
+            view.update(cx, |this, cx| this.on_scroll(event, active, cx))
+                .ok();
+        });
+
+        let request = core.open_thread(room_id.clone(), root_event_id.clone());
+        cx.spawn(async move |_, _| {
+            if let Err(err) = request.await {
+                tracing::warn!("opening the thread failed: {err:#}");
+            }
+        })
+        .detach();
+
+        Self {
+            core,
+            room_id,
+            root_event_id,
+            items: Vec::new(),
+            list,
+            loaded: false,
+            paginating: false,
+            reached_start: false,
+            pagination_failed: false,
+            at_bottom: true,
+            last_read_event: None,
+            composer,
+            mode: ComposerMode::Send,
+            permissions,
+            menu: None,
+            picker: None,
+            rich: HashMap::new(),
+        }
+    }
+
+    pub fn root_event_id(&self) -> &str {
+        &self.root_event_id
+    }
+
+    pub fn room_id(&self) -> &str {
+        &self.room_id
+    }
+
+    pub fn set_permissions(&mut self, permissions: RoomPermissions, cx: &mut Context<Self>) {
+        self.permissions = permissions;
+        cx.notify();
+    }
+
+    pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.focus_handle(cx).focus(window, cx);
+    }
+
+    fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
+        match update {
+            TimelineUpdate::Snapshot(items) => {
+                self.items = items.clone();
+                self.list.reset(self.items.len());
+                self.list.set_follow_mode(FollowMode::Tail);
+                self.loaded = true;
+            }
+            TimelineUpdate::Diffs(diffs) => {
+                for diff in diffs {
+                    if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
+                        match &change {
+                            RowChange::Splice { range, count } => {
+                                self.list.splice(range.clone(), *count)
+                            }
+                            RowChange::Update(ix) => self.list.remeasure_items(*ix..*ix + 1),
+                        }
+                        let around = neighbours(&change, self.items.len());
+                        if around.start < around.end {
+                            self.list.remeasure_items(around);
+                        }
+                    }
+                }
+            }
+        }
+        if matches!(
+            self.items.first().map(|item| &item.kind),
+            Some(ItemKind::TimelineStart)
+        ) {
+            self.reached_start = true;
+        }
+        self.fill(cx);
+        cx.notify();
+    }
+
+    fn event_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::Event(_)))
+            .count()
+    }
+
+    /// Loads history while the thread is too short to fill the panel.
+    fn fill(&mut self, cx: &mut Context<Self>) {
+        if self.loaded && self.event_count() < MIN_EVENTS_ON_OPEN {
+            self.paginate(cx);
+        }
+    }
+
+    fn on_scroll(&mut self, event: &ListScrollEvent, window_active: bool, cx: &mut Context<Self>) {
+        // Must not touch `self.list` here: the list is borrowed while calling us.
+        self.at_bottom = !event.is_scrolled || event.is_following_tail;
+        self.pagination_failed = false;
+        if event.visible_range.start <= PAGINATE_WITHIN_ROWS {
+            self.paginate(cx);
+        }
+        self.mark_read(window_active, cx);
+    }
+
+    /// Marks the thread as read when its newest reply is on screen.
+    fn mark_read(&mut self, window_active: bool, cx: &mut Context<Self>) {
+        if !(self.at_bottom && window_active && self.loaded) {
+            return;
+        }
+        let Some(latest) = newest_reply(&self.items, &self.root_event_id) else {
+            return;
+        };
+        if self.last_read_event.as_deref() == Some(latest) {
+            return;
+        }
+        self.last_read_event = Some(latest.to_owned());
+        let request = self
+            .core
+            .mark_thread_read(self.room_id.clone(), self.root_event_id.clone());
+        Self::detach(cx, request, "marking the thread as read");
+    }
+
+    fn retry(&self, transaction_id: String, cx: &mut Context<Self>) {
+        let request = self.core.retry_send(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            transaction_id,
+        );
+        Self::detach(cx, request, "retrying to send");
+    }
+
+    fn discard(&self, transaction_id: String, cx: &mut Context<Self>) {
+        let request = self.core.abort_send(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            transaction_id,
+        );
+        Self::detach(cx, request, "removing the unsent message");
+    }
+
+    fn paginate(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || self.paginating || self.reached_start || self.pagination_failed {
+            return;
+        }
+        self.paginating = true;
+        cx.notify();
+        let request =
+            self.core
+                .paginate_thread(self.room_id.clone(), self.root_event_id.clone(), BATCH);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.paginating = false;
+                match result {
+                    Ok(reached_start) => this.reached_start |= reached_start,
+                    Err(err) => {
+                        tracing::warn!("loading older replies failed: {err:#}");
+                        this.pagination_failed = true;
+                    }
+                }
+                this.fill(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn detach<T: Send + 'static>(
+        cx: &mut Context<Self>,
+        request: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+        what: &'static str,
+    ) {
+        cx.background_spawn(async move {
+            if let Err(err) = request.await {
+                tracing::warn!("{what} failed: {err:#}");
+            }
+        })
+        .detach();
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let original = match &self.mode {
+            ComposerMode::Edit { original, .. } => Some(original.clone()),
+            _ => None,
+        };
+        let value = self.composer.read(cx).value().to_owned();
+        let Some(text) = outgoing_text(&value, original.as_deref()) else {
+            if original.is_some() && !value.trim().is_empty() {
+                // Nothing changed: leave edit mode without sending.
+                self.cancel_mode(window, cx);
+            }
+            return;
+        };
+        let body = emoji::replace_shortcodes(&text);
+        let (room, root) = (self.room_id.clone(), self.root_event_id.clone());
+        match self.mode.clone() {
+            ComposerMode::Send => {
+                Self::detach(cx, self.core.send_in_thread(room, root, body), "sending");
+            }
+            ComposerMode::Reply { event_id, .. } => Self::detach(
+                cx,
+                self.core.send_reply(room, Some(root), event_id, body),
+                "sending the reply",
+            ),
+            ComposerMode::Edit { event_id, .. } => Self::detach(
+                cx,
+                self.core.edit_message(room, Some(root), event_id, body),
+                "editing the message",
+            ),
+        }
+        self.mode = ComposerMode::Send;
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.at_bottom = true;
+        cx.notify();
+    }
+
+    /// Up in an empty composer edits our last message of the thread.
+    fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.mode.is_send() || !self.composer.read(cx).value().is_empty() {
+            return;
+        }
+        if let Some(event) = last_editable(&self.items).cloned() {
+            self.begin_edit(&event, window, cx);
+        }
+    }
+
+    fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(mode), Some(text)) = (ComposerMode::edit(event), message_text(event)) else {
+            return;
+        };
+        self.mode = mode;
+        self.composer
+            .update(cx, |input, cx| input.set_value(&text, window, cx));
+        self.composer.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn begin_reply(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mode) = ComposerMode::reply_to(event) {
+            self.mode = mode;
+            self.composer.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn cancel_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode.is_send() {
+            return;
+        }
+        if matches!(self.mode, ComposerMode::Edit { .. }) {
+            self.composer
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.mode = ComposerMode::Send;
+        cx.notify();
+    }
+
+    fn toggle_reaction(&self, event_id: String, key: String, cx: &mut Context<Self>) {
+        let request = self.core.toggle_reaction(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            event_id,
+            key,
+        );
+        Self::detach(cx, request, "toggling the reaction");
+    }
+
+    fn on_message_action(
+        &mut self,
+        event: &EventItem,
+        action: MessageAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(event_id) = event.event_id.clone() else {
+            return;
+        };
+        match action {
+            MessageAction::React(key) => self.toggle_reaction(event_id, key, cx),
+            MessageAction::OpenPicker => {
+                let recents = self.core.data_dir().join("emoji-recents.json");
+                self.picker = Some(ReactionPicker::open(
+                    event_id,
+                    recents,
+                    window.mouse_position(),
+                    window,
+                    cx,
+                    |this: &mut Self, event_id, picked, _, cx| {
+                        if let EmojiPickerEvent::Picked(emoji) = picked {
+                            this.toggle_reaction(event_id.to_owned(), emoji.clone(), cx);
+                        }
+                        this.picker = None;
+                        cx.notify();
+                    },
+                ));
+                cx.notify();
+            }
+            MessageAction::Reply => self.begin_reply(event, window, cx),
+            // Everything here is in the thread already.
+            MessageAction::ReplyInThread | MessageAction::OpenThread => {}
+            MessageAction::Edit => self.begin_edit(event, window, cx),
+            MessageAction::Delete => cx.emit(MessageIntent::Delete {
+                event: Box::new(event.clone()),
+                thread_root: Some(self.root_event_id.clone()),
+            }),
+            MessageAction::Copy => {
+                if let Some(text) = message_text(event) {
+                    actions::copy_text(text, cx);
+                }
+            }
+            MessageAction::ScrollTo(target) => {
+                if let Some(ix) = index_of_event(&self.items, &target) {
+                    self.list.scroll_to_reveal_item(ix);
+                    self.at_bottom = false;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn action_handler(&self, event: &EventItem, cx: &mut Context<Self>) -> ActionHandler {
+        let view = cx.weak_entity();
+        let event = Rc::new(event.clone());
+        Rc::new(move |action, window, cx| {
+            view.update(cx, |this, cx| {
+                this.on_message_action(&event, action, window, cx)
+            })
+            .ok();
+        })
+    }
+
+    fn rich_text_for(&mut self, id: &str, event: &EventItem) -> Option<Rc<RichText>> {
+        let EventContent::Message {
+            style,
+            body,
+            formatted_html,
+            ..
+        } = &event.content
+        else {
+            return None;
+        };
+        if *style == MessageStyle::Emote {
+            return None;
+        }
+        let source = formatted_html.as_ref().unwrap_or(body);
+        if let Some((cached, rich)) = self.rich.get(id)
+            && cached == source
+        {
+            return Some(rich.clone());
+        }
+        let rich = Rc::new(match formatted_html {
+            Some(html) => RichText::from_html(html),
+            None => RichText::from_plain(body),
+        });
+        self.rich
+            .insert(id.to_owned(), (source.clone(), rich.clone()));
+        Some(rich)
+    }
+
+    fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.items.get(ix) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        match &item.kind {
+            ItemKind::Event(event) => {
+                let event = event.clone();
+                let id = item.id.clone();
+                let group_start = is_group_start(&self.items, ix);
+                let rich = self.rich_text_for(&id, &event);
+                self.render_event(ix, &event, group_start, rich, cx)
+            }
+            ItemKind::DateDivider { timestamp_ms } => div()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(model::local_day_label(*timestamp_ms))
+                .into_any_element(),
+            ItemKind::ReadMarker | ItemKind::TimelineStart => div().into_any_element(),
+        }
+    }
+
+    fn render_event(
+        &self,
+        ix: usize,
+        event: &EventItem,
+        group_start: bool,
+        rich: Option<Rc<RichText>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        if let EventContent::State(text) = &event.content {
+            return div()
+                .px_3()
+                .py_0p5()
+                .text_xs()
+                .text_color(muted)
+                .child(text.clone())
+                .into_any_element();
+        }
+
+        let available = Available::for_event(event, self.permissions, true);
+        let handler = self.action_handler(event, cx);
+        let group = SharedString::from(format!("thread-message-{ix}"));
+        let time = model::local_clock_label(event.timestamp_ms);
+
+        let content: AnyElement = match &event.content {
+            EventContent::Message {
+                style,
+                body,
+                edited,
+                ..
+            } => {
+                let text = match rich {
+                    Some(rich) => div()
+                        .child(rich_text_element(&rich, &theme, |_| {}))
+                        .into_any_element(),
+                    None => match style {
+                        MessageStyle::Emote => format!("* {} {body}", event.sender.name),
+                        _ => body.clone(),
+                    }
+                    .into_any_element(),
+                };
+                div()
+                    .when(*style == MessageStyle::Notice, |el| el.text_color(muted))
+                    .when(*style == MessageStyle::Emote, |el| el.italic())
+                    .child(text)
+                    .when(*edited, |el| {
+                        el.child(div().text_xs().text_color(muted).child(" (edited)"))
+                    })
+                    .into_any_element()
+            }
+            EventContent::Placeholder(text) => div()
+                .italic()
+                .text_color(muted)
+                .child(text.clone())
+                .into_any_element(),
+            EventContent::Redacted => div()
+                .italic()
+                .text_color(muted)
+                .child("Message deleted")
+                .into_any_element(),
+            EventContent::UnableToDecrypt => div()
+                .italic()
+                .text_color(theme.warning)
+                .child("Unable to decrypt this message. Waiting for the key…")
+                .into_any_element(),
+            EventContent::State(text) => div().child(text.clone()).into_any_element(),
+        };
+
+        let quote = event
+            .relations
+            .in_reply_to
+            .as_ref()
+            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme));
+        let chips = actions::reaction_chips(
+            ix,
+            &event.relations.reactions,
+            &handler,
+            available.react,
+            &theme,
+        );
+        let failed = match &event.send_state {
+            SendState::Failed { error } => {
+                let retry_id = event.transaction_id.clone();
+                let discard_id = event.transaction_id.clone();
+                Some(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(format!("Not sent: {error}"))
+                        .when_some(retry_id, |row, id| {
+                            let retry = cx.listener(move |this: &mut Self, _, _, cx| {
+                                this.retry(id.clone(), cx)
+                            });
+                            row.child(
+                                Button::new(ElementId::named_usize("thread-retry", ix), "Retry")
+                                    .on_click(retry),
+                            )
+                        })
+                        .when_some(discard_id, |row, id| {
+                            let discard = cx.listener(move |this: &mut Self, _, _, cx| {
+                                this.discard(id.clone(), cx)
+                            });
+                            row.child(
+                                Button::new(ElementId::named_usize("thread-discard", ix), "Remove")
+                                    .on_click(discard),
+                            )
+                        }),
+                )
+            }
+            _ => None,
+        };
+        let context_event = event.clone();
+
+        let gutter = if group_start {
+            div().w(px(36.)).flex_none().child(
+                Avatar::new(event.sender.name.clone())
+                    .image(event.sender.avatar_url.clone())
+                    .size(AVATAR_SIZE),
+            )
+        } else {
+            div().w(px(36.)).flex_none()
+        };
+        let header = group_start.then(|| {
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(event.sender.name.clone()),
+                )
+                .child(div().text_xs().text_color(muted).child(time))
+        });
+
+        h_flex()
+            .id(ElementId::NamedInteger("thread-event".into(), ix as u64))
+            .group(group.clone())
+            .relative()
+            .items_start()
+            .w_full()
+            .px_3()
+            .pt(if group_start { px(8.) } else { px(0.) })
+            .when(event.send_state == SendState::Sending, |row| {
+                row.opacity(0.6)
+            })
+            .when(available.any(), |row| {
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, down: &MouseDownEvent, _, cx| {
+                        this.menu = Some((down.position, Box::new(context_event.clone())));
+                        cx.notify();
+                    }),
+                )
+            })
+            .child(gutter)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .children(header)
+                    .children(quote)
+                    .child(content)
+                    .children(chips)
+                    .children(failed),
+            )
+            .when(available.any(), |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top(px(-8.))
+                        .right_3()
+                        .invisible()
+                        .group_hover(group, |style| style.visible())
+                        .child(actions::hover_bar(ix, available, &handler, &theme)),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for ThreadPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let rows = list(
+            self.list.clone(),
+            cx.processor(|this, ix, _window, cx| this.render_row(ix, cx)),
+        )
+        .size_full();
+        let busy = self.paginating || !self.loaded;
+
+        let menu = self.menu.clone().map(|(position, event)| {
+            let available = Available::for_event(&event, self.permissions, true);
+            let handler = self.action_handler(&event, cx);
+            let view = cx.weak_entity();
+            actions::context_menu(position, available, &handler, move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.menu = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        let picker = self.picker.as_ref().map(|picker| {
+            let view = cx.weak_entity();
+            picker.render(move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.picker = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+
+        let mode_bar = match &self.mode {
+            ComposerMode::Send => None,
+            ComposerMode::Reply {
+                sender, snippet, ..
+            } => Some((
+                format!("Replying to {sender}"),
+                Some(snippet.clone()).filter(|s| !s.is_empty()),
+            )),
+            ComposerMode::Edit { .. } => Some(("Editing message".to_owned(), None)),
+        }
+        .map(|(label, detail)| {
+            let view = cx.weak_entity();
+            actions::composer_bar(
+                label,
+                detail,
+                move |window, cx| {
+                    view.update(cx, |this, cx| this.cancel_mode(window, cx))
+                        .ok();
+                },
+                &theme,
+            )
+        });
+
+        let view = cx.weak_entity();
+        v_flex()
+            .id("thread-panel")
+            .relative()
+            .w(PANEL_WIDTH)
+            .flex_none()
+            .h_full()
+            .border_l_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .h(px(52.))
+                    .px_3()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Thread"))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("thread-close", "✕")
+                            .ghost()
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |_, cx| cx.emit(ThreadPanelEvent::Close))
+                                    .ok();
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(rows)
+                    .when(busy, |el| {
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .top_2()
+                                .left_0()
+                                .right_0()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .p_1p5()
+                                        .rounded_full()
+                                        .bg(theme.popover)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .child(Spinner::new().size(px(16.))),
+                                ),
+                        )
+                    }),
+            )
+            .children(mode_bar)
+            .child(div().p_3().child(self.composer.clone()))
+            .children(menu)
+            .children(picker)
+    }
+}

@@ -15,7 +15,8 @@ use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::{OwnedRoomId, OwnedTransactionId, RoomId};
 use matrix_sdk::{Room, RoomState};
 use matrix_sdk_ui::timeline::{
-    RoomExt as _, SendTarget, Timeline, TimelineEventItemId, TimelineReadReceiptTracking,
+    RoomExt as _, SendTarget, Timeline, TimelineEventItemId, TimelineFocus,
+    TimelineReadReceiptTracking,
 };
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
@@ -220,22 +221,38 @@ impl Core {
         })
     }
 
-    /// Sends a failed local echo again.
-    pub fn retry_send(&self, room_id: String, transaction_id: String) -> CoreFuture<()> {
+    /// Sends a failed local echo again. Set `thread_root` if it is in the open
+    /// thread.
+    pub fn retry_send(
+        &self,
+        room_id: String,
+        thread_root: Option<String>,
+        transaction_id: String,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let (timeline, _) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
+                .await?;
             let id = TimelineEventItemId::TransactionId(OwnedTransactionId::from(transaction_id));
             timeline.retry_send(&id, SendTarget::Event).await?;
             Ok(())
         })
     }
 
-    /// Discards a local echo that was not sent.
-    pub fn abort_send(&self, room_id: String, transaction_id: String) -> CoreFuture<()> {
+    /// Discards a local echo that was not sent. Set `thread_root` if it is in
+    /// the open thread.
+    pub fn abort_send(
+        &self,
+        room_id: String,
+        thread_root: Option<String>,
+        transaction_id: String,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let (timeline, _) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
+                .await?;
             let id = TimelineEventItemId::TransactionId(OwnedTransactionId::from(transaction_id));
             timeline.abort_send(&id, SendTarget::Event).await?;
             Ok(())
@@ -251,7 +268,7 @@ impl Core {
         Ok(())
     }
 
-    async fn timeline_for(&self, room_id: &RoomId) -> Result<(Arc<Timeline>, Room)> {
+    pub(super) async fn timeline_for(&self, room_id: &RoomId) -> Result<(Arc<Timeline>, Room)> {
         let client = self.client().await?;
         let room = client.get_room(room_id).context("unknown room")?;
         if room.state() != RoomState::Joined {
@@ -262,6 +279,11 @@ impl Core {
         }
         let timeline = room
             .timeline_builder()
+            // Replies in a thread live in the thread panel; the room shows the
+            // root with a summary.
+            .with_focus(TimelineFocus::Live {
+                hide_threaded_events: true,
+            })
             .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
             .build()
             .await?;
@@ -299,6 +321,7 @@ impl Core {
         let (items, stream) = timeline.subscribe().await;
         let mut names = NameCache::new(room);
         let snapshot = names.map_items(items.iter()).await;
+        self.fetch_reply_details(&timeline, &mut names);
         let room = room_id.to_string();
         self.emit(CoreEvent::Timeline {
             room_id: room.clone(),
@@ -307,6 +330,7 @@ impl Core {
         let mut stream = Box::pin(stream);
         while let Some(diffs) = stream.next().await {
             let diffs = names.map_diffs(diffs).await;
+            self.fetch_reply_details(&timeline, &mut names);
             self.emit(CoreEvent::Timeline {
                 room_id: room.clone(),
                 update: TimelineUpdate::Diffs(diffs),

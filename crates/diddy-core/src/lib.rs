@@ -9,6 +9,7 @@ mod encryption_service;
 pub mod events;
 mod keychain;
 pub mod media;
+pub mod message_actions;
 mod notifications;
 pub mod paths;
 pub mod presence;
@@ -32,6 +33,10 @@ pub use encryption::{
 };
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use message_actions::{
+    MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
+    ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
+};
 pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
 pub use service::{

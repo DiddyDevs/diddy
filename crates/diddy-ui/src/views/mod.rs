@@ -1,10 +1,12 @@
 mod call;
 mod login;
+mod message_actions;
 mod register;
 mod root;
 mod security;
 pub mod settings;
 mod sidebar;
+mod thread_panel;
 mod timeline;
 pub(crate) mod update_banner;
 mod workspace;

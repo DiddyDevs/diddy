@@ -114,5 +114,12 @@ pub enum CoreEvent {
     },
     /// Group-call state: who is in a room's call, and our own call.
     Call(diddy_call::CallEvent),
+    /// Items of the open thread's timeline changed. Only sent after
+    /// `Core::open_thread`, for that thread.
+    Thread {
+        room_id: String,
+        root_event_id: String,
+        update: TimelineUpdate,
+    },
 }
 use crate::presence::Presence;

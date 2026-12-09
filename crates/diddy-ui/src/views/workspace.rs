@@ -3,6 +3,7 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{Entity, Focusable, FontWeight, Window, div, px};
 
+use super::message_actions::MessageIntent;
 use super::timeline::TimelineView;
 use super::{CallPanel, SecurityCenter, Sidebar, call};
 use crate::components::{Avatar, Button, InputEvent, TextInput, h_flex, v_flex};
@@ -10,6 +11,8 @@ use crate::emoji::{self, EmojiPicker, EmojiPickerEvent};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
+
+mod actions;
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -23,13 +26,16 @@ pub struct Workspace {
     /// Open while the user picks an emoji for the composer.
     emoji_picker: Option<Entity<EmojiPicker>>,
     call_panel: Entity<CallPanel>,
+    /// Reply/edit mode, the thread panel and the delete dialog.
+    message_ui: actions::MessageUi,
 }
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |this, _, cx| {
+        cx.observe_in(&state, window, |this, _, window, cx| {
             this.stop_typing_outside_selected_room(cx);
+            this.sync_message_room(window, cx);
             cx.notify()
         })
         .detach();
@@ -41,6 +47,9 @@ impl Workspace {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
                 InputEvent::Change => this.on_composer_change(cx),
+                InputEvent::PressUp | InputEvent::PressEscape => {
+                    this.on_composer_key(event, window, cx)
+                }
                 _ => {}
             },
         )
@@ -52,8 +61,14 @@ impl Workspace {
         let sidebar = cx.new(|cx| Sidebar::new(security.clone(), window, cx));
 
         let call_panel = cx.new(CallPanel::new);
+        cx.subscribe_in(
+            &timeline,
+            window,
+            |this, _, intent: &MessageIntent, window, cx| this.on_intent(intent, window, cx),
+        )
+        .detach();
 
-        Self {
+        let mut this = Self {
             state,
             composer,
             sidebar,
@@ -63,7 +78,11 @@ impl Workspace {
             typing_generation: 0,
             emoji_picker: None,
             call_panel,
-        }
+            message_ui: Default::default(),
+        };
+        // A room may be selected already.
+        this.sync_message_room(window, cx);
+        this
     }
 
     fn on_composer_change(&mut self, cx: &mut Context<Self>) {
@@ -145,6 +164,9 @@ impl Workspace {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_in_mode(window, cx) {
+            return;
+        }
         let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
         let state = self.state.read(cx);
         let Some(room_id) = state.selected_room.clone() else {
@@ -208,6 +230,7 @@ impl Workspace {
             )
             .child(self.call_panel.clone())
             .child(self.timeline.clone())
+            .children(self.render_mode_bar(cx))
             .child(
                 h_flex()
                     .relative()
@@ -254,9 +277,11 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .child(self.sidebar.clone())
-                    .child(self.render_room(cx)),
+                    .child(self.render_room(cx))
+                    .children(self.thread_panel()),
             )
             // Dialogs fill the whole workspace, so they come last.
             .child(self.security.clone())
+            .children(self.render_delete_dialog(cx))
     }
 }

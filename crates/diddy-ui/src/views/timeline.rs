@@ -6,14 +6,20 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use diddy_core::{
-    CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, PAGINATION_BATCH, SendState,
-    TimelineItem, TimelineUpdate, UserRef,
+    CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, PAGINATION_BATCH, RoomPermissions,
+    SendState, TimelineItem, TimelineUpdate, UserRef,
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, FollowMode, FontWeight, ListAlignment, ListScrollEvent,
-    ListState, Pixels, SharedString, Window, div, list, px,
+    AnyElement, ElementId, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment,
+    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
+    div, list, px,
 };
+
+use super::message_actions::{
+    self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
+};
+use crate::message_model::{Available, index_of_event, last_editable, message_text};
 
 use crate::components::{Avatar, Button, Spinner, h_flex, v_flex};
 use crate::rich_text::{RichText, rich_text_element};
@@ -57,7 +63,14 @@ pub struct TimelineView {
     /// Parsed message bodies by item id, with the source they were parsed
     /// from so edits are re-parsed. Also keeps revealed spoilers across frames.
     rich: HashMap<String, (String, Rc<RichText>)>,
+    /// What we may do in the open room; decides which message actions show.
+    permissions: RoomPermissions,
+    /// The right-click menu: where it opened and for which message.
+    menu: Option<(Point<Pixels>, Box<EventItem>)>,
+    picker: Option<ReactionPicker>,
 }
+
+impl EventEmitter<MessageIntent> for TimelineView {}
 
 impl TimelineView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -95,7 +108,121 @@ impl TimelineView {
             last_read_event: None,
             typing: Vec::new(),
             rich: HashMap::new(),
+            permissions: RoomPermissions::default(),
+            menu: None,
+            picker: None,
         }
+    }
+
+    /// Our newest message that can still be edited (for the Up key).
+    pub fn last_own_editable(&self) -> Option<EventItem> {
+        last_editable(&self.items).cloned()
+    }
+
+    fn load_permissions(&self, room_id: String, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().room_permissions(room_id.clone());
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(permissions) => {
+                this.update(cx, |this, cx| {
+                    if this.is_current(&room_id) {
+                        this.permissions = permissions;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            Err(err) => tracing::warn!("loading the room permissions failed: {err:#}"),
+        })
+        .detach();
+    }
+
+    fn toggle_reaction(&self, event_id: String, key: String, cx: &mut Context<Self>) {
+        if let Some(room_id) = self.room_id.clone() {
+            let request = self
+                .state
+                .read(cx)
+                .core()
+                .toggle_reaction(room_id, None, event_id, key);
+            detach_logged(cx, request, "toggling the reaction");
+        }
+    }
+
+    fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
+        if let Some(ix) = index_of_event(&self.items, event_id) {
+            self.list.scroll_to_reveal_item(ix);
+            self.at_bottom = false;
+            cx.notify();
+        }
+    }
+
+    fn on_message_action(
+        &mut self,
+        event: &EventItem,
+        action: MessageAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(event_id) = event.event_id.clone() else {
+            return;
+        };
+        match action {
+            MessageAction::React(key) => self.toggle_reaction(event_id, key, cx),
+            MessageAction::OpenPicker => {
+                let recents = self
+                    .state
+                    .read(cx)
+                    .core()
+                    .data_dir()
+                    .join("emoji-recents.json");
+                self.picker = Some(ReactionPicker::open(
+                    event_id,
+                    recents,
+                    window.mouse_position(),
+                    window,
+                    cx,
+                    |this: &mut Self, event_id, picked, _, cx| {
+                        if let crate::emoji::EmojiPickerEvent::Picked(emoji) = picked {
+                            this.toggle_reaction(event_id.to_owned(), emoji.clone(), cx);
+                        }
+                        this.picker = None;
+                        cx.notify();
+                    },
+                ));
+                cx.notify();
+            }
+            MessageAction::Reply => cx.emit(MessageIntent::Reply(Box::new(event.clone()))),
+            MessageAction::ReplyInThread | MessageAction::OpenThread => {
+                let root_event_id = event.relations.thread_root.clone().unwrap_or(event_id);
+                cx.emit(MessageIntent::OpenThread { root_event_id });
+            }
+            MessageAction::Edit => cx.emit(MessageIntent::Edit(Box::new(event.clone()))),
+            MessageAction::Delete => cx.emit(MessageIntent::Delete {
+                event: Box::new(event.clone()),
+                thread_root: None,
+            }),
+            MessageAction::Copy => {
+                if let Some(text) = message_text(event) {
+                    actions::copy_text(text, cx);
+                }
+            }
+            MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
+        }
+    }
+
+    fn action_handler(&self, event: &EventItem, cx: &mut Context<Self>) -> ActionHandler {
+        let view = cx.weak_entity();
+        let event = Rc::new(event.clone());
+        Rc::new(move |action, window, cx| {
+            view.update(cx, |this, cx| {
+                this.on_message_action(&event, action, window, cx)
+            })
+            .ok();
+        })
+    }
+
+    fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
+        self.menu = Some((position, Box::new(event.clone())));
+        cx.notify();
     }
 
     /// Scrolls to the newest message and follows new ones again, e.g. after the
@@ -127,8 +254,12 @@ impl TimelineView {
         self.at_bottom = true;
         self.last_read_event = None;
         self.typing.clear();
+        self.menu = None;
+        self.picker = None;
+        self.permissions = RoomPermissions::default();
         if let Some(new) = &selected {
             detach_logged(cx, core.open_room(new.clone()), "opening the room");
+            self.load_permissions(new.clone(), cx);
         }
         self.room_id = selected;
         cx.notify();
@@ -283,7 +414,7 @@ impl TimelineView {
                 .state
                 .read(cx)
                 .core()
-                .retry_send(room_id, transaction_id);
+                .retry_send(room_id, None, transaction_id);
             detach_logged(cx, request, "retrying to send");
         }
     }
@@ -294,7 +425,7 @@ impl TimelineView {
                 .state
                 .read(cx)
                 .core()
-                .abort_send(room_id, transaction_id);
+                .abort_send(room_id, None, transaction_id);
             detach_logged(cx, request, "removing the unsent message");
         }
     }
@@ -459,24 +590,70 @@ impl TimelineView {
         let receipts =
             (!event.read_receipts.is_empty()).then(|| render_receipts(&event.read_receipts, cx));
 
+        let available = Available::for_event(event, self.permissions, false);
+        let handler = self.action_handler(event, cx);
+        let quote = event
+            .relations
+            .in_reply_to
+            .as_ref()
+            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme));
+        let chips = actions::reaction_chips(
+            ix,
+            &event.relations.reactions,
+            &handler,
+            available.react,
+            &theme,
+        );
+        let thread = event
+            .relations
+            .thread_summary
+            .as_ref()
+            .map(|summary| actions::thread_summary(ix, summary, &handler, &theme));
+        let group = SharedString::from(format!("message-{ix}"));
+        let context_event = event.clone();
+
         h_flex()
             .id(ElementId::named_usize("event", ix))
+            .group(group.clone())
+            .relative()
             .items_start()
             .w_full()
             .px_4()
             .pt(if group_start { px(10.) } else { px(0.) })
             .gap_0()
             .when(sending, |row| row.opacity(0.6))
+            .when(available.any(), |row| {
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, down: &MouseDownEvent, _, cx| {
+                        this.open_menu(down.position, &context_event, cx)
+                    }),
+                )
+            })
             .child(gutter)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .children(header)
+                    .children(quote)
                     .child(render_content(event, rich, cx))
+                    .children(chips)
+                    .children(thread)
                     .children(actions)
                     .children(receipts),
             )
+            .when(available.any(), |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top(px(-8.))
+                        .right_4()
+                        .invisible()
+                        .group_hover(group, |style| style.visible())
+                        .child(actions::hover_bar(ix, available, &handler, &theme)),
+                )
+            })
             .into_any_element()
     }
 }
@@ -595,6 +772,28 @@ impl Render for TimelineView {
 
         let busy = self.paginating || (!self.loaded && self.room_id.is_some());
         let typing = typing_text(&self.typing);
+        let menu = self.menu.clone().map(|(position, event)| {
+            let available = Available::for_event(&event, self.permissions, false);
+            let handler = self.action_handler(&event, cx);
+            let view = cx.weak_entity();
+            actions::context_menu(position, available, &handler, move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.menu = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        let picker = self.picker.as_ref().map(|picker| {
+            let view = cx.weak_entity();
+            picker.render(move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.picker = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
 
         v_flex()
             .flex_1()
@@ -633,5 +832,7 @@ impl Render for TimelineView {
                     .text_color(theme.muted_foreground)
                     .children(typing),
             )
+            .children(menu)
+            .children(picker)
     }
 }

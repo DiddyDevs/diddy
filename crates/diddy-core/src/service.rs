@@ -33,6 +33,7 @@ pub use register::{
     normalize_registration_username,
 };
 
+mod message_actions;
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
 
@@ -68,6 +69,7 @@ struct Inner {
     idle: AtomicBool,
     is_dnd: AtomicBool,
     timelines: timelines::Timelines,
+    threads: message_actions::Threads,
     /// Privacy settings; see [`Core::set_privacy`].
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
@@ -117,6 +119,7 @@ impl Core {
                 idle: AtomicBool::new(false),
                 is_dnd: AtomicBool::new(false),
                 timelines: Default::default(),
+                threads: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 calls: Default::default(),
@@ -500,6 +503,7 @@ impl Core {
             return Ok(());
         };
         self.inner.timelines.clear();
+        self.inner.threads.close();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();

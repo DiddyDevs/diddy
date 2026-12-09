@@ -268,7 +268,7 @@ impl AppState {
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }
-            CoreEvent::Timeline { .. } | CoreEvent::Typing { .. } => {
+            CoreEvent::Timeline { .. } | CoreEvent::Typing { .. } | CoreEvent::Thread { .. } => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;
