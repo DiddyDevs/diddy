@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod components;
+pub mod rail;
 pub mod state;
 pub mod theme;
 pub mod views;

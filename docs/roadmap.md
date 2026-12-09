@@ -14,7 +14,7 @@ Feature reference: the [previous client](https://github.com/Lndr2501/diddy).
 ## 2. Everyday use
 
 - [ ] E2EE: device verification (emoji/QR), recovery key, key backup
-- [ ] Spaces in the sidebar, direct messages
+- [x] Spaces in the sidebar, direct messages
 - [ ] Replies, edits, redactions, reactions, threads
 - [ ] Images, files, avatars, media cache
 - [ ] System notifications, badge and tray

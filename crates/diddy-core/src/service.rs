@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use matrix_sdk::ruma::{RoomId, events::room::message::RoomMessageEventContent};
+use matrix_sdk::ruma::{RoomId, UserId, events::room::message::RoomMessageEventContent};
 use matrix_sdk::{Client, SessionChange};
 use matrix_sdk_ui::sync_service::{self, SyncService};
 use tokio::runtime::Runtime;
@@ -11,6 +11,7 @@ use tracing::{info, warn};
 
 use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState};
 use crate::paths::AppPaths;
+use crate::room_state;
 use crate::session::{self, StoredSession};
 
 #[derive(Clone, Debug)]
@@ -116,6 +117,32 @@ impl Core {
             room.send(RoomMessageEventContent::text_markdown(body))
                 .await?;
             Ok(())
+        })
+    }
+
+    /// Opens the direct chat with `user_id` and returns its room id. Reuses an
+    /// existing chat instead of creating a second one.
+    pub fn start_dm(&self, user_id: String) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let user_id = UserId::parse(user_id.trim()).map_err(|_| {
+                anyhow::anyhow!("That is not a valid Matrix ID, e.g. @alice:example.org.")
+            })?;
+            if user_id.as_str() == client.user_id().map_or("", |own| own.as_str()) {
+                bail!("You cannot start a chat with yourself.");
+            }
+            let room = match client.get_dm_room(&user_id) {
+                Some(room) => room,
+                None => client
+                    .create_dm(&user_id)
+                    .await
+                    .context("Could not create the chat.")?,
+            };
+            // The room list only refreshes on the next sync; the UI wants to
+            // select the room right away.
+            core.emit_room_state(&client).await;
+            Ok(room.room_id().to_string())
         })
     }
 
@@ -243,10 +270,17 @@ impl Core {
 
     async fn watch_rooms(self, client: Client) {
         let mut updates = client.subscribe_to_all_room_updates();
-        self.emit(CoreEvent::Rooms(room_summaries(&client).await));
+        self.emit_room_state(&client).await;
         while let Ok(_) | Err(RecvError::Lagged(_)) = updates.recv().await {
-            self.emit(CoreEvent::Rooms(room_summaries(&client).await));
+            self.emit_room_state(&client).await;
         }
+    }
+
+    /// Spaces first, so the UI never sees rooms that point to unknown spaces.
+    async fn emit_room_state(&self, client: &Client) {
+        let state = room_state::load(client).await;
+        self.emit(CoreEvent::Spaces(state.spaces));
+        self.emit(CoreEvent::Rooms(state.rooms));
     }
 
     async fn watch_sync(self, sync: Arc<SyncService>) {
@@ -305,32 +339,8 @@ impl Core {
     }
 }
 
-async fn room_summaries(client: &Client) -> Vec<RoomSummary> {
-    let mut rooms = Vec::new();
-    for room in client.joined_rooms() {
-        let name = match room.cached_display_name() {
-            Some(name) => name.to_string(),
-            None => match room.display_name().await {
-                Ok(name) => name.to_string(),
-                Err(_) => room.room_id().to_string(),
-            },
-        };
-        let counts = room.unread_notification_counts();
-        rooms.push(RoomSummary {
-            id: room.room_id().to_string(),
-            name,
-            is_direct: room.is_direct().await.unwrap_or(false),
-            unread_notifications: counts.notification_count,
-            unread_highlights: counts.highlight_count,
-            recency: room.recency_stamp().map(u64::from),
-        });
-    }
-    sort_rooms(&mut rooms);
-    rooms
-}
-
 /// Most recent activity first, then by name.
-fn sort_rooms(rooms: &mut [RoomSummary]) {
+pub(crate) fn sort_rooms(rooms: &mut [RoomSummary]) {
     rooms.sort_by(|a, b| {
         b.recency
             .cmp(&a.recency)
@@ -350,6 +360,9 @@ mod tests {
             unread_notifications: 0,
             unread_highlights: 0,
             recency,
+            parent_space_ids: Vec::new(),
+            dm_user_id: None,
+            dm_display_name: None,
         }
     }
 

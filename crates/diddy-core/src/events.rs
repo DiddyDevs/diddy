@@ -23,14 +23,43 @@ pub struct RoomSummary {
     pub unread_highlights: u64,
     /// Server-provided ordering key, higher is more recent.
     pub recency: Option<u64>,
+    /// Spaces that list this room as a child, sorted by id. Empty for rooms
+    /// outside any joined space.
+    pub parent_space_ids: Vec<String>,
+    /// The other person in a direct chat.
+    pub dm_user_id: Option<String>,
+    /// Their profile name in this room, if they have set one.
+    pub dm_display_name: Option<String>,
+}
+
+impl RoomSummary {
+    /// What to show in lists: the partner's name for direct chats.
+    pub fn title(&self) -> &str {
+        self.dm_display_name.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// A joined space. Spaces never appear in [`CoreEvent::Rooms`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpaceSummary {
+    pub id: String,
+    pub name: String,
+    /// Joined spaces that list this one. Empty for top-level spaces. Edges that
+    /// would form a cycle are already removed.
+    pub parent_ids: Vec<String>,
+    /// Ids of child rooms and sub-spaces in display order. Only joined ones.
+    pub children: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub enum CoreEvent {
     Session(SessionState),
     Sync(SyncState),
-    /// The complete, sorted list of joined rooms.
+    /// The complete, sorted list of joined rooms, without spaces.
     Rooms(Vec<RoomSummary>),
+    /// All joined spaces, sorted by name. Sent right before the matching
+    /// [`CoreEvent::Rooms`].
+    Spaces(Vec<SpaceSummary>),
     /// The homeserver rejected the access token; the user must log in again.
     SessionExpired,
 }

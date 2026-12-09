@@ -5,10 +5,12 @@
 
 pub mod events;
 pub mod paths;
+mod room_state;
 mod service;
 mod session;
+mod spaces;
 
-pub use events::{CoreEvent, RoomSummary, SessionState, SyncState};
+pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState};
 pub use paths::AppPaths;
 pub use service::{Core, LoginRequest};
 

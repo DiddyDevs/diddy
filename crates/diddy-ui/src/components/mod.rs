@@ -6,6 +6,7 @@ mod button;
 mod context_menu;
 mod spinner;
 mod text_input;
+mod tooltip;
 mod undo;
 
 pub use avatar::Avatar;
@@ -13,6 +14,7 @@ pub use button::{Button, ButtonVariant};
 pub use context_menu::ContextMenu;
 pub use spinner::Spinner;
 pub use text_input::{InputEvent, TextInput};
+pub use tooltip::Tooltip;
 
 use gpui::{App, Div, Styled, div};
 

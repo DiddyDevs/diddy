@@ -1,0 +1,478 @@
+//! What the space rail and the room list show, as plain functions.
+//!
+//! Kept free of GPUI so the filtering, ordering and badge rules can be tested.
+
+use std::collections::{HashMap, HashSet};
+
+use diddy_core::{RoomSummary, SpaceSummary};
+
+/// The entry selected in the space rail.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RailSelection {
+    /// Rooms outside any space, without direct chats.
+    #[default]
+    Home,
+    DirectMessages,
+    Space(String),
+}
+
+/// Unread counters, summed over several rooms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unread {
+    pub notifications: u64,
+    pub highlights: u64,
+}
+
+impl Unread {
+    fn add(&mut self, room: &RoomSummary) {
+        self.notifications += room.unread_notifications;
+        self.highlights += room.unread_highlights;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.notifications == 0 && self.highlights == 0
+    }
+}
+
+/// One row of the room list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListEntry<'a> {
+    /// A collapsible sub-space.
+    Header {
+        space: &'a SpaceSummary,
+        depth: usize,
+        collapsed: bool,
+        unread: Unread,
+    },
+    Room {
+        room: &'a RoomSummary,
+        depth: usize,
+    },
+}
+
+/// Spaces that are not inside another joined space, in rail order.
+pub fn top_level_spaces(spaces: &[SpaceSummary]) -> Vec<&SpaceSummary> {
+    let known: HashSet<&str> = spaces.iter().map(|space| space.id.as_str()).collect();
+    spaces
+        .iter()
+        .filter(|space| {
+            space
+                .parent_ids
+                .iter()
+                .all(|parent| !known.contains(parent.as_str()))
+        })
+        .collect()
+}
+
+/// A selected space can disappear (left, or logout); then there is nothing
+/// to show and the UI falls back to Home.
+pub fn is_valid(selection: &RailSelection, spaces: &[SpaceSummary]) -> bool {
+    match selection {
+        RailSelection::Space(id) => spaces.iter().any(|space| &space.id == id),
+        _ => true,
+    }
+}
+
+/// Rooms that belong to Home: no direct chats, not in any joined space.
+fn is_home_room(room: &RoomSummary, known_spaces: &HashSet<&str>) -> bool {
+    !room.is_direct
+        && !room
+            .parent_space_ids
+            .iter()
+            .any(|parent| known_spaces.contains(parent.as_str()))
+}
+
+fn known_spaces(spaces: &[SpaceSummary]) -> HashSet<&str> {
+    spaces.iter().map(|space| space.id.as_str()).collect()
+}
+
+/// The rows to show for `selection`. `rooms` keeps its order (most recent
+/// first) for Home and direct messages; inside a space the space's own child
+/// order wins.
+pub fn room_list<'a>(
+    selection: &RailSelection,
+    rooms: &'a [RoomSummary],
+    spaces: &'a [SpaceSummary],
+    collapsed: &HashSet<String>,
+) -> Vec<ListEntry<'a>> {
+    match selection {
+        RailSelection::Home => {
+            let known = known_spaces(spaces);
+            rooms
+                .iter()
+                .filter(|room| is_home_room(room, &known))
+                .map(|room| ListEntry::Room { room, depth: 0 })
+                .collect()
+        }
+        RailSelection::DirectMessages => rooms
+            .iter()
+            .filter(|room| room.is_direct)
+            .map(|room| ListEntry::Room { room, depth: 0 })
+            .collect(),
+        RailSelection::Space(id) => {
+            let spaces_by_id: HashMap<&str, &SpaceSummary> =
+                spaces.iter().map(|s| (s.id.as_str(), s)).collect();
+            let Some(&root) = spaces_by_id.get(id.as_str()) else {
+                return Vec::new();
+            };
+            let rooms_by_id: HashMap<&str, &RoomSummary> =
+                rooms.iter().map(|r| (r.id.as_str(), r)).collect();
+            let mut out = Vec::new();
+            let mut visited = HashSet::from([root.id.as_str()]);
+            push_space(
+                root,
+                0,
+                &rooms_by_id,
+                &spaces_by_id,
+                collapsed,
+                &mut visited,
+                &mut out,
+            );
+            out
+        }
+    }
+}
+
+/// Direct rooms first, then sub-spaces as sections. `visited` guards against
+/// cycles even though the core already removes them.
+fn push_space<'a>(
+    space: &'a SpaceSummary,
+    depth: usize,
+    rooms: &HashMap<&str, &'a RoomSummary>,
+    spaces: &HashMap<&str, &'a SpaceSummary>,
+    collapsed: &HashSet<String>,
+    visited: &mut HashSet<&'a str>,
+    out: &mut Vec<ListEntry<'a>>,
+) {
+    let children = || space.children.iter().map(String::as_str);
+    out.extend(
+        children()
+            .filter_map(|id| rooms.get(id))
+            .filter(|room| !room.is_direct)
+            .map(|&room| ListEntry::Room { room, depth }),
+    );
+    for id in children() {
+        let Some(&sub) = spaces.get(id) else { continue };
+        if !visited.insert(sub.id.as_str()) {
+            continue;
+        }
+        let is_collapsed = collapsed.contains(&sub.id);
+        out.push(ListEntry::Header {
+            space: sub,
+            depth,
+            collapsed: is_collapsed,
+            unread: aggregate(sub, rooms, spaces),
+        });
+        if !is_collapsed {
+            push_space(sub, depth + 1, rooms, spaces, collapsed, visited, out);
+        }
+    }
+}
+
+fn aggregate(
+    space: &SpaceSummary,
+    rooms: &HashMap<&str, &RoomSummary>,
+    spaces: &HashMap<&str, &SpaceSummary>,
+) -> Unread {
+    let mut unread = Unread::default();
+    let mut seen_rooms = HashSet::new();
+    let mut seen_spaces = HashSet::from([space.id.as_str()]);
+    let mut pending = vec![space];
+    while let Some(space) = pending.pop() {
+        for id in space.children.iter().map(String::as_str) {
+            if let Some(room) = rooms.get(id) {
+                if !room.is_direct && seen_rooms.insert(id) {
+                    unread.add(room);
+                }
+            } else if let Some(&sub) = spaces.get(id)
+                && seen_spaces.insert(id)
+            {
+                pending.push(sub);
+            }
+        }
+    }
+    unread
+}
+
+/// Badge of a rail entry: Home and DMs sum their own rooms, a space sums all
+/// rooms below it, including sub-spaces. Every room counts once.
+pub fn unread_for(
+    selection: &RailSelection,
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+) -> Unread {
+    let mut unread = Unread::default();
+    match selection {
+        RailSelection::Home => {
+            let known = known_spaces(spaces);
+            for room in rooms.iter().filter(|room| is_home_room(room, &known)) {
+                unread.add(room);
+            }
+        }
+        RailSelection::DirectMessages => {
+            for room in rooms.iter().filter(|room| room.is_direct) {
+                unread.add(room);
+            }
+        }
+        RailSelection::Space(id) => {
+            let rooms_by_id: HashMap<&str, &RoomSummary> =
+                rooms.iter().map(|r| (r.id.as_str(), r)).collect();
+            let spaces_by_id: HashMap<&str, &SpaceSummary> =
+                spaces.iter().map(|s| (s.id.as_str(), s)).collect();
+            if let Some(space) = spaces_by_id.get(id.as_str()) {
+                unread = aggregate(space, &rooms_by_id, &spaces_by_id);
+            }
+        }
+    }
+    unread
+}
+
+/// Name of the selected entry for the sidebar title.
+pub fn title<'a>(selection: &RailSelection, spaces: &'a [SpaceSummary]) -> &'a str {
+    match selection {
+        RailSelection::Home => "Home",
+        RailSelection::DirectMessages => "Direct messages",
+        RailSelection::Space(id) => spaces
+            .iter()
+            .find(|space| &space.id == id)
+            .map_or("Space", |space| space.name.as_str()),
+    }
+}
+
+/// Whether `input` looks like `@localpart:server`, enough to avoid a round
+/// trip for obvious typos. The homeserver has the final say.
+pub fn looks_like_user_id(input: &str) -> bool {
+    let Some(rest) = input.trim().strip_prefix('@') else {
+        return false;
+    };
+    match rest.split_once(':') {
+        Some((local, server)) => {
+            !local.is_empty() && !server.is_empty() && !input.trim().contains(char::is_whitespace)
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(id: &str, parents: &[&str], direct: bool, unread: (u64, u64)) -> RoomSummary {
+        RoomSummary {
+            id: id.into(),
+            name: id.trim_start_matches('!').into(),
+            is_direct: direct,
+            unread_notifications: unread.0,
+            unread_highlights: unread.1,
+            recency: None,
+            parent_space_ids: parents.iter().map(|p| p.to_string()).collect(),
+            dm_user_id: None,
+            dm_display_name: None,
+        }
+    }
+
+    fn space(id: &str, parents: &[&str], children: &[&str]) -> SpaceSummary {
+        SpaceSummary {
+            id: id.into(),
+            name: id.trim_start_matches('!').into(),
+            parent_ids: parents.iter().map(|p| p.to_string()).collect(),
+            children: children.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    fn ids(entries: &[ListEntry<'_>]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                ListEntry::Room { room, depth } => format!("{depth}:{}", room.id),
+                ListEntry::Header {
+                    space,
+                    depth,
+                    collapsed,
+                    ..
+                } => format!("{depth}:{}{}", space.id, if *collapsed { "+" } else { "-" }),
+            })
+            .collect()
+    }
+
+    /// !top { !b, !a, !sub { !c } }, plus !loose, a DM and a DM inside !top.
+    fn fixture() -> (Vec<RoomSummary>, Vec<SpaceSummary>) {
+        let rooms = vec![
+            room("!loose", &[], false, (1, 0)),
+            room("!dm", &[], true, (4, 1)),
+            room("!a", &["!top"], false, (2, 0)),
+            room("!b", &["!top"], false, (0, 0)),
+            room("!c", &["!sub"], false, (3, 2)),
+            room("!dm-in-space", &["!top"], true, (7, 0)),
+        ];
+        let spaces = vec![
+            space("!sub", &["!top"], &["!c"]),
+            space(
+                "!top",
+                &[],
+                &["!b", "!sub", "!a", "!dm-in-space", "!not-joined"],
+            ),
+        ];
+        (rooms, spaces)
+    }
+
+    #[test]
+    fn home_shows_orphans_without_dms() {
+        let (rooms, spaces) = fixture();
+        let list = room_list(&RailSelection::Home, &rooms, &spaces, &HashSet::new());
+        assert_eq!(ids(&list), ["0:!loose"]);
+    }
+
+    #[test]
+    fn room_whose_parent_is_gone_falls_back_to_home() {
+        let (rooms, _) = fixture();
+        let list = room_list(&RailSelection::Home, &rooms, &[], &HashSet::new());
+        assert_eq!(ids(&list), ["0:!loose", "0:!a", "0:!b", "0:!c"]);
+    }
+
+    #[test]
+    fn dms_list_only_direct_chats_in_given_order() {
+        let (rooms, spaces) = fixture();
+        let list = room_list(
+            &RailSelection::DirectMessages,
+            &rooms,
+            &spaces,
+            &HashSet::new(),
+        );
+        assert_eq!(ids(&list), ["0:!dm", "0:!dm-in-space"]);
+    }
+
+    #[test]
+    fn space_lists_rooms_in_child_order_then_sub_spaces() {
+        let (rooms, spaces) = fixture();
+        let list = room_list(
+            &RailSelection::Space("!top".into()),
+            &rooms,
+            &spaces,
+            &HashSet::new(),
+        );
+        assert_eq!(ids(&list), ["0:!b", "0:!a", "0:!sub-", "1:!c"]);
+    }
+
+    #[test]
+    fn collapsed_sub_space_hides_its_rooms_but_keeps_its_badge() {
+        let (rooms, spaces) = fixture();
+        let collapsed = HashSet::from(["!sub".to_string()]);
+        let list = room_list(
+            &RailSelection::Space("!top".into()),
+            &rooms,
+            &spaces,
+            &collapsed,
+        );
+        assert_eq!(ids(&list), ["0:!b", "0:!a", "0:!sub+"]);
+        let ListEntry::Header { unread, .. } = &list[2] else {
+            panic!("expected a header");
+        };
+        assert_eq!(
+            *unread,
+            Unread {
+                notifications: 3,
+                highlights: 2
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_space_is_empty() {
+        let (rooms, spaces) = fixture();
+        let selection = RailSelection::Space("!gone".into());
+        assert!(room_list(&selection, &rooms, &spaces, &HashSet::new()).is_empty());
+        assert!(!is_valid(&selection, &spaces));
+        assert!(is_valid(&RailSelection::Home, &[]));
+    }
+
+    #[test]
+    fn cyclic_input_terminates() {
+        let rooms = vec![room("!r", &["!x"], false, (1, 0))];
+        let spaces = vec![
+            space("!x", &["!y"], &["!y", "!r"]),
+            space("!y", &["!x"], &["!x"]),
+        ];
+        let selection = RailSelection::Space("!x".into());
+        let list = room_list(&selection, &rooms, &spaces, &HashSet::new());
+        assert_eq!(ids(&list), ["0:!r", "0:!y-"]);
+        assert_eq!(unread_for(&selection, &rooms, &spaces).notifications, 1);
+        assert!(top_level_spaces(&spaces).is_empty());
+    }
+
+    #[test]
+    fn rail_shows_top_level_spaces_only() {
+        let (_, spaces) = fixture();
+        let top: Vec<_> = top_level_spaces(&spaces)
+            .iter()
+            .map(|s| &s.id[..])
+            .collect();
+        assert_eq!(top, ["!top"]);
+    }
+
+    #[test]
+    fn badges_aggregate_per_rail_entry() {
+        let (rooms, spaces) = fixture();
+        let unread = |selection| unread_for(&selection, &rooms, &spaces);
+        // Home: only !loose.
+        assert_eq!(
+            unread(RailSelection::Home),
+            Unread {
+                notifications: 1,
+                highlights: 0
+            }
+        );
+        // DMs: both, wherever they are listed.
+        assert_eq!(
+            unread(RailSelection::DirectMessages),
+            Unread {
+                notifications: 11,
+                highlights: 1
+            }
+        );
+        // !top: !a + !b + (!sub: !c); the DM inside the space does not count.
+        assert_eq!(
+            unread(RailSelection::Space("!top".into())),
+            Unread {
+                notifications: 5,
+                highlights: 2
+            }
+        );
+        assert!(unread(RailSelection::Space("!gone".into())).is_empty());
+    }
+
+    #[test]
+    fn room_in_two_sub_spaces_counts_once() {
+        let rooms = vec![room("!r", &["!a", "!b"], false, (2, 1))];
+        let spaces = vec![
+            space("!top", &[], &["!a", "!b"]),
+            space("!a", &["!top"], &["!r"]),
+            space("!b", &["!top"], &["!r"]),
+        ];
+        let unread = unread_for(&RailSelection::Space("!top".into()), &rooms, &spaces);
+        assert_eq!(unread.notifications, 2);
+    }
+
+    #[test]
+    fn titles() {
+        let (_, spaces) = fixture();
+        assert_eq!(title(&RailSelection::Home, &spaces), "Home");
+        assert_eq!(
+            title(&RailSelection::DirectMessages, &spaces),
+            "Direct messages"
+        );
+        assert_eq!(title(&RailSelection::Space("!top".into()), &spaces), "top");
+        assert_eq!(title(&RailSelection::Space("!x".into()), &spaces), "Space");
+    }
+
+    #[test]
+    fn user_id_shape() {
+        assert!(looks_like_user_id("@alice:example.org"));
+        assert!(looks_like_user_id("  @alice:example.org "));
+        assert!(!looks_like_user_id("alice:example.org"));
+        assert!(!looks_like_user_id("@alice"));
+        assert!(!looks_like_user_id("@:example.org"));
+        assert!(!looks_like_user_id("@alice:"));
+        assert!(!looks_like_user_id("@al ice:example.org"));
+    }
+}
