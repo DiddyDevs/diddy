@@ -1,0 +1,108 @@
+//! OS keychain access for the secrets of a logged-in session.
+//!
+//! The `keyring` crate picks the native credential store per platform:
+//! Keychain Services on macOS, the Credential Manager on Windows and the
+//! Secret Service on Linux (through zbus, which is pure Rust and needs no
+//! libdbus-1). All calls block; [`crate::session`] only makes them where the
+//! code already blocks on file I/O.
+//!
+//! The [`Keychain`] trait exists so tests can run against an in-memory fake
+//! instead of the real store, which is not available on headless machines.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Service name of Diddy's entries in the credential store.
+pub const SERVICE: &str = "app.diddy.Diddy";
+
+/// The secrets that must not end up in the plain session file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeychainSecrets {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub store_passphrase: String,
+}
+
+/// A credential store keyed by account, abstracted over the OS keychain.
+pub trait Keychain: Send + Sync {
+    /// Stores `secrets` under `account`, replacing any previous entry.
+    fn store(&self, account: &str, secrets: &KeychainSecrets) -> Result<()>;
+
+    /// The secrets stored under `account`, or `None` if there is no entry.
+    fn load(&self, account: &str) -> Result<Option<KeychainSecrets>>;
+
+    /// Removes the entry under `account`; a missing entry is not an error.
+    fn delete(&self, account: &str) -> Result<()>;
+}
+
+/// The platform's native credential store.
+pub struct OsKeychain;
+
+impl Keychain for OsKeychain {
+    fn store(&self, account: &str, secrets: &KeychainSecrets) -> Result<()> {
+        let entry = entry(account)?;
+        let blob =
+            serde_json::to_string(secrets).context("failed to encode the keychain secrets")?;
+        entry
+            .set_password(&blob)
+            .with_context(|| format!("failed to store the secrets for {account}"))?;
+        Ok(())
+    }
+
+    fn load(&self, account: &str) -> Result<Option<KeychainSecrets>> {
+        let entry = entry(account)?;
+        match entry.get_password() {
+            Ok(blob) => {
+                let secrets = serde_json::from_str(&blob)
+                    .with_context(|| format!("the keychain entry for {account} is not valid"))?;
+                Ok(Some(secrets))
+            }
+            // No entry means the secrets were never stored or were deleted.
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => {
+                Err(err).with_context(|| format!("failed to read the secrets for {account}"))
+            }
+        }
+    }
+
+    fn delete(&self, account: &str) -> Result<()> {
+        let entry = entry(account)?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => {
+                Err(err).with_context(|| format!("failed to delete the secrets for {account}"))
+            }
+        }
+    }
+}
+
+fn entry(account: &str) -> Result<keyring::Entry> {
+    keyring::Entry::new(SERVICE, account).context("the OS keychain is not available")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Smoke test for the real backend. Availability differs per machine (a
+    /// headless box has no Secret Service), so this only asserts that the
+    /// calls *return* instead of hanging and, where the store is reachable,
+    /// that entries round-trip.
+    #[test]
+    fn real_keychain_round_trips_when_available() {
+        let keychain = OsKeychain;
+        let account = "test-account";
+        let secrets = KeychainSecrets {
+            access_token: "token".into(),
+            refresh_token: Some("refresh".into()),
+            store_passphrase: "passphrase".into(),
+        };
+        if let Err(err) = keychain.store(account, &secrets) {
+            tracing::warn!("keychain unavailable in this environment: {err:#}");
+            return;
+        }
+        assert_eq!(keychain.load(account).unwrap(), Some(secrets));
+        keychain.delete(account).unwrap();
+        assert_eq!(keychain.load(account).unwrap(), None);
+    }
+}

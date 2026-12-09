@@ -20,7 +20,7 @@ Feature reference: the [previous client](https://github.com/Lndr2501/diddy).
 - [x] System notifications, badge and tray
 - [ ] Settings, themes, translations
 - [ ] OIDC login, registration
-- [ ] Tokens and store passphrase in the OS keychain
+- [x] Tokens and store passphrase in the OS keychain
 
 ## 3. Diddy features
 

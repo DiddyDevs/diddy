@@ -24,6 +24,7 @@ directories.workspace = true
 rand.workspace = true
 tracing.workspace = true
 unicode-segmentation.workspace = true
+keyring.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

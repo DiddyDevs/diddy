@@ -35,6 +35,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
 rand = "0.9"
+# OS keychain for session secrets. The default `v1` feature picks the native
+# store per platform: Keychain Services (macOS), Credential Manager (Windows)
+# and the zbus-based Secret Service on Linux (pure Rust, no libdbus-1 needed).
+keyring = "4.2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
