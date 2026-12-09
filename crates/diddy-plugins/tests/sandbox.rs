@@ -106,6 +106,25 @@ fn an_endless_loop_is_stopped_by_the_wall_clock_even_with_fuel_to_spare() {
 }
 
 #[test]
+fn a_plugin_that_sleeps_is_stopped_by_the_wall_clock() {
+    let dir = tmp();
+    let wasm = component(INIT_EMPTY, ON_MESSAGE_SLEEP, ON_COMMAND_HANDLED);
+    let limits = Limits {
+        wall_clock_per_call: Duration::from_millis(150),
+        ..Limits::default()
+    };
+    let mut plugin = runtime(limits)
+        .load(&wasm, host_config(&[], dir.path().join("s.json"), None))
+        .expect("load");
+    let started = Instant::now();
+    assert_eq!(
+        plugin.on_message(&message("!r:x", "hi")),
+        Err(CallError::Timeout)
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
 fn a_trap_is_an_error_not_a_panic_and_the_runtime_stays_usable() {
     let dir = tmp();
     let rt = runtime(Limits::default());

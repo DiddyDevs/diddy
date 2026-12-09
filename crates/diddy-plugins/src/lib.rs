@@ -16,6 +16,9 @@ mod bindings {
     wasmtime::component::bindgen!({
         path: "wit",
         world: "plugin",
+        // Calls into a plugin are futures, so that the host can give up on one
+        // that is waiting inside WASI (see `runtime.rs`).
+        exports: { default: async },
     });
 }
 

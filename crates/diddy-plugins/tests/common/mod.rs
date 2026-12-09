@@ -104,9 +104,18 @@ pub const CALL_SET: &str =
 pub const CALL_DEL: &str = "(call $del (i32.const 1040) (i32.const 3) (i32.const 2048))";
 pub const CALL_USER_ID: &str = "(call $own_user_id (i32.const 2048))";
 
+/// Waits 20 seconds inside a WASI host function, as `thread::sleep` would. No
+/// wasm instructions run meanwhile, so neither fuel nor epochs can stop it.
+pub const ON_MESSAGE_SLEEP: &str = r#"
+(func (export "on-message")
+  (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i64 i32)
+  (call $block (call $subscribe (i64.const 20000000000))))
+"#;
+
 /// Builds a component binary from the three exports (plus any data/functions
 /// they bring along). Host imports are available as `$log`, `$own_user_id`,
-/// `$send`, `$notify`, `$get`, `$set` and `$del`; memory is imported.
+/// `$send`, `$notify`, `$get`, `$set` and `$del`, WASI timers as `$subscribe`
+/// and `$block`; memory is imported.
 pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
     let text = format!(
         r#"
@@ -160,8 +169,26 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
     (export "storage-set" (func $set_c))
     (export "storage-delete" (func $del_c)))
 
+  (import "wasi:io/poll@0.2.0" (instance $poll
+    (export "pollable" (type $p (sub resource)))
+    (export "[method]pollable.block" (func (param "self" (borrow $p))))))
+  (alias export $poll "pollable" (type $pollable))
+  (import "wasi:clocks/monotonic-clock@0.2.0" (instance $clock
+    (alias outer 1 $pollable (type $outer))
+    (export "pollable" (type $p (eq $outer)))
+    (export "subscribe-duration" (func (param "when" u64) (result (own $p))))))
+  (alias export $poll "[method]pollable.block" (func $block_f))
+  (alias export $clock "subscribe-duration" (func $subscribe_f))
+  (core func $block_c (canon lower (func $block_f)))
+  (core func $subscribe_c (canon lower (func $subscribe_f)))
+  (core instance $wasi_inst
+    (export "subscribe" (func $subscribe_c))
+    (export "block" (func $block_c)))
+
   (core module $Main
     (import "libc" "memory" (memory 1))
+    (import "wasi" "subscribe" (func $subscribe (param i64) (result i32)))
+    (import "wasi" "block" (func $block (param i32)))
     (import "host" "log" (func $log (param i32 i32 i32)))
     (import "host" "own-user-id" (func $own_user_id (param i32)))
     (import "host" "send-message" (func $send (param i32 i32 i32)))
@@ -175,7 +202,8 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
   )
   (core instance $main (instantiate $Main
     (with "libc" (instance $libc))
-    (with "host" (instance $host_inst))))
+    (with "host" (instance $host_inst))
+    (with "wasi" (instance $wasi_inst))))
   (alias core export $main "init" (core func $init_c))
   (alias core export $main "on-message" (core func $on_message_c))
   (alias core export $main "on-command" (core func $on_command_c))

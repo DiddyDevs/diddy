@@ -16,6 +16,8 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+# The timeout around plugin calls and what WASI timers run on.
+tokio.workspace = true
 semver = "1"
 # Only what hosting a component needs: Cranelift to compile it, the component
 # model for the typed WIT interface, `async` because wasmtime-wasi's preview 2

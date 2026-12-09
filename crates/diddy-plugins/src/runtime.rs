@@ -1,10 +1,11 @@
 //! The WebAssembly sandbox: one engine, one store per plugin instance.
 //!
 //! Every call into a plugin runs with a fuel budget (deterministic: counts
-//! instructions) and an epoch deadline (wall clock: also stops a plugin that
-//! blocks inside a host call or spends fuel slowly), and each store caps memory
-//! growth. A plugin that exceeds any of these gets a trap, which comes back as
-//! a [`CallError`]; nothing a plugin does unwinds into the application.
+//! instructions) and a wall-clock limit, and each store caps memory growth. The
+//! clock is enforced twice: an epoch deadline traps wasm that is still
+//! computing, and a timeout abandons a call that waits inside a WASI function
+//! (a sleeping plugin executes no instructions). A plugin that exceeds any limit
+//! gets a [`CallError`]; nothing a plugin does unwinds into the application.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -100,14 +101,14 @@ fn first_line(text: &str) -> String {
         .collect()
 }
 
-/// The wasmtime engine plus the thread that advances its epoch. Cheap to
-/// clone; the ticker stops when the last clone and the last plugin are dropped.
+/// The wasmtime engine plus what enforces the time limit. Cheap to clone; its
+/// threads stop when the last clone and the last plugin are dropped.
 #[derive(Clone)]
 pub struct Runtime {
     engine: Engine,
     limits: Limits,
     linker: Arc<Linker<HostState>>,
-    ticker: Arc<EpochTicker>,
+    clock: Arc<Clock>,
 }
 
 impl Runtime {
@@ -123,18 +124,18 @@ impl Runtime {
         let engine = wt(Engine::new(&config)).context("could not start the WebAssembly engine")?;
 
         let mut linker = Linker::new(&engine);
-        wt(wasmtime_wasi::p2::add_to_linker_sync(&mut linker))?;
+        wt(wasmtime_wasi::p2::add_to_linker_async(&mut linker))?;
         wt(Plugin::add_to_linker::<HostState, HasSelf<HostState>>(
             &mut linker,
             |state| state,
         ))?;
 
-        let ticker = Arc::new(EpochTicker::start(&engine));
+        let clock = Arc::new(Clock::start(&engine)?);
         Ok(Self {
             engine,
             limits,
             linker: Arc::new(linker),
-            ticker,
+            clock,
         })
     }
 
@@ -157,17 +158,20 @@ impl Runtime {
         let mut store = Store::new(&self.engine, HostState::new(config, limits));
         store.limiter(|state| &mut state.limits);
         arm(&mut store, self.limits).context("could not set up the sandbox")?;
-        let bindings = {
-            let _ticking = self.ticker.call_started();
-            wt(Plugin::instantiate(&mut store, &component, &self.linker))
-                .context("the component does not implement diddy:plugin/plugin@1.0.0")?
-        };
+        let bindings = self
+            .clock
+            .run(
+                self.limits.wall_clock_per_call,
+                Plugin::instantiate_async(&mut store, &component, &self.linker),
+            )
+            .map_err(anyhow::Error::new)
+            .context("the component does not implement diddy:plugin/plugin@1.0.0")?;
         let mut plugin = LoadedPlugin {
             store,
             bindings,
             limits: self.limits,
             commands: Vec::new(),
-            ticker: self.ticker.clone(),
+            clock: self.clock.clone(),
         };
         if can_register {
             plugin.commands = plugin.run_init().map_err(anyhow::Error::new)?;
@@ -182,6 +186,44 @@ fn arm(store: &mut Store<HostState>, limits: Limits) -> Result<()> {
     let ticks = (limits.wall_clock_per_call.as_millis() / EPOCH_TICK.as_millis()).max(1);
     store.set_epoch_deadline(u64::try_from(ticks).unwrap_or(u64::MAX));
     Ok(())
+}
+
+/// Enforces the wall-clock limit of plugin calls.
+struct Clock {
+    /// Drives the timeout and the WASI timers a plugin may wait on.
+    executor: tokio::runtime::Runtime,
+    ticker: EpochTicker,
+}
+
+impl Clock {
+    fn start(engine: &Engine) -> Result<Self> {
+        let executor = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("plugin-io")
+            .enable_all()
+            .build()
+            .context("could not start the plugin executor")?;
+        Ok(Self {
+            executor,
+            ticker: EpochTicker::start(engine),
+        })
+    }
+
+    /// Runs a call into a plugin on this thread until it returns or `limit`
+    /// has passed.
+    fn run<T>(
+        &self,
+        limit: Duration,
+        call: impl Future<Output = wasmtime::Result<T>>,
+    ) -> Result<T, CallError> {
+        let _ticking = self.ticker.call_started();
+        self.executor.block_on(async {
+            match tokio::time::timeout(limit, call).await {
+                Ok(result) => result.map_err(CallError::from_wasmtime),
+                Err(_) => Err(CallError::Timeout),
+            }
+        })
+    }
 }
 
 /// Advances the engine's epoch while a plugin call is running and sleeps
@@ -270,7 +312,7 @@ pub struct LoadedPlugin {
     bindings: Plugin,
     limits: Limits,
     commands: Vec<CommandSpec>,
-    ticker: Arc<EpochTicker>,
+    clock: Arc<Clock>,
 }
 
 impl LoadedPlugin {
@@ -280,8 +322,10 @@ impl LoadedPlugin {
     }
 
     fn run_init(&mut self) -> Result<Vec<CommandSpec>, CallError> {
-        self.call(None, |bindings, store| bindings.call_init(store))
-            .map(|(specs, _)| clean_commands(specs))
+        self.call(None, async |bindings, store| {
+            bindings.call_init(store).await
+        })
+        .map(|(specs, _)| clean_commands(specs))
     }
 
     /// Delivers a message. Needs the `read-messages` permission, which the
@@ -298,8 +342,8 @@ impl LoadedPlugin {
             is_own: event.is_own,
         };
         let room = Some(event.room_id.clone());
-        self.call(room, |bindings, store| {
-            bindings.call_on_message(store, &event)
+        self.call(room, async |bindings, store| {
+            bindings.call_on_message(store, &event).await
         })
         .map(|((), effects)| effects)
     }
@@ -315,8 +359,8 @@ impl LoadedPlugin {
             room_id: invocation.room_id.clone(),
         };
         let room = Some(invocation.room_id.clone());
-        let (reply, effects) = self.call(room, |bindings, store| {
-            bindings.call_on_command(store, &wit_invocation)
+        let (reply, effects) = self.call(room, async |bindings, store| {
+            bindings.call_on_command(store, &wit_invocation).await
         })?;
         let reply = match reply {
             wit::CommandResult::Send(text) => CommandReply::Send(text),
@@ -329,21 +373,18 @@ impl LoadedPlugin {
     fn call<T>(
         &mut self,
         room: Option<String>,
-        run: impl FnOnce(&Plugin, &mut Store<HostState>) -> wasmtime::Result<T>,
+        run: impl AsyncFnOnce(&Plugin, &mut Store<HostState>) -> wasmtime::Result<T>,
     ) -> Result<(T, Vec<Effect>), CallError> {
         arm(&mut self.store, self.limits).map_err(|err| CallError::Trapped(err.to_string()))?;
         self.store.data_mut().begin_call(room);
-        let result = {
-            let _ticking = self.ticker.call_started();
-            run(&self.bindings, &mut self.store)
-        };
+        let result = self.clock.run(
+            self.limits.wall_clock_per_call,
+            run(&self.bindings, &mut self.store),
+        );
         // Storage written before a trap is still flushed; effects are dropped
         // because a crashed call must not half-act.
         let effects = self.store.data_mut().finish_call();
-        match result {
-            Ok(value) => Ok((value, effects)),
-            Err(err) => Err(CallError::from_wasmtime(err)),
-        }
+        result.map(|value| (value, effects))
     }
 }
 

@@ -104,10 +104,10 @@ per account.
 | | Limit |
 |---|---|
 | Instructions per call | 200 million (wasmtime fuel) |
-| Time per call | 2 seconds |
+| Time per call | 2 seconds, sleeping included |
 | Memory | 64 MiB |
 | `.wasm` file | 32 MiB |
-| Messages sent | 10 per 10 seconds, 32 KiB each, to be queued within one call |
+| Messages sent | 10 per 10 seconds, 32 KiB each |
 | Notifications | 5 per 10 seconds; title 128 bytes, body 1 KiB |
 | Actions (send, notify) per call | 8 |
 | Storage | 256 keys; key 128 bytes, value 64 KiB, 1 MiB in total |
