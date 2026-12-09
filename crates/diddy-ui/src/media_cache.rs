@@ -55,11 +55,20 @@ pub fn image(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Opti
         Some(Entry::Loading | Entry::Failed) => return None,
         None => {}
     }
-    if ui.images.len() >= MAX_IMAGES {
+    let evicted: Vec<_> = if ui.images.len() >= MAX_IMAGES {
         ui.images
-            .retain(|_, entry| matches!(entry, Entry::Loading | Entry::Failed));
-    }
+            .extract_if(|_, entry| matches!(entry, Entry::Ready(_)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     ui.images.insert(key.clone(), Entry::Loading);
+    // GPUI keeps the decoded pixels until told otherwise.
+    for (_, entry) in evicted {
+        if let Entry::Ready(image) = entry {
+            image.remove_asset(cx);
+        }
+    }
 
     let request = AppState::global(cx)
         .read(cx)

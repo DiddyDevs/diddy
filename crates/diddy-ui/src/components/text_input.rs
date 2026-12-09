@@ -144,6 +144,16 @@ pub enum InputEvent {
     PasteAttachments(ClipboardItem),
 }
 
+/// Whether the clipboard holds a picture or files.
+fn holds_attachments(item: &ClipboardItem) -> bool {
+    item.entries.iter().any(|entry| {
+        matches!(
+            entry,
+            ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)
+        )
+    })
+}
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -543,12 +553,7 @@ impl TextInput {
         let item = cx.read_from_clipboard();
         if self.accepts_attachments
             && let Some(item) = &item
-            && item.entries.iter().any(|entry| {
-                matches!(
-                    entry,
-                    ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_)
-                )
-            })
+            && holds_attachments(item)
         {
             cx.emit(InputEvent::PasteAttachments(item.clone()));
             return;
@@ -665,14 +670,9 @@ impl TextInput {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> ContextMenu {
-        let attachments = self.accepts_attachments;
         let can_paste = cx.read_from_clipboard().is_some_and(|item| {
             item.text().is_some_and(|text| !text.is_empty())
-                || (attachments
-                    && item
-                        .entries
-                        .iter()
-                        .any(|e| matches!(e, ClipboardEntry::Image(_))))
+                || (self.accepts_attachments && holds_attachments(&item))
         });
         let keys = |action: &dyn Action| shortcut(action, &self.focus_handle, window, cx);
         let this = cx.entity().downgrade();

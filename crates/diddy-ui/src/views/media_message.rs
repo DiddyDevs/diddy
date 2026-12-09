@@ -126,7 +126,9 @@ fn render_picture(key: &str, media: &MediaContent, cx: &mut Context<TimelineView
                     .left_0()
                     .w(px(width))
                     .h(px(height))
-                    .object_fit(ObjectFit::Contain),
+                    .object_fit(ObjectFit::Contain)
+                    // GPUI only animates a GIF or WebP that has an id.
+                    .id("frames"),
             )
         })
         .when(loading, |el| {

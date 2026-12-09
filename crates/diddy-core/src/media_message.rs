@@ -562,7 +562,7 @@ struct Prepared {
     thumbnail: Option<Thumbnail>,
 }
 
-fn prepare(source: AttachmentSource) -> Result<Prepared> {
+fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> {
     let (filename, bytes) = match source {
         AttachmentSource::Bytes { filename, bytes } => (filename, bytes),
         AttachmentSource::Path(path) => {
@@ -571,14 +571,18 @@ fn prepare(source: AttachmentSource) -> Result<Prepared> {
                 .and_then(|n| n.to_str())
                 .context("the file has no usable name")?
                 .to_owned();
-            let bytes = std::fs::read(&path)
-                .with_context(|| format!("could not read {}", path.display()))?;
+            let unreadable = || format!("could not read {}", path.display());
+            // Checked before reading, so a huge file is never loaded into memory.
+            let size = std::fs::metadata(&path).with_context(unreadable)?.len();
+            check_upload_size(size, max_size)?;
+            let bytes = std::fs::read(&path).with_context(unreadable)?;
             (filename, bytes)
         }
     };
     if bytes.is_empty() {
         bail!("The file is empty.");
     }
+    check_upload_size(bytes.len() as u64, max_size)?;
     let mime_text = guess_mime(&filename, &bytes);
     let mime: mime::Mime = mime_text.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
     let size = UInt::new(bytes.len() as u64);
@@ -627,6 +631,21 @@ fn prepare(source: AttachmentSource) -> Result<Prepared> {
     })
 }
 
+/// The SDK format of a request, and the part of the cache key that names it.
+fn media_format(format: FetchFormat, encrypted: bool) -> (String, MediaFormat) {
+    match (format, encrypted) {
+        (FetchFormat::Thumbnail { width, height }, false) => (
+            format!("scale:{width}x{height}"),
+            MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+                Method::Scale,
+                UInt::from(width),
+                UInt::from(height),
+            )),
+        ),
+        _ => ("file".to_owned(), MediaFormat::File),
+    }
+}
+
 impl Core {
     /// Downloads (and decrypts) a media file. Cached in memory; the SDK also
     /// keeps its own store.
@@ -638,21 +657,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let sdk_source = source.to_sdk()?;
-            let (format_key, format) = match (format, source.is_encrypted()) {
-                (FetchFormat::Thumbnail { width, height }, false) => {
-                    let width = crate::media::rounded_thumbnail_size(width);
-                    let height = crate::media::rounded_thumbnail_size(height);
-                    (
-                        format!("scale:{width}x{height}"),
-                        MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
-                            Method::Scale,
-                            UInt::from(width),
-                            UInt::from(height),
-                        )),
-                    )
-                }
-                _ => ("file".to_owned(), MediaFormat::File),
-            };
+            let (format_key, format) = media_format(format, source.is_encrypted());
             // Plain and encrypted sources of one URI hold different bytes.
             let key = format!("{}:{format_key}:{}", source.uri(), source.is_encrypted());
             core.fetch_cached_source(key, sdk_source, format).await
@@ -679,15 +684,12 @@ impl Core {
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
             let max = core.max_upload_size().await.ok().flatten();
-            let prepared = tokio::task::spawn_blocking(move || {
-                prepare(request.source).map(|p| (p, request.caption))
-            })
-            .await
-            .context("preparing the file was interrupted")??;
-            let (prepared, caption) = prepared;
-            check_upload_size(prepared.bytes.len() as u64, max)?;
+            let prepared = tokio::task::spawn_blocking(move || prepare(request.source, max))
+                .await
+                .context("preparing the file was interrupted")??;
             let (timeline, _) = core.timeline_for(&room_id).await?;
-            let caption = caption
+            let caption = request
+                .caption
                 .map(|c| c.trim().to_owned())
                 .filter(|c| !c.is_empty())
                 .map(TextMessageEventContent::markdown);
@@ -908,6 +910,8 @@ mod tests {
         assert_eq!(reference.uri(), "mxc://example.org/abc");
         assert!(matches!(reference.to_sdk(), Ok(MediaSource::Plain(_))));
         assert!(plain("https://evil/x").to_sdk().is_err());
+        // The SDK's stand-in URI for a file that is still uploading.
+        assert!(plain("mxc://send-queue.localhost/abc123").to_sdk().is_ok());
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
@@ -955,11 +959,11 @@ mod tests {
 
     #[test]
     fn preparing_an_in_memory_picture_fills_the_info() {
-        let prepared = prepare(AttachmentSource::Bytes {
+        let pasted = AttachmentSource::Bytes {
             filename: "pasted.png".into(),
             bytes: png(100, 50),
-        })
-        .expect("prepared");
+        };
+        let prepared = prepare(pasted, None).expect("prepared");
         assert_eq!(prepared.mime, mime::IMAGE_PNG);
         let AttachmentInfo::Image(info) = prepared.info else {
             panic!("expected image info");
@@ -967,12 +971,70 @@ mod tests {
         assert_eq!(info.width, UInt::new(100));
         assert_eq!(info.height, UInt::new(50));
         assert!(info.blurhash.is_some());
-        assert!(
-            prepare(AttachmentSource::Bytes {
-                filename: "empty".into(),
-                bytes: Vec::new()
-            })
-            .is_err()
-        );
+        let empty = AttachmentSource::Bytes {
+            filename: "empty".into(),
+            bytes: Vec::new(),
+        };
+        assert!(prepare(empty, None).is_err());
+    }
+
+    #[test]
+    fn files_over_the_server_limit_are_refused() {
+        let file = tempfile::NamedTempFile::new().expect("temp file");
+        std::fs::write(file.path(), [0u8; 100]).expect("write");
+        let on_disk = || AttachmentSource::Path(file.path().to_path_buf());
+        let error = prepare(on_disk(), Some(99)).err().expect("too large");
+        assert!(error.to_string().contains("too large"));
+        assert!(prepare(on_disk(), Some(100)).is_ok());
+
+        let in_memory = AttachmentSource::Bytes {
+            filename: "a.bin".into(),
+            bytes: vec![0; 100],
+        };
+        assert!(prepare(in_memory, Some(99)).is_err());
+    }
+
+    #[test]
+    fn previews_are_requested_at_their_full_size() {
+        let preview = choose_preview(&plain("mxc://a/b"), None, Some(4_000_000), false);
+        let (key, format) = media_format(preview.format, false);
+        assert_eq!(key, "scale:640x640");
+        let MediaFormat::Thumbnail(settings) = format else {
+            panic!("expected a thumbnail request");
+        };
+        assert_eq!(settings.width, UInt::from(PREVIEW_PIXELS));
+        assert_eq!(settings.height, UInt::from(PREVIEW_PIXELS));
+        // The server cannot scale what it cannot read.
+        assert!(matches!(
+            media_format(preview.format, true).1,
+            MediaFormat::File
+        ));
+    }
+
+    #[test]
+    fn encrypted_source_round_trips_through_text() {
+        let source: MediaSource = serde_json::from_value(serde_json::json!({
+            "file": {
+                "url": "mxc://example.org/secret",
+                "key": {
+                    "kty": "oct",
+                    "key_ops": ["encrypt", "decrypt"],
+                    "alg": "A256CTR",
+                    "k": "aWF6-32KGYaC3A_FEUCk1Bt0JA37zP0wrStgmdCaW-0",
+                    "ext": true
+                },
+                "iv": "w+sE15fzSc0AAAAAAAAAAA",
+                "hashes": { "sha256": "fdSLu/YkRx3Wyh3KQabP3rd6+SFiKg5lsJZQHtkSAYA" },
+                "v": "v2"
+            }
+        }))
+        .expect("valid encrypted source");
+        let reference = MediaSourceRef::from_sdk(&source);
+        assert!(reference.is_encrypted());
+        assert_eq!(reference.uri(), "mxc://example.org/secret");
+        let Ok(MediaSource::Encrypted(file)) = reference.to_sdk() else {
+            panic!("the key material must survive");
+        };
+        assert_eq!(file.url.as_str(), "mxc://example.org/secret");
     }
 }

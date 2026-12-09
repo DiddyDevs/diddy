@@ -1,10 +1,12 @@
 //! Full-size picture overlay: opens over the whole window, fits the picture
 //! to it, switches to 100 % on request, saves it, and closes on Escape.
 
+use std::sync::Arc;
+
 use diddy_core::{FetchFormat, MediaContent};
 use gpui::prelude::*;
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, FontWeight, ImageSource, KeyDownEvent,
+    Context, EventEmitter, FocusHandle, Focusable, FontWeight, Image, ImageSource, KeyDownEvent,
     MouseButton, ObjectFit, Window, div, hsla, img, px,
 };
 
@@ -72,22 +74,26 @@ impl Render for ImageViewer {
             let preview = self.media.preview.as_ref()?;
             media_cache::image(&preview.source, preview.format, cx)
         });
-        let loading = full.is_none();
+        let failed =
+            full.is_none() && media_cache::failed(&self.media.source, FetchFormat::File, cx);
+        let loading = full.is_none() && !failed;
 
+        // The original's size in image pixels: decoded, else as the sender
+        // declared it (so the box does not jump when it arrives), else that of
+        // the preview.
+        let mut pixels_of = |image: Option<Arc<Image>>, cx: &mut Context<Self>| {
+            let size = image?.use_render_image(window, cx)?.size(0);
+            Some((size.width.0 as f32, size.height.0 as f32))
+        };
+        let declared = match (self.media.width, self.media.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f32, h as f32)),
+            _ => None,
+        };
+        let pixels = pixels_of(full, cx)
+            .or(declared)
+            .or_else(|| pixels_of(shown.clone(), cx));
         let scale = window.scale_factor();
-        let natural = shown
-            .clone()
-            .and_then(|image| image.use_render_image(window, cx))
-            .map(|render| {
-                let size = render.size(0);
-                (size.width.0 as f32 / scale, size.height.0 as f32 / scale)
-            })
-            .or_else(|| {
-                Some((
-                    f32::from(u16::try_from(self.media.width?).ok()?),
-                    f32::from(u16::try_from(self.media.height?).ok()?),
-                ))
-            });
+        let natural = pixels.map(|(w, h)| (w / scale, h / scale));
         let viewport = window.viewport_size();
         let available = (
             f32::from(viewport.width) - 2. * MARGIN,
@@ -122,6 +128,8 @@ impl Render for ImageViewer {
                 .h(px(height))
                 .flex_none()
                 .object_fit(ObjectFit::Contain)
+                // GPUI only animates a GIF or WebP that has an id.
+                .id("viewer-picture")
         });
 
         let bar_text = hsla(0., 0., 1., 0.92);
@@ -190,8 +198,6 @@ impl Render for ImageViewer {
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .items_center()
-                    .justify_center()
                     .when(showing_actual, |el| el.overflow_scroll())
                     .on_mouse_down(
                         MouseButton::Left,
@@ -200,12 +206,24 @@ impl Render for ImageViewer {
                     .children(picture.map(|picture| {
                         // Clicking the picture itself must not close the viewer.
                         div()
+                            // Centres like `justify_center`, but a picture
+                            // larger than the window can still be scrolled to
+                            // its top left corner.
+                            .m_auto()
                             .flex_none()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(picture)
                     }))
                     .when(loading, |el| {
                         el.child(div().absolute().bottom_4().child(Spinner::new()))
+                    })
+                    .when(failed, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom_4()
+                                .child("Could not load the full picture."),
+                        )
                     }),
             )
     }

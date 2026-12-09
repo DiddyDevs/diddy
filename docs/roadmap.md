@@ -16,7 +16,7 @@ Feature reference: the [previous client](https://github.com/Lndr2501/diddy).
 - [x] E2EE: device verification (emoji/QR), recovery key, key backup
 - [x] Spaces in the sidebar, direct messages
 - [x] Replies, edits, redactions, reactions, threads
-- [ ] Images, files, avatars, media cache
+- [x] Images, files, avatars, media cache
 - [x] System notifications, badge and tray
 - [ ] Settings, themes, translations
 - [ ] OIDC login, registration

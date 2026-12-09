@@ -81,13 +81,25 @@ impl Workspace {
         .detach();
 
         let attachments = cx.new(Attachments::new);
-        cx.subscribe(&attachments, |this, _, event: &AttachmentsEvent, cx| {
-            if matches!(event, AttachmentsEvent::Sent) {
-                this.timeline
-                    .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
-            }
-            cx.notify();
-        })
+        cx.subscribe_in(
+            &attachments,
+            window,
+            |this, attachments, event: &AttachmentsEvent, window, cx| {
+                match event {
+                    AttachmentsEvent::Sent => this
+                        .timeline
+                        .update(cx, |timeline, cx| timeline.jump_to_latest(cx)),
+                    // Enter in the composer sends, so it needs the focus after
+                    // a drop or the file dialog.
+                    AttachmentsEvent::Changed => {
+                        if attachments.read(cx).has_staged() {
+                            this.composer.focus_handle(cx).focus(window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        )
         .detach();
         cx.subscribe_in(
             &timeline,
