@@ -280,6 +280,7 @@ mod tests {
                     formatted_html: None,
                     edited: false,
                 },
+                relations: Default::default(),
             }),
         }
     }

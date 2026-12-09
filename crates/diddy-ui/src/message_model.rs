@@ -1,0 +1,330 @@
+//! View-model logic for replies, edits, reactions and threads, kept apart
+//! from GPUI so it can be unit-tested.
+
+use diddy_core::{
+    EventContent, EventItem, ItemKind, ReactionGroup, RoomPermissions, SendState, ThreadSummary,
+    TimelineItem, can_delete_message, strip_reply_fallback,
+};
+
+/// Offered in the hover bar of every message.
+pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+/// Names listed in a reaction tooltip before "and n more".
+const TOOLTIP_NAMES: usize = 10;
+
+/// What the composer's next "send" does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ComposerMode {
+    #[default]
+    Send,
+    /// Answer `event_id`; the bar above the composer quotes it.
+    Reply {
+        event_id: String,
+        sender: String,
+        snippet: String,
+    },
+    /// Replace the text of `event_id`; `original` is what it said before, to
+    /// skip sending an unchanged edit.
+    Edit { event_id: String, original: String },
+}
+
+impl ComposerMode {
+    pub fn reply_to(event: &EventItem) -> Option<Self> {
+        Some(Self::Reply {
+            event_id: event.event_id.clone()?,
+            sender: event.sender.name.clone(),
+            snippet: message_text(event)
+                .map(|text| diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS))
+                .unwrap_or_default(),
+        })
+    }
+
+    pub fn edit(event: &EventItem) -> Option<Self> {
+        event.relations.can_edit.then_some(())?;
+        Some(Self::Edit {
+            event_id: event.event_id.clone()?,
+            original: message_text(event)?,
+        })
+    }
+
+    pub fn is_send(&self) -> bool {
+        matches!(self, Self::Send)
+    }
+}
+
+/// Which actions the hover bar and the context menu offer for a message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Available {
+    pub react: bool,
+    pub reply: bool,
+    pub thread: bool,
+    pub edit: bool,
+    pub delete: bool,
+    pub copy: bool,
+}
+
+impl Available {
+    /// `in_thread` is true in the thread panel, where "reply in thread" makes
+    /// no sense because every reply already goes there.
+    pub fn for_event(event: &EventItem, permissions: RoomPermissions, in_thread: bool) -> Self {
+        let settled = event.event_id.is_some() && event.send_state == SendState::Sent;
+        let is_message = matches!(event.content, EventContent::Message { .. });
+        let replyable = settled && event.relations.can_reply;
+        Self {
+            react: replyable,
+            reply: replyable,
+            thread: replyable && !in_thread,
+            edit: settled && event.relations.can_edit,
+            delete: settled
+                && !matches!(event.content, EventContent::Redacted | EventContent::State(_))
+                && can_delete_message(event.is_own, permissions),
+            copy: is_message,
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        self.react || self.reply || self.thread || self.edit || self.delete || self.copy
+    }
+}
+
+/// The plain text of a message, without any legacy reply fallback. This is
+/// what "copy" puts on the clipboard and what an edit starts from.
+pub fn message_text(event: &EventItem) -> Option<String> {
+    match &event.content {
+        EventContent::Message { body, .. } => Some(strip_reply_fallback(body).to_owned()),
+        _ => None,
+    }
+}
+
+/// The newest message of ours that can still be edited, for the Up key.
+pub fn last_editable(items: &[TimelineItem]) -> Option<&EventItem> {
+    items.iter().rev().find_map(|item| match &item.kind {
+        ItemKind::Event(event) if event.relations.can_edit => Some(event),
+        _ => None,
+    })
+}
+
+/// Row of the message with this event id.
+pub fn index_of_event(items: &[TimelineItem], event_id: &str) -> Option<usize> {
+    items.iter().position(|item| {
+        matches!(&item.kind, ItemKind::Event(event) if event.event_id.as_deref() == Some(event_id))
+    })
+}
+
+/// Hover text of a reaction chip, e.g. "Alice, Bob and 3 more reacted with 👍".
+pub fn reaction_tooltip(group: &ReactionGroup) -> String {
+    let shown = group.senders.len().min(TOOLTIP_NAMES);
+    let names = &group.senders[..shown];
+    let more = group.count.saturating_sub(shown);
+    let who = match (names, more) {
+        ([], _) => "Someone".to_owned(),
+        ([one], 0) => one.clone(),
+        (names, 0) => {
+            let (last, rest) = names.split_last().unwrap_or((&names[0], &[]));
+            format!("{} and {last}", rest.join(", "))
+        }
+        (names, more) => format!("{} and {more} more", names.join(", ")),
+    };
+    format!("{who} reacted with {}", group.key)
+}
+
+/// "1 reply" / "n replies".
+pub fn thread_reply_label(summary: &ThreadSummary) -> String {
+    match summary.reply_count {
+        1 => "1 reply".to_owned(),
+        n => format!("{n} replies"),
+    }
+}
+
+/// The trimmed text to send, or `None` if there is nothing to send. An edit
+/// that changes nothing is not sent either.
+pub fn outgoing_text(input: &str, original: Option<&str>) -> Option<String> {
+    let text = input.trim();
+    if text.is_empty() || original.is_some_and(|original| original.trim() == text) {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diddy_core::{MessageStyle, MessageRelations, SendState, UserRef};
+
+    fn event(id: &str, own: bool, editable: bool) -> TimelineItem {
+        TimelineItem {
+            id: id.into(),
+            kind: ItemKind::Event(EventItem {
+                event_id: Some(format!("${id}")),
+                transaction_id: None,
+                sender: UserRef {
+                    id: "@a:example.org".into(),
+                    name: "Alice".into(),
+                    avatar_url: None,
+                },
+                timestamp_ms: 0,
+                is_own: own,
+                send_state: SendState::Sent,
+                read_receipts: Vec::new(),
+                content: EventContent::Message {
+                    style: MessageStyle::Text,
+                    body: id.into(),
+                    formatted_html: None,
+                    edited: false,
+                },
+                relations: MessageRelations {
+                    can_edit: editable,
+                    ..MessageRelations::default()
+                },
+            }),
+        }
+    }
+
+    fn group(count: usize, names: &[&str]) -> ReactionGroup {
+        ReactionGroup {
+            key: "👍".into(),
+            count,
+            own: false,
+            senders: names.iter().map(|n| (*n).into()).collect(),
+        }
+    }
+
+    #[test]
+    fn up_arrow_picks_the_newest_editable_message() {
+        let items = [
+            event("a", true, true),
+            event("b", true, true),
+            event("c", false, false),
+        ];
+        let found = last_editable(&items).and_then(|e| e.event_id.as_deref());
+        assert_eq!(found, Some("$b"));
+        assert!(last_editable(&items[2..]).is_none());
+        assert!(last_editable(&[]).is_none());
+    }
+
+    #[test]
+    fn finds_the_row_of_an_event() {
+        let items = [event("a", false, false), event("b", false, false)];
+        assert_eq!(index_of_event(&items, "$b"), Some(1));
+        assert_eq!(index_of_event(&items, "$zzz"), None);
+    }
+
+    #[test]
+    fn edit_mode_needs_an_editable_message() {
+        let ItemKind::Event(editable) = &event("a", true, true).kind else {
+            unreachable!()
+        };
+        let ItemKind::Event(readonly) = &event("b", false, false).kind else {
+            unreachable!()
+        };
+        assert_eq!(
+            ComposerMode::edit(editable),
+            Some(ComposerMode::Edit {
+                event_id: "$a".into(),
+                original: "a".into(),
+            })
+        );
+        assert_eq!(ComposerMode::edit(readonly), None);
+    }
+
+    #[test]
+    fn reply_mode_quotes_the_message() {
+        let ItemKind::Event(source) = &event("hello", false, false).kind else {
+            unreachable!()
+        };
+        assert_eq!(
+            ComposerMode::reply_to(source),
+            Some(ComposerMode::Reply {
+                event_id: "$hello".into(),
+                sender: "Alice".into(),
+                snippet: "hello".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn reaction_tooltips_name_the_senders() {
+        assert_eq!(
+            reaction_tooltip(&group(1, &["Alice"])),
+            "Alice reacted with 👍"
+        );
+        assert_eq!(
+            reaction_tooltip(&group(2, &["Alice", "Bob"])),
+            "Alice and Bob reacted with 👍"
+        );
+        assert_eq!(
+            reaction_tooltip(&group(3, &["Alice", "Bob", "Cy"])),
+            "Alice, Bob and Cy reacted with 👍"
+        );
+        assert_eq!(
+            reaction_tooltip(&group(15, &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"])),
+            "A, B, C, D, E, F, G, H, I, J and 5 more reacted with 👍"
+        );
+    }
+
+    #[test]
+    fn actions_depend_on_ownership_and_permissions() {
+        let ItemKind::Event(mut own) = event("a", true, true).kind else {
+            unreachable!()
+        };
+        own.relations.can_reply = true;
+        let member = RoomPermissions {
+            can_redact_own: true,
+            ..RoomPermissions::default()
+        };
+        let actions = Available::for_event(&own, member, false);
+        assert!(actions.react && actions.reply && actions.thread && actions.edit);
+        assert!(actions.delete && actions.copy);
+        assert!(!Available::for_event(&own, member, true).thread);
+
+        let mut other = own.clone();
+        other.is_own = false;
+        other.relations.can_edit = false;
+        let actions = Available::for_event(&other, member, false);
+        assert!(!actions.edit && !actions.delete);
+        let moderator = RoomPermissions {
+            can_redact_other: true,
+            ..member
+        };
+        assert!(Available::for_event(&other, moderator, false).delete);
+    }
+
+    #[test]
+    fn unsent_and_deleted_messages_offer_little() {
+        let ItemKind::Event(mut pending) = event("a", true, true).kind else {
+            unreachable!()
+        };
+        pending.send_state = SendState::Sending;
+        pending.relations.can_reply = true;
+        let all = RoomPermissions {
+            can_redact_own: true,
+            can_redact_other: true,
+            can_send_message: true,
+        };
+        let actions = Available::for_event(&pending, all, false);
+        assert!(!actions.react && !actions.edit && !actions.delete);
+
+        pending.send_state = SendState::Sent;
+        pending.content = EventContent::Redacted;
+        assert!(!Available::for_event(&pending, all, false).any());
+    }
+
+    #[test]
+    fn thread_labels_pluralise() {
+        let summary = |reply_count| ThreadSummary {
+            reply_count,
+            latest: None,
+        };
+        assert_eq!(thread_reply_label(&summary(1)), "1 reply");
+        assert_eq!(thread_reply_label(&summary(0)), "0 replies");
+        assert_eq!(thread_reply_label(&summary(7)), "7 replies");
+    }
+
+    #[test]
+    fn outgoing_text_skips_empty_and_unchanged() {
+        assert_eq!(outgoing_text("  hi ", None), Some("hi".into()));
+        assert_eq!(outgoing_text("   ", None), None);
+        assert_eq!(outgoing_text("same", Some("same")), None);
+        assert_eq!(outgoing_text("new", Some("old")), Some("new".into()));
+    }
+}

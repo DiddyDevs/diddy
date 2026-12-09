@@ -9,6 +9,7 @@ mod encryption_service;
 pub mod events;
 mod keychain;
 pub mod media;
+pub mod message_actions;
 mod notifications;
 pub mod paths;
 pub mod presence;
@@ -42,6 +43,10 @@ pub use service::{
 pub use timeline::{
     EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
     TimelineUpdate, UserRef,
+};
+pub use message_actions::{
+    MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
+    ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
 

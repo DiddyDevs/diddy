@@ -11,6 +11,7 @@ mod images;
 pub mod rail;
 pub mod rich_text;
 pub mod settings;
+pub mod message_model;
 pub mod state;
 pub mod theme;
 pub mod timeline_model;
