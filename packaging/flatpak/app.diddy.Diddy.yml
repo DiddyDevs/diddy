@@ -1,5 +1,11 @@
 # Flatpak manifest for Diddy.
 #
+# This manifest does not currently build, because calls need two things it does
+# not provide yet (details in docs/packaging.md):
+#   * libwebrtc: the build script of webrtc-sys downloads it from GitHub, which
+#     does not work offline in flatpak-builder.
+#   * clang 21 or newer: not part of the 24.08 SDK.
+#
 # Build and run locally (from the repository root):
 #   flatpak-builder --user --install --force-clean build-dir packaging/flatpak/app.diddy.Diddy.yml
 #   flatpak run app.diddy.Diddy

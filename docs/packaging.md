@@ -58,7 +58,25 @@ checksums, so the sums there were computed from the downloaded files).
 
 ## Flatpak
 
-Requires `flatpak` and `flatpak-builder`, plus the runtime and SDK:
+**The Flatpak does not currently build.** Calls added two requirements that the
+manifest does not meet yet:
+
+- **libwebrtc cannot be downloaded.** The build script of `webrtc-sys` fetches a
+  prebuilt libwebrtc from the
+  [LiveKit releases](https://github.com/livekit/rust-sdks/releases) on GitHub.
+  flatpak-builder runs build commands without network access, and
+  `cargo-sources.json` only covers crates and git dependencies. The likely fix
+  is to add the archive as a source in the manifest (URL and sha256) and point
+  the `LK_CUSTOM_WEBRTC` environment variable at the unpacked directory.
+- **clang 21 or newer is required** to compile against libwebrtc's libc++, with
+  `CC` and `CXX` pointing at it. The 24.08 SDK used by the manifest does not
+  provide it; `org.freedesktop.Sdk.Extension.llvm21` exists for the 25.08
+  runtime.
+
+The release pipeline builds the Flatpak as part of its Linux job and publishes
+nothing unless that job passes.
+
+Building requires `flatpak` and `flatpak-builder`, plus the runtime and SDK:
 
 ```sh
 flatpak install flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
@@ -72,10 +90,10 @@ flatpak-builder --user --install --force-clean build-dir packaging/flatpak/app.d
 flatpak run app.diddy.Diddy
 ```
 
-`packaging/flatpak/cargo-sources.json` holds every crate and git dependency
-(the two `[patch.crates-io]` git dependencies included) plus the cargo config
-that points cargo at the vendored directory, so builds work offline. It is
-generated from `Cargo.lock` with the cargo generator from
+`packaging/flatpak/cargo-sources.json` holds every crate and git dependency,
+plus the cargo config that points cargo at the vendored directory, so cargo
+itself needs no network. It is generated from `Cargo.lock` with the cargo
+generator from
 [flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools)
 (needs python3 with `tomlkit` and `aiohttp`); regenerate it whenever
 `Cargo.lock` changes:
