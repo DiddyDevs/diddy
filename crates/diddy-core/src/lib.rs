@@ -24,6 +24,7 @@ pub mod password_reset;
 pub mod paths;
 pub mod planned;
 pub mod presence;
+pub mod profile;
 pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
@@ -75,6 +76,9 @@ pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset
 pub use paths::AppPaths;
 pub use planned::{
     DeviceInfo, NotifyMode, NotifyTarget, OwnProfile, PluginInfo, ThirdPartyId, not_implemented,
+};
+pub use profile::{
+    Badge, DiddyProfile, ImageUpload, ProfileStatus, ProfileUpdate, SaveOutcome, UserProfile,
 };
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};

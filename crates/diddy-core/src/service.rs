@@ -60,6 +60,8 @@ const REFRESH_BEFORE_LOGOUT: Duration = Duration::from_secs(10);
 /// so that the counts of one sync response are shown together.
 const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 
+mod profiles;
+
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
     /// Server name (`matrix.org`) or URL (`https://matrix.org`).
@@ -127,6 +129,7 @@ struct Inner {
     notification_rules: NotificationRules,
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
+    profiles: profiles::Profiles,
 }
 
 impl Drop for Inner {
@@ -188,6 +191,7 @@ impl Core {
                 space_listings: Default::default(),
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
+                profiles: Default::default(),
             }),
         };
         Ok((core, receiver))
@@ -293,6 +297,8 @@ impl Core {
             let client = core.client().await?;
             apply_presence(&client, &settings, presence, true).await?;
             publish_dnd_marker(&client, presence.is_dnd()).await?;
+            // Other Diddy clients read the status from the profile.
+            core.mirror_status(presence);
             Ok(())
         })
     }
@@ -647,6 +653,7 @@ impl Core {
         self.inner.threads.close();
         self.inner.members.close();
         self.inner.space_listings.clear();
+        self.inner.profiles.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();

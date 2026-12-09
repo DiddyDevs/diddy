@@ -1,0 +1,539 @@
+//! Reads and writes profiles over Matrix. The format and the trust rules are
+//! in [`crate::profile`]; `docs/profiles.md` explains where the data lives.
+//!
+//! Custom state events do not arrive through sliding sync, so nothing here
+//! relies on the local store. A user's profile is found with one filtered
+//! `/messages` request per options room (type + sender), which covers state
+//! events, message mode and, through the SDK's decryption, encrypted rooms.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use matrix_sdk::room::{Messages, MessagesOptions};
+use matrix_sdk::ruma::{
+    OwnedUserId, UInt, UserId,
+    api::client::{filter::RoomEventFilter, profile::get_profile, state::get_state_event_for_key},
+    api::error::ErrorKind,
+    events::{AnyGlobalAccountDataEventContent, StateEventType},
+    serde::Raw,
+};
+use matrix_sdk::{Client, Room};
+use serde_json::{Value, json};
+use tokio::sync::Mutex as AsyncMutex;
+use tracing::{debug, warn};
+
+use super::{Core, CoreFuture};
+use crate::events::CoreEvent;
+use crate::presence::Presence;
+use crate::profile::{
+    self, BADGE_AWARD_EVENT, BADGE_DEF_EVENT, Candidate, DiddyProfile, KEY_FIELD,
+    MAX_CONTENT_CHARS, OPTIONS_MARKER_EVENT, OWN_PROFILE_EVENT, PROFILE_EVENT, PROFILE_TTL,
+    ProfileCache, ProfileStatus, ProfileUpdate, RoomBadges, SaveOutcome, UserProfile,
+};
+
+/// Badge data of an options room changes rarely and takes several requests.
+const BADGE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// A profile is usually the newest event of its sender; encrypted rooms hold
+/// other (non-profile) messages of that sender, so look a little further.
+const PROFILE_SCAN_PAGES: usize = 3;
+const PROFILE_SCAN_LIMIT: u32 = 20;
+const BADGE_SCAN_PAGES: usize = 5;
+const BADGE_SCAN_LIMIT: u32 = 100;
+const ENCRYPTED: &str = "m.room.encrypted";
+
+/// Per-session profile state, owned by the core. Cleared on logout.
+#[derive(Default)]
+pub(crate) struct Profiles {
+    cache: std::sync::Mutex<ProfileCache>,
+    badges: AsyncMutex<HashMap<String, (Instant, Arc<RoomBadges>)>>,
+}
+
+impl Profiles {
+    pub(crate) fn clear(&self) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.clear();
+        }
+        if let Ok(mut badges) = self.badges.try_lock() {
+            badges.clear();
+        }
+    }
+
+    fn fresh(&self, user_id: &str) -> Option<UserProfile> {
+        let cache = self.cache.lock().ok()?;
+        cache.fresh(user_id, Instant::now(), PROFILE_TTL).cloned()
+    }
+
+    fn store(&self, profile: UserProfile) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.insert(profile, Instant::now());
+        }
+    }
+
+    fn invalidate(&self, user_id: &str) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.invalidate(user_id);
+        }
+    }
+
+    fn begin(&self, user_id: &str) -> bool {
+        self.cache
+            .lock()
+            .is_ok_and(|mut cache| cache.begin_fetch(user_id))
+    }
+
+    fn end(&self, user_id: &str) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.end_fetch(user_id);
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+impl Core {
+    /// Loads a user's profile and sends it as [`CoreEvent::Profile`]. A fresh
+    /// cached copy is re-sent without asking the server; `force` skips it.
+    /// Failures degrade to what is known (at worst just the user id), so a
+    /// server without profile support never blocks the UI.
+    pub fn request_profile(&self, user_id: String, force: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let profiles = &core.inner.profiles;
+            if force {
+                profiles.invalidate(&user_id);
+            } else if let Some(profile) = profiles.fresh(&user_id) {
+                core.emit(CoreEvent::Profile {
+                    user_id,
+                    profile: Arc::new(profile),
+                });
+                return Ok(());
+            }
+            // Another request is already on its way and will send the event.
+            if !profiles.begin(&user_id) {
+                return Ok(());
+            }
+            let result = core.load_profile(&user_id).await;
+            core.inner.profiles.end(&user_id);
+            let profile = result?;
+            core.inner.profiles.store(profile.clone());
+            core.emit(CoreEvent::Profile {
+                user_id,
+                profile: Arc::new(profile),
+            });
+            Ok(())
+        })
+    }
+
+    /// Forgets a cached profile, e.g. when something shows it changed.
+    pub fn invalidate_profile(&self, user_id: &str) {
+        self.inner.profiles.invalidate(user_id);
+    }
+
+    /// Saves the own profile: display name, avatar, banner and the Diddy
+    /// extras. See `docs/profiles.md` for where each part goes.
+    pub fn update_own_profile(&self, update: ProfileUpdate) -> CoreFuture<SaveOutcome> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let own = client.user_id().context("not logged in")?.to_string();
+            let outcome = core.save_own_profile(&client, &own, update).await;
+            // Whatever happened, the next read must see the server's state.
+            core.inner.profiles.invalidate(&own);
+            let outcome = outcome?;
+            core.request_profile(own, true).await?;
+            Ok(outcome)
+        })
+    }
+
+    /// Mirrors a chosen presence into the profile's `status`, which is how
+    /// other Diddy clients learn about Do Not Disturb. Best effort: Matrix
+    /// presence and the local marker already work without it.
+    pub(crate) fn mirror_status(&self, presence: Presence) {
+        let core = self.clone();
+        self.spawn(async move {
+            if let Err(err) = core.write_status(presence).await {
+                debug!("mirroring the status into the profile failed: {err:#}");
+            }
+        });
+    }
+
+    async fn write_status(&self, presence: Presence) -> Result<()> {
+        let client = self.client().await?;
+        let own = client.user_id().context("not logged in")?.to_string();
+        let status = ProfileStatus::from_presence(presence);
+        // Never write on top of a profile that could not be read.
+        let current = self.read_own_diddy(&client, &own).await?;
+        if current.as_ref().and_then(|p| p.status) == Some(status) {
+            return Ok(());
+        }
+        let mut diddy = current.unwrap_or_default();
+        diddy.status = Some(status);
+        self.save_own_profile(
+            &client,
+            &own,
+            ProfileUpdate {
+                diddy: Some(diddy),
+                ..ProfileUpdate::default()
+            },
+        )
+        .await?;
+        self.inner.profiles.invalidate(&own);
+        Ok(())
+    }
+
+    async fn load_profile(&self, user_id: &str) -> Result<UserProfile> {
+        let client = self.client().await?;
+        let user = UserId::parse(user_id).context("not a Matrix ID")?;
+        let mut profile = UserProfile {
+            user_id: user_id.to_owned(),
+            ..UserProfile::default()
+        };
+        // The plain Matrix profile. Servers may hide it from strangers.
+        match client
+            .send(get_profile::v3::Request::new(user.clone()))
+            .await
+        {
+            Ok(response) => {
+                let text = |key: &str| {
+                    response
+                        .data
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                };
+                profile.display_name = text("displayname");
+                profile.avatar_url = text("avatar_url");
+            }
+            Err(err) => debug!("no Matrix profile for {user_id}: {err}"),
+        }
+
+        let rooms = options_rooms(&client);
+        let mut stored = Vec::new();
+        for room in &rooms {
+            match scan_profile(room, &user).await {
+                Ok(found) => stored.push(found),
+                Err(err) => {
+                    warn!(room_id = %room.room_id(), "reading the profile failed: {err:#}");
+                    stored.push(None);
+                }
+            }
+        }
+        if client.user_id() == Some(&*user) {
+            stored.push(self.read_backup(&client).await);
+        }
+        profile.diddy = profile::pick_newest_profile(&stored);
+
+        let shown = profile
+            .diddy
+            .as_ref()
+            .map(|d| d.shown_badges.clone())
+            .unwrap_or_default();
+        let mut badge_rooms = Vec::new();
+        for room in &rooms {
+            badge_rooms.push(self.room_badges(room).await);
+        }
+        let badge_refs: Vec<RoomBadges> = badge_rooms.iter().map(|b| (**b).clone()).collect();
+        profile.badges = profile::badges_for_user(user_id, &shown, &badge_refs);
+        Ok(profile)
+    }
+
+    /// The own profile as stored right now: rooms and account data.
+    async fn read_own_diddy(&self, client: &Client, own: &str) -> Result<Option<DiddyProfile>> {
+        let user = UserId::parse(own)?;
+        let mut stored = Vec::new();
+        for room in options_rooms(client) {
+            stored.push(scan_profile(&room, &user).await?);
+        }
+        stored.push(self.read_backup(client).await);
+        Ok(profile::pick_newest_profile(&stored))
+    }
+
+    async fn read_backup(&self, client: &Client) -> Option<profile::StoredProfile> {
+        let raw = client
+            .account()
+            .fetch_account_data(OWN_PROFILE_EVENT.into())
+            .await
+            .ok()??;
+        let content: Value = serde_json::from_str(raw.json().get()).ok()?;
+        profile::parse_backup(&content, now_ms())
+    }
+
+    /// Badge definitions and awards of one options room, cached for a while.
+    async fn room_badges(&self, room: &Room) -> Arc<RoomBadges> {
+        let key = room.room_id().to_string();
+        {
+            let badges = self.inner.profiles.badges.lock().await;
+            if let Some((at, data)) = badges.get(&key)
+                && at.elapsed() < BADGE_TTL
+            {
+                return data.clone();
+            }
+        }
+        let mut data = RoomBadges::default();
+        match scan_events(
+            room,
+            &[BADGE_DEF_EVENT, BADGE_AWARD_EVENT, ENCRYPTED],
+            None,
+            BADGE_SCAN_PAGES,
+            BADGE_SCAN_LIMIT,
+            |_| false,
+        )
+        .await
+        {
+            Ok(events) => {
+                let mut joined = HashMap::new();
+                for (kind, key, candidate) in events {
+                    if sender_is_joined(room, &candidate.sender, &mut joined).await {
+                        data.ingest((kind, key, candidate));
+                    }
+                }
+            }
+            Err(err) => warn!(room_id = %key, "reading badges failed: {err:#}"),
+        }
+        let data = Arc::new(data);
+        self.inner
+            .profiles
+            .badges
+            .lock()
+            .await
+            .insert(key, (Instant::now(), data.clone()));
+        data
+    }
+
+    async fn save_own_profile(
+        &self,
+        client: &Client,
+        own: &str,
+        update: ProfileUpdate,
+    ) -> Result<SaveOutcome> {
+        let account = client.account();
+        if let Some(name) = update.display_name.as_deref() {
+            let name = name.trim();
+            account
+                .set_display_name((!name.is_empty()).then_some(name))
+                .await
+                .context("Could not change the display name.")?;
+        }
+        if let Some(avatar) = update.avatar {
+            let mime = parse_mime(&avatar.mime)?;
+            account
+                .upload_avatar(&mime, avatar.data)
+                .await
+                .context("Could not upload the profile picture.")?;
+        }
+        let mut diddy = update.diddy;
+        if let Some(banner) = update.banner {
+            let mime = parse_mime(&banner.mime)?;
+            let uploaded = client
+                .media()
+                .upload(&mime, banner.data, None)
+                .await
+                .context("Could not upload the banner.")?;
+            diddy
+                .get_or_insert_with(DiddyProfile::default)
+                .set_banner(Some(uploaded.content_uri.as_str()));
+        }
+        let Some(mut diddy) = diddy else {
+            return Ok(SaveOutcome { shared_rooms: 0 });
+        };
+        diddy.stamp_version(env!("CARGO_PKG_VERSION"));
+        let content = diddy.to_json();
+        let size = serde_json::to_string(&content)?.len() + KEY_FIELD.len() + own.len() + 8;
+        if size > MAX_CONTENT_CHARS {
+            bail!(
+                "Too much data to save ({size} of {MAX_CONTENT_CHARS} characters). Shorten the texts."
+            );
+        }
+
+        // The account data first: every device of the account reads it, also
+        // without an options room.
+        let backup = Raw::<AnyGlobalAccountDataEventContent>::from_json_string(
+            profile::backup_content(&content, now_ms()).to_string(),
+        )?;
+        let backup_saved = account
+            .set_account_data_raw(OWN_PROFILE_EVENT.into(), backup)
+            .await
+            .map_err(|err| warn!("saving the profile to the account data failed: {err}"))
+            .is_ok();
+
+        let rooms = options_rooms(client);
+        let mut shared_rooms = 0;
+        let mut last_error = None;
+        for room in &rooms {
+            match write_to_room(client, room, own, &content).await {
+                Ok(()) => shared_rooms += 1,
+                Err(err) => {
+                    warn!(room_id = %room.room_id(), "writing the profile failed: {err:#}");
+                    last_error = Some(err);
+                }
+            }
+        }
+        if !backup_saved && shared_rooms == 0 {
+            bail!(last_error.map_or_else(
+                || "Could not save your profile.".to_owned(),
+                |err| format!("Could not save your profile: {err:#}")
+            ));
+        }
+        if !rooms.is_empty() && shared_rooms == 0 {
+            bail!("Saved to your account, but no Diddy Options room accepted it.");
+        }
+        Ok(SaveOutcome { shared_rooms })
+    }
+}
+
+fn parse_mime(mime: &str) -> Result<mime::Mime> {
+    // Validated by `ImageUpload::from_bytes`; this only converts.
+    mime.parse().context("invalid image type")
+}
+
+/// Joined rooms that are Diddy options rooms, in a stable order.
+fn options_rooms(client: &Client) -> Vec<Room> {
+    let mut rooms: Vec<Room> = client
+        .joined_rooms()
+        .into_iter()
+        .filter(|room| profile::is_options_room(room.name().as_deref(), room.topic().as_deref()))
+        .collect();
+    rooms.sort_by(|a, b| a.room_id().cmp(b.room_id()));
+    rooms
+}
+
+/// Newest profile `user` wrote into `room`, whatever way it was transported.
+async fn scan_profile(room: &Room, user: &UserId) -> Result<Option<profile::StoredProfile>> {
+    let target = user.to_string();
+    let events = scan_events(
+        room,
+        &[PROFILE_EVENT, ENCRYPTED],
+        Some(vec![user.to_owned()]),
+        PROFILE_SCAN_PAGES,
+        PROFILE_SCAN_LIMIT,
+        // Newest first: the first valid profile is the answer.
+        |found| {
+            found
+                .iter()
+                .any(|(kind, key, _)| kind == PROFILE_EVENT && *key == target)
+        },
+    )
+    .await?;
+    let candidates: Vec<Candidate> = events
+        .into_iter()
+        .filter(|(kind, key, _)| kind == PROFILE_EVENT && *key == target)
+        .map(|(_, _, candidate)| candidate)
+        .collect();
+    let Some(stored) = profile::newest_profile_of(&target, &candidates) else {
+        return Ok(None);
+    };
+    // Data of somebody who left the options room no longer counts.
+    let mut joined = HashMap::new();
+    Ok(sender_is_joined(room, &target, &mut joined)
+        .await
+        .then_some(stored))
+}
+
+/// Pages backwards through the room's history for events of `types`, keeps
+/// the valid Diddy ones. `done` is checked after each page.
+async fn scan_events(
+    room: &Room,
+    types: &[&str],
+    senders: Option<Vec<OwnedUserId>>,
+    max_pages: usize,
+    limit: u32,
+    done: impl Fn(&[profile::Ingested]) -> bool,
+) -> Result<Vec<profile::Ingested>> {
+    let mut found = Vec::new();
+    let mut from: Option<String> = None;
+    for _ in 0..max_pages {
+        let mut options = MessagesOptions::backward();
+        options.limit = UInt::from(limit);
+        options.from = from.clone();
+        let mut filter = RoomEventFilter::default();
+        filter.types = Some(types.iter().map(|t| (*t).to_owned()).collect());
+        filter.senders = senders.clone();
+        options.filter = filter;
+        let Messages { end, chunk, .. } = room.messages(options).await?;
+        let now = now_ms();
+        for event in &chunk {
+            let Ok(value) = serde_json::from_str::<Value>(event.raw().json().get()) else {
+                continue;
+            };
+            if let Some(ingested) = profile::ingest_event(&value, now) {
+                found.push(ingested);
+            }
+        }
+        if done(&found) || chunk.is_empty() {
+            break;
+        }
+        match end {
+            Some(token) => from = Some(token),
+            None => break,
+        }
+    }
+    Ok(found)
+}
+
+/// Whether `sender` is currently a member of `room`. Unknown (the request
+/// failed) counts as joined: refusing would hide data on a flaky connection.
+async fn sender_is_joined(room: &Room, sender: &str, seen: &mut HashMap<String, bool>) -> bool {
+    if let Some(known) = seen.get(sender) {
+        return *known;
+    }
+    let joined = match UserId::parse(sender) {
+        Ok(user) => match room.get_member(&user).await {
+            Ok(Some(member)) => {
+                *member.membership()
+                    == matrix_sdk::ruma::events::room::member::MembershipState::Join
+            }
+            Ok(None) => false,
+            Err(_) => true,
+        },
+        Err(_) => false,
+    };
+    seen.insert(sender.to_owned(), joined);
+    joined
+}
+
+/// Writes the own profile into one options room the way the old client does:
+/// as a state event in an unencrypted, marked room where state writes are
+/// allowed, otherwise as a hidden message carrying `app.diddy.key` (which is
+/// end-to-end encrypted in encrypted rooms).
+async fn write_to_room(client: &Client, room: &Room, own: &str, content: &Value) -> Result<()> {
+    let encrypted = room
+        .latest_encryption_state()
+        .await
+        .map(|state| state.is_encrypted())
+        .unwrap_or(true);
+    if !encrypted && has_marker(client, room).await {
+        match room
+            .send_state_event_raw(PROFILE_EVENT, own, content.clone())
+            .await
+        {
+            Ok(_) => return Ok(()),
+            // Only "not allowed to write state here" falls back to a message.
+            Err(err) if err.client_api_error_kind() == Some(&ErrorKind::Forbidden) => {
+                debug!(room_id = %room.room_id(), "state writes refused, using message mode");
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let mut message = content.clone();
+    if let Some(map) = message.as_object_mut() {
+        map.insert(KEY_FIELD.into(), json!(own));
+    }
+    room.send_raw(PROFILE_EVENT, message).await?;
+    Ok(())
+}
+
+/// Whether the room carries the `app.diddy.options` marker state event.
+async fn has_marker(client: &Client, room: &Room) -> bool {
+    let request = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::from(OPTIONS_MARKER_EVENT),
+        String::new(),
+    );
+    client.send(request).await.is_ok()
+}
