@@ -1,0 +1,37 @@
+//! Release tooling for `.github/workflows/release.yml`; the runbook is docs/RELEASING.md.
+//!
+//! ```text
+//! cargo xtask plan                 decide channel, commit, version and tag of this run
+//!                                  (reads the workflow environment, writes $GITHUB_OUTPUT)
+//! cargo xtask set-version <ver> [--if-newer]
+//!                                  write <ver> into Cargo.toml and Cargo.lock, with
+//!                                  --if-newer only when it is newer than the current one
+//! ```
+
+mod files;
+mod gate;
+mod plan;
+mod time;
+mod version;
+
+use std::path::Path;
+
+use anyhow::{Result, bail};
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    match (
+        args.next().as_deref(),
+        args.next(),
+        args.next().as_deref(),
+        args.next(),
+    ) {
+        (Some("plan"), None, None, None) => plan::run(),
+        (Some("set-version"), Some(raw), flag @ (None | Some("--if-newer")), None) => {
+            let version = version::parse(&raw)?.to_string();
+            let changed = files::set_version(Path::new("."), &version, flag.is_some())?;
+            plan::output(&[("changed", changed.to_string())])
+        }
+        _ => bail!("Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer]"),
+    }
+}

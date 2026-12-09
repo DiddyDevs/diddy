@@ -1,5 +1,5 @@
 ; Inno Setup script for the Diddy installer.
-; Build with: ISCC.exe /DAppVersion=<version> packaging\windows\diddy.iss
+; Build with: ISCC.exe /DAppVersion=<version> [/DAppNumericVersion=<x.y.z>] packaging\windows\diddy.iss
 ; CI runs it in .github/workflows/release-windows.yml.
 ;
 ; Per-user by default (no admin rights, installs under %LocalAppData%\Programs).
@@ -8,6 +8,11 @@
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
+#endif
+; VersionInfoVersion needs four numbers; pre-release builds (nightlies) pass the
+; version without its suffix here and keep the full one in AppVersion.
+#ifndef AppNumericVersion
+  #define AppNumericVersion AppVersion
 #endif
 #ifndef SourceExe
   #define SourceExe "..\..\target\release\diddy.exe"
@@ -29,7 +34,7 @@ AppVerName={#MyAppName} {#AppVersion}
 AppPublisher=DiddyDevs
 AppPublisherURL=https://github.com/DiddyDevs/diddy
 AppSupportURL=https://github.com/DiddyDevs/diddy/issues
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppNumericVersion}
 VersionInfoProductName={#MyAppName}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}

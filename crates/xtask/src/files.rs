@@ -1,0 +1,182 @@
+//! The files that carry the version, kept equal by `cargo xtask set-version`.
+//!
+//! `Cargo.toml` holds the version of the **last stable release** in `[workspace.package]`, and
+//! every workspace crate inherits it; `Cargo.lock` repeats it for each of them. The edits are
+//! plain text so comments and formatting stay as they are.
+
+use std::{fs, path::Path};
+
+use anyhow::{Context, Result, bail};
+
+/// `version = "…"` of `[workspace.package]` in a `Cargo.toml`.
+pub fn workspace_version(manifest: &str) -> Result<String> {
+    let (_, line) = find_workspace_version(manifest)?;
+    Ok(quoted_value(line)
+        .context("Unreadable version in [workspace.package]")?
+        .to_owned())
+}
+
+/// The manifest with `version` as `[workspace.package]`'s version.
+pub fn with_workspace_version(manifest: &str, version: &str) -> Result<String> {
+    let (index, line) = find_workspace_version(manifest)?;
+    let old = quoted_value(line).context("Unreadable version in [workspace.package]")?;
+    let mut lines: Vec<String> = manifest.split('\n').map(str::to_owned).collect();
+    lines[index] = line.replacen(&format!("\"{old}\""), &format!("\"{version}\""), 1);
+    Ok(lines.join("\n"))
+}
+
+/// The lockfile with `version` for every package of this workspace. Those are the packages
+/// without a `source`: crates.io and git dependencies always have one.
+pub fn with_lock_version(lock: &str, version: &str) -> String {
+    // Everything before the first `[[package]]` is the header; each block runs to the next one.
+    let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
+    for line in lock.split('\n') {
+        if line == "[[package]]" {
+            blocks.push(Vec::new());
+        }
+        blocks.last_mut().expect("blocks is never empty").push(line);
+    }
+    let lines: Vec<String> = blocks
+        .into_iter()
+        .flat_map(|block| {
+            let is_local = block.first() == Some(&"[[package]]")
+                && !block.iter().any(|line| line.starts_with("source = "));
+            block.into_iter().map(move |line| {
+                if is_local && line.starts_with("version = ") {
+                    format!("version = \"{version}\"")
+                } else {
+                    line.to_owned()
+                }
+            })
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// Writes `version` into `Cargo.toml` and `Cargo.lock` of the workspace at `root`; with
+/// `only_if_newer` only when it is newer than the version there. Returns whether anything
+/// changed.
+pub fn set_version(root: &Path, version: &str, only_if_newer: bool) -> Result<bool> {
+    let manifest_path = root.join("Cargo.toml");
+    let lock_path = root.join("Cargo.lock");
+    let manifest = fs::read_to_string(&manifest_path).context("Cannot read Cargo.toml")?;
+    let lock = fs::read_to_string(&lock_path).context("Cannot read Cargo.lock")?;
+    if only_if_newer
+        && crate::version::parse(version)? <= crate::version::parse(&workspace_version(&manifest)?)?
+    {
+        return Ok(false);
+    }
+    let new_manifest = with_workspace_version(&manifest, version)?;
+    let new_lock = with_lock_version(&lock, version);
+    if new_manifest == manifest && new_lock == lock {
+        return Ok(false);
+    }
+    fs::write(&manifest_path, new_manifest)?;
+    fs::write(&lock_path, new_lock)?;
+    Ok(true)
+}
+
+fn find_workspace_version(manifest: &str) -> Result<(usize, &str)> {
+    let mut in_section = false;
+    for (index, line) in manifest.split('\n').enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_section = trimmed == "[workspace.package]";
+        } else if in_section && trimmed.starts_with("version") && quoted_value(line).is_some() {
+            return Ok((index, line));
+        }
+    }
+    bail!("Cargo.toml has no version in [workspace.package].")
+}
+
+/// The text between the first pair of double quotes of a line.
+fn quoted_value(line: &str) -> Option<&str> {
+    let rest = &line[line.find('"')? + 1..];
+    Some(&rest[..rest.find('"')?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MANIFEST: &str = r#"[workspace]
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0" # last stable release
+edition = "2024"
+
+[workspace.dependencies]
+serde = { version = "1" }
+"#;
+
+    const LOCK: &str = r#"version = 4
+
+[[package]]
+name = "diddy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde"
+version = "1.0.200"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "abc"
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+"#;
+
+    #[test]
+    fn reads_and_writes_the_workspace_version() {
+        assert_eq!(workspace_version(MANIFEST).unwrap(), "0.1.0");
+        let updated = with_workspace_version(MANIFEST, "0.2.0").unwrap();
+        assert_eq!(workspace_version(&updated).unwrap(), "0.2.0");
+        // Comments and the dependency versions stay untouched.
+        assert!(updated.contains(r#"version = "0.2.0" # last stable release"#));
+        assert!(updated.contains(r#"serde = { version = "1" }"#));
+    }
+
+    #[test]
+    fn a_manifest_without_a_workspace_version_is_refused() {
+        assert!(workspace_version("[package]\nversion = \"1.0.0\"\n").is_err());
+        assert!(with_workspace_version("[workspace]\n", "1.0.0").is_err());
+    }
+
+    #[test]
+    fn the_lockfile_changes_only_workspace_packages() {
+        let updated = with_lock_version(LOCK, "0.2.0-rc.1");
+        assert!(
+            updated.starts_with("version = 4\n"),
+            "the lockfile format stays"
+        );
+        assert!(updated.contains("name = \"diddy\"\nversion = \"0.2.0-rc.1\""));
+        assert!(updated.contains("name = \"xtask\"\nversion = \"0.2.0-rc.1\""));
+        assert!(updated.contains("name = \"serde\"\nversion = \"1.0.200\""));
+        // Idempotent, and it round-trips.
+        assert_eq!(with_lock_version(&updated, "0.2.0-rc.1"), updated);
+        assert_eq!(with_lock_version(&updated, "0.1.0"), LOCK);
+    }
+
+    #[test]
+    fn set_version_reports_whether_it_changed_anything() {
+        let dir = std::env::temp_dir().join(format!("diddy-xtask-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Cargo.toml"), MANIFEST).unwrap();
+        fs::write(dir.join("Cargo.lock"), LOCK).unwrap();
+        assert!(set_version(&dir, "0.2.0", false).unwrap());
+        assert!(!set_version(&dir, "0.2.0", false).unwrap());
+        let lock = || fs::read_to_string(dir.join("Cargo.lock")).unwrap();
+        assert!(lock().contains("version = \"0.2.0\""));
+        // `--if-newer` never goes backwards and never rewrites the same version.
+        assert!(!set_version(&dir, "0.1.9", true).unwrap());
+        assert!(!set_version(&dir, "0.2.0", true).unwrap());
+        assert!(!set_version(&dir, "0.2.0-rc.1", true).unwrap());
+        assert!(set_version(&dir, "0.3.0", true).unwrap());
+        assert!(lock().contains("version = \"0.3.0\""));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

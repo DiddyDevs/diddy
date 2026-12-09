@@ -1,10 +1,20 @@
 name: Release macOS
 
-# Builds the universal Diddy.app and the signed, notarised .dmg. Without signing
-# secrets the .dmg is ad-hoc signed and not notarised (see docs/packaging-macos-windows.md).
+# Builds the universal Diddy.app and the signed, notarised .dmg. Called by release.yml, which
+# publishes it; run by hand it builds the commit as it is and keeps the .dmg as a workflow
+# artifact. Without signing secrets the .dmg is ad-hoc signed and not notarised (see
+# docs/packaging-macos-windows.md).
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build; empty means the one of the calling workflow
+        type: string
+        default: ''
+      version:
+        description: Version of the release, written into Cargo.toml before the build; empty keeps it
+        type: string
+        default: ''
   workflow_dispatch:
 
 permissions:
@@ -21,27 +31,26 @@ jobs:
     name: Universal .dmg
     runs-on: macos-latest
     timeout-minutes: 90
-    # Uploading to the GitHub release needs write access; the build itself does not.
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Check the tag matches the workspace version
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          expected="v$(packaging/version.sh)"
-          if [ "$TAG" != "$expected" ]; then
-            echo "::error::tag $TAG does not match the workspace version ($expected)"
-            exit 1
-          fi
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Previews and manual runs from branches would fill the quota with their own caches.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set the version
+        if: inputs.version != ''
+        run: cargo run --quiet --profile ci --package xtask -- set-version "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
 
       - name: System packages
         run: brew install librsvg
@@ -88,14 +97,10 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: packaging/macos/build-app.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: diddy-macos
-          path: dist/*.dmg*
+          path: dist/*.dmg
           if-no-files-found: error
-
-      - name: Attach to the GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*.dmg*
+          retention-days: 7
+          compression-level: 0

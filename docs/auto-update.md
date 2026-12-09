@@ -4,7 +4,7 @@ Diddy checks the latest stable [DiddyDevs/diddy release](https://github.com/Didd
 
 ## Release workflow
 
-Use a tag of the form `vX.Y.Z` that matches the version in the Cargo workspace. Upload the final assets and `SHA256SUMS` to the same GitHub release before publishing it as the latest stable release.
+Stable releases are published by `release.yml` (see [RELEASING.md](RELEASING.md)): a tag `vX.Y.Z` or the stable channel creates the release with the final assets and `SHA256SUMS`, marked as the latest release. Nightlies and previews are never "latest", so the app does not offer them.
 
 | Package | Expected release asset | What the Update button does |
 | --- | --- | --- |

@@ -3,18 +3,22 @@
 How release builds of Diddy are produced, which secrets signing needs, and what
 happens when they are missing. Linux packaging is in [packaging.md](packaging.md).
 
-| Output | Built by | Triggered by |
+| Output | Built by | Called by |
 |---|---|---|
-| `Diddy-<version>-macos-universal.dmg` (arm64 + x86_64) | `packaging/macos/build-app.sh`, `.github/workflows/release-macos.yml` | tag `v*`, manual run |
-| `Diddy-<version>-windows-x64-setup.exe` | Inno Setup (`packaging/windows/diddy.iss`), `.github/workflows/release-windows.yml` | tag `v*`, manual run |
+| `Diddy-<version>-macos-universal.dmg` (arm64 + x86_64) | `packaging/macos/build-app.sh`, `.github/workflows/release-macos.yml` | `release.yml`, manual run |
+| `Diddy-<version>-windows-x64-setup.exe` | Inno Setup (`packaging/windows/diddy.iss`), `.github/workflows/release-windows.yml` | `release.yml`, manual run |
 
-Each output has a `.sha256` file next to it. On a tag, both are attached to the
-GitHub release; on a manual run they are only available as workflow artifacts.
+`release.yml` ([RELEASING.md](RELEASING.md)) decides the version, writes it into
+`Cargo.toml` before the build, and attaches the outputs to the GitHub release with a
+`SHA256SUMS` file. A manual run builds the commit as it is and keeps the outputs as workflow
+artifacts. The scripts here also write a `.sha256` file next to each output; the release
+does not ship those.
 
-A tag must be `v` followed by the version in `[workspace.package]` in the root
-`Cargo.toml` (see `packaging/version.sh`). Both workflows check this and fail on a
-mismatch. Apple bundle versions and Windows `VersionInfo` need plain
-`major.minor.patch` numbers, so pre-release suffixes are not supported.
+The version is `[workspace.package]` in the root `Cargo.toml` (see
+`packaging/version.sh`). Apple bundle versions and Windows `VersionInfo` need plain
+`major.minor.patch` numbers, so for nightlies and previews (`0.2.1-nightly.20261119.42`)
+the bundle gets `packaging/version.sh --numeric` (`0.2.1`) and only the file name keeps
+the suffix.
 
 ## Build locally
 

@@ -19,6 +19,8 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 packaging="$root/packaging"
 version=$("$packaging/version.sh")
+# Apple bundle versions are plain numbers; nightlies and previews keep their suffix in file names.
+bundle_version=$("$packaging/version.sh" --numeric)
 dist=${DIDDY_DIST_DIR:-$root/dist}
 identity=${MACOS_SIGNING_IDENTITY:-}
 work=$(mktemp -d)
@@ -53,7 +55,7 @@ app="$work/Diddy.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$work/diddy" "$contents/MacOS/diddy"
-sed "s/__VERSION__/$version/g" "$packaging/macos/Info.plist" > "$contents/Info.plist"
+sed "s/__VERSION__/$bundle_version/g" "$packaging/macos/Info.plist" > "$contents/Info.plist"
 printf 'APPL????' > "$contents/PkgInfo"
 
 # 4. Icon: rasterise the SVG at every size an .icns needs, then pack it.

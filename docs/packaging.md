@@ -4,9 +4,10 @@ How to build the Linux packages and the Nix flake locally. The system packages
 needed to *build* Diddy are listed in the [README](../README.md#build); on top
 of those you need the tools named per format below.
 
-Releases are built automatically: pushing a tag matching `v*` (or running the
-workflow manually) builds everything on `.github/workflows/release-linux.yml`
-and attaches the results to the GitHub release.
+Releases are built by `.github/workflows/release-linux.yml`, which
+`release.yml` calls and which attaches the results to the GitHub release; see
+[RELEASING.md](RELEASING.md). Run by hand, the workflow keeps the packages as
+artifacts of that run.
 
 ## .deb
 
