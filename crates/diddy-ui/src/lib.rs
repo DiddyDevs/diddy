@@ -6,6 +6,7 @@ pub mod audio;
 pub mod components;
 mod desktop;
 pub mod rail;
+pub mod rich_text;
 pub mod state;
 pub mod theme;
 pub mod views;

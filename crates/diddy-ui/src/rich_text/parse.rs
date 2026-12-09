@@ -1,0 +1,733 @@
+use std::ops::Range;
+
+use html5ever::{parse_document, tendril::TendrilSink};
+use markup5ever_rcdom::{Handle, NodeData, RcDom};
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub spoiler: bool,
+    pub foreground: Option<String>,
+    pub background: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mention {
+    User(String),
+    Room(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    Url(String),
+    Mention(Mention),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineRun {
+    pub text: String,
+    pub style: RunStyle,
+    pub link: Option<LinkTarget>,
+    pub spoiler_revealed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Block {
+    Paragraph(Vec<InlineRun>),
+    Heading {
+        level: u8,
+        content: Vec<InlineRun>,
+    },
+    CodeBlock {
+        language: Option<String>,
+        text: String,
+    },
+    BlockQuote(Vec<Block>),
+    List {
+        ordered: bool,
+        start: u64,
+        items: Vec<Vec<InlineRun>>,
+    },
+    HorizontalRule,
+    Table(Vec<Vec<Vec<InlineRun>>>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Document {
+    pub blocks: Vec<Block>,
+    pub emoji_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Inherited {
+    style: StyleFlags,
+    spoiler_revealed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct StyleFlags {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    code: bool,
+    spoiler: bool,
+}
+
+impl Inherited {
+    fn run_style(self, color: Option<String>, background: Option<String>) -> RunStyle {
+        RunStyle {
+            bold: self.style.bold,
+            italic: self.style.italic,
+            underline: self.style.underline,
+            strike: self.style.strike,
+            code: self.style.code,
+            spoiler: self.style.spoiler,
+            foreground: color,
+            background,
+        }
+    }
+}
+
+pub fn from_html(html: &str) -> Document {
+    let dom = parse_document(RcDom::default(), Default::default()).one(html);
+    let mut blocks = Vec::new();
+    parse_block_children(&dom.document, &mut blocks);
+    trim_block_edges(&mut blocks);
+    let emoji_only = emoji_only(&blocks_text(&blocks));
+    Document { blocks, emoji_only }
+}
+
+pub fn from_plain(text: &str) -> Document {
+    let runs = linkify(text, Inherited::default());
+    let emoji_only = emoji_only(text);
+    Document {
+        blocks: if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![Block::Paragraph(runs)]
+        },
+        emoji_only,
+    }
+}
+
+fn attr(node: &Handle, name: &str) -> Option<String> {
+    let NodeData::Element { attrs, .. } = &node.data else {
+        return None;
+    };
+    attrs
+        .borrow()
+        .iter()
+        .find(|a| a.name.local.as_ref().eq_ignore_ascii_case(name))
+        .map(|a| a.value.to_string())
+}
+
+fn tag(node: &Handle) -> Option<String> {
+    if let NodeData::Element { name, .. } = &node.data {
+        Some(name.local.to_string().to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn parse_block_children(parent: &Handle, out: &mut Vec<Block>) {
+    for child in parent.children.borrow().iter() {
+        if tag(child).as_deref() == Some("mx-reply") {
+            continue;
+        }
+        match tag(child).as_deref() {
+            Some("script" | "style" | "iframe" | "object" | "svg" | "math") => continue,
+            Some("p") => out.push(Block::Paragraph(parse_inlines(child, Inherited::default()))),
+            Some(h)
+                if h.len() == 2
+                    && h.starts_with('h')
+                    && h.as_bytes()[1].is_ascii_digit()
+                    && h != "hr" =>
+            {
+                out.push(Block::Heading {
+                    level: h[1..].parse().unwrap_or(1),
+                    content: parse_inlines(child, Inherited::default()),
+                });
+            }
+            Some("pre") => {
+                let class = find_code_class(child);
+                out.push(Block::CodeBlock {
+                    language: class,
+                    text: text_content(child),
+                });
+            }
+            Some("blockquote") => {
+                let mut nested = Vec::new();
+                parse_block_children(child, &mut nested);
+                if nested.is_empty() {
+                    nested.push(Block::Paragraph(parse_inlines(child, Inherited::default())));
+                }
+                out.push(Block::BlockQuote(nested));
+            }
+            Some("ul" | "ol") => out.push(parse_list(child)),
+            Some("hr") => out.push(Block::HorizontalRule),
+            Some("table") => out.push(parse_table(child)),
+            Some("div" | "html" | "body") => parse_block_children(child, out),
+            Some("img") => {
+                let runs = parse_inlines(child, Inherited::default());
+                if !runs.is_empty() {
+                    out.push(Block::Paragraph(runs));
+                }
+            }
+            Some(_) => {
+                let runs = parse_inlines(child, Inherited::default());
+                if !runs.is_empty() {
+                    out.push(Block::Paragraph(runs));
+                }
+            }
+            None => {
+                if let NodeData::Text { contents } = &child.data {
+                    let text = contents.borrow().to_string();
+                    if !text.trim().is_empty() {
+                        out.push(Block::Paragraph(linkify(&text, Inherited::default())));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_list(node: &Handle) -> Block {
+    let ordered = tag(node).as_deref() == Some("ol");
+    let start = attr(node, "start")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let items = node
+        .children
+        .borrow()
+        .iter()
+        .filter(|n| tag(n).as_deref() == Some("li"))
+        .map(|n| parse_inlines(n, Inherited::default()))
+        .collect();
+    Block::List {
+        ordered,
+        start,
+        items,
+    }
+}
+
+fn parse_table(node: &Handle) -> Block {
+    fn rows(node: &Handle, result: &mut Vec<Vec<Vec<InlineRun>>>) {
+        for child in node.children.borrow().iter() {
+            match tag(child).as_deref() {
+                Some("tr") => result.push(
+                    child
+                        .children
+                        .borrow()
+                        .iter()
+                        .filter(|c| matches!(tag(c).as_deref(), Some("td" | "th")))
+                        .map(|c| parse_inlines(c, Inherited::default()))
+                        .collect(),
+                ),
+                Some("thead" | "tbody" | "tfoot") => rows(child, result),
+                _ => {}
+            }
+        }
+    }
+    let mut result = Vec::new();
+    rows(node, &mut result);
+    Block::Table(result)
+}
+
+fn find_code_class(node: &Handle) -> Option<String> {
+    if tag(node).as_deref() == Some("code")
+        && let Some(class) = attr(node, "class")
+    {
+        return class.split_whitespace().find_map(|part| {
+            part.strip_prefix("language-")
+                .filter(|lang| !lang.is_empty())
+                .map(str::to_owned)
+        });
+    }
+    node.children.borrow().iter().find_map(find_code_class)
+}
+
+fn parse_inlines(node: &Handle, inherited: Inherited) -> Vec<InlineRun> {
+    let mut runs = Vec::new();
+    parse_inline_node(node, inherited, None, None, &mut runs);
+    runs
+}
+
+fn parse_inline_node(
+    node: &Handle,
+    mut inherited: Inherited,
+    color: Option<String>,
+    background: Option<String>,
+    out: &mut Vec<InlineRun>,
+) {
+    match &node.data {
+        NodeData::Text { contents } => {
+            let text = contents.borrow().to_string();
+            out.extend(inherited_with_colors(inherited, color, background).runs(&text));
+        }
+        NodeData::Element { .. } => {
+            let t = tag(node).unwrap_or_default();
+            if matches!(
+                t.as_str(),
+                "script" | "style" | "iframe" | "object" | "svg" | "math" | "mx-reply"
+            ) {
+                return;
+            }
+            let mut fg = color;
+            let mut bg = background;
+            match t.as_str() {
+                "b" | "strong" => inherited.style.bold = true,
+                "i" | "em" => inherited.style.italic = true,
+                "u" => inherited.style.underline = true,
+                "del" | "s" => inherited.style.strike = true,
+                "code" | "pre" => inherited.style.code = true,
+                "span" if attr(node, "data-mx-spoiler").is_some() => {
+                    inherited.style.spoiler = true;
+                    inherited.spoiler_revealed = false;
+                }
+                _ => {}
+            }
+            if t == "font" {
+                fg = attr(node, "data-mx-color")
+                    .filter(|v| valid_color(v))
+                    .or(fg);
+                bg = attr(node, "data-mx-bg-color")
+                    .filter(|v| valid_color(v))
+                    .or(bg);
+            }
+            if t == "span" {
+                fg = attr(node, "data-mx-color")
+                    .filter(|v| valid_color(v))
+                    .or(fg);
+                bg = attr(node, "data-mx-bg-color")
+                    .filter(|v| valid_color(v))
+                    .or(bg);
+            }
+            if t == "br" {
+                out.push(InlineRun {
+                    text: "\n".into(),
+                    style: inherited.run_style(fg, bg),
+                    link: None,
+                    spoiler_revealed: inherited.spoiler_revealed,
+                });
+                return;
+            }
+            if t == "img" {
+                if let Some(src) = attr(node, "src").filter(|s| s.starts_with("mxc://")) {
+                    let alt = attr(node, "alt")
+                        .filter(|a| !a.is_empty())
+                        .unwrap_or_else(|| "[image]".into());
+                    out.push(InlineRun {
+                        text: alt,
+                        style: inherited.run_style(fg, bg),
+                        link: Some(LinkTarget::Url(src)),
+                        spoiler_revealed: inherited.spoiler_revealed,
+                    });
+                }
+                return;
+            }
+            let link = if t == "a" {
+                attr(node, "href").and_then(|href| safe_link(&href))
+            } else {
+                None
+            };
+            for child in node.children.borrow().iter() {
+                let before = out.len();
+                parse_inline_node(child, inherited, fg.clone(), bg.clone(), out);
+                if let Some(target) = link.as_ref() {
+                    for run in &mut out[before..] {
+                        if run.link.is_none() {
+                            run.link = Some(target.clone());
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn inherited_with_colors(i: Inherited, fg: Option<String>, bg: Option<String>) -> InheritedColors {
+    InheritedColors {
+        inherited: i,
+        fg,
+        bg,
+    }
+}
+struct InheritedColors {
+    inherited: Inherited,
+    fg: Option<String>,
+    bg: Option<String>,
+}
+impl InheritedColors {
+    fn runs(self, text: &str) -> Vec<InlineRun> {
+        linkify(text, self.inherited)
+            .into_iter()
+            .map(|mut r| {
+                r.style.foreground = self.fg.clone();
+                r.style.background = self.bg.clone();
+                r
+            })
+            .collect()
+    }
+}
+
+fn valid_color(s: &str) -> bool {
+    let Some(hex) = s.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn safe_link(s: &str) -> Option<LinkTarget> {
+    if let Some(id) = matrix_uri_mention(s) {
+        return Some(LinkTarget::Mention(id));
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        Some(LinkTarget::Url(s.to_owned()))
+    } else {
+        None
+    }
+}
+
+fn matrix_uri_mention(s: &str) -> Option<Mention> {
+    if let Some(rest) = s
+        .strip_prefix("https://matrix.to/#/")
+        .or_else(|| s.strip_prefix("http://matrix.to/#/"))
+    {
+        let token = rest.split(['?', '&']).next().unwrap_or(rest);
+        return mention_from_identifier(token);
+    }
+    if let Some(rest) = s.strip_prefix("matrix:") {
+        let rest = rest.trim_start_matches("//");
+        let token = rest.split(['?', '&']).next().unwrap_or(rest);
+        if let Some(id) = token
+            .strip_prefix("u/")
+            .or_else(|| token.strip_prefix("user/"))
+        {
+            return mention_from_identifier(id);
+        }
+        if let Some(id) = token
+            .strip_prefix("r/")
+            .or_else(|| token.strip_prefix("roomid/"))
+            .or_else(|| token.strip_prefix("room/"))
+        {
+            return mention_from_identifier(id);
+        }
+        return mention_from_identifier(token);
+    }
+    None
+}
+
+fn mention_from_identifier(raw: &str) -> Option<Mention> {
+    let value = raw
+        .replace("%40", "@")
+        .replace("%21", "!")
+        .replace("%23", "#")
+        .replace("%3A", ":")
+        .replace("%3a", ":");
+    if value.starts_with('@') {
+        Some(Mention::User(value))
+    } else if value.starts_with('!') || value.starts_with('#') {
+        Some(Mention::Room(value))
+    } else {
+        None
+    }
+}
+
+fn linkify(text: &str, inherited: Inherited) -> Vec<InlineRun> {
+    let mut runs = Vec::new();
+    let mut cursor = 0;
+    for (range, target) in detect_links(text) {
+        if range.start > cursor {
+            runs.push(run(&text[cursor..range.start], inherited));
+        }
+        runs.push(InlineRun {
+            text: text[range.clone()].to_owned(),
+            style: inherited.run_style(None, None),
+            link: Some(target),
+            spoiler_revealed: inherited.spoiler_revealed,
+        });
+        cursor = range.end;
+    }
+    if cursor < text.len() {
+        runs.push(run(&text[cursor..], inherited));
+    }
+    runs
+}
+
+fn run(text: &str, i: Inherited) -> InlineRun {
+    InlineRun {
+        text: text.to_owned(),
+        style: i.run_style(None, None),
+        link: None,
+        spoiler_revealed: i.spoiler_revealed,
+    }
+}
+
+fn detect_links(text: &str) -> Vec<(Range<usize>, LinkTarget)> {
+    let mut found = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !is_token_boundary(text, i) {
+            i += char_len_at(text, i);
+            continue;
+        }
+        let rest = &text[i..];
+        let end = rest
+            .find(char::is_whitespace)
+            .map(|n| i + n)
+            .unwrap_or(text.len());
+        let token = &text[i..end];
+        let candidate = trim_url_punctuation(token);
+        let target = if candidate.starts_with("http://") || candidate.starts_with("https://") {
+            Some(LinkTarget::Url(candidate.to_owned()))
+        } else if candidate.starts_with('@')
+            || candidate.starts_with('!')
+            || candidate.starts_with('#')
+        {
+            mention_from_identifier(candidate).map(LinkTarget::Mention)
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            let n = candidate.len();
+            if n > 0 {
+                found.push((i..i + n, target));
+                i += n;
+                continue;
+            }
+        }
+        i += char_len_at(text, i);
+    }
+    found
+}
+
+fn is_token_boundary(text: &str, i: usize) -> bool {
+    i == 0
+        || text[..i]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace)
+        || "(<[\"'".contains(text[..i].chars().next_back().unwrap_or(' '))
+}
+fn char_len_at(text: &str, i: usize) -> usize {
+    text[i..].chars().next().map(char::len_utf8).unwrap_or(1)
+}
+fn trim_url_punctuation(token: &str) -> &str {
+    let mut end = token.len();
+    while let Some(c) = token[..end].chars().next_back() {
+        if matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\'') {
+            end -= c.len_utf8();
+            continue;
+        }
+        let (open, close) = match c {
+            ')' => ('(', ')'),
+            ']' => ('[', ']'),
+            '}' => ('{', '}'),
+            _ => break,
+        };
+        let opens = token[..end].chars().filter(|&x| x == open).count();
+        let closes = token[..end].chars().filter(|&x| x == close).count();
+        if closes > opens {
+            end -= c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    &token[..end]
+}
+
+fn text_content(node: &Handle) -> String {
+    match &node.data {
+        NodeData::Text { contents } => contents.borrow().to_string(),
+        NodeData::Element { .. } | NodeData::Document => {
+            node.children.borrow().iter().map(text_content).collect()
+        }
+        _ => String::new(),
+    }
+}
+
+fn trim_block_edges(blocks: &mut Vec<Block>) {
+    blocks.retain(|b| match b {
+        Block::Paragraph(r) | Block::Heading { content: r, .. } => {
+            r.iter().any(|r| !r.text.trim().is_empty())
+        }
+        Block::CodeBlock { text, .. } => !text.is_empty(),
+        Block::List { items, .. } => !items.is_empty(),
+        Block::Table(rows) => !rows.is_empty(),
+        _ => true,
+    });
+}
+fn blocks_text(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(r) | Block::Heading { content: r, .. } => {
+                r.iter().map(|x| x.text.as_str()).collect()
+            }
+            Block::CodeBlock { text, .. } => text.clone(),
+            Block::BlockQuote(b) => blocks_text(b),
+            Block::List { items, .. } => items.iter().flatten().map(|r| r.text.as_str()).collect(),
+            Block::HorizontalRule => String::new(),
+            Block::Table(rows) => rows
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|r| r.text.as_str())
+                .collect(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn emoji_only(text: &str) -> bool {
+    let s = text.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let has_keycap = chars.contains(&'\u{20e3}');
+    let is_emoji = |c: char| {
+        matches!(c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2300..=0x23FF)
+            || (has_keycap && matches!(c, '0'..='9' | '#' | '*'))
+    };
+    let meaningful = chars.iter().filter(|&&c| is_emoji(c)).count();
+    let emoji_graphemes = s
+        .graphemes(true)
+        .filter(|g| !g.chars().all(char::is_whitespace))
+        .count();
+    meaningful > 0 && emoji_graphemes <= 3
+        && chars.iter().all(|&c| is_emoji(c) || matches!(c as u32, 0xFE0E..=0xFE0F | 0x200D | 0x20E3 | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F) || c.is_whitespace())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn text(doc: &Document) -> String {
+        blocks_text(&doc.blocks)
+    }
+    fn all_runs(blocks: &[Block]) -> Vec<&InlineRun> {
+        let mut out = Vec::new();
+        for block in blocks {
+            match block {
+                Block::Paragraph(r) | Block::Heading { content: r, .. } => out.extend(r),
+                Block::List { items, .. } => out.extend(items.iter().flatten()),
+                Block::BlockQuote(b) => out.extend(all_runs(b)),
+                Block::Table(rows) => out.extend(rows.iter().flatten().flatten()),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn sanitizer_drops_dangerous_content_and_tags() {
+        let d = from_html(
+            "<p>ok<script>alert(1)</script><style>x</style><unknown>safe</unknown><a href='javascript:alert(1)'>bad</a></p>",
+        );
+        assert_eq!(text(&d), "oksafebad");
+        assert!(all_runs(&d.blocks).iter().all(|r| r.link.is_none()));
+    }
+    #[test]
+    fn nesting_inherits_styles_and_links() {
+        let d = from_html("<p><b>x<i>y</i></b> <a href='https://e.test'>z</a></p>");
+        let r = all_runs(&d.blocks);
+        assert!(r[0].style.bold);
+        assert!(r[1].style.bold && r[1].style.italic);
+        assert_eq!(
+            r.iter().find(|run| run.text == "z").unwrap().link,
+            Some(LinkTarget::Url("https://e.test".into()))
+        );
+    }
+    #[test]
+    fn mx_reply_is_removed() {
+        assert_eq!(
+            text(&from_html("<mx-reply>old quote</mx-reply><p>new</p>")),
+            "new"
+        );
+    }
+    #[test]
+    fn list_start_and_code_language_are_kept() {
+        let d = from_html(
+            "<ol start='4'><li>a</li></ol><pre><code class='language-rust'>fn main()</code></pre>",
+        );
+        assert!(matches!(
+            &d.blocks[0],
+            Block::List {
+                ordered: true,
+                start: 4,
+                ..
+            }
+        ));
+        assert!(matches!(&d.blocks[1],Block::CodeBlock{language:Some(l),..} if l=="rust"));
+    }
+    #[test]
+    fn color_and_spoiler_are_kept() {
+        let d = from_html(
+            "<span data-mx-color='#abc' data-mx-bg-color='#123456'>x</span><span data-mx-spoiler='hidden'>secret</span>",
+        );
+        let r = all_runs(&d.blocks);
+        assert_eq!(r[0].style.foreground.as_deref(), Some("#abc"));
+        assert_eq!(r[0].style.background.as_deref(), Some("#123456"));
+        assert!(r[1].style.spoiler);
+    }
+
+    #[test]
+    fn image_sources_are_restricted_to_mxc() {
+        let d = from_html(
+            "<p><img src='https://evil.test/a' alt='external'><img src='mxc://server/id' alt='local'></p>",
+        );
+        let runs = all_runs(&d.blocks);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "local");
+        assert_eq!(
+            runs[0].link,
+            Some(LinkTarget::Url("mxc://server/id".into()))
+        );
+    }
+
+    #[test]
+    fn matrix_links_resolve_user_and_room_mentions() {
+        let d = from_html(
+            "<p><a href='https://matrix.to/#/@a:example.org'>Alice</a> <a href='matrix:roomid/!r:example.org'>Room</a></p>",
+        );
+        let runs = all_runs(&d.blocks);
+        assert!(matches!(
+            runs[0].link,
+            Some(LinkTarget::Mention(Mention::User(_)))
+        ));
+        assert!(matches!(
+            runs[2].link,
+            Some(LinkTarget::Mention(Mention::Room(_)))
+        ));
+    }
+    #[test]
+    fn linkify_handles_punctuation_parentheses_and_matrix_ids() {
+        let d = from_plain("See https://e.test/a_(b). and @user:example.org!");
+        let r = all_runs(&d.blocks);
+        assert_eq!(
+            r.iter().find(|r| r.text.starts_with("https")).unwrap().text,
+            "https://e.test/a_(b)"
+        );
+        assert!(
+            r.iter()
+                .any(|r| matches!(r.link, Some(LinkTarget::Mention(Mention::User(_)))))
+        );
+    }
+    #[test]
+    fn emoji_only_detection_is_bounded() {
+        assert!(from_plain("😀 😎").emoji_only);
+        assert!(from_plain("👨‍👩‍👧‍👦").emoji_only);
+        assert!(!from_plain("😀 hello").emoji_only);
+        assert!(!from_plain("😀 😎 😁 😍").emoji_only);
+        assert!(!from_plain("😀😎😁😍").emoji_only);
+    }
+}

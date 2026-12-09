@@ -1,0 +1,309 @@
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
+
+use gpui::prelude::*;
+use gpui::{
+    App, FontStyle, FontWeight, Hsla, InteractiveText, IntoElement, SharedString, StyledText,
+    Window, div, px, rgb,
+};
+
+use crate::theme::Theme;
+
+use super::parse::{
+    Block, Document, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
+};
+
+/// A parsed Matrix message body. Parsing is pure and can be done away from the UI thread.
+#[derive(Clone, Debug, Default)]
+pub struct RichText {
+    document: Document,
+    revealed_spoilers: Rc<RefCell<HashSet<String>>>,
+}
+
+impl RichText {
+    pub fn from_html(html: &str) -> Self {
+        Self {
+            document: from_html(html),
+            revealed_spoilers: Rc::default(),
+        }
+    }
+    pub fn from_plain(text: &str) -> Self {
+        Self {
+            document: from_plain(text),
+            revealed_spoilers: Rc::default(),
+        }
+    }
+    pub fn emoji_only(&self) -> bool {
+        self.document.emoji_only
+    }
+}
+
+/// Build GPUI elements from a parsed message. Mention targets are passed to the caller.
+pub fn rich_text_element(
+    rich_text: &RichText,
+    theme: &Theme,
+    on_mention: impl Fn(Mention) + 'static,
+) -> impl IntoElement {
+    let callback: Rc<dyn Fn(Mention)> = Rc::new(on_mention);
+    let mut root = div().flex().flex_col().gap_1().text_color(theme.foreground);
+    for (index, block) in rich_text.document.blocks.iter().enumerate() {
+        root = root.child(render_block(
+            block,
+            index,
+            theme,
+            callback.clone(),
+            rich_text.revealed_spoilers.clone(),
+        ));
+    }
+    root
+}
+
+fn render_block(
+    block: &Block,
+    index: usize,
+    theme: &Theme,
+    on_mention: Rc<dyn Fn(Mention)>,
+    revealed: Rc<RefCell<HashSet<String>>>,
+) -> gpui::AnyElement {
+    match block {
+        Block::Paragraph(runs) => {
+            inline_row(runs, index, theme, on_mention, revealed).into_any_element()
+        }
+        Block::Heading { level, content } => {
+            let size = match level {
+                1 => 24.,
+                2 => 21.,
+                3 => 18.,
+                4 => 16.,
+                _ => 14.,
+            };
+            div()
+                .text_size(px(size))
+                .font_weight(FontWeight::BOLD)
+                .child(inline_row(content, index, theme, on_mention, revealed))
+                .into_any_element()
+        }
+        Block::CodeBlock { language: _, text } => div()
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_md()
+            .p_2()
+            .child(
+                StyledText::new(text.clone()).with_font_family_overrides(vec![(
+                    0..text.len(),
+                    SharedString::from("monospace"),
+                )]),
+            )
+            .into_any_element(),
+        Block::BlockQuote(blocks) => {
+            let mut quoted = div()
+                .flex()
+                .flex_col()
+                .border_l_2()
+                .border_color(theme.border)
+                .pl_3()
+                .text_color(theme.muted_foreground);
+            for (child_index, child) in blocks.iter().enumerate() {
+                quoted = quoted.child(render_block(
+                    child,
+                    index * 100 + child_index,
+                    theme,
+                    on_mention.clone(),
+                    revealed.clone(),
+                ));
+            }
+            quoted.into_any_element()
+        }
+        Block::List {
+            ordered,
+            start,
+            items,
+        } => {
+            let mut list = div().flex().flex_col();
+            for (item_index, item) in items.iter().enumerate() {
+                let marker = if *ordered {
+                    format!("{}. ", start + item_index as u64)
+                } else {
+                    "• ".to_owned()
+                };
+                list = list.child(
+                    div()
+                        .flex()
+                        .child(StyledText::new(marker))
+                        .child(inline_row(
+                            item,
+                            index * 100 + item_index,
+                            theme,
+                            on_mention.clone(),
+                            revealed.clone(),
+                        )),
+                );
+            }
+            list.into_any_element()
+        }
+        Block::HorizontalRule => div()
+            .h(px(1.))
+            .w_full()
+            .bg(theme.border)
+            .my_1()
+            .into_any_element(),
+        Block::Table(rows) => {
+            let mut table = div()
+                .flex()
+                .flex_col()
+                .border_1()
+                .border_color(theme.border);
+            for (row_index, row) in rows.iter().enumerate() {
+                let mut row_el = div().flex();
+                for (col_index, cell) in row.iter().enumerate() {
+                    row_el = row_el.child(
+                        div()
+                            .flex_1()
+                            .border_r_1()
+                            .border_color(theme.border)
+                            .px_2()
+                            .py_1()
+                            .child(inline_row(
+                                cell,
+                                index * 10000 + row_index * 100 + col_index,
+                                theme,
+                                on_mention.clone(),
+                                revealed.clone(),
+                            )),
+                    );
+                }
+                table = table.child(row_el);
+            }
+            table.into_any_element()
+        }
+    }
+}
+
+fn inline_row(
+    runs: &[InlineRun],
+    index: usize,
+    theme: &Theme,
+    on_mention: Rc<dyn Fn(Mention)>,
+    revealed: Rc<RefCell<HashSet<String>>>,
+) -> gpui::AnyElement {
+    let mut row = div().flex().flex_wrap().items_start();
+    for (run_index, run) in runs.iter().enumerate() {
+        let spoiler_key = format!("{index}-{run_index}");
+        let revealed_now = revealed.borrow().contains(&spoiler_key);
+        let visible_text = if run.style.spoiler && !revealed_now {
+            "████".repeat(run.text.chars().count().max(1))
+        } else {
+            run.text.clone()
+        };
+        let range = 0..visible_text.len();
+        let highlight = make_highlight(
+            &run.style,
+            theme,
+            matches!(run.link, Some(LinkTarget::Mention(_))),
+        );
+        let mut styled =
+            StyledText::new(visible_text.clone()).with_highlights([(range.clone(), highlight)]);
+        if run.style.code {
+            styled = styled.with_font_family_overrides([(
+                0..visible_text.len(),
+                SharedString::from("monospace"),
+            )]);
+        }
+        let clickable = run.link.is_some() || run.style.spoiler;
+        if clickable {
+            let target = run.link.clone();
+            let callback = on_mention.clone();
+            let run_spoiler_click = run.style.spoiler;
+            let spoiler_key_click = spoiler_key.clone();
+            let revealed_click = revealed.clone();
+            let text = InteractiveText::new(format!("rich-{index}-{run_index}"), styled).on_click(
+                vec![range],
+                move |_, window: &mut Window, cx: &mut App| {
+                    match target.as_ref() {
+                        Some(LinkTarget::Url(url))
+                            if url.starts_with("https://") || url.starts_with("http://") =>
+                        {
+                            cx.open_url(url)
+                        }
+                        Some(LinkTarget::Mention(mention)) => callback(mention.clone()),
+                        _ => {}
+                    }
+                    if run_spoiler_click {
+                        revealed_click
+                            .borrow_mut()
+                            .insert(spoiler_key_click.clone());
+                        window.refresh();
+                    }
+                },
+            );
+            if matches!(run.link, Some(LinkTarget::Mention(_))) {
+                row = row.child(
+                    div()
+                        .bg(theme.primary.opacity(0.14))
+                        .rounded_sm()
+                        .px_1()
+                        .child(text),
+                );
+            } else {
+                row = row.child(text);
+            }
+        } else {
+            row = row.child(styled);
+        }
+    }
+    row.into_any_element()
+}
+
+fn make_highlight(style: &RunStyle, theme: &Theme, mention: bool) -> gpui::HighlightStyle {
+    let foreground = style
+        .foreground
+        .as_deref()
+        .and_then(parse_color)
+        .unwrap_or({
+            if mention {
+                theme.primary
+            } else {
+                theme.foreground
+            }
+        });
+    let background = if style.spoiler {
+        Some(if style.foreground.is_some() {
+            theme.muted_foreground
+        } else {
+            theme.border
+        })
+    } else {
+        style.background.as_deref().and_then(parse_color)
+    };
+    gpui::HighlightStyle {
+        color: Some(foreground),
+        background_color: background,
+        font_weight: style.bold.then_some(FontWeight::BOLD),
+        font_style: style.italic.then_some(FontStyle::Italic),
+        underline: style.underline.then_some(gpui::UnderlineStyle {
+            color: Some(foreground),
+            thickness: px(1.),
+            wavy: false,
+        }),
+        strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
+            color: Some(foreground),
+            thickness: px(1.),
+        }),
+        ..Default::default()
+    }
+}
+
+fn parse_color(value: &str) -> Option<Hsla> {
+    let raw = value.strip_prefix('#')?;
+    let expanded = if raw.len() == 3 {
+        raw.chars().flat_map(|c| [c, c]).collect::<String>()
+    } else {
+        raw.to_owned()
+    };
+    if expanded.len() != 6 || !expanded.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(&expanded, 16)
+        .ok()
+        .map(|value| rgb(value).into())
+}
