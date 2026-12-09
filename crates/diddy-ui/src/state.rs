@@ -1,6 +1,6 @@
 use diddy_core::{Core, CoreEvent, RoomSummary, SessionState, SyncState};
-use gpui_kit::prelude::*;
-use gpui_kit::{App, Entity, Global};
+use gpui::prelude::*;
+use gpui::{App, Entity, Global};
 
 pub struct GlobalAppState(pub Entity<AppState>);
 

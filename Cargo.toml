@@ -6,7 +6,7 @@ default-members = ["crates/diddy"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.100"
 license = "AGPL-3.0-only"
 authors = ["Lndr2501"]
 publish = false
@@ -15,8 +15,12 @@ publish = false
 diddy-core = { path = "crates/diddy-core" }
 diddy-ui = { path = "crates/diddy-ui" }
 
-# Re-exports a pinned GPUI snapshot plus components and icons; never add a second GPUI.
-gpui-kit = "0.13.0"
+# Upstream GPUI from Zed. Pre-1.0, so minor releases may break the API.
+# Never add a second GPUI (e.g. through gpui-kit).
+gpui = "0.3.0"
+# Picks the platform backend; Linux needs the display servers named explicitly.
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+unicode-segmentation = "1"
 
 # Windows has no system SQLite.
 matrix-sdk = { version = "0.20.0", features = ["bundled-sqlite", "markdown"] }
@@ -59,3 +63,10 @@ incremental = false
 
 [profile.ci.package."*"]
 opt-level = 0
+
+# Linux fixes GPUI recommends for applications (see its README); no release has them yet.
+[patch.crates-io]
+# Keeps a flood of idle callbacks from starving input and display events.
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+# Returns an error instead of panicking on EGL drivers that misreport failures.
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }

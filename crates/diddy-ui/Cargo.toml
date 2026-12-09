@@ -13,7 +13,8 @@ workspace = true
 
 [dependencies]
 diddy-core.workspace = true
-gpui-kit.workspace = true
+gpui.workspace = true
+unicode-segmentation.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 async-channel.workspace = true

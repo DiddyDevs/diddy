@@ -11,7 +11,7 @@ Linux · macOS · Windows
 </div>
 
 A rewrite of [the previous Diddy client](https://github.com/Lndr2501/diddy), without Cinny, web views or Electron/Tauri.
-The UI is GPUI through [GPUI Kit](https://gpui-kit.com), the protocol is [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk).
+The UI is plain [GPUI](https://github.com/zed-industries/gpui) with our own components, the protocol is [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk).
 
 ## Build
 
@@ -22,7 +22,7 @@ cargo test --workspace
 
 System packages:
 
-- **Linux** (Debian/Ubuntu): `build-essential cmake clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libssl-dev`
+- **Linux** (Debian/Ubuntu): `build-essential cmake clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libssl-dev`
 - **macOS**: Xcode
 - **Windows**: Visual Studio Build Tools with "Desktop development with C++"
 
@@ -34,3 +34,5 @@ System packages:
 ## License
 
 AGPL-3.0-only
+
+Parts of `crates/diddy-ui/src/components/` are adapted from [GPUI Kit](https://github.com/longbridge/gpui-kit) (Apache-2.0); the files say which.

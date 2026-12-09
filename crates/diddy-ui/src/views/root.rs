@@ -1,10 +1,11 @@
 use diddy_core::SessionState;
-use gpui_kit::component::{ActiveTheme as _, label::Label, spinner::Spinner, v_flex};
-use gpui_kit::prelude::*;
-use gpui_kit::{Entity, Window, div};
+use gpui::prelude::*;
+use gpui::{Entity, Window, div};
 
 use super::{LoginView, Workspace};
+use crate::components::{Spinner, v_flex};
 use crate::state::AppState;
+use crate::theme::ActiveTheme as _;
 
 pub struct DiddyRoot {
     state: Entity<AppState>,
@@ -26,7 +27,7 @@ impl DiddyRoot {
 
 impl Render for DiddyRoot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let content = match &self.state.read(cx).session {
             SessionState::LoggedOut => self.login.clone().into_any_element(),
             SessionState::LoggedIn { .. } => self.workspace.clone().into_any_element(),
@@ -36,7 +37,11 @@ impl Render for DiddyRoot {
                 .justify_center()
                 .gap_3()
                 .child(Spinner::new())
-                .child(Label::new("Loading session…").text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child("Loading session…"),
+                )
                 .into_any_element(),
         };
         div()

@@ -1,0 +1,32 @@
+//! Small widgets on top of plain GPUI.
+
+mod avatar;
+mod blink;
+mod button;
+mod context_menu;
+mod spinner;
+mod text_input;
+mod undo;
+
+pub use avatar::Avatar;
+pub use button::{Button, ButtonVariant};
+pub use context_menu::ContextMenu;
+pub use spinner::Spinner;
+pub use text_input::{InputEvent, TextInput};
+
+use gpui::{App, Div, Styled, div};
+
+/// Call once at startup, before any [`TextInput`] gets focus.
+pub fn init(cx: &mut App) {
+    text_input::bind_keys(cx);
+}
+
+/// A column.
+pub fn v_flex() -> Div {
+    div().flex().flex_col()
+}
+
+/// A row with vertically centred children.
+pub fn h_flex() -> Div {
+    div().flex().flex_row().items_center()
+}

@@ -1,16 +1,14 @@
 use diddy_core::{RoomSummary, SessionState, SyncState};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, avatar::Avatar, h_flex, label::Label, v_flex};
-use gpui_kit::prelude::*;
-use gpui_kit::{ElementId, Entity, FontWeight, SharedString, Window, div, px};
+use gpui::prelude::*;
+use gpui::{ElementId, Entity, FontWeight, SharedString, Window, div, px};
 
+use crate::components::{Avatar, Button, InputEvent, TextInput, h_flex, v_flex};
 use crate::state::AppState;
-use crate::theme;
+use crate::theme::{self, ActiveTheme as _, Theme};
 
 pub struct Workspace {
     state: Entity<AppState>,
-    composer: Entity<InputState>,
+    composer: Entity<TextInput>,
 }
 
 impl Workspace {
@@ -18,7 +16,7 @@ impl Workspace {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
 
-        let composer = cx.new(|cx| InputState::new(window, cx).placeholder("Write a message"));
+        let composer = cx.new(|cx| TextInput::new(window, cx).placeholder("Write a message"));
         cx.subscribe_in(
             &composer,
             window,
@@ -94,7 +92,7 @@ impl Workspace {
                 h_flex()
                     .p_3()
                     .gap_2()
-                    .child(Label::new("Rooms").font_weight(FontWeight::SEMIBOLD))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Rooms"))
                     .child(div().flex_1())
                     .child(sync_badge(&sync, &theme)),
             )
@@ -113,12 +111,11 @@ impl Workspace {
                     .gap_2()
                     .border_t_1()
                     .border_color(theme.sidebar_border)
-                    .child(Avatar::new().name(user_id.clone()).size(px(28.)))
-                    .child(Label::new(user_id).text_sm().flex_1().truncate())
+                    .child(Avatar::new(user_id.clone()).size(px(28.)))
+                    .child(div().text_sm().flex_1().min_w_0().truncate().child(user_id))
                     .child(
-                        Button::new("logout")
+                        Button::new("logout", "Sign out")
                             .ghost()
-                            .label("Sign out")
                             .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
                     ),
             )
@@ -130,7 +127,7 @@ impl Workspace {
         active: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let room_id = room.id.clone();
         let badge = (room.unread_notifications > 0).then(|| {
             let color = if room.unread_highlights > 0 {
@@ -156,8 +153,8 @@ impl Workspace {
             .cursor_pointer()
             .when(active, |el| el.bg(theme.list_active))
             .hover(|el| el.bg(theme.list_hover))
-            .child(Avatar::new().name(room.name.clone()).size(px(28.)))
-            .child(Label::new(room.name.clone()).flex_1().truncate())
+            .child(Avatar::new(room.name.clone()).size(px(28.)))
+            .child(div().flex_1().min_w_0().truncate().child(room.name.clone()))
             .children(badge)
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
@@ -167,14 +164,18 @@ impl Workspace {
     }
 
     fn render_room(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let Some(room) = state.selected_room() else {
             return v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .child(Label::new("Select a room.").text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child("Select a room."),
+                )
                 .into_any_element();
         };
 
@@ -188,34 +189,38 @@ impl Workspace {
                     .gap_3()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(Avatar::new().name(room.name.clone()).size(px(28.)))
-                    .child(Label::new(room.name.clone()).font_weight(FontWeight::SEMIBOLD)),
+                    .child(Avatar::new(room.name.clone()).size(px(28.)))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(room.name.clone()),
+                    ),
             )
             .child(
-                v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .child(Label::new("No timeline yet.").text_color(theme.muted_foreground)),
+                v_flex().flex_1().items_center().justify_center().child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child("No timeline yet."),
+                ),
             )
-            .child(div().p_3().child(Input::new(&self.composer)))
+            .child(div().p_3().child(self.composer.clone()))
             .into_any_element()
     }
 }
 
-fn sync_badge(sync: &SyncState, theme: &gpui_kit::component::Theme) -> impl IntoElement {
+fn sync_badge(sync: &SyncState, theme: &Theme) -> impl IntoElement {
     let (text, color) = match sync {
         SyncState::Running => ("connected", theme.success),
         SyncState::Idle => ("connecting…", theme.muted_foreground),
         SyncState::Offline => ("offline", theme.warning),
         SyncState::Error(_) => ("error", theme.danger),
     };
-    Label::new(text).text_xs().text_color(color)
+    div().text_xs().text_color(color).child(text)
 }
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let expired = self.state.read(cx).session_expired.then(|| {
             div()
                 .px_4()

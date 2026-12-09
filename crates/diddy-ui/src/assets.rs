@@ -1,13 +1,14 @@
 use std::borrow::Cow;
 
 use anyhow::Result;
-use gpui_kit::{AssetSource, SharedString};
+use gpui::{AssetSource, SharedString};
 
 /// Monochrome mark, drawn with `currentColor`.
 pub const LOGO_MARK: &str = "brand/diddy-mark.svg";
 pub const APP_ICON: &str = "brand/diddy-pink-rounded.svg";
+pub const SPINNER: &str = "icons/spinner.svg";
 
-const OWN: &[(&str, &[u8])] = &[
+const FILES: &[(&str, &[u8])] = &[
     (
         LOGO_MARK,
         include_bytes!("../../../assets/icons/diddy-mark.svg"),
@@ -16,27 +17,26 @@ const OWN: &[(&str, &[u8])] = &[
         APP_ICON,
         include_bytes!("../../../assets/icons/diddy-pink-rounded.svg"),
     ),
+    (SPINNER, include_bytes!("../../../assets/icons/spinner.svg")),
 ];
 
-/// Diddy's own files, falling back to GPUI Kit's component icons.
+/// Everything is compiled in, so the binary runs without an assets folder.
 pub struct DiddyAssets;
 
 impl AssetSource for DiddyAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, data)) = OWN.iter().find(|(name, _)| *name == path) {
-            return Ok(Some(Cow::Borrowed(data)));
-        }
-        gpui_kit::assets::Assets.load(path)
+        Ok(FILES
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, data)| Cow::Borrowed(*data)))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut list: Vec<SharedString> = OWN
+        Ok(FILES
             .iter()
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
-            .collect();
-        list.extend(gpui_kit::assets::Assets.list(path)?);
-        Ok(list)
+            .collect())
     }
 }
 
@@ -45,11 +45,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn own_assets_are_svgs() {
-        for path in [LOGO_MARK, APP_ICON] {
+    fn assets_are_svgs() {
+        for (path, _) in FILES {
             let data = DiddyAssets.load(path).unwrap().expect(path);
             assert!(data.starts_with(b"<svg"), "{path}");
         }
-        assert_eq!(DiddyAssets.list("brand/").unwrap().len(), OWN.len());
+        assert_eq!(DiddyAssets.list("brand/").unwrap().len(), 2);
+        assert!(DiddyAssets.load("missing.svg").unwrap().is_none());
     }
 }

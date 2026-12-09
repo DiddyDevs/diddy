@@ -1,18 +1,16 @@
 use diddy_core::LoginRequest;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, label::Label, v_flex};
-use gpui_kit::prelude::*;
-use gpui_kit::{Entity, FontWeight, SharedString, Window, px, svg};
+use gpui::prelude::*;
+use gpui::{Entity, Focusable as _, FontWeight, SharedString, Window, div, px, svg};
 
 use crate::assets::LOGO_MARK;
+use crate::components::{Button, InputEvent, TextInput, v_flex};
 use crate::state::AppState;
-use crate::theme;
+use crate::theme::{self, ActiveTheme as _};
 
 pub struct LoginView {
-    homeserver: Entity<InputState>,
-    username: Entity<InputState>,
-    password: Entity<InputState>,
+    homeserver: Entity<TextInput>,
+    username: Entity<TextInput>,
+    password: Entity<TextInput>,
     busy: bool,
     error: Option<SharedString>,
 }
@@ -20,16 +18,19 @@ pub struct LoginView {
 impl LoginView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let homeserver = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextInput::new(window, cx)
                 .placeholder("Homeserver, e.g. matrix.org")
                 .default_value("matrix.org")
         });
-        let username = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
+        let username = cx.new(|cx| TextInput::new(window, cx).placeholder("Username"));
         let password = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextInput::new(window, cx)
                 .placeholder("Password")
                 .masked(true)
         });
+
+        // The homeserver is prefilled, so most people start with the username.
+        window.focus(&username.focus_handle(cx), cx);
 
         for input in [&homeserver, &username, &password] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
@@ -88,7 +89,7 @@ impl LoginView {
 
 impl Render for LoginView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let danger = cx.theme().danger;
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .w(px(360.))
@@ -105,23 +106,23 @@ impl Render for LoginView {
                                 .text_color(theme::brand()),
                         )
                         .child(
-                            Label::new("Sign in to Diddy")
+                            div()
                                 .text_xl()
-                                .font_weight(FontWeight::SEMIBOLD),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Sign in to Diddy"),
                         ),
                 )
-                .child(Input::new(&self.homeserver))
-                .child(Input::new(&self.username))
-                .child(Input::new(&self.password))
+                .child(self.homeserver.clone())
+                .child(self.username.clone())
+                .child(self.password.clone())
                 .children(
                     self.error
                         .clone()
-                        .map(|error| Label::new(error).text_sm().text_color(theme.danger)),
+                        .map(|error| div().text_sm().text_color(danger).child(error)),
                 )
                 .child(
-                    Button::new("login")
+                    Button::new("login", "Sign in")
                         .primary()
-                        .label("Sign in")
                         .loading(self.busy)
                         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                 ),
