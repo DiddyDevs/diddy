@@ -14,6 +14,7 @@ pub mod message_actions;
 mod notifications;
 pub mod paths;
 pub mod presence;
+pub mod profile;
 mod room_state;
 mod service;
 mod session;
@@ -45,6 +46,9 @@ pub use message_actions::{
 };
 pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
+pub use profile::{
+    Badge, DiddyProfile, ImageUpload, ProfileStatus, ProfileUpdate, SaveOutcome, UserProfile,
+};
 pub use service::{
     Core, CoreFuture, LoginRequest, PAGINATION_BATCH, RegistrationAction, RegistrationCommand,
     RegistrationPolicy, RegistrationProgress, RegistrationRequest, RegistrationStep,

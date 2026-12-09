@@ -37,6 +37,8 @@ mod message_actions;
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
 
+mod profiles;
+
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
     /// Server name (`matrix.org`) or URL (`https://matrix.org`).
@@ -74,6 +76,7 @@ struct Inner {
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
     calls: crate::call::Calls,
+    profiles: profiles::Profiles,
 }
 
 impl Drop for Inner {
@@ -123,6 +126,7 @@ impl Core {
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 calls: Default::default(),
+                profiles: Default::default(),
             }),
         };
         Ok((core, receiver))
@@ -215,6 +219,8 @@ impl Core {
             let client = core.client().await?;
             apply_presence(&client, &settings, presence, true).await?;
             publish_dnd_marker(&client, presence.is_dnd()).await?;
+            // Other Diddy clients read the status from the profile.
+            core.mirror_status(presence);
             Ok(())
         })
     }
@@ -507,6 +513,7 @@ impl Core {
         };
         self.inner.timelines.clear();
         self.inner.threads.close();
+        self.inner.profiles.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();
