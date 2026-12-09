@@ -97,7 +97,19 @@ nix run            # run it
 nix develop        # shell with the toolchain and system libraries
 ```
 
-The two git dependencies in `[patch.crates-io]` need their output hashes in
-`cargoLock.outputHashes` in `flake.nix`. They are `lib.fakeHash` placeholders;
-the first `nix build` fails with a hash mismatch that prints the real sha256 —
-paste those in.
+Every git dependency needs an output hash in `cargoLock.outputHashes` in
+`flake.nix`, one per repository. They are `lib.fakeHash` placeholders: each
+`nix build` stops at a hash mismatch that prints the real sha256; paste it in
+and build again until none are left. Add an entry when a new git repository
+shows up in `Cargo.lock`.
+
+Both outputs use the LLVM 21 stdenv (libwebrtc needs clang 21 or newer) and
+include the glib headers. The flake has not been tested with nix, and two
+problems are expected:
+
+- `nix build` cannot finish: `webrtc-sys` downloads libwebrtc in its build
+  script and the nix sandbox has no network (same cause as for the Flatpak). It
+  needs the archive as a fixed-output derivation passed in through
+  `LK_CUSTOM_WEBRTC`.
+- `Cargo.toml` requires Rust 1.100, which may be newer than the rustc in the
+  pinned nixpkgs release.
