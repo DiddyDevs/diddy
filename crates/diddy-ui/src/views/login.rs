@@ -1,6 +1,8 @@
 use diddy_core::LoginRequest;
 use gpui::prelude::*;
-use gpui::{Entity, Focusable as _, FontWeight, SharedString, Window, div, px, svg};
+use gpui::{Entity, EventEmitter, Focusable as _, FontWeight, SharedString, Window, div, px, svg};
+
+use super::register::account_link;
 
 use crate::assets::LOGO_MARK;
 use crate::components::{Button, InputEvent, TextInput, v_flex};
@@ -14,6 +16,12 @@ pub struct LoginView {
     busy: bool,
     error: Option<SharedString>,
 }
+
+pub(super) struct CreateAccount {
+    pub homeserver: String,
+}
+
+impl EventEmitter<CreateAccount> for LoginView {}
 
 impl LoginView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -48,6 +56,10 @@ impl LoginView {
             busy: false,
             error: None,
         }
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.username.focus_handle(cx), cx);
     }
 
     fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -125,6 +137,17 @@ impl Render for LoginView {
                         .primary()
                         .loading(self.busy)
                         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                )
+                .child(
+                    account_link("create-account", "Create account", self.busy).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if !this.busy {
+                                cx.emit(CreateAccount {
+                                    homeserver: this.homeserver.read(cx).value().to_owned(),
+                                });
+                            }
+                        }),
+                    ),
                 ),
         )
     }

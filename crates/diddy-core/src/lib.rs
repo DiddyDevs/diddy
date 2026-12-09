@@ -23,7 +23,11 @@ pub use encryption::{
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState};
 pub use paths::AppPaths;
-pub use service::{Core, LoginRequest};
+pub use service::{
+    Core, LoginRequest, RegistrationAction, RegistrationCommand, RegistrationPolicy,
+    RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,
+    normalize_registration_username,
+};
 pub use update::{UpdateAsset, UpdateOutcome};
 
 /// Shown in the user's device list on the homeserver.

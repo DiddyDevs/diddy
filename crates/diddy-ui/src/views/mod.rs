@@ -1,4 +1,5 @@
 mod login;
+mod register;
 mod root;
 mod security;
 mod sidebar;

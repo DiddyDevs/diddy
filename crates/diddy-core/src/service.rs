@@ -18,6 +18,13 @@ use crate::room_state;
 use crate::session::{self, StoredSession};
 use crate::update::{self, UpdateAsset, UpdateOutcome};
 
+mod register;
+pub use register::{
+    RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
+    RegistrationRequest, RegistrationStep, RegistrationVerification,
+    normalize_registration_username,
+};
+
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
     /// Server name (`matrix.org`) or URL (`https://matrix.org`).
@@ -45,6 +52,7 @@ struct Inner {
     active: Mutex<Option<Active>>,
     encryption: EncryptionRuntime,
     notifications: Arc<Notifications>,
+    registration: Mutex<Option<register::PendingRegistration>>,
 }
 
 impl Drop for Inner {
@@ -84,6 +92,7 @@ impl Core {
                 active: Mutex::new(None),
                 encryption: EncryptionRuntime::default(),
                 notifications: Arc::new(Notifications::new()),
+                registration: Mutex::new(None),
             }),
         };
         Ok((core, receiver))
@@ -122,7 +131,12 @@ impl Core {
 
     pub fn login(&self, request: LoginRequest) -> CoreFuture<()> {
         let core = self.clone();
-        self.run(async move { core.login_inner(request).await })
+        self.run(async move {
+            // A password sign-in supersedes registration. Serialize their session activation.
+            let mut registration = core.inner.registration.lock().await;
+            registration.take();
+            core.login_inner(request).await
+        })
     }
 
     pub fn logout(&self) -> CoreFuture<()> {
