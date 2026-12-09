@@ -9,10 +9,14 @@ wit_bindgen::generate!({
     world: "plugin",
 });
 
+// The world's own types (`CommandSpec`, `MessageEvent`, …) are already in scope:
+// `generate!` defines them here because the world `use`s them.
 use diddy::plugin::host::{self, LogLevel};
-use diddy::plugin::types::{CommandInvocation, CommandResult, CommandSpec, MessageEvent};
 
 const COUNTER_KEY: &str = "messages-seen";
+/// Diddy sends what a plugin returns as Markdown, where a backslash escapes the
+/// next character: this reads `¯\_(ツ)_/¯` once rendered.
+const SHRUG: &str = r"¯\\\_(ツ)_/¯";
 
 struct Hello;
 
@@ -43,11 +47,10 @@ impl Guest for Hello {
         match invocation.name.as_str() {
             "shrug" => {
                 let text = invocation.args.trim();
-                let shrug = r"¯\_(ツ)_/¯";
                 CommandResult::Send(if text.is_empty() {
-                    shrug.to_owned()
+                    SHRUG.to_owned()
                 } else {
-                    format!("{text} {shrug}")
+                    format!("{text} {SHRUG}")
                 })
             }
             "hello" => {

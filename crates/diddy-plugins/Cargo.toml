@@ -19,8 +19,9 @@ tracing.workspace = true
 semver = "1"
 # Only what hosting a component needs: Cranelift to compile it, the component
 # model for the typed WIT interface, `async` because wasmtime-wasi's preview 2
-# implementation is built on it. No cache, profiling, threads or GC.
-wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std"] }
+# implementation is built on it. `pulley` is the interpreter used on macOS (see
+# `runtime.rs`). No cache, profiling, threads or GC.
+wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std", "pulley"] }
 # Preview 2 only, so that components built for `wasm32-wasip2` find the WASI
 # imports Rust's standard library emits. The context grants nothing.
 wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }

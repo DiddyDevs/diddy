@@ -6,6 +6,9 @@
 //! task, never from the UI thread. [`PluginManager::summaries`],
 //! [`PluginManager::commands`] and [`PluginManager::has_command`] never wait
 //! for a running plugin.
+//!
+//! Locks are taken in the order `instance`, then `store_lock`. `info` and the
+//! entry map are only held briefly and never while waiting for either of those.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -97,6 +100,15 @@ struct EntryInfo {
     last_fault: Option<String>,
 }
 
+impl EntryInfo {
+    /// Forgets everything learnt from running the plugin.
+    fn reset(&mut self) {
+        self.commands.clear();
+        self.consecutive_faults = 0;
+        self.last_fault = None;
+    }
+}
+
 struct Entry {
     info: Mutex<EntryInfo>,
     /// Held for the duration of a call; `None` until loaded and after a crash.
@@ -163,6 +175,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Inner {
     store: PluginStore,
+    /// Serialises changes to the plugins folder and `state.json`.
+    store_lock: Mutex<()>,
     runtime: Runtime,
     user_id: Arc<Mutex<Option<String>>>,
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
@@ -180,6 +194,7 @@ impl PluginManager {
         let manager = Self {
             inner: Arc::new(Inner {
                 store: PluginStore::new(root.as_ref()),
+                store_lock: Mutex::new(()),
                 runtime: Runtime::new(limits)?,
                 user_id: Arc::new(Mutex::new(None)),
                 entries: Mutex::new(BTreeMap::new()),
@@ -197,26 +212,37 @@ impl PluginManager {
     /// Re-reads the plugins folder. Plugins that did not change keep their
     /// running instance; new ones appear, removed ones go.
     pub fn refresh(&self) {
-        let installed = self.inner.store.list();
-        let mut entries = lock(&self.inner.entries);
-        entries.retain(|id, _| installed.iter().any(|p| &p.manifest.id == id));
-        for plugin in installed {
-            match entries.get(&plugin.manifest.id) {
-                Some(entry) => {
-                    let mut info = entry.info();
-                    if info.plugin.manifest != plugin.manifest {
-                        // Updated on disk: start from a clean slate.
-                        info.commands.clear();
-                        info.consecutive_faults = 0;
-                        info.last_fault = None;
-                        *lock(&entry.instance) = None;
+        let installed = {
+            // Not while an install has the old folder removed and the new one
+            // not yet in place.
+            let _store = lock(&self.inner.store_lock);
+            self.inner.store.list()
+        };
+        let mut updated = Vec::new();
+        {
+            let mut entries = lock(&self.inner.entries);
+            entries.retain(|id, _| installed.iter().any(|p| &p.manifest.id == id));
+            for plugin in installed {
+                match entries.get(&plugin.manifest.id) {
+                    Some(entry) => {
+                        let mut info = entry.info();
+                        if info.plugin.manifest != plugin.manifest {
+                            // Updated on disk: start from a clean slate.
+                            info.reset();
+                            updated.push(entry.clone());
+                        }
+                        info.plugin = plugin;
                     }
-                    info.plugin = plugin;
-                }
-                None => {
-                    entries.insert(plugin.manifest.id.clone(), Arc::new(Entry::new(plugin)));
+                    None => {
+                        entries.insert(plugin.manifest.id.clone(), Arc::new(Entry::new(plugin)));
+                    }
                 }
             }
+        }
+        // Dropping an instance waits for its call in flight, so it happens
+        // after the locks that `summaries` and `commands` need are released.
+        for entry in updated {
+            *lock(&entry.instance) = None;
         }
     }
 
@@ -286,21 +312,39 @@ impl PluginManager {
 
     /// Installs `candidate` with the permissions it lists and starts it.
     pub fn install(&self, candidate: &Candidate) -> Result<()> {
-        let installed = self.inner.store.install(candidate)?;
-        self.refresh();
-        if installed.state.enabled
-            && let Some(entry) = self.entry(&installed.manifest.id)
+        let id = &candidate.manifest.id;
         {
-            let mut instance = lock(&entry.instance);
-            if let Err(err) = self.ensure_loaded(&entry, &mut instance) {
-                self.record_fault(&entry, &mut instance, format!("{err:#}"));
+            // Waits for a call in flight, so the old version is not running
+            // (or writing its data) while its files are replaced.
+            let existing = self.entry(id);
+            let mut instance = existing.as_ref().map(|entry| lock(&entry.instance));
+            if let Some(instance) = instance.as_mut() {
+                **instance = None;
             }
+            let _store = lock(&self.inner.store_lock);
+            self.inner.store.install(candidate)?;
+        }
+        self.refresh();
+        let entry = self.entry(id).context("plugin is not installed")?;
+        let mut instance = lock(&entry.instance);
+        // The code may differ even when the manifest does not.
+        *instance = None;
+        let enabled = {
+            let mut info = entry.info();
+            info.reset();
+            info.plugin.state.enabled
+        };
+        if enabled && let Err(err) = self.ensure_loaded(&entry, &mut instance) {
+            self.record_fault(&entry, &mut instance, format!("{err:#}"));
         }
         Ok(())
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<()> {
-        self.inner.store.set_enabled(id, enabled)?;
+        {
+            let _store = lock(&self.inner.store_lock);
+            self.inner.store.set_enabled(id, enabled)?;
+        }
         self.refresh();
         let entry = self.entry(id).context("plugin is not installed")?;
         let mut instance = lock(&entry.instance);
@@ -323,11 +367,20 @@ impl PluginManager {
     }
 
     pub fn uninstall(&self, id: &str) -> Result<()> {
-        // Waits for a call in flight, so no instance outlives its files.
-        if let Some(entry) = self.entry(id) {
-            *lock(&entry.instance) = None;
+        {
+            // Waits for a call in flight, so no instance outlives its files.
+            let existing = self.entry(id);
+            let mut instance = existing.as_ref().map(|entry| lock(&entry.instance));
+            if let Some(instance) = instance.as_mut() {
+                **instance = None;
+            }
+            let _store = lock(&self.inner.store_lock);
+            self.inner.store.uninstall(id)?;
+            // A call already waiting for the instance must not restart it.
+            if let Some(entry) = &existing {
+                entry.info().plugin.state.enabled = false;
+            }
         }
-        self.inner.store.uninstall(id)?;
         self.refresh();
         Ok(())
     }
@@ -345,6 +398,10 @@ impl PluginManager {
             room_id: room_id.to_owned(),
         };
         let mut instance = lock(&entry.instance);
+        // Switched off or removed while we waited.
+        if !entry.info().plugin.state.enabled {
+            return CommandOutcome::Unknown;
+        }
         let result = self
             .ensure_loaded(&entry, &mut instance)
             .map_err(|err| format!("{err:#}"))
@@ -399,6 +456,9 @@ impl PluginManager {
                 }
             }
             let mut instance = lock(&entry.instance);
+            if !entry.info().plugin.state.enabled {
+                continue;
+            }
             let result = self
                 .ensure_loaded(&entry, &mut instance)
                 .map_err(|err| format!("{err:#}"))
@@ -468,7 +528,8 @@ impl PluginManager {
     }
 
     /// Drops the (possibly poisoned) instance, remembers why, and switches the
-    /// plugin off after too many failures in a row.
+    /// plugin off after too many failures in a row. Its commands stay
+    /// registered, so running one again starts a fresh instance.
     fn record_fault(
         &self,
         entry: &Entry,
@@ -480,7 +541,6 @@ impl PluginManager {
             let mut info = entry.info();
             info.consecutive_faults += 1;
             info.last_fault = Some(reason.clone());
-            info.commands.clear();
             (
                 info.plugin.manifest.id.clone(),
                 info.consecutive_faults >= MAX_CONSECUTIVE_FAULTS,
@@ -488,6 +548,7 @@ impl PluginManager {
         };
         tracing::warn!(plugin = %id, "plugin call failed: {reason}");
         if switch_off {
+            let _store = lock(&self.inner.store_lock);
             if let Err(err) = self.inner.store.set_enabled(&id, false) {
                 tracing::warn!(plugin = %id, "could not switch the plugin off: {err:#}");
             }

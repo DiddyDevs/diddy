@@ -62,8 +62,11 @@ fn an_endless_loop_runs_out_of_fuel() {
   (loop $forever (br $forever)))
 "#;
     let wasm = component(INIT_EMPTY, looping, ON_COMMAND_HANDLED);
+    // Little fuel and a generous clock, so that fuel runs out first even in an
+    // unoptimised interpreter (macOS).
     let limits = Limits {
-        fuel_per_call: 1_000_000,
+        fuel_per_call: 100_000,
+        wall_clock_per_call: Duration::from_secs(60),
         ..Limits::default()
     };
     let mut plugin = runtime(limits)

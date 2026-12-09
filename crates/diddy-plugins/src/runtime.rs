@@ -6,7 +6,7 @@
 //! growth. A plugin that exceeds any of these gets a trap, which comes back as
 //! a [`CallError`]; nothing a plugin does unwinds into the application.
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -18,6 +18,11 @@ use crate::bindings::Plugin;
 use crate::bindings::diddy::plugin::types as wit;
 use crate::host::{HostConfig, HostState};
 use crate::manifest::{Permission, validate_command_name};
+
+/// The signed macOS app runs under the hardened runtime, which forbids making
+/// memory executable without an entitlement that would weaken the whole app.
+/// There plugins run in wasmtime's Pulley interpreter, which needs none.
+const INTERPRET: bool = cfg!(target_os = "macos");
 
 /// How often the epoch ticker advances. Wall-clock limits are rounded up to it.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
@@ -96,12 +101,13 @@ fn first_line(text: &str) -> String {
 }
 
 /// The wasmtime engine plus the thread that advances its epoch. Cheap to
-/// clone; the ticker stops when the last clone is dropped.
+/// clone; the ticker stops when the last clone and the last plugin are dropped.
 #[derive(Clone)]
 pub struct Runtime {
     engine: Engine,
     limits: Limits,
     linker: Arc<Linker<HostState>>,
+    ticker: Arc<EpochTicker>,
 }
 
 impl Runtime {
@@ -110,6 +116,10 @@ impl Runtime {
         config.consume_fuel(true);
         config.epoch_interruption(true);
         config.wasm_component_model(true);
+        if INTERPRET {
+            // All Macs Diddy runs on are 64-bit and little-endian.
+            wt(config.target("pulley64").map(drop))?;
+        }
         let engine = wt(Engine::new(&config)).context("could not start the WebAssembly engine")?;
 
         let mut linker = Linker::new(&engine);
@@ -119,11 +129,12 @@ impl Runtime {
             |state| state,
         ))?;
 
-        spawn_epoch_ticker(&engine);
+        let ticker = Arc::new(EpochTicker::start(&engine));
         Ok(Self {
             engine,
             limits,
             linker: Arc::new(linker),
+            ticker,
         })
     }
 
@@ -145,16 +156,18 @@ impl Runtime {
         let can_register = config.permissions.contains(&Permission::Commands);
         let mut store = Store::new(&self.engine, HostState::new(config, limits));
         store.limiter(|state| &mut state.limits);
-        let mut plugin = {
-            arm(&mut store, self.limits).context("could not set up the sandbox")?;
-            let bindings = wt(Plugin::instantiate(&mut store, &component, &self.linker))
-                .context("the component does not implement diddy:plugin/plugin@1.0.0")?;
-            LoadedPlugin {
-                store,
-                bindings,
-                limits: self.limits,
-                commands: Vec::new(),
-            }
+        arm(&mut store, self.limits).context("could not set up the sandbox")?;
+        let bindings = {
+            let _ticking = self.ticker.call_started();
+            wt(Plugin::instantiate(&mut store, &component, &self.linker))
+                .context("the component does not implement diddy:plugin/plugin@1.0.0")?
+        };
+        let mut plugin = LoadedPlugin {
+            store,
+            bindings,
+            limits: self.limits,
+            commands: Vec::new(),
+            ticker: self.ticker.clone(),
         };
         if can_register {
             plugin.commands = plugin.run_init().map_err(anyhow::Error::new)?;
@@ -171,21 +184,83 @@ fn arm(store: &mut Store<HostState>, limits: Limits) -> Result<()> {
     Ok(())
 }
 
-fn spawn_epoch_ticker(engine: &Engine) {
-    let engine = engine.weak();
-    let spawned = std::thread::Builder::new()
-        .name("plugin-epoch".into())
-        .spawn(move || {
-            while let Some(engine) = engine.upgrade() {
-                engine.increment_epoch();
-                // Do not keep the engine alive while sleeping.
-                drop(engine);
-                std::thread::sleep(EPOCH_TICK);
-            }
-        });
-    if let Err(err) = spawned {
-        // Fuel still bounds every call; only the wall-clock backstop is lost.
-        tracing::error!("could not start the plugin epoch thread: {err}");
+/// Advances the engine's epoch while a plugin call is running and sleeps
+/// otherwise, so an idle application has no thread waking up all the time.
+struct EpochTicker(Arc<TickerShared>);
+
+#[derive(Default)]
+struct TickerShared {
+    state: Mutex<TickerState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct TickerState {
+    running_calls: usize,
+    shut_down: bool,
+}
+
+impl TickerShared {
+    fn update(&self, change: impl FnOnce(&mut TickerState)) {
+        change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner));
+        self.wake.notify_all();
+    }
+}
+
+impl EpochTicker {
+    fn start(engine: &Engine) -> Self {
+        let shared = Arc::new(TickerShared::default());
+        let engine = engine.weak();
+        let thread_shared = shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("plugin-epoch".into())
+            .spawn(move || {
+                loop {
+                    {
+                        let state = thread_shared
+                            .state
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        let state = thread_shared
+                            .wake
+                            .wait_while(state, |s| s.running_calls == 0 && !s.shut_down)
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if state.shut_down {
+                            return;
+                        }
+                    }
+                    std::thread::sleep(EPOCH_TICK);
+                    let Some(engine) = engine.upgrade() else {
+                        return;
+                    };
+                    engine.increment_epoch();
+                }
+            });
+        if let Err(err) = spawned {
+            // Fuel still bounds every call; only the wall-clock backstop is lost.
+            tracing::error!("could not start the plugin epoch thread: {err}");
+        }
+        Self(shared)
+    }
+
+    /// Keeps the epoch advancing until the guard is dropped.
+    fn call_started(&self) -> RunningCall<'_> {
+        self.0.update(|state| state.running_calls += 1);
+        RunningCall(self)
+    }
+}
+
+impl Drop for EpochTicker {
+    fn drop(&mut self) {
+        self.0.update(|state| state.shut_down = true);
+    }
+}
+
+struct RunningCall<'a>(&'a EpochTicker);
+
+impl Drop for RunningCall<'_> {
+    fn drop(&mut self) {
+        (self.0).0.update(|state| state.running_calls -= 1);
     }
 }
 
@@ -195,6 +270,7 @@ pub struct LoadedPlugin {
     bindings: Plugin,
     limits: Limits,
     commands: Vec<CommandSpec>,
+    ticker: Arc<EpochTicker>,
 }
 
 impl LoadedPlugin {
@@ -257,7 +333,10 @@ impl LoadedPlugin {
     ) -> Result<(T, Vec<Effect>), CallError> {
         arm(&mut self.store, self.limits).map_err(|err| CallError::Trapped(err.to_string()))?;
         self.store.data_mut().begin_call(room);
-        let result = run(&self.bindings, &mut self.store);
+        let result = {
+            let _ticking = self.ticker.call_started();
+            run(&self.bindings, &mut self.store)
+        };
         // Storage written before a trap is still flushed; effects are dropped
         // because a crashed call must not half-act.
         let effects = self.store.data_mut().finish_call();
