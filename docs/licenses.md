@@ -36,11 +36,19 @@ cargo deny --locked check
 
 The advisory database is fetched from GitHub on the first run.
 
-### Regenerating the notices
+### Third-party notices
 
 `THIRD_PARTY_NOTICES.md` is generated from `Cargo.lock` by cargo-about, using
 `about.toml` (accepted licenses, the same set as `deny.toml`) and the template
-`about.hbs`. Regenerate it, and commit the result, whenever `Cargo.lock` changes:
+`about.hbs`. It is not committed: it would go stale with every `Cargo.lock`
+change. Instead the release workflow generates it for each release and attaches
+it to the GitHub release next to the installers, and it is listed in
+`SHA256SUMS`. The `Publish GitHub release` job in `.github/workflows/release.yml`
+installs cargo-about 0.9.3 from its GitHub release (tarball SHA-256 pinned in the
+workflow) and runs the command below on the commit being released.
+
+To generate them locally, write them into the repository root, where the file is
+git-ignored:
 
 ```sh
 cargo install cargo-about --locked --version 0.9.3   # or a prebuilt binary from the cargo-about releases
@@ -52,10 +60,12 @@ accepted or cannot be read. Generation scans every crate's license files, so it
 takes several minutes.
 
 Coverage: the notices list every registry and git package that the workspace
-compiles on any target with all features enabled. `Cargo.lock` also has packages
-that no feature or target enables (optional dependencies of crates not activated
-here), and build-script-only tools (`clap`, `cxxbridge-cmd`, and others) that
-cargo-about does not report. Those are not part of the Diddy binaries.
+compiles on any target with all features enabled. Accepted gap: `Cargo.lock` also
+has packages that no feature or target enables (optional dependencies of crates
+not activated here), and build-script-only tools (`clap`, `cxxbridge-cmd`, and
+others) that cargo-about does not report. At the time of writing, 96 entries are
+in this gap. None of them is part of the Diddy binaries, so the notices do not
+cover them.
 
 ### libwebrtc
 
