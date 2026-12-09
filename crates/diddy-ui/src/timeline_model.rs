@@ -1,0 +1,562 @@
+//! View-model logic for the timeline: pure functions and small state machines,
+//! kept apart from GPUI so they can be unit-tested.
+
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Local, NaiveDate, TimeZone};
+use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineItem, UserRef};
+
+/// Messages of one sender closer together than this share a header.
+pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
+
+/// Other users' avatars shown on one event before collapsing into "+n".
+pub const MAX_RECEIPT_AVATARS: usize = 3;
+
+/// How the list's row bookkeeping must change after a diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowChange {
+    /// The rows in `range` were replaced by `count` new rows.
+    Splice { range: Range<usize>, count: usize },
+    /// The row at this index changed in place.
+    Update(usize),
+}
+
+/// Applies `diff` to `items` and says which rows of the list changed. Indices
+/// outside the vector are clamped instead of panicking, since a bad diff must
+/// not take the UI down.
+pub fn apply_diff(items: &mut Vec<TimelineItem>, diff: TimelineDiff) -> Option<RowChange> {
+    let len = items.len();
+    match diff {
+        TimelineDiff::Append(values) => {
+            let count = values.len();
+            items.extend(values);
+            Some(RowChange::Splice {
+                range: len..len,
+                count,
+            })
+        }
+        TimelineDiff::Clear => {
+            items.clear();
+            Some(RowChange::Splice {
+                range: 0..len,
+                count: 0,
+            })
+        }
+        TimelineDiff::PushFront(item) => {
+            items.insert(0, item);
+            Some(RowChange::Splice {
+                range: 0..0,
+                count: 1,
+            })
+        }
+        TimelineDiff::PushBack(item) => {
+            items.push(item);
+            Some(RowChange::Splice {
+                range: len..len,
+                count: 1,
+            })
+        }
+        TimelineDiff::PopFront => {
+            if items.is_empty() {
+                return None;
+            }
+            items.remove(0);
+            Some(RowChange::Splice {
+                range: 0..1,
+                count: 0,
+            })
+        }
+        TimelineDiff::PopBack => {
+            items.pop()?;
+            Some(RowChange::Splice {
+                range: len - 1..len,
+                count: 0,
+            })
+        }
+        TimelineDiff::Insert { index, item } => {
+            let index = index.min(len);
+            items.insert(index, item);
+            Some(RowChange::Splice {
+                range: index..index,
+                count: 1,
+            })
+        }
+        TimelineDiff::Set { index, item } => {
+            *items.get_mut(index)? = item;
+            Some(RowChange::Update(index))
+        }
+        TimelineDiff::Remove { index } => {
+            if index >= len {
+                return None;
+            }
+            items.remove(index);
+            Some(RowChange::Splice {
+                range: index..index + 1,
+                count: 0,
+            })
+        }
+        TimelineDiff::Truncate { length } => {
+            if length >= len {
+                return None;
+            }
+            items.truncate(length);
+            Some(RowChange::Splice {
+                range: length..len,
+                count: 0,
+            })
+        }
+        TimelineDiff::Reset(values) => {
+            let count = values.len();
+            *items = values;
+            Some(RowChange::Splice {
+                range: 0..len,
+                count,
+            })
+        }
+    }
+}
+
+/// Rows next to a change whose header or spacing may now look different, e.g.
+/// the message after a newly inserted one that is no longer a group start.
+pub fn neighbours(change: &RowChange, new_len: usize) -> Range<usize> {
+    let (start, end) = match change {
+        RowChange::Splice { range, count } => (range.start, range.start + count),
+        RowChange::Update(index) => (*index, *index + 1),
+    };
+    start.saturating_sub(1)..(end + 1).min(new_len)
+}
+
+/// Whether the event at `ix` starts a group, i.e. shows avatar and name.
+/// Only plain messages are grouped; state lines and virtual items stand alone.
+pub fn is_group_start(items: &[TimelineItem], ix: usize) -> bool {
+    let Some(ItemKind::Event(event)) = items.get(ix).map(|item| &item.kind) else {
+        return true;
+    };
+    let Some(ix) = ix.checked_sub(1) else {
+        return true;
+    };
+    let Some(ItemKind::Event(previous)) = items.get(ix).map(|item| &item.kind) else {
+        return true;
+    };
+    let groupable = |content: &EventContent| !matches!(content, EventContent::State(_));
+    !(groupable(&event.content)
+        && groupable(&previous.content)
+        && previous.sender.id == event.sender.id
+        && event.timestamp_ms.abs_diff(previous.timestamp_ms) <= GROUP_WINDOW_MS)
+}
+
+/// Receipts to show as avatars plus how many more there are.
+pub fn summarise_receipts(users: &[UserRef], max: usize) -> (&[UserRef], usize) {
+    let shown = users.len().min(max);
+    (&users[..shown], users.len() - shown)
+}
+
+/// "X is typing…" line, or `None` if nobody is typing.
+pub fn typing_text(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(format!("{one} is typing…")),
+        [a, b] => Some(format!("{a} and {b} are typing…")),
+        _ => Some("Several people are typing…".to_owned()),
+    }
+}
+
+/// Local time of day, e.g. `14:05`.
+pub fn clock_label<Tz: TimeZone>(time: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    time.format("%H:%M").to_string()
+}
+
+/// Label of a date divider relative to `today`.
+pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
+    match today.signed_duration_since(date).num_days() {
+        0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        _ => date.format("%A, %-d %B %Y").to_string(),
+    }
+}
+
+fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
+    Local
+        .timestamp_millis_opt(i64::try_from(timestamp_ms).ok()?)
+        .single()
+}
+
+pub fn local_clock_label(timestamp_ms: u64) -> String {
+    local_time(timestamp_ms).map_or_else(String::new, |time| clock_label(&time))
+}
+
+pub fn local_day_label(timestamp_ms: u64) -> String {
+    local_time(timestamp_ms).map_or_else(String::new, |time| {
+        day_label(time.date_naive(), Local::now().date_naive())
+    })
+}
+
+/// How often "typing" is renewed while the user keeps typing. Shorter than the
+/// 4 s the server keeps a notice alive.
+pub const TYPING_RENEW: Duration = Duration::from_secs(3);
+
+/// How long after the last keystroke the notice is withdrawn.
+pub const TYPING_IDLE: Duration = Duration::from_secs(4);
+
+/// Decides when to tell the room that the user started or stopped typing.
+#[derive(Debug, Default)]
+pub struct TypingNotifier {
+    active: Option<ActiveNotice>,
+}
+
+#[derive(Debug)]
+struct ActiveNotice {
+    room: String,
+    last_sent: Instant,
+}
+
+impl TypingNotifier {
+    /// The composer changed. Returns `(room, typing)` notices to send, in order.
+    pub fn input(&mut self, room: &str, has_text: bool, now: Instant) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        if self.active.as_ref().is_some_and(|a| a.room != room)
+            && let Some(old) = self.stop()
+        {
+            out.push(old);
+        }
+        if !has_text {
+            out.extend(self.stop());
+        } else if self
+            .active
+            .as_ref()
+            .is_none_or(|a| now.duration_since(a.last_sent) >= TYPING_RENEW)
+        {
+            self.active = Some(ActiveNotice {
+                room: room.to_owned(),
+                last_sent: now,
+            });
+            out.push((room.to_owned(), true));
+        }
+        out
+    }
+
+    /// Ends the current notice, if any (message sent, idle, room switched).
+    pub fn stop(&mut self) -> Option<(String, bool)> {
+        self.active.take().map(|a| (a.room, false))
+    }
+
+    pub fn room(&self) -> Option<&str> {
+        self.active.as_ref().map(|a| a.room.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use diddy_core::{EventItem, MessageStyle, SendState};
+
+    fn user(name: &str) -> UserRef {
+        UserRef {
+            id: format!("@{name}:example.org"),
+            name: name.into(),
+        }
+    }
+
+    fn text(id: &str, sender: &str, ts: u64) -> TimelineItem {
+        TimelineItem {
+            id: id.into(),
+            kind: ItemKind::Event(EventItem {
+                event_id: Some(format!("${id}")),
+                transaction_id: None,
+                sender: user(sender),
+                timestamp_ms: ts,
+                is_own: false,
+                send_state: SendState::Sent,
+                read_receipts: Vec::new(),
+                content: EventContent::Message {
+                    style: MessageStyle::Text,
+                    body: id.into(),
+                    formatted_html: None,
+                    edited: false,
+                },
+            }),
+        }
+    }
+
+    fn state(id: &str, sender: &str, ts: u64) -> TimelineItem {
+        let mut item = text(id, sender, ts);
+        if let ItemKind::Event(event) = &mut item.kind {
+            event.content = EventContent::State("joined".into());
+        }
+        item
+    }
+
+    fn ids(items: &[TimelineItem]) -> Vec<&str> {
+        items.iter().map(|i| i.id.as_str()).collect()
+    }
+
+    #[test]
+    fn diffs_update_items_and_report_row_changes() {
+        let mut items = vec![text("a", "al", 0)];
+
+        let change = apply_diff(
+            &mut items,
+            TimelineDiff::Append(vec![text("b", "al", 1), text("c", "al", 2)]),
+        );
+        assert_eq!(
+            change,
+            Some(RowChange::Splice {
+                range: 1..1,
+                count: 2
+            })
+        );
+        assert_eq!(ids(&items), ["a", "b", "c"]);
+
+        let change = apply_diff(&mut items, TimelineDiff::PushFront(text("z", "al", 0)));
+        assert_eq!(
+            change,
+            Some(RowChange::Splice {
+                range: 0..0,
+                count: 1
+            })
+        );
+
+        let change = apply_diff(
+            &mut items,
+            TimelineDiff::Insert {
+                index: 2,
+                item: text("m", "al", 1),
+            },
+        );
+        assert_eq!(
+            change,
+            Some(RowChange::Splice {
+                range: 2..2,
+                count: 1
+            })
+        );
+        assert_eq!(ids(&items), ["z", "a", "m", "b", "c"]);
+
+        let change = apply_diff(
+            &mut items,
+            TimelineDiff::Set {
+                index: 1,
+                item: text("a2", "al", 0),
+            },
+        );
+        assert_eq!(change, Some(RowChange::Update(1)));
+
+        let change = apply_diff(&mut items, TimelineDiff::Remove { index: 0 });
+        assert_eq!(
+            change,
+            Some(RowChange::Splice {
+                range: 0..1,
+                count: 0
+            })
+        );
+
+        apply_diff(&mut items, TimelineDiff::PopBack);
+        apply_diff(&mut items, TimelineDiff::PopFront);
+        assert_eq!(ids(&items), ["m", "b"]);
+
+        let change = apply_diff(&mut items, TimelineDiff::Truncate { length: 1 });
+        assert_eq!(
+            change,
+            Some(RowChange::Splice {
+                range: 1..2,
+                count: 0
+            })
+        );
+        assert_eq!(ids(&items), ["m"]);
+
+        let change = apply_diff(&mut items, TimelineDiff::Reset(vec![text("r", "al", 0)]));
+        assert_eq!(
+            change,
+            Some(RowChange::Splice {
+                range: 0..1,
+                count: 1
+            })
+        );
+        let change = apply_diff(&mut items, TimelineDiff::Clear);
+        assert_eq!(
+            change,
+            Some(RowChange::Splice {
+                range: 0..1,
+                count: 0
+            })
+        );
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn out_of_range_diffs_are_ignored() {
+        let mut items = vec![text("a", "al", 0)];
+        assert_eq!(
+            apply_diff(&mut items, TimelineDiff::Remove { index: 5 }),
+            None
+        );
+        assert_eq!(
+            apply_diff(
+                &mut items,
+                TimelineDiff::Set {
+                    index: 5,
+                    item: text("x", "al", 0)
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            apply_diff(&mut items, TimelineDiff::Truncate { length: 9 }),
+            None
+        );
+        let mut empty = Vec::new();
+        assert_eq!(apply_diff(&mut empty, TimelineDiff::PopBack), None);
+        assert_eq!(apply_diff(&mut empty, TimelineDiff::PopFront), None);
+        // Insert past the end is clamped to an append.
+        let change = apply_diff(
+            &mut items,
+            TimelineDiff::Insert {
+                index: 9,
+                item: text("b", "al", 0),
+            },
+        );
+        assert_eq!(
+            change,
+            Some(RowChange::Splice {
+                range: 1..1,
+                count: 1
+            })
+        );
+    }
+
+    #[test]
+    fn neighbours_cover_adjacent_rows() {
+        let splice = RowChange::Splice {
+            range: 3..3,
+            count: 1,
+        };
+        assert_eq!(neighbours(&splice, 10), 2..5);
+        assert_eq!(neighbours(&RowChange::Update(0), 3), 0..2);
+        assert_eq!(neighbours(&RowChange::Update(2), 3), 1..3);
+    }
+
+    #[test]
+    fn consecutive_messages_of_one_sender_group() {
+        let items = vec![
+            text("a", "al", 0),
+            text("b", "al", 60_000),
+            text("c", "bo", 61_000),
+            text("d", "bo", 61_000 + GROUP_WINDOW_MS + 1),
+        ];
+        assert!(is_group_start(&items, 0));
+        assert!(!is_group_start(&items, 1));
+        assert!(is_group_start(&items, 2));
+        assert!(is_group_start(&items, 3));
+    }
+
+    #[test]
+    fn dividers_and_state_events_break_groups() {
+        let divider = TimelineItem {
+            id: "d".into(),
+            kind: ItemKind::DateDivider { timestamp_ms: 0 },
+        };
+        let items = vec![
+            text("a", "al", 0),
+            divider,
+            text("b", "al", 1),
+            state("s", "al", 2),
+            text("c", "al", 3),
+        ];
+        assert!(is_group_start(&items, 2));
+        assert!(is_group_start(&items, 3));
+        assert!(is_group_start(&items, 4));
+        assert!(is_group_start(&items, 99));
+    }
+
+    #[test]
+    fn receipts_collapse_after_three() {
+        let users: Vec<_> = ["a", "b", "c", "d", "e"].into_iter().map(user).collect();
+        let (shown, more) = summarise_receipts(&users, MAX_RECEIPT_AVATARS);
+        assert_eq!(shown.len(), 3);
+        assert_eq!(more, 2);
+        let (shown, more) = summarise_receipts(&users[..2], MAX_RECEIPT_AVATARS);
+        assert_eq!((shown.len(), more), (2, 0));
+        let (shown, more) = summarise_receipts(&[], MAX_RECEIPT_AVATARS);
+        assert_eq!((shown.len(), more), (0, 0));
+    }
+
+    #[test]
+    fn typing_sentences() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(typing_text(&[]), None);
+        assert_eq!(
+            typing_text(&names(&["Alice"])).as_deref(),
+            Some("Alice is typing…")
+        );
+        assert_eq!(
+            typing_text(&names(&["Alice", "Bob"])).as_deref(),
+            Some("Alice and Bob are typing…")
+        );
+        assert_eq!(
+            typing_text(&names(&["A", "B", "C"])).as_deref(),
+            Some("Several people are typing…")
+        );
+    }
+
+    #[test]
+    fn time_and_day_labels() {
+        let time = Utc.with_ymd_and_hms(2026, 12, 3, 14, 5, 9).unwrap();
+        assert_eq!(clock_label(&time), "14:05");
+
+        let day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        assert_eq!(day_label(day, day), "Today");
+        assert_eq!(day_label(day, day.succ_opt().unwrap()), "Yesterday");
+        assert_eq!(
+            day_label(day, NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
+            "Thursday, 3 December 2026"
+        );
+    }
+
+    #[test]
+    fn typing_starts_once_and_renews() {
+        let mut notifier = TypingNotifier::default();
+        let t0 = Instant::now();
+        assert_eq!(notifier.input("!r", true, t0), [("!r".to_string(), true)]);
+        // Further keystrokes within the renew window send nothing.
+        assert!(
+            notifier
+                .input("!r", true, t0 + Duration::from_secs(1))
+                .is_empty()
+        );
+        // After the renew window the notice is refreshed.
+        assert_eq!(
+            notifier.input("!r", true, t0 + TYPING_RENEW),
+            [("!r".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn typing_stops_on_empty_input_and_stop() {
+        let mut notifier = TypingNotifier::default();
+        let t0 = Instant::now();
+        notifier.input("!r", true, t0);
+        assert_eq!(notifier.input("!r", false, t0), [("!r".to_string(), false)]);
+        assert_eq!(notifier.stop(), None);
+
+        notifier.input("!r", true, t0);
+        assert_eq!(notifier.stop(), Some(("!r".to_string(), false)));
+        assert_eq!(notifier.room(), None);
+    }
+
+    #[test]
+    fn typing_in_another_room_ends_the_old_notice() {
+        let mut notifier = TypingNotifier::default();
+        let t0 = Instant::now();
+        notifier.input("!a", true, t0);
+        assert_eq!(
+            notifier.input("!b", true, t0),
+            [("!a".to_string(), false), ("!b".to_string(), true)]
+        );
+        assert_eq!(notifier.room(), Some("!b"));
+    }
+}

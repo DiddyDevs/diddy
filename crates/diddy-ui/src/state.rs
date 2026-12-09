@@ -5,7 +5,7 @@ use diddy_core::{
     UserPresence, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
-use gpui::{App, Entity, Global};
+use gpui::{App, Entity, EventEmitter, Global};
 
 use crate::desktop;
 use crate::rail::{self, RailSelection};
@@ -39,6 +39,10 @@ pub struct AppState {
     window_focused: bool,
     pub(crate) updates: Updates,
 }
+
+/// Timeline and typing events are forwarded as they come, so the timeline view
+/// can update its list incrementally instead of re-reading all of the state.
+impl EventEmitter<CoreEvent> for AppState {}
 
 impl AppState {
     pub fn new(
@@ -231,6 +235,11 @@ impl AppState {
             }
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
+            }
+            CoreEvent::Timeline { .. } | CoreEvent::Typing { .. } => {
+                // Nothing else observes these, so skip the notify below.
+                cx.emit(event);
+                return;
             }
         }
         cx.notify();

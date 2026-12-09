@@ -1,37 +1,50 @@
+use std::time::Instant;
+
 use gpui::prelude::*;
 use gpui::{Entity, FontWeight, Window, div, px};
 
+use super::timeline::TimelineView;
 use super::{SecurityCenter, Sidebar};
 use crate::components::{Avatar, InputEvent, TextInput, h_flex, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
+use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 pub struct Workspace {
     state: Entity<AppState>,
     composer: Entity<TextInput>,
     sidebar: Entity<Sidebar>,
     security: Entity<SecurityCenter>,
+    timeline: Entity<TimelineView>,
+    typing: TypingNotifier,
+    /// Bumped on every edit; an idle timer only fires if it is still current.
+    typing_generation: u64,
 }
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this, _, cx| {
+            this.stop_typing_outside_selected_room(cx);
+            cx.notify()
+        })
+        .detach();
 
         let composer = cx.new(|cx| TextInput::new(window, cx).placeholder("Write a message"));
         cx.subscribe_in(
             &composer,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = event {
-                    this.send(window, cx);
-                }
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                InputEvent::Change => this.on_composer_change(cx),
+                _ => {}
             },
         )
         .detach();
 
         let security = cx.new(|cx| SecurityCenter::new(window, cx));
         cx.observe(&security, |_, _, cx| cx.notify()).detach();
+        let timeline = cx.new(|cx| TimelineView::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(security.clone(), window, cx));
 
         Self {
@@ -39,7 +52,58 @@ impl Workspace {
             composer,
             sidebar,
             security,
+            timeline,
+            typing: TypingNotifier::default(),
+            typing_generation: 0,
         }
+    }
+
+    fn on_composer_change(&mut self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
+            return;
+        };
+        let has_text = !self.composer.read(cx).value().trim().is_empty();
+        for (room_id, typing) in self.typing.input(&room_id, has_text, Instant::now()) {
+            self.send_typing(room_id, typing, cx);
+        }
+        self.typing_generation += 1;
+        if !has_text {
+            return;
+        }
+        let generation = self.typing_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TYPING_IDLE).await;
+            this.update(cx, |this, cx| {
+                if this.typing_generation == generation {
+                    this.stop_typing(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn stop_typing(&mut self, cx: &mut Context<Self>) {
+        if let Some((room_id, typing)) = self.typing.stop() {
+            self.send_typing(room_id, typing, cx);
+        }
+    }
+
+    fn stop_typing_outside_selected_room(&mut self, cx: &mut Context<Self>) {
+        let selected = self.state.read(cx).selected_room.clone();
+        if self.typing.room().is_some() && self.typing.room() != selected.as_deref() {
+            self.stop_typing(cx);
+        }
+    }
+
+    fn send_typing(&self, room_id: String, typing: bool, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().set_typing(room_id, typing);
+        cx.background_spawn(async move {
+            if let Err(err) = request.await {
+                tracing::warn!("sending the typing notice failed: {err:#}");
+            }
+        })
+        .detach();
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -54,6 +118,9 @@ impl Workspace {
         let send = state.core().send_text(room_id, body);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
+        self.stop_typing(cx);
+        self.timeline
+            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
         cx.background_spawn(async move {
             if let Err(err) = send.await {
                 tracing::warn!("sending failed: {err:#}");
@@ -95,13 +162,7 @@ impl Workspace {
                             .child(room.name.clone()),
                     ),
             )
-            .child(
-                v_flex().flex_1().items_center().justify_center().child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("No timeline yet."),
-                ),
-            )
+            .child(self.timeline.clone())
             .child(div().p_3().child(self.composer.clone()))
             .into_any_element()
     }

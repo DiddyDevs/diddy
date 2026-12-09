@@ -16,6 +16,7 @@ mod service;
 mod session;
 pub mod settings;
 mod spaces;
+pub mod timeline;
 mod update;
 
 pub use encryption::{
@@ -28,9 +29,13 @@ pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, 
 pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
 pub use service::{
-    Core, LoginRequest, RegistrationAction, RegistrationCommand, RegistrationPolicy,
-    RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,
-    normalize_registration_username,
+    Core, LoginRequest, PAGINATION_BATCH, RegistrationAction, RegistrationCommand,
+    RegistrationPolicy, RegistrationProgress, RegistrationRequest, RegistrationStep,
+    RegistrationVerification, normalize_registration_username,
+};
+pub use timeline::{
+    EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
+    TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
 

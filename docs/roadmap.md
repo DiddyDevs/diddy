@@ -8,8 +8,8 @@ Feature reference: the [previous client](https://github.com/Lndr2501/diddy).
 - [x] Password login, persisted session, logout
 - [x] Sync (`SyncService`), room list with unread counts
 - [x] Send text (Markdown)
-- [ ] Timeline (`matrix_sdk_ui::timeline::Timeline`, virtual list, back-pagination)
-- [ ] Read receipts, typing notifications
+- [x] Timeline (`matrix_sdk_ui::timeline::Timeline`, virtual list, back-pagination)
+- [x] Read receipts, typing notifications
 
 ## 2. Everyday use
 

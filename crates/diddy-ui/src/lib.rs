@@ -11,6 +11,7 @@ pub mod rich_text;
 pub mod settings;
 pub mod state;
 pub mod theme;
+pub mod timeline_model;
 pub mod views;
 
 use std::path::PathBuf;

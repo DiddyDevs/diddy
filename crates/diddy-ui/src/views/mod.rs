@@ -4,6 +4,7 @@ mod root;
 mod security;
 pub mod settings;
 mod sidebar;
+mod timeline;
 pub(crate) mod update_banner;
 mod workspace;
 

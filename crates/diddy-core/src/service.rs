@@ -5,11 +5,8 @@ use std::sync::{
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
-    RoomId, UserId,
-    events::{
-        AnyGlobalAccountDataEventContent, presence::PresenceEvent,
-        room::message::RoomMessageEventContent,
-    },
+    UserId,
+    events::{AnyGlobalAccountDataEventContent, presence::PresenceEvent},
     serde::Raw,
 };
 use matrix_sdk::{Client, SessionChange};
@@ -35,6 +32,9 @@ pub use register::{
     RegistrationRequest, RegistrationStep, RegistrationVerification,
     normalize_registration_username,
 };
+
+mod timelines;
+pub use timelines::PAGINATION_BATCH;
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -67,6 +67,7 @@ struct Inner {
     presence: Mutex<PresenceSettings>,
     idle: AtomicBool,
     is_dnd: AtomicBool,
+    timelines: timelines::Timelines,
 }
 
 impl Drop for Inner {
@@ -110,6 +111,7 @@ impl Core {
                 presence: Mutex::new(PresenceSettings::default()),
                 idle: AtomicBool::new(false),
                 is_dnd: AtomicBool::new(false),
+                timelines: Default::default(),
             }),
         };
         Ok((core, receiver))
@@ -212,17 +214,11 @@ impl Core {
         self.inner.is_dnd.load(Ordering::Relaxed)
     }
 
-    /// Sends `body` as Markdown.
+    /// Sends `body` as Markdown. The message appears in the room's timeline as
+    /// a local echo right away.
     pub fn send_text(&self, room_id: String, body: String) -> CoreFuture<()> {
         let core = self.clone();
-        self.run(async move {
-            let client = core.client().await?;
-            let room_id = RoomId::parse(&room_id)?;
-            let room = client.get_room(&room_id).context("unknown room")?;
-            room.send(RoomMessageEventContent::text_markdown(body))
-                .await?;
-            Ok(())
-        })
+        self.run(async move { core.send_markdown(&room_id, body).await })
     }
 
     /// Opens the direct chat with `user_id` and returns its room id. Reuses an
@@ -465,6 +461,7 @@ impl Core {
         let Some(active) = self.inner.active.lock().await.take() else {
             return Ok(());
         };
+        self.inner.timelines.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();

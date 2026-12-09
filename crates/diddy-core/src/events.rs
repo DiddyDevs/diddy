@@ -1,3 +1,5 @@
+use crate::timeline::TimelineUpdate;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionState {
     LoggedOut,
@@ -95,5 +97,16 @@ pub enum CoreEvent {
     },
     /// Presence changed for a user in the current sync stream.
     Presence(UserPresence),
+    /// Items of an open room's timeline changed. Only sent for rooms the UI
+    /// opened with `Core::open_room`.
+    Timeline {
+        room_id: String,
+        update: TimelineUpdate,
+    },
+    /// Display names of the other users currently typing in an open room.
+    Typing {
+        room_id: String,
+        users: Vec<String>,
+    },
 }
 use crate::presence::Presence;
