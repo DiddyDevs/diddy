@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use diddy_core::{AppPaths, Core};
-use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
+use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 use tracing_subscriber::EnvFilter;
 
 actions!(diddy, [Quit]);
@@ -26,7 +26,7 @@ fn main() -> Result<()> {
 
     let (core, events) = Core::new(paths)?;
 
-    gpui_kit::application()
+    gpui_platform::application()
         .with_assets(diddy_ui::DiddyAssets)
         .run(move |cx: &mut App| {
             diddy_ui::init(core, events, cx);

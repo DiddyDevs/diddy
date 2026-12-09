@@ -2,13 +2,14 @@
 //! [`diddy_core::Core`]; this crate never sees matrix-sdk types.
 
 pub mod assets;
+pub mod components;
 pub mod state;
 pub mod theme;
 pub mod views;
 
 use diddy_core::{Core, CoreEvent};
-use gpui_kit::prelude::*;
-use gpui_kit::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::prelude::*;
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 pub use assets::DiddyAssets;
 pub use state::AppState;
@@ -18,8 +19,8 @@ pub const APP_ID: &str = "app.diddy.Diddy";
 
 /// Call once before opening the first window.
 pub fn init(core: Core, events: async_channel::Receiver<CoreEvent>, cx: &mut App) {
-    gpui_kit::init(cx);
     theme::init(cx);
+    components::init(cx);
     let state = cx.new(|cx| AppState::new(core, events, cx));
     cx.set_global(state::GlobalAppState(state));
 }
@@ -39,7 +40,8 @@ pub fn open_main_window(cx: &mut App) {
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, |window, cx| {
+    cx.open_window(options, |window, cx| {
+        theme::follow_system_appearance(window);
         cx.new(|cx| views::DiddyRoot::new(window, cx))
     })
     .detach_and_log_err(cx);
