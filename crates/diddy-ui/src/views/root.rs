@@ -4,16 +4,20 @@ use gpui::{Entity, Window, div};
 
 use super::login::CreateAccount;
 use super::register::{BackToLogin, RegisterView};
+use super::settings::{OpenSettings, SettingsEvent, SettingsView};
 use super::{LoginView, Workspace};
 use crate::components::{Spinner, v_flex};
+use crate::settings as prefs;
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{self, ActiveTheme as _};
 
 pub struct DiddyRoot {
     state: Entity<AppState>,
     login: Entity<LoginView>,
     register: Option<Entity<RegisterView>>,
     workspace: Entity<Workspace>,
+    settings: Entity<SettingsView>,
+    settings_open: bool,
 }
 
 impl DiddyRoot {
@@ -58,18 +62,34 @@ impl DiddyRoot {
             },
         )
         .detach();
+        cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
+            .detach();
+        let settings = cx.new(SettingsView::new);
+        cx.subscribe(
+            &settings,
+            |this, _, event: &SettingsEvent, cx| match event {
+                SettingsEvent::Close => {
+                    this.settings_open = false;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         Self {
             state,
             login,
             register: None,
             workspace: cx.new(|cx| Workspace::new(window, cx)),
+            settings,
+            settings_open: false,
         }
     }
 }
 
 impl Render for DiddyRoot {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        window.set_rem_size(theme::rem_size(prefs::current(cx).font_scale));
         let content = match &self.state.read(cx).session {
             SessionState::LoggedOut => self.register.as_ref().map_or_else(
                 || self.login.clone().into_any_element(),
@@ -93,6 +113,11 @@ impl Render for DiddyRoot {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.settings_open = true;
+                cx.notify();
+            }))
             .child(content)
+            .when(self.settings_open, |el| el.child(self.settings.clone()))
     }
 }

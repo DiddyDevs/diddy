@@ -8,9 +8,12 @@ mod desktop;
 pub mod emoji;
 pub mod rail;
 pub mod rich_text;
+pub mod settings;
 pub mod state;
 pub mod theme;
 pub mod views;
+
+use std::path::PathBuf;
 
 use diddy_core::{Core, CoreEvent};
 use gpui::prelude::*;
@@ -18,12 +21,20 @@ use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 pub use assets::DiddyAssets;
 pub use state::AppState;
+pub use views::OpenSettings;
 
 /// Wayland `app_id`, desktop file name and bundle identifier.
 pub const APP_ID: &str = "app.diddy.Diddy";
 
-/// Call once before opening the first window.
-pub fn init(core: Core, events: async_channel::Receiver<CoreEvent>, cx: &mut App) {
+/// Call once before opening the first window. `settings_file` is where the
+/// preferences are read from and written to.
+pub fn init(
+    core: Core,
+    events: async_channel::Receiver<CoreEvent>,
+    settings_file: PathBuf,
+    cx: &mut App,
+) {
+    settings::init(settings_file, cx);
     theme::init(cx);
     components::init(cx);
     let state = cx.new(|cx| AppState::new(core, events, cx));

@@ -1,9 +1,33 @@
 //! Colors for light and dark mode, following the system appearance.
 
+use diddy_core::settings::{Accent, Settings, ThemeMode};
 use gpui::{App, Global, Hsla, Window, WindowAppearance, rgb};
 
+use crate::settings;
+
+/// Browser-style default: 16 px is 100 % text size.
+const BASE_REM_PX: f32 = 16.;
+
+/// The default brand colour. Code with a theme at hand should use
+/// `Theme::primary`, which follows the chosen accent.
 pub fn brand() -> Hsla {
-    rgb(0xe5517c).into()
+    accent_color(Accent::Pink)
+}
+
+pub fn accent_color(accent: Accent) -> Hsla {
+    match accent {
+        Accent::Pink => rgb(0xe5517c).into(),
+        Accent::Blue => rgb(0x2563eb).into(),
+        Accent::Green => rgb(0x15803d).into(),
+        Accent::Violet => rgb(0x7c3aed).into(),
+        Accent::Orange => rgb(0xea580c).into(),
+    }
+}
+
+/// Size of one rem for a font scale in percent. Text sizes are rem based, so
+/// this scales all text; fixed pixel sizes (paddings, icons) do not change.
+pub fn rem_size(font_scale: u16) -> gpui::Pixels {
+    gpui::px(BASE_REM_PX * f32::from(font_scale) / 100.)
 }
 
 #[derive(Clone, Debug)]
@@ -39,8 +63,8 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
-    pub fn light() -> Self {
-        let brand = brand();
+    pub fn light(accent: Hsla) -> Self {
+        let brand = accent;
         Self {
             dark: false,
             background: rgb(0xffffff).into(),
@@ -70,8 +94,8 @@ impl Theme {
         }
     }
 
-    pub fn dark() -> Self {
-        let brand = brand();
+    pub fn dark(accent: Hsla) -> Self {
+        let brand = accent;
         Self {
             dark: true,
             background: rgb(0x18181b).into(),
@@ -101,10 +125,14 @@ impl Theme {
         }
     }
 
-    pub fn for_appearance(appearance: WindowAppearance) -> Self {
-        match appearance {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
+    /// The palette for the user's settings. `appearance` is the OS setting,
+    /// used only when the mode is [`ThemeMode::System`].
+    pub fn resolve(settings: &Settings, appearance: WindowAppearance) -> Self {
+        let accent = accent_color(settings.accent);
+        if is_dark(settings.theme_mode, appearance) {
+            Self::dark(accent)
+        } else {
+            Self::light(accent)
         }
     }
 
@@ -116,19 +144,37 @@ impl Theme {
     }
 }
 
-pub fn init(cx: &mut App) {
-    cx.set_global(Theme::for_appearance(cx.window_appearance()));
+/// Whether the palette is dark. Forced modes win; `System` follows the OS.
+pub fn is_dark(mode: ThemeMode, appearance: WindowAppearance) -> bool {
+    match mode {
+        ThemeMode::Light => false,
+        ThemeMode::Dark => true,
+        ThemeMode::System => matches!(
+            appearance,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ),
+    }
 }
 
-/// Follows the system appearance while `window` is open.
+/// Rebuilds the global palette. Windows must be redrawn afterwards.
+pub fn apply(appearance: WindowAppearance, settings: &Settings, cx: &mut App) {
+    cx.set_global(Theme::resolve(settings, appearance));
+}
+
+pub fn init(cx: &mut App) {
+    let appearance = cx.window_appearance();
+    let settings = settings::current(cx);
+    apply(appearance, &settings, cx);
+}
+
+/// Keeps `window` in line with the settings and, under `System`, with the OS
+/// appearance while it is open.
 pub fn follow_system_appearance(window: &mut Window) {
     window
         .observe_window_appearance(|window, cx| {
-            let theme = Theme::for_appearance(window.appearance());
-            if theme.dark != cx.global::<Theme>().dark {
-                cx.set_global(theme);
-                window.refresh();
-            }
+            let settings = settings::current(cx);
+            apply(window.appearance(), &settings, cx);
+            window.refresh();
         })
         .detach();
 }
@@ -148,14 +194,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn appearance_picks_palette() {
-        assert!(Theme::for_appearance(WindowAppearance::VibrantDark).dark);
-        assert!(!Theme::for_appearance(WindowAppearance::Light).dark);
+    fn system_mode_follows_appearance() {
+        assert!(is_dark(ThemeMode::System, WindowAppearance::VibrantDark));
+        assert!(!is_dark(ThemeMode::System, WindowAppearance::Light));
+    }
+
+    #[test]
+    fn forced_modes_ignore_appearance() {
+        assert!(is_dark(ThemeMode::Dark, WindowAppearance::Light));
+        assert!(!is_dark(ThemeMode::Light, WindowAppearance::VibrantDark));
+    }
+
+    #[test]
+    fn accent_applies_to_primary_colours() {
+        let violet = accent_color(Accent::Violet);
+        for theme in [Theme::light(violet), Theme::dark(violet)] {
+            assert_eq!(theme.primary, violet);
+            assert_eq!(theme.ring, violet);
+        }
+    }
+
+    #[test]
+    fn rem_scales_with_font_scale() {
+        assert_eq!(rem_size(100), gpui::px(16.));
+        assert_eq!(rem_size(130), gpui::px(20.8));
+        assert_eq!(rem_size(90), gpui::px(14.4));
     }
 
     #[test]
     fn text_contrasts_with_background() {
-        for theme in [Theme::light(), Theme::dark()] {
+        for theme in [Theme::light(brand()), Theme::dark(brand())] {
             let delta = (theme.foreground.l - theme.background.l).abs();
             assert!(delta > 0.7, "dark={} delta={delta}", theme.dark);
         }

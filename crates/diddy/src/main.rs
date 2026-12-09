@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use diddy_core::{AppPaths, Core};
+use diddy_ui::OpenSettings;
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 use tracing_subscriber::EnvFilter;
 
@@ -26,6 +27,7 @@ fn main() -> Result<()> {
     };
     tracing::info!(data = %paths.data_dir().display(), "starting Diddy");
 
+    let settings_file = paths.settings_file();
     let audio = diddy_ui::audio::Audio::new(paths.data_dir());
     let (core, events) = Core::new(paths)?;
 
@@ -34,7 +36,7 @@ fn main() -> Result<()> {
     app.on_reopen(diddy_ui::show_main_window);
     app.run(move |cx: &mut App| {
         cx.set_global(audio);
-        diddy_ui::init(core, events, cx);
+        diddy_ui::init(core, events, settings_file, cx);
         install_actions(cx);
         diddy_ui::open_main_window(cx);
         desktop::init(cx);
@@ -50,11 +52,19 @@ fn install_actions(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-q", Quit, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-,", OpenSettings, None),
     ]);
     // Only macOS shows an application menu.
     cx.set_menus(vec![Menu {
         name: "Diddy".into(),
-        items: vec![MenuItem::action("Quit Diddy", Quit)],
+        items: vec![
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Diddy", Quit),
+        ],
         disabled: false,
     }]);
 }

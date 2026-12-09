@@ -7,7 +7,7 @@ use super::register::account_link;
 use crate::assets::LOGO_MARK;
 use crate::components::{Button, InputEvent, TextInput, v_flex};
 use crate::state::AppState;
-use crate::theme::{self, ActiveTheme as _};
+use crate::theme::ActiveTheme as _;
 
 pub struct LoginView {
     homeserver: Entity<TextInput>,
@@ -102,6 +102,7 @@ impl LoginView {
 impl Render for LoginView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let danger = cx.theme().danger;
+        let primary = cx.theme().primary;
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .w(px(360.))
@@ -111,12 +112,7 @@ impl Render for LoginView {
                         .items_center()
                         .gap_2()
                         .pb_4()
-                        .child(
-                            svg()
-                                .path(LOGO_MARK)
-                                .size(px(56.))
-                                .text_color(theme::brand()),
-                        )
+                        .child(svg().path(LOGO_MARK).size(px(56.)).text_color(primary))
                         .child(
                             div()
                                 .text_xl()

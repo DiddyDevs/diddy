@@ -6,9 +6,11 @@ mod button;
 mod context_menu;
 mod modal;
 mod qr_code;
+mod segmented;
 mod spinner;
 mod status_menu;
 mod text_input;
+mod toggle;
 mod tooltip;
 mod undo;
 
@@ -17,9 +19,11 @@ pub use button::{Button, ButtonVariant};
 pub use context_menu::ContextMenu;
 pub use modal::Modal;
 pub use qr_code::qr_code;
+pub use segmented::SegmentedControl;
 pub use spinner::Spinner;
 pub use status_menu::{IdleTracker, StatusMenu, StatusMenuEvent};
 pub use text_input::{InputEvent, TextInput};
+pub use toggle::Toggle;
 pub use tooltip::Tooltip;
 
 use gpui::{App, Div, Styled, div};
