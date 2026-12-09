@@ -98,7 +98,9 @@ fn render_picture(key: &str, media: &MediaContent, cx: &mut Context<TimelineView
     let owned = media.clone();
     let loading = image.is_none() && blur.is_none();
     div()
-        .id(ElementId::Name(SharedString::from(format!("picture-{key}"))))
+        .id(ElementId::Name(SharedString::from(format!(
+            "picture-{key}"
+        ))))
         .relative()
         .w(px(width))
         .h(px(height))

@@ -216,9 +216,7 @@ impl Attachments {
                 self.load_limit(cx);
                 self.notice = None;
                 let images = item.entries.iter().filter_map(|e| match e {
-                    ClipboardEntry::Image(image) if image.format != ImageFormat::Svg => {
-                        Some(image)
-                    }
+                    ClipboardEntry::Image(image) if image.format != ImageFormat::Svg => Some(image),
                     _ => None,
                 });
                 for (index, image) in images.enumerate() {
@@ -247,7 +245,9 @@ impl Attachments {
         preview: Option<Preview>,
     ) {
         if self.staged.len() >= MAX_STAGED {
-            self.notice = Some(format!("At most {MAX_STAGED} files can be attached at once."));
+            self.notice = Some(format!(
+                "At most {MAX_STAGED} files can be attached at once."
+            ));
             return;
         }
         if let Err(err) = check_upload_size(size, self.max_upload.flatten()) {
@@ -365,11 +365,7 @@ impl Render for Attachments {
                         .flex_none()
                         .rounded_md()
                         .overflow_hidden()
-                        .child(
-                            img(source)
-                                .size(px(THUMB))
-                                .object_fit(ObjectFit::Cover),
-                        )
+                        .child(img(source).size(px(THUMB)).object_fit(ObjectFit::Cover))
                         .into_any_element(),
                     None => div()
                         .size(px(THUMB))
@@ -423,12 +419,13 @@ impl Render for Attachments {
                 )
             })
             .when(!self.staged.is_empty(), |el| {
-                el.child(h_flex().gap_2().flex_wrap().children(chips)).child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("Press Enter to send. Text you type becomes the caption."),
-                )
+                el.child(h_flex().gap_2().flex_wrap().children(chips))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Press Enter to send. Text you type becomes the caption."),
+                    )
             })
             .into_any_element()
     }
@@ -455,7 +452,10 @@ mod tests {
 
     #[test]
     fn a_picture_wins_over_its_url() {
-        let entries = [text("https://example.org/cat.png"), image(ImageFormat::Png, b"x")];
+        let entries = [
+            text("https://example.org/cat.png"),
+            image(ImageFormat::Png, b"x"),
+        ];
         assert_eq!(classify_clipboard(&entries), ClipboardContent::Image);
     }
 

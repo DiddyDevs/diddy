@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
-use gpui::{App, Global, Image, RenderImage};
+use gpui::{App, AppContext as _, Global, Image, RenderImage};
 use image::{Frame, RgbaImage};
 
 use crate::images::sniff_format;
@@ -106,7 +106,7 @@ pub fn blurhash_image(hash: &str, size: (f32, f32), cx: &mut App) -> Option<Arc<
     }
     let image = blurhash_rgba(hash, width, height).and_then(|mut rgba| {
         // GPUI paints BGRA.
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let buffer = RgbaImage::from_raw(width, height, rgba)?;

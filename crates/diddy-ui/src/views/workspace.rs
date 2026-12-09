@@ -241,8 +241,9 @@ impl Workspace {
             .flex_1()
             .h_full()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.attachments
-                    .update(cx, |attachments, cx| attachments.stage_paths(paths.paths(), cx));
+                this.attachments.update(cx, |attachments, cx| {
+                    attachments.stage_paths(paths.paths(), cx)
+                });
             }))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().list_hover))
             .child(
@@ -274,12 +275,14 @@ impl Workspace {
                     .relative()
                     .p_3()
                     .gap_2()
-                    .child(Button::new("attach", "Attach").ghost().on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.attachments
-                                .update(cx, |attachments, cx| attachments.pick_files(cx));
-                        }),
-                    ))
+                    .child(
+                        Button::new("attach", "Attach")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.attachments
+                                    .update(cx, |attachments, cx| attachments.pick_files(cx));
+                            })),
+                    )
                     .child(div().flex_1().min_w_0().child(self.composer.clone()))
                     .child(Button::new("emoji", "☺").ghost().on_click(
                         cx.listener(|this, _, window, cx| this.toggle_emoji_picker(window, cx)),

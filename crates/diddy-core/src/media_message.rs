@@ -49,7 +49,10 @@ pub enum MediaSourceRef {
     Plain(String),
     /// An encrypted file; `json` is the serialised key material, kept as text
     /// so no matrix-sdk type crosses into the UI.
-    Encrypted { url: String, json: String },
+    Encrypted {
+        url: String,
+        json: String,
+    },
 }
 
 impl MediaSourceRef {
@@ -90,7 +93,10 @@ pub enum FetchFormat {
     File,
     /// A server-side scaled copy. Only valid for plain sources: encrypted
     /// files cannot be scaled by the server and are fetched whole.
-    Thumbnail { width: u32, height: u32 },
+    Thumbnail {
+        width: u32,
+        height: u32,
+    },
 }
 
 /// What to download to show a picture inline.
@@ -247,12 +253,7 @@ fn build(parts: Parts<'_>) -> MediaContent {
     let size = uint(parts.size);
     let animated = parts.mimetype.is_some_and(|m| may_animate(m));
     let preview = match parts.kind {
-        MediaKind::Image => Some(choose_preview(
-            &source,
-            thumbnail.as_ref(),
-            size,
-            animated,
-        )),
+        MediaKind::Image => Some(choose_preview(&source, thumbnail.as_ref(), size, animated)),
         // Stickers are small; never scale them.
         MediaKind::Sticker => Some(MediaPreview {
             source: source.clone(),
@@ -579,9 +580,7 @@ fn prepare(source: AttachmentSource) -> Result<Prepared> {
         bail!("The file is empty.");
     }
     let mime_text = guess_mime(&filename, &bytes);
-    let mime: mime::Mime = mime_text
-        .parse()
-        .unwrap_or(mime::APPLICATION_OCTET_STREAM);
+    let mime: mime::Mime = mime_text.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
     let size = UInt::new(bytes.len() as u64);
     let (info, thumbnail) = match kind_for_mime(&mime_text) {
         MediaKind::Image => match plan_image(&bytes) {
@@ -617,9 +616,7 @@ fn prepare(source: AttachmentSource) -> Result<Prepared> {
             }),
             None,
         ),
-        MediaKind::File | MediaKind::Sticker => {
-            (AttachmentInfo::File(BaseFileInfo { size }), None)
-        }
+        MediaKind::File | MediaKind::Sticker => (AttachmentInfo::File(BaseFileInfo { size }), None),
     };
     Ok(Prepared {
         filename,
@@ -677,18 +674,16 @@ impl Core {
 
     /// Uploads a file as a message of the room (encrypted in encrypted rooms).
     /// The message shows up as a local echo with upload progress right away.
-    pub fn send_attachment(
-        &self,
-        room_id: String,
-        request: AttachmentRequest,
-    ) -> CoreFuture<()> {
+    pub fn send_attachment(&self, room_id: String, request: AttachmentRequest) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
             let max = core.max_upload_size().await.ok().flatten();
-            let prepared = tokio::task::spawn_blocking(move || prepare(request.source).map(|p| (p, request.caption)))
-                .await
-                .context("preparing the file was interrupted")??;
+            let prepared = tokio::task::spawn_blocking(move || {
+                prepare(request.source).map(|p| (p, request.caption))
+            })
+            .await
+            .context("preparing the file was interrupted")??;
             let (prepared, caption) = prepared;
             check_upload_size(prepared.bytes.len() as u64, max)?;
             let (timeline, _) = core.timeline_for(&room_id).await?;
@@ -868,7 +863,10 @@ mod tests {
         };
         assert_eq!(media.kind, MediaKind::Image);
         assert_eq!(media.filename, "cat.png");
-        assert_eq!(media.caption.map(|c| c.body).as_deref(), Some("Look at this"));
+        assert_eq!(
+            media.caption.map(|c| c.body).as_deref(),
+            Some("Look at this")
+        );
         assert_eq!((media.width, media.height), (Some(640), Some(480)));
         assert_eq!(media.size, Some(1_000_000));
         assert!(media.preview.is_some());
@@ -888,8 +886,7 @@ mod tests {
 
     #[test]
     fn files_have_no_preview() {
-        let content =
-            FileMessageEventContent::plain("a.pdf".into(), owned_mxc_uri!("mxc://a/b"));
+        let content = FileMessageEventContent::plain("a.pdf".into(), owned_mxc_uri!("mxc://a/b"));
         let Some(EventContent::Media(media)) = map_media_message(&MessageType::File(content))
         else {
             panic!("expected media");
@@ -970,10 +967,12 @@ mod tests {
         assert_eq!(info.width, UInt::new(100));
         assert_eq!(info.height, UInt::new(50));
         assert!(info.blurhash.is_some());
-        assert!(prepare(AttachmentSource::Bytes {
-            filename: "empty".into(),
-            bytes: Vec::new()
-        })
-        .is_err());
+        assert!(
+            prepare(AttachmentSource::Bytes {
+                filename: "empty".into(),
+                bytes: Vec::new()
+            })
+            .is_err()
+        );
     }
 }
