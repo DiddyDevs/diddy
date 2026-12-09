@@ -22,7 +22,7 @@ cargo test --workspace
 
 System packages:
 
-- **Linux** (Debian/Ubuntu): `build-essential cmake clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev`
+- **Linux** (Debian/Ubuntu): `build-essential cmake clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev libglib2.0-dev`, plus clang 21 or newer for libwebrtc (calls), e.g. from [apt.llvm.org](https://apt.llvm.org), with `CC=clang-21 CXX=clang++-21`
 - **macOS**: Xcode
 - **Windows**: Visual Studio Build Tools with "Desktop development with C++"
 

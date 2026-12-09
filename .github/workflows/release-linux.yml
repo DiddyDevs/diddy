@@ -35,7 +35,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends cmake clang pkg-config \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
             libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev \
-            libfontconfig-dev libfreetype-dev libssl-dev librsvg2-bin
+            libfontconfig-dev libfreetype-dev libssl-dev librsvg2-bin \
+            libasound2-dev libglib2.0-dev
+      - name: Clang 21 for libwebrtc (Linux)
+        # webrtc-sys compiles against libwebrtc's hermetic libc++, which needs clang >= 21.
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         run: cargo build --release

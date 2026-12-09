@@ -85,10 +85,6 @@ opt-level = 0
 
 # Linux fixes GPUI recommends for applications (see its README); no release has them yet.
 [patch.crates-io]
-# matrix-rust-sdk's own git pins, which cargo does not carry over from a
-# dependency (copied from its Cargo.toml at the rev above).
-async-compat = { git = "https://github.com/element-hq/async-compat", rev = "5a27c8b290f1f1dcfc0c4ec22c464e38528aa591" }
-const_panic = { git = "https://github.com/jplatte/const_panic", rev = "e0b317a9a7bde2d48a7d15b6a60d70e4a41d3b5f" }
 # Keeps a flood of idle callbacks from starving input and display events.
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 # Returns an error instead of panicking on EGL drivers that misreport failures.
