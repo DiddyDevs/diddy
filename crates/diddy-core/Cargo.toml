@@ -18,6 +18,7 @@ default = ["livekit"]
 livekit = ["diddy-call/livekit"]
 
 [dependencies]
+diddy-audio.workspace = true
 diddy-call.workspace = true
 # livekit (ring) and matrix-sdk (aws-lc-rs) put two rustls providers in the tree,
 # so one has to be installed explicitly before the first TLS connection.

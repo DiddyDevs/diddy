@@ -1829,6 +1829,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "async-trait",
  "camera-rs",
  "futures-util",
  "image",
@@ -1850,6 +1851,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "blurhash",
+ "diddy-audio",
  "diddy-call",
  "directories",
  "futures-util",

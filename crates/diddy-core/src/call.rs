@@ -12,6 +12,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
+use diddy_audio::ClipId;
 use diddy_call::{AudioDevices, CallEvent, MediaDevice, ShareSource};
 use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::{Client, Room};
@@ -105,6 +106,20 @@ impl Core {
         self.run(async move { core.with_call(|call| call.set_deafened(deafened)) })
     }
 
+    /// Plays a profile soundboard clip in the specified active call.
+    pub fn play_call_soundboard(
+        &self,
+        room_id: String,
+        clip: ClipId,
+        local_volume: u8,
+    ) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            core.play_call_soundboard_inner(room_id, clip, local_volume)
+                .await
+        })
+    }
+
     /// Shares `source`, or the default screen (on Wayland the one chosen in
     /// the desktop portal) when `None`.
     pub fn start_call_screen_share(&self, source: Option<ShareSource>) -> CoreFuture<()> {
@@ -183,7 +198,7 @@ impl Core {
     /// Publishes which rooms have a call and who is in it.
     pub(crate) async fn watch_room_calls(self, client: Client) {
         let mut updates = client.subscribe_to_all_room_updates();
-        let mut known: HashMap<OwnedRoomId, Vec<String>> = HashMap::new();
+        let mut known = HashMap::new();
         loop {
             match updates.recv().await {
                 Ok(update) => {
@@ -192,8 +207,23 @@ impl Core {
                             self.refresh_room_call(&room, &mut known);
                         }
                     }
+                    for room_id in update.left.keys() {
+                        self.clear_room_call(room_id, &mut known);
+                    }
                 }
                 Err(RecvError::Lagged(_)) => {
+                    let left: Vec<_> = known
+                        .keys()
+                        .filter(|id| {
+                            client
+                                .get_room(id)
+                                .is_none_or(|room| room.state() != matrix_sdk::RoomState::Joined)
+                        })
+                        .cloned()
+                        .collect();
+                    for room_id in left {
+                        self.clear_room_call(&room_id, &mut known);
+                    }
                     for room in client.joined_rooms() {
                         self.refresh_room_call(&room, &mut known);
                     }
@@ -209,11 +239,35 @@ impl Core {
         if previous == Some(&participants) || (previous.is_none() && participants.is_empty()) {
             return;
         }
+        if participants.is_empty() {
+            self.clear_room_call(room.room_id(), known);
+            return;
+        }
+        let incoming_dm = cfg!(feature = "livekit")
+            && room.direct_targets_length() > 0
+            && !participants
+                .iter()
+                .any(|id| id == room.own_user_id().as_str());
         known.insert(room.room_id().to_owned(), participants.clone());
         self.emit(CoreEvent::Call(CallEvent::RoomCall {
             room_id: room.room_id().to_string(),
             participants,
+            incoming_dm,
         }));
+    }
+
+    fn clear_room_call(
+        &self,
+        room_id: &matrix_sdk::ruma::RoomId,
+        known: &mut HashMap<OwnedRoomId, Vec<String>>,
+    ) {
+        if known.remove(room_id).is_some() {
+            self.emit(CoreEvent::Call(CallEvent::RoomCall {
+                room_id: room_id.to_string(),
+                participants: Vec::new(),
+                incoming_dm: false,
+            }));
+        }
     }
 }
 
@@ -294,6 +348,30 @@ impl Core {
         action(&call)
     }
 
+    async fn play_call_soundboard_inner(
+        &self,
+        room_id: String,
+        clip: ClipId,
+        local_volume: u8,
+    ) -> Result<()> {
+        let call = self
+            .calls()
+            .current()
+            .filter(|call| call.room_id() == room_id)
+            .context("You are not in this call.")?;
+        let library = diddy_audio::Soundboard::new(self.data_dir());
+        let (pcm, volume) =
+            tokio::task::spawn_blocking(move || library.decode_for_call(clip)).await??;
+        call.play_soundboard(
+            &pcm.samples,
+            pcm.channels,
+            pcm.sample_rate,
+            volume,
+            local_volume,
+        )
+        .await
+    }
+
     async fn start_screen_share_inner(&self, source: Option<ShareSource>) -> Result<()> {
         let call = self.calls().current().context("You are not in a call.")?;
         call.start_screen_share(source).await
@@ -364,6 +442,15 @@ impl Core {
     }
 
     fn with_call(&self, _action: impl FnOnce(&CallHandle) -> Result<()>) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    async fn play_call_soundboard_inner(
+        &self,
+        _room_id: String,
+        _clip: ClipId,
+        _local_volume: u8,
+    ) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 

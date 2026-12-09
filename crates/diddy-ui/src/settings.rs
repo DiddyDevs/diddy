@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use diddy_core::settings::{self as store, Settings};
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
+use crate::audio::{AppSound, Audio, AudioConfig};
+use crate::state::GlobalAppState;
 use crate::theme;
 
 pub struct GlobalSettings(pub Entity<SettingsStore>);
@@ -32,7 +34,11 @@ impl SettingsStore {
     }
 
     fn change(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let audio_before = self.settings.audio.clone();
         change(&mut self.settings);
+        if self.settings.audio != audio_before {
+            apply_audio(&self.settings.audio, cx);
+        }
         if let Err(err) = store::save(&self.path, &self.settings) {
             tracing::warn!(error = %err, "failed to save settings");
         }
@@ -46,7 +52,20 @@ impl SettingsStore {
 /// Call before the theme is initialised.
 pub fn init(path: PathBuf, cx: &mut App) {
     let store = cx.new(|_| SettingsStore::new(path));
+    apply_audio(&store.read(cx).settings.audio, cx);
     cx.set_global(GlobalSettings(store));
+}
+
+fn apply_audio(config: &AudioConfig, cx: &App) {
+    if let Some(audio) = cx.try_global::<Audio>() {
+        audio.player.set_config(config.clone());
+        if cx
+            .try_global::<GlobalAppState>()
+            .is_some_and(|state| state.0.read(cx).calls.is_ringing())
+        {
+            audio.player.play(AppSound::CallRinging);
+        }
+    }
 }
 
 /// A copy of the current settings.

@@ -11,6 +11,8 @@ use gpui::{
 };
 
 use super::call_devices::DevicePicker;
+use super::soundboard::{SoundboardSettings, volume_stepper};
+use crate::audio::AppSound;
 use crate::components::{Button, SegmentedControl, Toggle, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _};
@@ -26,6 +28,7 @@ pub enum SettingsEvent {
 
 pub struct SettingsView {
     devices: Entity<DevicePicker>,
+    soundboard: Entity<SoundboardSettings>,
 }
 
 impl SettingsView {
@@ -34,6 +37,7 @@ impl SettingsView {
             .detach();
         Self {
             devices: cx.new(DevicePicker::new),
+            soundboard: cx.new(SoundboardSettings::new),
         }
     }
 
@@ -59,6 +63,12 @@ impl Render for SettingsView {
                 &theme,
                 "Voice & video",
                 vec![self.devices.clone().into_any_element()],
+            ))
+            .child(app_sounds_section(&settings, cx))
+            .child(section(
+                &theme,
+                "Soundboard",
+                vec![self.soundboard.clone().into_any_element()],
             ))
             .child(about_section(&theme));
 
@@ -255,6 +265,43 @@ fn notifications_section(settings: &Settings, cx: &App) -> AnyElement {
         )],
     )
     .into_any_element()
+}
+
+fn app_sounds_section(settings: &Settings, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let mut rows = vec![row(
+        theme,
+        "Master volume",
+        Some("App sounds and local soundboard playback."),
+        volume_stepper(settings.audio.volume, false, |volume, cx| {
+            prefs::edit(cx, |settings| settings.audio.volume = volume);
+        }),
+    )];
+    rows.extend(AppSound::ALL.map(|sound| {
+        let label = match sound {
+            AppSound::Message => "Message",
+            AppSound::Mention => "Mention",
+            AppSound::Notification => "Notification",
+            AppSound::CallRinging => "Incoming call",
+            AppSound::CallJoin => "Call join",
+            AppSound::CallLeave => "Call leave",
+            AppSound::Mute => "Mute",
+            AppSound::Unmute => "Unmute",
+            AppSound::Deafen => "Deafen",
+            AppSound::Undeafen => "Undeafen",
+        };
+        row(
+            theme,
+            label,
+            None,
+            Toggle::new(label, settings.audio.is_enabled(sound)).on_change(
+                move |enabled, _, cx| {
+                    prefs::edit(cx, |settings| settings.audio.set_enabled(sound, enabled));
+                },
+            ),
+        )
+    }));
+    section(theme, "App sounds", rows)
 }
 
 fn about_section(theme: &theme::Theme) -> AnyElement {

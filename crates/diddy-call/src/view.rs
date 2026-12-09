@@ -161,6 +161,8 @@ pub enum CallEvent {
     RoomCall {
         room_id: String,
         participants: Vec<String>,
+        /// A direct call with someone else in it and no device of ours joined.
+        incoming_dm: bool,
     },
     /// Our active call, or `None` once it is over.
     Session(Option<CallSessionView>),

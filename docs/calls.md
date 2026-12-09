@@ -22,9 +22,26 @@ adds a **You** tile to the call panel.
   (`camera-rs`), and screen capture (libwebrtc's desktop capturer). It publishes
   camera frames as I420 and converts video to BGRA for GPUI.
 * `diddy-core` exposes `join_call`, `leave_call`, `set_call_muted`,
-  `set_call_deafened`, `start_call_screen_share`, device selection and emits
-  `CoreEvent::Call`.
+  `set_call_deafened`, `start_call_screen_share`, `play_call_soundboard`,
+  device selection and emits `CoreEvent::Call`.
 * `diddy-ui/src/views/call.rs` has the header button and the call panel.
+
+## Soundboard
+
+Import and manage clips in Settings, then play them from **Soundboard** in the
+call panel. A clip plays on the call's output device, following it when you
+switch speakers mid-call, and is mixed into the outgoing microphone track. The
+clip volume affects both paths; the master volume only what you hear.
+
+A muted microphone still sends clips. The track is unmuted while a clip plays,
+so others see you as unmuted, but nothing from the microphone goes into it.
+Deafening cancels playback and blocks new clips. Each client plays one clip at a
+time and waits one second between clips.
+
+The transport queues up to a second of audio and does not say how much is
+waiting, so `diddy-call` counts what it has handed over. After muting, a clip
+starts once the last microphone audio has gone, which normally takes well under
+a tenth of a second.
 
 ## Requirements
 

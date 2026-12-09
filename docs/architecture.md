@@ -9,8 +9,8 @@ covers building and changing the code.
 
 ```
 diddy (binary) ──> diddy-ui ──> diddy-core ──> diddy-call
-                      │
-                      └──────────────────────> diddy-audio
+                      │              │
+                      └──────────────┴───────> diddy-audio
 ```
 
 | Crate | Path | Role |
@@ -19,7 +19,7 @@ diddy (binary) ──> diddy-ui ──> diddy-core ──> diddy-call
 | `diddy-core` | `crates/diddy-core` | All Matrix logic on [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk) (`matrix-sdk` + `matrix-sdk-ui`, pinned to a git rev — see below). Owns a Tokio runtime. Talks to the UI only through commands on [`Core`](../crates/diddy-core/src/service.rs) and plain-data [`CoreEvent`](../crates/diddy-core/src/events.rs)s. |
 | `diddy-ui` | `crates/diddy-ui` | The GPUI 0.3.0 front end (upstream Zed GPUI, not gpui-component/gpui-kit). Views read [`AppState`](../crates/diddy-ui/src/state.rs) and call `Core` commands; it has no matrix-sdk dependency at all. |
 | `diddy-call` | `crates/diddy-call` | A thin adapter between Element's MatrixRTC SDK (`matrix-rust-rtc`) and the UI: call roster as plain data, microphone/speaker I/O, screen capture, video conversion. The `livekit` feature (default) pulls in the media stack; without it every call command fails with a clear message. See [calls.md](calls.md). |
-| `diddy-audio` | `crates/diddy-audio` | App sounds (synthesised) and the local soundboard, independent of the UI and Matrix. Playback runs on its own thread via `rodio`. |
+| `diddy-audio` | `crates/diddy-audio` | App sounds (synthesised) and the local soundboard, independent of the UI and Matrix. Playback runs on its own thread via `rodio`, behind the default `playback` feature; `diddy-core` uses only the clip library and the audio preferences. |
 | `xtask` | `crates/xtask` | Release tooling run by `release.yml` (`cargo xtask plan`, `cargo xtask set-version`). Not linked into the app; see [RELEASING.md](RELEASING.md). |
 
 Dependency rules that keep this honest:
@@ -265,11 +265,18 @@ draws a `QrImage` without a QR library.
 
 See [calls.md](calls.md) for the protocol side. In short:
 [`core/src/call.rs`](../crates/diddy-core/src/call.rs) exposes
-`join_call`/`leave_call`/mute/deafen/screen-share/device commands and forwards
+`join_call`/`leave_call`/mute/deafen/screen-share/device/soundboard commands and forwards
 [`CallEvent`](../crates/diddy-call/src/view.rs)s from the
 [`diddy-call`](../crates/diddy-call) session actor into `CoreEvent::Call`.
 `watch_room_calls` publishes which rooms have a call running (from the SDK's
-reading of the membership events) as `CallEvent::RoomCall`.
+reading of the membership events) as `CallEvent::RoomCall`, flagging a direct
+chat whose call we have not joined so that the UI can ring.
+
+A soundboard clip is decoded in the core (`Core::play_call_soundboard`) and
+handed to the session actor. The microphone task
+([`microphone.rs`](../crates/diddy-call/src/microphone.rs)) mixes it into the
+published microphone track and into the playback mix of whichever output device
+the call is using.
 [`views/call.rs`](../crates/diddy-ui/src/views/call.rs) renders the header
 control and the call panel; remote video arrives as BGRA `FrameSlot`s the view
 polls at ~15 fps. Camera capture is not wired up
@@ -279,11 +286,13 @@ polls at ~15 fps. Camera capture is not wired up
 
 [`diddy-core/src/settings.rs`](../crates/diddy-core/src/settings.rs) defines
 the persisted `Settings` (theme mode, accent, font scale, compact layout,
-typing/read-receipt/notification switches); loading is forward compatible
+typing/read-receipt/notification switches, call devices, master volume and app
+sound switches); loading is forward compatible
 (unknown keys and enum values fall back to defaults, out-of-range sizes are
 clamped). [`diddy-ui/src/settings.rs`](../crates/diddy-ui/src/settings.rs)
 holds it as a GPUI global entity: every change saves `settings.json`
-atomically, rebuilds the theme and refreshes all windows.
+atomically, rebuilds the theme and refreshes all windows; changed audio
+preferences also go to the audio player.
 [`theme.rs`](../crates/diddy-ui/src/theme.rs) holds the light/dark palettes
 (System mode follows the OS appearance per window), the accent presets and the
 rem size that scales all text. [`diddy_ui::init`](../crates/diddy-ui/src/lib.rs)
@@ -360,7 +369,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/media_message.rs`](../crates/diddy-core/src/media_message.rs) — Images, stickers, video, audio and files: SDK→DTO conversion, preview choice, upload preparation (size limit, thumbnail, blurhash), `fetch_media_source` and `send_attachment`.
 - [`src/encryption.rs`](../crates/diddy-core/src/encryption.rs) — Plain-data encryption model: status enums, verification stages, recovery-key helpers, QR image, cancel messages.
 - [`src/encryption_service.rs`](../crates/diddy-core/src/encryption_service.rs) — `impl Core`: status watcher, verification flows (SAS/QR), recovery commands, logout check.
-- [`src/call.rs`](../crates/diddy-core/src/call.rs) — `impl Core`: call commands (join/leave/mute/deafen/share/devices), room-call indicator, TLS provider installation; the join and media paths are `livekit`-gated.
+- [`src/call.rs`](../crates/diddy-core/src/call.rs) — `impl Core`: call commands (join/leave/mute/deafen/share/devices/soundboard), room-call indicator and incoming-DM flag, TLS provider installation; the join and media paths are `livekit`-gated.
 - [`src/update.rs`](../crates/diddy-core/src/update.rs) — GitHub release checker: semver comparison, platform asset selection, `UpdateAvailable`.
 - [`src/update/install.rs`](../crates/diddy-core/src/update/install.rs) — Update installation: SHA-256 verification, AppImage replacement, Windows installer, macOS disk image.
 
@@ -368,7 +377,7 @@ One line per file. Paths are relative to the repository root.
 
 - [`src/lib.rs`](../crates/diddy-ui/src/lib.rs) — `init` (settings, theme, `AppState`, settings→core push), main window open/show, quit-handles-call.
 - [`src/state.rs`](../crates/diddy-ui/src/state.rs) — `AppState` entity: event pump, `apply` for every `CoreEvent`, room/rail selection, focused room.
-- [`src/settings.rs`](../crates/diddy-ui/src/settings.rs) — `SettingsStore` global: load, edit-and-save, theme re-apply, window refresh.
+- [`src/settings.rs`](../crates/diddy-ui/src/settings.rs) — `SettingsStore` global: load, edit-and-save, theme and audio re-apply, window refresh.
 - [`src/theme.rs`](../crates/diddy-ui/src/theme.rs) — Light/dark palettes, accent colours, system-appearance following, rem size for font scaling.
 - [`src/rail.rs`](../crates/diddy-ui/src/rail.rs) — Pure rail/room-list logic: selection validity, list rows, unread aggregation, Matrix-ID shape check.
 - [`src/timeline_model.rs`](../crates/diddy-ui/src/timeline_model.rs) — Pure timeline view-model: diff application, row bookkeeping, grouping, receipt collapsing, typing sentences, date labels, `TypingNotifier`.
@@ -379,7 +388,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/audio.rs`](../crates/diddy-ui/src/audio.rs) — `Audio` global wrapping the `diddy-audio` player and soundboard.
 - [`src/desktop.rs`](../crates/diddy-ui/src/desktop.rs) — App identity, system notifications (tagged per room), unread totals, window title.
 - [`src/assets.rs`](../crates/diddy-ui/src/assets.rs) — Compiled-in SVG assets (logo, app icon, spinner) as a GPUI `AssetSource`.
-- [`src/call_state.rs`](../crates/diddy-ui/src/call_state.rs) — `CallUiState`: which rooms have calls, our session, join/error state from `CallEvent`s.
+- [`src/call_state.rs`](../crates/diddy-ui/src/call_state.rs) — `CallUiState`: which rooms have calls, our session, join/error state from `CallEvent`s, and which call sounds (join/leave/mute/deafen/ringing) a change should play.
 - [`src/components/mod.rs`](../crates/diddy-ui/src/components/mod.rs) — Widget re-exports, `v_flex`/`h_flex` helpers, text-input key binding.
 - [`src/components/avatar.rs`](../crates/diddy-ui/src/components/avatar.rs) — Avatar: image or initials, presence dot.
 - [`src/components/blink.rs`](../crates/diddy-ui/src/components/blink.rs) — Blinking cursor for text inputs (adapted from GPUI Kit, Apache-2.0).
@@ -413,8 +422,10 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/image_viewer.rs`](../crates/diddy-ui/src/views/image_viewer.rs) — Full-size picture overlay.
 - [`src/views/attachments.rs`](../crates/diddy-ui/src/views/attachments.rs) — Files waiting to be sent (picked, dropped or pasted), in a bar above the composer.
 - [`src/views/security.rs`](../crates/diddy-ui/src/views/security.rs) — Security center: verify banner, verification dialogs (emoji/QR), recovery key and backup dialogs, logout warning.
-- [`src/views/settings.rs`](../crates/diddy-ui/src/views/settings.rs) — Settings modal: appearance (theme, accent, text size), privacy, notifications, about.
+- [`src/views/settings.rs`](../crates/diddy-ui/src/views/settings.rs) — Settings modal: appearance (theme, accent, text size), privacy, notifications, voice & video, app sounds, soundboard, about.
+- [`src/views/soundboard.rs`](../crates/diddy-ui/src/views/soundboard.rs) — Soundboard section of Settings: import, preview, rename, emoji, volume, delete; the shared volume stepper.
 - [`src/views/call.rs`](../crates/diddy-ui/src/views/call.rs) — Room-header call control and the call panel: participants, video tiles, mute/deafen/share controls.
+- [`src/views/call_soundboard.rs`](../crates/diddy-ui/src/views/call_soundboard.rs) — The call panel's Soundboard popover: a grid of clips that play into the call.
 - [`src/views/call_devices.rs`](../crates/diddy-ui/src/views/call_devices.rs) — Shared camera/microphone/speaker pickers for the call panel's Devices popover and the Voice & video settings.
 - [`src/views/update_banner.rs`](../crates/diddy-ui/src/views/update_banner.rs) — Update banner and its install/download/restart state machine.
 
@@ -428,13 +439,15 @@ One line per file. Paths are relative to the repository root.
 - [`src/session.rs`](../crates/diddy-call/src/session.rs) — The call actor (`livekit`): joins through the MatrixRTC SDK, owns the audio and screen pipelines, serves commands and SDK events, emits `CallEvent`s.
 - [`src/session/camera_track.rs`](../crates/diddy-call/src/session/camera_track.rs) — The published camera track: feeds captured I420 frames to LiveKit at the frame interval and keeps the local preview slot.
 - [`src/audio.rs`](../crates/diddy-call/src/audio.rs) — Microphone capture and participant playback on dedicated threads (`rodio`/`cpal`), libwebrtc echo cancellation and noise suppression in between.
+- [`src/microphone.rs`](../crates/diddy-call/src/microphone.rs) — The task feeding the published microphone track: mute, deafen, and mixing soundboard clips into it and into local playback.
+- [`src/soundboard.rs`](../crates/diddy-call/src/soundboard.rs) — Pure clip handling for calls: resampling to the call format, peak-safe mixing, one clip at a time with a cooldown, and the estimate of audio still queued on the track.
 - [`src/screen.rs`](../crates/diddy-call/src/screen.rs) — Screen/window capture via libwebrtc's desktop capturer (X11/PipeWire, ScreenCaptureKit, DXGI/GDI), converted to I420.
 - [`src/camera.rs`](../crates/diddy-call/src/camera.rs) — Camera capture via `camera-rs` (V4L2, AVFoundation, Media Foundation), device listing, JPEG/RGB decoding and I420 conversion.
 - [`src/camera_unsupported.rs`](../crates/diddy-call/src/camera_unsupported.rs) — Stub camera backend for other targets: no devices, capture fails with a clear error.
 
 ### `crates/diddy-audio` (app sounds)
 
-- [`src/lib.rs`](../crates/diddy-audio/src/lib.rs) — `AppSound` enum, `AudioConfig` (master volume, per-sound switches), re-exports.
+- [`src/lib.rs`](../crates/diddy-audio/src/lib.rs) — `AppSound` enum, `AudioConfig` (master volume, per-sound switches; stored in `settings.json`), re-exports.
 - [`src/playback.rs`](../crates/diddy-audio/src/playback.rs) — `AudioPlayer`: a cloneable command handle over a dedicated `rodio` thread; plays synthesised sounds and clips.
 - [`src/decode.rs`](../crates/diddy-audio/src/decode.rs) — Symphonia decoding of clips to interleaved PCM (≤ 5 s).
 - [`src/soundboard.rs`](../crates/diddy-audio/src/soundboard.rs) — The clip library in `<data dir>/soundboard`: metadata JSON, import/rename/emoji/volume/delete, lock file.

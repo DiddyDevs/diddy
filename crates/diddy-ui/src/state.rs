@@ -7,6 +7,7 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
 
+use crate::audio::{AppSound, Audio};
 use crate::call_state::CallUiState;
 use crate::desktop;
 use crate::rail::{self, RailSelection};
@@ -177,6 +178,9 @@ impl AppState {
                     self.presences.clear();
                     self.own_presence = PresenceSettings::default();
                     self.own_avatar_url = None;
+                    if let Some(audio) = cx.try_global::<Audio>() {
+                        audio.player.stop(AppSound::CallRinging);
+                    }
                     self.calls = CallUiState::default();
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {
@@ -237,7 +241,12 @@ impl AppState {
                     None => self.verifications.push(flow),
                 }
             }
-            CoreEvent::Call(event) => self.calls.apply(event),
+            CoreEvent::Call(event) => {
+                let sounds = self.calls.apply(event);
+                if let Some(audio) = cx.try_global::<Audio>() {
+                    sounds.play(&audio.player);
+                }
+            }
             CoreEvent::Notification {
                 room_id,
                 title,

@@ -11,9 +11,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["playback"]
+playback = ["dep:rodio"]
+
 [dependencies]
 anyhow.workspace = true
-rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
+rodio = { version = "0.21.1", default-features = false, features = ["playback"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }

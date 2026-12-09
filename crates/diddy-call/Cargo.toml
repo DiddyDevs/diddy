@@ -47,6 +47,10 @@ rodio = { version = "0.21.1", default-features = false, features = ["playback"],
 # copy; we use it for libwebrtc's echo canceller and desktop capturer.
 livekit = { version = "0.9.7", features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"], optional = true }
 
+[dev-dependencies]
+# To fake a published track in the microphone tests.
+async-trait = "0.1"
+
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.
 camera = { package = "camera-rs", version = "0.5.1", default-features = false, features = ["backend-v4l2", "backend-avfoundation", "backend-mf", "convert-rgb"], optional = true }

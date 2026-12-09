@@ -1,6 +1,7 @@
 mod attachments;
 mod call;
 mod call_devices;
+mod call_soundboard;
 mod image_viewer;
 mod login;
 mod media_message;
@@ -10,6 +11,7 @@ mod root;
 mod security;
 pub mod settings;
 mod sidebar;
+mod soundboard;
 mod thread_panel;
 mod timeline;
 pub(crate) mod update_banner;

@@ -4,19 +4,6 @@ use rodio::buffer::SamplesBuffer;
 
 use crate::AppSound;
 
-pub(crate) const SOUNDS: [AppSound; 10] = [
-    AppSound::Message,
-    AppSound::Mention,
-    AppSound::Notification,
-    AppSound::CallRinging,
-    AppSound::CallJoin,
-    AppSound::CallLeave,
-    AppSound::Mute,
-    AppSound::Unmute,
-    AppSound::Deafen,
-    AppSound::Undeafen,
-];
-
 const SAMPLE_RATE: u32 = 48_000;
 
 #[derive(Clone, Copy)]
@@ -82,7 +69,7 @@ mod tests {
     #[test]
     fn sounds_have_the_expected_length_and_no_clipping() {
         let durations_ms = [162, 275, 125, 1_655, 200, 200, 118, 118, 181, 181];
-        for (sound, duration) in SOUNDS.into_iter().zip(durations_ms) {
+        for (sound, duration) in AppSound::ALL.into_iter().zip(durations_ms) {
             let samples = synthesize(sound);
             assert_eq!(samples.len(), duration * SAMPLE_RATE as usize / 1_000);
             assert!(samples.iter().all(|sample| sample.abs() <= 1.0));

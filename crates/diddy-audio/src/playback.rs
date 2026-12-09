@@ -6,7 +6,7 @@ use std::thread;
 use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
 
-use crate::synthesis::{self, SOUNDS};
+use crate::synthesis;
 use crate::{AppSound, AudioConfig, ClipId, Soundboard};
 
 /// A cloneable handle. Sending commands does not wait on the device or filesystem.
@@ -71,7 +71,7 @@ impl Output {
         stream.log_on_drop(false);
         Some(Self {
             stream,
-            sounds: SOUNDS
+            sounds: AppSound::ALL
                 .into_iter()
                 .map(|sound| (sound, synthesis::buffer(sound)))
                 .collect(),

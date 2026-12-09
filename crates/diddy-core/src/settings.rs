@@ -13,6 +13,7 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use diddy_audio::AudioConfig;
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub const FONT_SCALE_MIN: u16 = 90;
@@ -116,6 +117,8 @@ pub struct Settings {
     /// Desktop notifications and their sounds.
     pub show_notifications: bool,
     pub call_devices: CallDevicePreferences,
+    /// Local app sounds and soundboard playback.
+    pub audio: AudioConfig,
 }
 
 impl Default for Settings {
@@ -129,6 +132,7 @@ impl Default for Settings {
             send_read_receipts: true,
             show_notifications: true,
             call_devices: CallDevicePreferences::default(),
+            audio: AudioConfig::default(),
         }
     }
 }
@@ -212,6 +216,14 @@ mod tests {
                 speakers: Some("Headphones".into()),
                 camera: Some("v4l2|63616d657261".into()),
             },
+            audio: AudioConfig {
+                volume: 35,
+                disabled_sounds: [
+                    diddy_audio::AppSound::CallRinging,
+                    diddy_audio::AppSound::Mute,
+                ]
+                .into(),
+            },
         };
         save(&path, &settings).unwrap();
         assert_eq!(load(&path).unwrap(), settings);
@@ -253,6 +265,30 @@ mod tests {
             serde_json::from_str::<Settings>("{}").unwrap(),
             Settings::default()
         );
+    }
+
+    #[test]
+    fn a_file_without_audio_settings_keeps_the_saved_devices() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"theme_mode":"dark","call_devices":{"speakers":"Headphones"}}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.theme_mode, ThemeMode::Dark);
+        assert_eq!(
+            settings.call_devices.speakers.as_deref(),
+            Some("Headphones")
+        );
+        assert_eq!(settings.audio, AudioConfig::default());
+    }
+
+    #[test]
+    fn audio_settings_accept_missing_fields_and_unknown_sounds() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"audio":{"disabled_sounds":["future_sound","call_join"]}}"#)
+                .unwrap();
+        assert_eq!(settings.audio.volume, 100);
+        assert!(!settings.audio.is_enabled(diddy_audio::AppSound::CallJoin));
+        assert!(settings.audio.is_enabled(diddy_audio::AppSound::Mute));
     }
 
     #[test]

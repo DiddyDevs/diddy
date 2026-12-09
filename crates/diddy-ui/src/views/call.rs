@@ -16,6 +16,7 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 use super::call_devices::DevicePicker;
+use super::call_soundboard::CallSoundboard;
 use crate::components::{Avatar, Button, h_flex, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -124,6 +125,7 @@ pub fn header_controls(state: &Entity<AppState>, room_id: &str, cx: &App) -> imp
 /// The panel below the room header while a call is running or just ended.
 pub struct CallPanel {
     state: Entity<AppState>,
+    soundboard: Entity<CallSoundboard>,
     /// The painted image per video stream, replaced when a newer frame arrives.
     images: HashMap<(String, VideoSource), PaintedFrame>,
     repainting: bool,
@@ -140,6 +142,7 @@ struct PaintedFrame {
 impl CallPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
+        let soundboard = cx.new(|cx| CallSoundboard::new(state.clone(), cx));
         cx.observe(&state, |this, _, cx| {
             this.ensure_repaint(cx);
             cx.notify();
@@ -147,6 +150,7 @@ impl CallPanel {
         .detach();
         Self {
             state,
+            soundboard,
             images: HashMap::new(),
             repainting: false,
             devices: cx.new(DevicePicker::new),
@@ -311,6 +315,7 @@ impl Render for CallPanel {
                 position.y += px(18.);
                 this.device_position = Some(position);
                 this.devices.update(cx, DevicePicker::refresh);
+                this.soundboard.update(cx, CallSoundboard::close);
                 cx.notify();
             },
         ));
@@ -377,7 +382,7 @@ impl Render for CallPanel {
                 el.child(h_flex().gap_2().flex_wrap().children(tiles))
             })
             .child(h_flex().gap_3().flex_wrap().children(participants))
-            .child(controls(&session, &state, ended, devices))
+            .child(controls(&session, &state, ended, &self.soundboard, devices))
             .children(
                 self.device_position
                     .map(|position| self.device_popover(position, cx)),
@@ -512,6 +517,7 @@ fn controls(
     session: &CallSessionView,
     state: &Entity<AppState>,
     ended: bool,
+    soundboard: &Entity<CallSoundboard>,
     devices: Button,
 ) -> impl IntoElement {
     if ended {
@@ -592,6 +598,7 @@ fn controls(
                 }
             }),
         )
+        .child(soundboard.clone())
         .child(devices)
         .child(div().flex_1())
         .child(Button::new("call-leave", "Leave").primary().on_click({
