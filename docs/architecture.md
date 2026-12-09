@@ -1,0 +1,422 @@
+# Architecture
+
+How Diddy is put together: the crates, the boundary between Matrix logic and
+the UI, the executors they run on, the main data flows and where state lives on
+disk. Every claim here points at the source; [development.md](development.md)
+covers building and changing the code.
+
+## Crates
+
+```
+diddy (binary) ──> diddy-ui ──> diddy-core ──> diddy-call
+                      │
+                      └──────────────────────> diddy-audio
+```
+
+| Crate | Path | Role |
+|---|---|---|
+| `diddy` | `crates/diddy` | The binary. Wiring only: logging, data directory, creating `Core`, starting the GPUI app, actions, menus and key bindings ([`src/main.rs`](../crates/diddy/src/main.rs)), plus the tray icon and system-notification plumbing ([`src/desktop.rs`](../crates/diddy/src/desktop.rs)) and the Windows icon/version resource ([`build.rs`](../crates/diddy/build.rs)). |
+| `diddy-core` | `crates/diddy-core` | All Matrix logic on [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk) (`matrix-sdk` + `matrix-sdk-ui`, pinned to a git rev — see below). Owns a Tokio runtime. Talks to the UI only through commands on [`Core`](../crates/diddy-core/src/service.rs) and plain-data [`CoreEvent`](../crates/diddy-core/src/events.rs)s. |
+| `diddy-ui` | `crates/diddy-ui` | The GPUI 0.3.0 front end (upstream Zed GPUI, not gpui-component/gpui-kit). Views read [`AppState`](../crates/diddy-ui/src/state.rs) and call `Core` commands; it has no matrix-sdk dependency at all. |
+| `diddy-call` | `crates/diddy-call` | A thin adapter between Element's MatrixRTC SDK (`matrix-rust-rtc`) and the UI: call roster as plain data, microphone/speaker I/O, screen capture, video conversion. The `livekit` feature (default) pulls in the media stack; without it every call command fails with a clear message. See [calls.md](calls.md). |
+| `diddy-audio` | `crates/diddy-audio` | App sounds (synthesised) and the local soundboard, independent of the UI and Matrix. Playback runs on its own thread via `rodio`. |
+
+Dependency rules that keep this honest:
+
+- `diddy-ui` never depends on `matrix-sdk`, `matrix-sdk-ui`, `tokio` or
+  `diddy-call` directly; everything arrives as `diddy-core` types.
+- `diddy-call`'s UI-facing types ([`view.rs`](../crates/diddy-call/src/view.rs))
+  depend on neither LiveKit, Matrix nor GPUI; the roster mapping
+  ([`model.rs`](../crates/diddy-call/src/model.rs)) and the sample and pixel
+  conversions ([`pcm.rs`](../crates/diddy-call/src/pcm.rs),
+  [`video.rs`](../crates/diddy-call/src/video.rs)) are pure and build with and
+  without the `livekit` feature.
+- `diddy-audio` depends on neither GPUI nor Matrix.
+
+### Pinned git dependencies
+
+`matrix-sdk` and `matrix-sdk-ui` come from a git rev of matrix-rust-sdk, and
+`matrix-rtc-*` from a rev of matrix-rust-rtc that was built against exactly
+that rev ([`Cargo.toml`](../Cargo.toml), workspace dependencies). All three
+must share one copy of `matrix-sdk`, or the `Client`/`Room` types of one crate
+are not the other's. Change the two revs together. The same comment block in
+`Cargo.toml` explains that `matrix-sdk-ui/unstable-msc4354` makes sliding sync
+request the sticky events that carry MatrixRTC call memberships.
+
+## The Core/UI boundary
+
+`diddy-core` exposes one entry point, [`Core`](../crates/diddy-core/src/service.rs):
+a cheap-to-clone handle (`Arc<Inner>`) over the Tokio runtime, the logged-in
+session and all background state.
+
+**Commands.** Every UI-initiated action is a method on `Core` that returns a
+[`CoreFuture<T>`](../crates/diddy-core/src/service.rs) — a pinned, boxed
+`Future<Output = Result<T>>`. The method spawns the real work on the core's
+Tokio runtime immediately (`Core::run`); the returned future only awaits the
+join handle. A caller on any executor (GPUI's foreground or background
+executor) can therefore `await` it without touching Tokio:
+
+```rust
+// crates/diddy-ui/src/views/workspace.rs
+let send = state.core().send_text(room_id, body);
+cx.background_spawn(async move {
+    if let Err(err) = send.await {
+        tracing::warn!("sending failed: {err:#}");
+    }
+})
+.detach();
+```
+
+**Events.** The core pushes state changes back through an
+`async_channel::unbounded` channel of [`CoreEvent`](../crates/diddy-core/src/events.rs)
+(`Core::emit`, which drops events when the UI is gone). Every variant carries
+plain data — `String`s, `Vec`s, small enums — never matrix-sdk types:
+
+- `Session(SessionState)`, `Sync(SyncState)`, `SessionExpired`
+- `Rooms(Vec<RoomSummary>)`, `Spaces(Vec<SpaceSummary>)`
+- `Timeline { room_id, update: TimelineUpdate }`, `Typing { room_id, users }`
+- `Notification { room_id, event_id, title, body, is_highlight }`
+- `Encryption(EncryptionStatus)`, `Verification(VerificationFlow)`
+- `Call(diddy_call::CallEvent)`
+- `OwnPresence(PresenceSettings)`, `Presence(UserPresence)`
+- `UpdateAvailable { version, notes_url, asset }`
+
+**Why matrix-sdk never reaches the UI.** Three reasons, all visible in the
+code:
+
+1. *Version churn.* matrix-sdk is pre-1.0 and pinned to a git rev for the RTC
+   SDK; a UI that imported its types would break on every rev bump. The
+   translation layer is [`timeline.rs`](../crates/diddy-core/src/timeline.rs)
+   (SDK items and `VectorDiff`s → `TimelineItem`/`TimelineDiff`),
+   [`encryption.rs`](../crates/diddy-core/src/encryption.rs) (SDK
+   verification/recovery/backup states → plain enums) and
+   [`events.rs`](../crates/diddy-core/src/events.rs).
+2. *Testability.* The conversions are split into small pure functions
+   (`map_message_type`, `describe_membership`, `map_diffs`, …) that are
+   unit-tested without a homeserver — see the `#[cfg(test)]` blocks in those
+   files.
+3. *One direction of truth.* The UI renders what the core says; the core never
+   asks the UI for protocol state.
+
+[`AppState`](../crates/diddy-ui/src/state.rs) is a GPUI entity created once in
+[`diddy_ui::init`](../crates/diddy-ui/src/lib.rs) and registered as a global.
+It owns the event pump (a task draining the channel into
+`AppState::apply`), the current session/room/spaces/presence/verification
+state and the call UI state. `Timeline` and `Typing` events are re-emitted
+through GPUI's `EventEmitter<CoreEvent>` so
+[`TimelineView`](../crates/diddy-ui/src/views/timeline.rs) can apply them
+incrementally; every other event mutates the entity and calls `cx.notify()`.
+
+## Executors: Tokio vs GPUI
+
+Two executor worlds, deliberately kept apart:
+
+- **The core's Tokio runtime.** `Core::new` builds a multi-thread runtime
+  (`thread_name("diddy-core")`, `enable_all()`). All matrix-sdk work, sync,
+  timers and file I/O for the session run there. `Inner::drop` uses
+  `shutdown_background()` because the last `Core` clone may be dropped from
+  inside one of the runtime's own tasks, where a blocking shutdown would
+  panic.
+- **GPUI's executors.** The UI runs on GPUI's foreground (rendering) and
+  background executors. `cx.spawn` / `cx.background_spawn` run the *awaiting*
+  side of a `CoreFuture`; the work itself already runs on the core runtime.
+  Nothing in `diddy-ui` builds or touches a Tokio runtime.
+
+The `async_channel` between them is unbounded; `Core::emit` uses `try_send` so
+a vanished UI receiver can never block the core.
+
+## Main data flows
+
+### Start-up, login and restore
+
+1. [`main.rs`](../crates/diddy/src/main.rs) initialises `tracing` (filter from
+   `DIDDY_LOG`, default `info,matrix_sdk=warn,matrix_sdk_ui=warn`), resolves
+   the data directory (`DIDDY_PROFILE_DIR` or the system one via
+   [`AppPaths`](../crates/diddy-core/src/paths.rs)), creates the
+   [`Audio`](../crates/diddy-ui/src/audio.rs) global and `Core::new`.
+2. `Core::new` installs the rustls provider (the tree contains both `ring`
+   from LiveKit and `aws-lc-rs` from matrix-sdk; rustls cannot choose by
+   itself — [`call.rs`](../crates/diddy-core/src/call.rs)
+   `install_tls_provider`), starts the runtime and spawns the update checker
+   ([`update.rs`](../crates/diddy-core/src/update.rs) `watch`).
+3. [`diddy_ui::init`](../crates/diddy-ui/src/lib.rs) loads
+   `settings.json`, applies the theme, pushes the settings the core enforces
+   (notification switch, typing/read-receipt privacy) into `Core`, and creates
+   `AppState`, which starts the event pump and calls `Core::restore()` in the
+   background.
+4. [`Core::restore`](../crates/diddy-core/src/service.rs): if `session.json`
+   exists, build a `Client` with the encrypted SQLite store and passphrase
+   from the store, `restore_session`, then `activate`. Failures resolve to
+   `SessionState::LoggedOut` and the login view.
+5. `Core::login` (password sign-in, [`views/login.rs`](../crates/diddy-ui/src/views/login.rs))
+   builds a fresh client (`server_name_or_homeserver_url`, `sqlite_store`,
+   `handle_refresh_tokens`, encryption settings from
+   [`encryption.rs`](../crates/diddy-core/src/encryption.rs)), logs in with
+   device name "Diddy Desktop" and a refresh token, saves the session and
+   calls `activate`. A failed login deletes the fresh store. Registration
+   ([`service/register.rs`](../crates/diddy-core/src/service/register.rs))
+   walks the server's UIAA flow (dummy, registration token, terms, captcha or
+   e-mail fallback, browser signup) and finishes the same way.
+6. `activate` loads the persisted presence, applies it (plus the DND marker in
+   `app.diddy.presence` account data), registers a presence-event handler,
+   builds a `SyncService` (`with_offline_mode`, room-list timeline limit 20),
+   registers the notification handler, registers verification handlers
+   *before* the first sync, spawns the watcher tasks and starts sync. Only
+   then does it emit `Session(LoggedIn)` — the UI issues commands as soon as
+   it sees that event and they need the active client.
+
+### Sync → room list and spaces
+
+[`watch_rooms`](../crates/diddy-core/src/service.rs) subscribes to all room
+updates; on every change
+[`room_state::load`](../crates/diddy-core/src/room_state.rs) makes one pass
+over the joined rooms (display names, unread counts, recency, direct-chat
+partners, `m.space.child` state) and
+[`spaces::build_spaces`](../crates/diddy-core/src/spaces.rs) orders the space
+hierarchy (child `order` values first, dangling children dropped, cycles cut —
+all pure and unit-tested). The core emits `Spaces` **then** `Rooms`, so the UI
+never sees rooms pointing at unknown spaces.
+
+On the UI side, [`rail.rs`](../crates/diddy-ui/src/rail.rs) (pure, tested)
+turns the selection (Home / Direct messages / a space) into list rows and
+aggregates unread badges; [`views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs)
+renders them.
+
+### Opening a room → timeline diffs
+
+[`TimelineView::sync_room`](../crates/diddy-ui/src/views/timeline.rs) follows
+`AppState::selected_room`: `Core::close_room` for the old room,
+`Core::open_room` for the new one
+([`service/timelines.rs`](../crates/diddy-core/src/service/timelines.rs)):
+
+- `open_room` gets or builds the room's `matrix_sdk_ui::timeline::Timeline`
+  (tracking read markers and receipts), caches it (at most 3, LRU — built
+  timelines survive closing so coming back is instant) and subscribes the room
+  in the room-list service so sliding sync delivers its events.
+- A forwarding task emits `TimelineUpdate::Snapshot` (the full item list) and
+  then `TimelineUpdate::Diffs` — the SDK's `VectorDiff`s mapped through
+  [`NameCache`](../crates/diddy-core/src/timeline.rs), which resolves display
+  names for senders *and* read-receipt users.
+- The view applies diffs with
+  [`timeline_model::apply_diff`](../crates/diddy-ui/src/timeline_model.rs)
+  into a GPUI `ListState` (virtual list, 600 px overdraw, tail-follow mode),
+  re-measuring changed rows and their neighbours (whether a row shows a header
+  depends on the row above it).
+- Scrolling near the top calls `Core::paginate_backwards` (30 events per
+  batch, `PAGINATION_BATCH`); rooms with fewer than 25 events load more on
+  their own.
+- Typing notices stream in the same way (`forward_typing` →
+  `CoreEvent::Typing`); the composer side uses the pure `TypingNotifier`
+  (renew every 3 s, stop after 4 s idle).
+
+Sending goes through the timeline too, so the message appears as a local echo
+immediately: `Core::send_text` → `timeline.send(text_markdown(...))`. Failed
+echoes offer Retry/Remove (`Core::retry_send` / `Core::abort_send` by
+transaction id). Read receipts: the view calls `Core::mark_room_read` when the
+newest message is on screen and the window is focused; the core debounces
+800 ms and sends a public receipt plus fully-read marker, or a private receipt
+when the privacy setting is off.
+
+### Notifications
+
+[`notifications.rs`](../crates/diddy-core/src/notifications.rs) registers a
+notification handler on the client; sliding sync evaluates the user's Matrix
+push rules and calls it for matches. The handler filters (joined room, event
+newer than start-up, not our own message, not already seen — a 512-event
+dedup ring — room not suppressed by focus or DND), builds a title/body and
+emits `CoreEvent::Notification`.
+[`AppState`](../crates/diddy-ui/src/state.rs) shows it via
+[`desktop::show_notification`](../crates/diddy-ui/src/desktop.rs) (a GPUI
+`SystemNotification` tagged by room id, so a second message replaces the first;
+the body is markup-escaped on Linux) and plays the message/mention sound from
+the [`Audio`](../crates/diddy-ui/src/audio.rs) global. The room in the focused
+window is suppressed through `Core::set_focused_room`, which the UI keeps up
+to date on selection and window activation.
+
+### Encryption and verification
+
+[`encryption.rs`](../crates/diddy-core/src/encryption.rs) is the plain-data
+model (device/cross-signing/recovery/backup status, verification-flow stages,
+recovery-key formatting and recognition, the QR image as a module grid);
+[`encryption_service.rs`](../crates/diddy-core/src/encryption_service.rs) is
+all the `impl Core` machinery:
+
+- `watch_encryption` re-reads the status on every relevant SDK stream change,
+  on demand and every 30 s, emitting `CoreEvent::Encryption` when it changed.
+- Verification requests (to-device *and* in-room) are tracked as flows; each
+  flow runs to completion (`run_flow` → `run_sas` / `run_qr`) and reports
+  `VerificationStage`s. Diddy advertises emoji (SAS), "show QR" and
+  reciprocate — never "scan QR", because a desktop client has no camera path;
+  the other device scans *our* code.
+- Recovery: `setup_recovery` (creates cross-signing identity if needed, may
+  come back as `PasswordRequired` for the UIAA step), `recover`,
+  `change_recovery_key`, `disable_recovery`, `reset_identity`; `logout_check`
+  decides whether signing out would lose the encrypted history.
+
+The UI side is [`views/security.rs`](../crates/diddy-ui/src/views/security.rs)
+(the "verify this session" banner, the Security panel and its dialogs) plus
+[`components/qr_code.rs`](../crates/diddy-ui/src/components/qr_code.rs), which
+draws a `QrImage` without a QR library.
+
+### Calls (MatrixRTC / LiveKit)
+
+See [calls.md](calls.md) for the protocol side. In short:
+[`core/src/call.rs`](../crates/diddy-core/src/call.rs) exposes
+`join_call`/`leave_call`/mute/deafen/screen-share/device commands and forwards
+[`CallEvent`](../crates/diddy-call/src/view.rs)s from the
+[`diddy-call`](../crates/diddy-call) session actor into `CoreEvent::Call`.
+`watch_room_calls` publishes which rooms have a call running (from the SDK's
+reading of the membership events) as `CallEvent::RoomCall`.
+[`views/call.rs`](../crates/diddy-ui/src/views/call.rs) renders the header
+control and the call panel; remote video arrives as BGRA `FrameSlot`s the view
+polls at ~15 fps. Camera capture is not wired up
+(`CAMERA_CAPTURE_AVAILABLE = false`).
+
+### Settings and theme
+
+[`diddy-core/src/settings.rs`](../crates/diddy-core/src/settings.rs) defines
+the persisted `Settings` (theme mode, accent, font scale, compact layout,
+typing/read-receipt/notification switches); loading is forward compatible
+(unknown keys and enum values fall back to defaults, out-of-range sizes are
+clamped). [`diddy-ui/src/settings.rs`](../crates/diddy-ui/src/settings.rs)
+holds it as a GPUI global entity: every change saves `settings.json`
+atomically, rebuilds the theme and refreshes all windows.
+[`theme.rs`](../crates/diddy-ui/src/theme.rs) holds the light/dark palettes
+(System mode follows the OS appearance per window), the accent presets and the
+rem size that scales all text. [`diddy_ui::init`](../crates/diddy-ui/src/lib.rs)
+observes the store and pushes the core-enforced switches
+(`apply_settings_to_core`) into `Core` after every change.
+
+### Auto-update
+
+[`update.rs`](../crates/diddy-core/src/update.rs) checks the GitHub releases
+API 30 s after launch and every 6 h (disable with `DIDDY_NO_UPDATE_CHECK=1`),
+compares semver and emits `UpdateAvailable` with the platform asset (AppImage
+via `$APPIMAGE`, Windows installer, macOS disk image) when the release has it
+plus `SHA256SUMS`. [`update/install.rs`](../crates/diddy-core/src/update/install.rs)
+downloads, verifies the checksum and installs (atomic AppImage replace,
+Inno Setup launch, `open` for the .dmg). The banner UI is
+[`views/update_banner.rs`](../crates/diddy-ui/src/views/update_banner.rs).
+See [auto-update.md](auto-update.md).
+
+## Persisted state
+
+Everything lives in one data directory
+([`AppPaths`](../crates/diddy-core/src/paths.rs)):
+`~/.local/share/diddy` (Linux), `~/Library/Application Support/app.diddy.Diddy`
+(macOS) or `%APPDATA%\diddy\Diddy\data` (Windows), or `DIDDY_PROFILE_DIR` —
+which is how two accounts run side by side.
+
+| File | Written by | Contents |
+|---|---|---|
+| `session.json` | [`session.rs`](../crates/diddy-core/src/session.rs) | Homeserver URL, store directory, user/device id — and, only when the keychain is unavailable, the tokens and store passphrase (file mode 0600). Atomic write via temp file + rename. |
+| OS keychain | [`keychain.rs`](../crates/diddy-core/src/keychain.rs) | Access token, refresh token, store passphrase under service `app.diddy.Diddy`, account `<user_id>/<device_id>` (so profiles do not collide). Keychain Services / Credential Manager / Secret Service via the `keyring` crate. Saving migrates old secret-carrying files. |
+| `settings.json` | [`settings.rs`](../crates/diddy-core/src/settings.rs) | User preferences, forward compatible. |
+| `presence.json` | [`service.rs`](../crates/diddy-core/src/service.rs) | The selected presence preset and status message (automatic idle is not persisted). |
+| `stores/<random>/` | login/registration | One encrypted SQLite store per login (passphrase in the keychain). Deleted on logout and on failed login. |
+| `emoji-recents.json` | [`emoji/mod.rs`](../crates/diddy-ui/src/emoji/mod.rs) | The 30 most used emoji, ranked by frequency then recency. |
+| `soundboard/` | [`soundboard.rs`](../crates/diddy-audio/src/soundboard.rs) | `soundboard.json` metadata plus `<uuid>.<ogg|mp3|wav|flac>` clip files (≤ 1 MB each), guarded by a lock file. |
+
+The window title, tray icon and macOS dock badge show the summed unread count
+([`desktop.rs`](../crates/diddy-ui/src/desktop.rs),
+[`crates/diddy/src/desktop.rs`](../crates/diddy/src/desktop.rs)); the tray is
+a StatusNotifierItem over DBus on Linux (ksni) and `tray-icon` on macOS and
+Windows.
+
+## Module map
+
+One line per file. Paths are relative to the repository root.
+
+### `crates/diddy` (binary)
+
+- [`build.rs`](../crates/diddy/build.rs) — Windows: embeds the icon and version resource into `diddy.exe` via `winresource`.
+- [`src/main.rs`](../crates/diddy/src/main.rs) — Entry point: logging, data directory, `Core`, GPUI app, actions, menus, key bindings.
+- [`src/desktop.rs`](../crates/diddy/src/desktop.rs) — Tray-icon plumbing: action loop (show/quit), unread badge icon rendered from the bundled SVG with resvg.
+- [`src/desktop/linux.rs`](../crates/diddy/src/desktop/linux.rs) — Linux tray as a ksni StatusNotifierItem over DBus (zbus).
+- [`src/desktop/native.rs`](../crates/diddy/src/desktop/native.rs) — macOS/Windows tray via the `tray-icon` crate, plus the macOS dock badge (NSDockTile).
+
+### `crates/diddy-core` (Matrix logic)
+
+- [`src/lib.rs`](../crates/diddy-core/src/lib.rs) — Crate docs, public re-exports, the device display name.
+- [`src/service.rs`](../crates/diddy-core/src/service.rs) — `Core`: runtime, `run`/`spawn`/`emit` plumbing, login/restore/logout/activate, the watcher tasks, presence application, room sorting.
+- [`src/service/register.rs`](../crates/diddy-core/src/service/register.rs) — Registration: UIAA flow handling (token, terms, captcha/e-mail fallback), browser-signup fallback, username normalisation.
+- [`src/service/timelines.rs`](../crates/diddy-core/src/service/timelines.rs) — Room timelines: build/cache (LRU 3), open/close, back-pagination, read receipts (debounced), typing, send/retry/abort.
+- [`src/events.rs`](../crates/diddy-core/src/events.rs) — `CoreEvent` and the plain-data summaries (`RoomSummary`, `SpaceSummary`, `SessionState`, `SyncState`, `UserPresence`).
+- [`src/paths.rs`](../crates/diddy-core/src/paths.rs) — `AppPaths`: data directory and the locations of every persisted file.
+- [`src/session.rs`](../crates/diddy-core/src/session.rs) — `StoredSession`, `session.json` load/save/remove with keychain integration and atomic writes.
+- [`src/keychain.rs`](../crates/diddy-core/src/keychain.rs) — `Keychain` trait (testable) and `OsKeychain` over the `keyring` crate.
+- [`src/settings.rs`](../crates/diddy-core/src/settings.rs) — `Settings` struct, forward-compatible load/save, font-scale clamping.
+- [`src/room_state.rs`](../crates/diddy-core/src/room_state.rs) — One pass over joined rooms into `RoomState` (names, counts, DM partners, space children).
+- [`src/spaces.rs`](../crates/diddy-core/src/spaces.rs) — Pure space-hierarchy builder: child ordering, dangling/duplicate children, cycle cutting, parent computation.
+- [`src/timeline.rs`](../crates/diddy-core/src/timeline.rs) — Plain-data timeline DTOs and the SDK→DTO conversion (`NameCache`, message/state wording, receipt ordering).
+- [`src/notifications.rs`](../crates/diddy-core/src/notifications.rs) — Push-rule notification handler: live/own/dedup/focus filters, title/body building.
+- [`src/presence.rs`](../crates/diddy-core/src/presence.rs) — Presence presets ↔ Matrix states (DND as `unavailable` + account-data marker), persisted settings.
+- [`src/media.rs`](../crates/diddy-core/src/media.rs) — Authenticated media/thumbnail fetches with a 64 MiB process-wide LRU byte cache.
+- [`src/encryption.rs`](../crates/diddy-core/src/encryption.rs) — Plain-data encryption model: status enums, verification stages, recovery-key helpers, QR image, cancel messages.
+- [`src/encryption_service.rs`](../crates/diddy-core/src/encryption_service.rs) — `impl Core`: status watcher, verification flows (SAS/QR), recovery commands, logout check.
+- [`src/call.rs`](../crates/diddy-core/src/call.rs) — `impl Core`: call commands (join/leave/mute/deafen/share/devices), room-call indicator, TLS provider installation; `livekit`-gated.
+- [`src/update.rs`](../crates/diddy-core/src/update.rs) — GitHub release checker: semver comparison, platform asset selection, `UpdateAvailable`.
+- [`src/update/install.rs`](../crates/diddy-core/src/update/install.rs) — Update installation: SHA-256 verification, AppImage replacement, Windows installer, macOS disk image.
+
+### `crates/diddy-ui` (GPUI front end)
+
+- [`src/lib.rs`](../crates/diddy-ui/src/lib.rs) — `init` (settings, theme, `AppState`, settings→core push), main window open/show, quit-handles-call.
+- [`src/state.rs`](../crates/diddy-ui/src/state.rs) — `AppState` entity: event pump, `apply` for every `CoreEvent`, room/rail selection, focused room.
+- [`src/settings.rs`](../crates/diddy-ui/src/settings.rs) — `SettingsStore` global: load, edit-and-save, theme re-apply, window refresh.
+- [`src/theme.rs`](../crates/diddy-ui/src/theme.rs) — Light/dark palettes, accent colours, system-appearance following, rem size for font scaling.
+- [`src/rail.rs`](../crates/diddy-ui/src/rail.rs) — Pure rail/room-list logic: selection validity, list rows, unread aggregation, Matrix-ID shape check.
+- [`src/timeline_model.rs`](../crates/diddy-ui/src/timeline_model.rs) — Pure timeline view-model: diff application, row bookkeeping, grouping, receipt collapsing, typing sentences, date labels, `TypingNotifier`.
+- [`src/images.rs`](../crates/diddy-ui/src/images.rs) — Decoded-image cache per MXC URI and size; fetches thumbnails through the core, sniffs the format from bytes.
+- [`src/audio.rs`](../crates/diddy-ui/src/audio.rs) — `Audio` global wrapping the `diddy-audio` player and soundboard.
+- [`src/desktop.rs`](../crates/diddy-ui/src/desktop.rs) — App identity, system notifications (tagged per room), unread totals, window title.
+- [`src/assets.rs`](../crates/diddy-ui/src/assets.rs) — Compiled-in SVG assets (logo, app icon, spinner) as a GPUI `AssetSource`.
+- [`src/call_state.rs`](../crates/diddy-ui/src/call_state.rs) — `CallUiState`: which rooms have calls, our session, join/error state from `CallEvent`s.
+- [`src/components/mod.rs`](../crates/diddy-ui/src/components/mod.rs) — Widget re-exports, `v_flex`/`h_flex` helpers, text-input key binding.
+- [`src/components/avatar.rs`](../crates/diddy-ui/src/components/avatar.rs) — Avatar: image or initials, presence dot.
+- [`src/components/blink.rs`](../crates/diddy-ui/src/components/blink.rs) — Blinking cursor for text inputs (adapted from GPUI Kit, Apache-2.0).
+- [`src/components/button.rs`](../crates/diddy-ui/src/components/button.rs) — Button with primary/ghost variants and a loading state.
+- [`src/components/context_menu.rs`](../crates/diddy-ui/src/components/context_menu.rs) — Right-click menu floating above everything.
+- [`src/components/modal.rs`](../crates/diddy-ui/src/components/modal.rs) — Dialog centred over a dimmed backdrop.
+- [`src/components/qr_code.rs`](../crates/diddy-ui/src/components/qr_code.rs) — Draws a `QrImage` module grid on a canvas, with quiet zone.
+- [`src/components/segmented.rs`](../crates/diddy-ui/src/components/segmented.rs) — Segmented control (used for the theme mode picker).
+- [`src/components/spinner.rs`](../crates/diddy-ui/src/components/spinner.rs) — Animated SVG spinner.
+- [`src/components/status_menu.rs`](../crates/diddy-ui/src/components/status_menu.rs) — Presence picker with status message; `IdleTracker` for automatic idle (not wired up yet).
+- [`src/components/text_input.rs`](../crates/diddy-ui/src/components/text_input.rs) — Single-line text field: IME, selection, clipboard, undo, blinking cursor, context menu, password masking.
+- [`src/components/toggle.rs`](../crates/diddy-ui/src/components/toggle.rs) — Toggle switch.
+- [`src/components/tooltip.rs`](../crates/diddy-ui/src/components/tooltip.rs) — Hover tooltip bubble.
+- [`src/components/undo.rs`](../crates/diddy-ui/src/components/undo.rs) — Undo history for text fields (snapshot-based, GPUI Kit grouping rules).
+- [`src/emoji/mod.rs`](../crates/diddy-ui/src/emoji/mod.rs) — Emoji metadata, search and ranking, shortcode replacement/completion, usage recents (`emoji-recents.json`).
+- [`src/emoji/picker.rs`](../crates/diddy-ui/src/emoji/picker.rs) — Searchable, virtualised emoji picker with category tabs and skin tones.
+- [`src/rich_text/mod.rs`](../crates/diddy-ui/src/rich_text/mod.rs) — Re-exports for the rich-text pipeline.
+- [`src/rich_text/parse.rs`](../crates/diddy-ui/src/rich_text/parse.rs) — Parses Matrix-formatted HTML (html5ever) or plain text into a safe document model: runs, blocks, links, mentions, spoilers.
+- [`src/rich_text/render.rs`](../crates/diddy-ui/src/rich_text/render.rs) — Renders the document as GPUI elements; spoiler reveal state; emoji-only enlargement.
+- [`src/views/mod.rs`](../crates/diddy-ui/src/views/mod.rs) — View re-exports.
+- [`src/views/root.rs`](../crates/diddy-ui/src/views/root.rs) — `DiddyRoot`: switches between login, registration, workspace and the settings overlay; window title and focus handling.
+- [`src/views/login.rs`](../crates/diddy-ui/src/views/login.rs) — Password login form.
+- [`src/views/register.rs`](../crates/diddy-ui/src/views/register.rs) — Registration wizard UI driven by `RegistrationStep`s.
+- [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, security, sign out).
+- [`src/views/timeline.rs`](../crates/diddy-ui/src/views/timeline.rs) — The message list: virtual list, snapshot/diff application, pagination, read receipts, typing line, rich text.
+- [`src/views/workspace.rs`](../crates/diddy-ui/src/views/workspace.rs) — Sidebar + timeline + composer layout; sending, typing notices, emoji picker, banners.
+- [`src/views/security.rs`](../crates/diddy-ui/src/views/security.rs) — Security center: verify banner, verification dialogs (emoji/QR), recovery key and backup dialogs, logout warning.
+- [`src/views/settings.rs`](../crates/diddy-ui/src/views/settings.rs) — Settings modal: appearance (theme, accent, text size), privacy, notifications, about.
+- [`src/views/call.rs`](../crates/diddy-ui/src/views/call.rs) — Room-header call control and the call panel: participants, video tiles, mute/deafen/share controls.
+- [`src/views/update_banner.rs`](../crates/diddy-ui/src/views/update_banner.rs) — Update banner and its install/download/restart state machine.
+
+### `crates/diddy-call` (call adapter)
+
+- [`src/lib.rs`](../crates/diddy-call/src/lib.rs) — Crate docs; gates the media modules behind the `livekit` feature.
+- [`src/view.rs`](../crates/diddy-call/src/view.rs) — Plain-data call state for the UI: `CallEvent`, `CallSessionView`, `CallStatus`, `VideoFrame`, `FrameSlot` (bounded latest-frame slot), `ShareSource`.
+- [`src/model.rs`](../crates/diddy-call/src/model.rs) — Pure mapping from the MatrixRTC SDK's roster and status to the UI view (who is speaking, local flags, wording).
+- [`src/pcm.rs`](../crates/diddy-call/src/pcm.rs) — Pure sample handling: downmixing, resampling, 10 ms framing, playback mixing with a bounded queue.
+- [`src/video.rs`](../crates/diddy-call/src/video.rs) — Pure I420→BGRA conversion with subsampling of large frames.
+- [`src/session.rs`](../crates/diddy-call/src/session.rs) — The call actor (`livekit`): joins through the MatrixRTC SDK, owns the audio and screen pipelines, serves commands and SDK events, emits `CallEvent`s.
+- [`src/audio.rs`](../crates/diddy-call/src/audio.rs) — Microphone capture and participant playback on dedicated threads (`rodio`/`cpal`), libwebrtc echo cancellation and noise suppression in between.
+- [`src/screen.rs`](../crates/diddy-call/src/screen.rs) — Screen/window capture via libwebrtc's desktop capturer (X11/PipeWire, ScreenCaptureKit, DXGI/GDI), converted to I420.
+
+### `crates/diddy-audio` (app sounds)
+
+- [`src/lib.rs`](../crates/diddy-audio/src/lib.rs) — `AppSound` enum, `AudioConfig` (master volume, per-sound switches), re-exports.
+- [`src/playback.rs`](../crates/diddy-audio/src/playback.rs) — `AudioPlayer`: a cloneable command handle over a dedicated `rodio` thread; plays synthesised sounds and clips.
+- [`src/decode.rs`](../crates/diddy-audio/src/decode.rs) — Symphonia decoding of clips to interleaved PCM (≤ 5 s).
+- [`src/soundboard.rs`](../crates/diddy-audio/src/soundboard.rs) — The clip library in `<data dir>/soundboard`: metadata JSON, import/rename/emoji/volume/delete, lock file.
+- [`src/synthesis.rs`](../crates/diddy-audio/src/synthesis.rs) — Synthesised app sounds (sine/triangle waveforms) as rodio sources.

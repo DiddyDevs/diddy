@@ -31,6 +31,12 @@ System packages:
 | `DIDDY_LOG` | Log filter, e.g. `debug,matrix_sdk=info` |
 | `DIDDY_PROFILE_DIR` | Use this directory instead of the system data directory |
 
+## Documentation
+
+- [Architecture](docs/architecture.md) — crates, data flows, persisted state, module map
+- [Development](docs/development.md) — building, testing, code conventions
+- [Roadmap](docs/roadmap.md) · [Calls](docs/calls.md) · [Auto-update](docs/auto-update.md) · [Packaging](docs/packaging.md)
+
 ## Packaging
 
 Linux packages (.deb, .rpm, AppImage, Flatpak) and the Nix flake are
