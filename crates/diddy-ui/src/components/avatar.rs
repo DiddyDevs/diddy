@@ -1,13 +1,17 @@
+use diddy_core::Presence;
 use gpui::{
     App, FontWeight, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
     div, hsla, px,
 };
+
+use crate::theme::ActiveTheme;
 
 /// Initials on a color derived from the name, until we load real avatars.
 #[derive(IntoElement)]
 pub struct Avatar {
     name: SharedString,
     size: Pixels,
+    presence: Option<Presence>,
 }
 
 impl Avatar {
@@ -15,6 +19,7 @@ impl Avatar {
         Self {
             name: name.into(),
             size: px(28.),
+            presence: None,
         }
     }
 
@@ -22,22 +27,50 @@ impl Avatar {
         self.size = size;
         self
     }
+
+    pub fn presence(mut self, presence: Presence) -> Self {
+        self.presence = Some(presence);
+        self
+    }
 }
 
 impl RenderOnce for Avatar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let badge_color = self.presence.map(|presence| match presence {
+            Presence::Online => theme.success,
+            Presence::Idle => theme.warning,
+            Presence::DoNotDisturb => theme.danger,
+            Presence::Invisible => theme.muted_foreground,
+        });
         div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
+            .relative()
             .size(self.size)
-            .rounded_full()
-            .bg(hsla(hue(&self.name), 0.55, 0.5, 1.))
-            .text_color(gpui::white())
-            .text_size(self.size * 0.42)
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(initials(&self.name))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(self.size)
+                    .rounded_full()
+                    .bg(hsla(hue(&self.name), 0.55, 0.5, 1.))
+                    .text_color(gpui::white())
+                    .text_size(self.size * 0.42)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(initials(&self.name)),
+            )
+            .children(badge_color.map(|color| {
+                div()
+                    .absolute()
+                    .bottom(px(0.))
+                    .right(px(0.))
+                    .size(self.size * 0.3)
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.background)
+                    .bg(color)
+            }))
     }
 }
 

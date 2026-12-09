@@ -7,6 +7,7 @@ mod context_menu;
 mod modal;
 mod qr_code;
 mod spinner;
+mod status_menu;
 mod text_input;
 mod tooltip;
 mod undo;
@@ -17,6 +18,7 @@ pub use context_menu::ContextMenu;
 pub use modal::Modal;
 pub use qr_code::qr_code;
 pub use spinner::Spinner;
+pub use status_menu::{IdleTracker, StatusMenu, StatusMenuEvent};
 pub use text_input::{InputEvent, TextInput};
 pub use tooltip::Tooltip;
 

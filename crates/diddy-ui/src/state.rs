@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
     Core, CoreEvent, EncryptionStatus, RoomSummary, SessionState, SpaceSummary, SyncState,
-    VerificationFlow, VerificationStage,
+    UserPresence, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, Global};
@@ -20,6 +20,7 @@ pub struct AppState {
     pub session: SessionState,
     pub sync: SyncState,
     pub rooms: Vec<RoomSummary>,
+    pub presences: HashMap<String, UserPresence>,
     pub selected_room: Option<String>,
     pub session_expired: bool,
     pub spaces: Vec<SpaceSummary>,
@@ -66,6 +67,7 @@ impl AppState {
             session: SessionState::Restoring,
             sync: SyncState::Idle,
             rooms: Vec::new(),
+            presences: HashMap::new(),
             selected_room: None,
             session_expired: false,
             spaces: Vec::new(),
@@ -160,6 +162,7 @@ impl AppState {
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
+                    self.presences.clear();
                 }
                 if matches!(session, SessionState::LoggedIn { .. }) {
                     self.session_expired = false;
@@ -225,6 +228,9 @@ impl AppState {
                 asset,
             } => {
                 self.updates.announce(version, notes_url, asset);
+            }
+            CoreEvent::Presence(presence) => {
+                self.presences.insert(presence.user_id.clone(), presence);
             }
         }
         cx.notify();

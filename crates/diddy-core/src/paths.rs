@@ -30,6 +30,11 @@ impl AppPaths {
         self.data.join("session.json")
     }
 
+    /// The user's selected presence and optional status message.
+    pub fn presence_file(&self) -> PathBuf {
+        self.data.join("presence.json")
+    }
+
     /// One encrypted SQLite store per login lives below this directory.
     pub fn stores_dir(&self) -> PathBuf {
         self.data.join("stores")

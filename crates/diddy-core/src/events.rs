@@ -53,6 +53,15 @@ pub struct SpaceSummary {
 
 use crate::encryption::{EncryptionStatus, VerificationFlow};
 
+/// A presence update received from another Matrix user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserPresence {
+    pub user_id: String,
+    pub state: Presence,
+    pub status_msg: Option<String>,
+    pub last_active_ago: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 pub enum CoreEvent {
     Session(SessionState),
@@ -82,4 +91,7 @@ pub enum CoreEvent {
         /// Absent when the user should install through their package manager or the release page.
         asset: Option<crate::UpdateAsset>,
     },
+    /// Presence changed for a user in the current sync stream.
+    Presence(UserPresence),
 }
+use crate::presence::Presence;

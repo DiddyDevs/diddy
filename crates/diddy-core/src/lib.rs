@@ -9,6 +9,7 @@ pub mod events;
 mod keychain;
 mod notifications;
 pub mod paths;
+pub mod presence;
 mod room_state;
 mod service;
 mod session;
@@ -21,8 +22,9 @@ pub use encryption::{
     format_recovery_key, is_password_required, looks_like_recovery_key,
 };
 pub use encryption_service::SetupRecovery;
-pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState};
+pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
 pub use paths::AppPaths;
+pub use presence::{Presence, PresenceSettings};
 pub use service::{
     Core, LoginRequest, RegistrationAction, RegistrationCommand, RegistrationPolicy,
     RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,

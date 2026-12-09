@@ -1,7 +1,17 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Context, Result, bail};
-use matrix_sdk::ruma::{RoomId, UserId, events::room::message::RoomMessageEventContent};
+use matrix_sdk::ruma::{
+    RoomId, UserId,
+    events::{
+        AnyGlobalAccountDataEventContent, presence::PresenceEvent,
+        room::message::RoomMessageEventContent,
+    },
+    serde::Raw,
+};
 use matrix_sdk::{Client, SessionChange};
 use matrix_sdk_ui::sync_service::{self, SyncService};
 use tokio::runtime::Runtime;
@@ -11,9 +21,10 @@ use tracing::{info, warn};
 
 use crate::encryption;
 use crate::encryption_service::EncryptionRuntime;
-use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState};
+use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState, UserPresence};
 use crate::notifications::Notifications;
 use crate::paths::AppPaths;
+use crate::presence::{Presence, PresenceSettings};
 use crate::room_state;
 use crate::session::{self, StoredSession};
 use crate::update::{self, UpdateAsset, UpdateOutcome};
@@ -53,6 +64,9 @@ struct Inner {
     encryption: EncryptionRuntime,
     notifications: Arc<Notifications>,
     registration: Mutex<Option<register::PendingRegistration>>,
+    presence: Mutex<PresenceSettings>,
+    idle: AtomicBool,
+    is_dnd: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -93,6 +107,9 @@ impl Core {
                 encryption: EncryptionRuntime::default(),
                 notifications: Arc::new(Notifications::new()),
                 registration: Mutex::new(None),
+                presence: Mutex::new(PresenceSettings::default()),
+                idle: AtomicBool::new(false),
+                is_dnd: AtomicBool::new(false),
             }),
         };
         Ok((core, receiver))
@@ -146,6 +163,53 @@ impl Core {
 
     pub fn install_update(&self, asset: UpdateAsset) -> CoreFuture<UpdateOutcome> {
         self.run(update::install(asset))
+    }
+
+    /// Select a user presence preset and optional Matrix status message.
+    pub fn set_presence(
+        &self,
+        presence: Presence,
+        status_message: Option<String>,
+    ) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let settings = PresenceSettings {
+                presence,
+                status_message: status_message.filter(|message| !message.trim().is_empty()),
+            };
+            core.persist_presence(&settings).await?;
+            *core.inner.presence.lock().await = settings.clone();
+            core.inner.idle.store(false, Ordering::Relaxed);
+            core.inner
+                .is_dnd
+                .store(presence.is_dnd(), Ordering::Relaxed);
+            let client = core.client().await?;
+            apply_presence(&client, &settings, presence, true).await?;
+            publish_dnd_marker(&client, presence.is_dnd()).await?;
+            Ok(())
+        })
+    }
+
+    /// Update automatic idle state. Manual DND and Invisible choices are kept.
+    pub fn set_idle(&self, idle: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            core.inner.idle.store(idle, Ordering::Relaxed);
+            let settings = core.inner.presence.lock().await.clone();
+            let effective = settings.effective_presence(idle);
+            core.inner
+                .is_dnd
+                .store(effective.is_dnd(), Ordering::Relaxed);
+            let client = core.client().await?;
+            apply_presence(&client, &settings, effective, true).await
+        })
+    }
+
+    /// Whether this client should suppress desktop notifications for the user.
+    ///
+    /// Notification dispatch should check this before showing each notification.
+    pub fn is_dnd(&self) -> bool {
+        self.inner.is_dnd.load(Ordering::Relaxed)
     }
 
     /// Sends `body` as Markdown.
@@ -288,6 +352,31 @@ impl Core {
     }
 
     async fn activate(&self, client: Client, stored: StoredSession) -> Result<()> {
+        let settings = self.load_presence().await;
+        *self.inner.presence.lock().await = settings.clone();
+        self.inner.idle.store(false, Ordering::Relaxed);
+        self.inner
+            .is_dnd
+            .store(settings.presence.is_dnd(), Ordering::Relaxed);
+        apply_presence(&client, &settings, settings.presence, true).await?;
+        publish_dnd_marker(&client, settings.presence.is_dnd()).await?;
+
+        let events = self.inner.events.clone();
+        client.add_event_handler(move |event: PresenceEvent| {
+            let events = events.clone();
+            async move {
+                let content = event.content;
+                let last_active_ago = content.last_active_ago.map(u64::from);
+                let user_presence = UserPresence {
+                    user_id: event.sender.to_string(),
+                    state: Presence::from_matrix(content.presence, false),
+                    status_msg: content.status_msg,
+                    last_active_ago,
+                };
+                let _ = events.try_send(CoreEvent::Presence(user_presence));
+            }
+        });
+
         let sync = Arc::new(
             SyncService::builder(client.clone())
                 .with_offline_mode()
@@ -392,8 +481,61 @@ impl Core {
         }
         self.emit(CoreEvent::Rooms(Vec::new()));
         self.emit(CoreEvent::Session(SessionState::LoggedOut));
+        self.inner.is_dnd.store(false, Ordering::Relaxed);
         Ok(())
     }
+
+    async fn load_presence(&self) -> PresenceSettings {
+        match tokio::fs::read_to_string(self.inner.paths.presence_file()).await {
+            Ok(contents) => match PresenceSettings::decode(&contents) {
+                Ok(settings) => settings,
+                Err(err) => {
+                    warn!("failed to decode saved presence: {err}");
+                    PresenceSettings::default()
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => PresenceSettings::default(),
+            Err(err) => {
+                warn!("failed to read saved presence: {err}");
+                PresenceSettings::default()
+            }
+        }
+    }
+
+    async fn persist_presence(&self, settings: &PresenceSettings) -> Result<()> {
+        tokio::fs::create_dir_all(self.inner.paths.data_dir()).await?;
+        tokio::fs::write(self.inner.paths.presence_file(), settings.encode()?).await?;
+        Ok(())
+    }
+}
+
+async fn apply_presence(
+    client: &Client,
+    settings: &PresenceSettings,
+    presence: Presence,
+    immediate: bool,
+) -> Result<()> {
+    // The client stores this state for future sliding sync requests. The
+    // immediate request also publishes the status message through Matrix.
+    client
+        .set_presence(
+            presence.to_matrix(),
+            immediate.then(|| settings.status_message.clone()).flatten(),
+            immediate,
+        )
+        .await?;
+    Ok(())
+}
+
+async fn publish_dnd_marker(client: &Client, is_dnd: bool) -> Result<()> {
+    let event_type = "app.diddy.presence".into();
+    let raw: Raw<AnyGlobalAccountDataEventContent> =
+        Raw::from_json_string(serde_json::json!({ "version": 1, "dnd": is_dnd }).to_string())?;
+    client
+        .account()
+        .set_account_data_raw(event_type, raw.cast_unchecked())
+        .await?;
+    Ok(())
 }
 
 /// Most recent activity first, then by name.
