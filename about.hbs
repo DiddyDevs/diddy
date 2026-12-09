@@ -1,0 +1,43 @@
+# Third-party notices
+
+Diddy is licensed under the GNU Affero General Public License, version 3 only
+(see [LICENSE](LICENSE)). The crates listed below are Diddy's Cargo dependencies,
+each under the license named with it. Diddy's own crates are listed too, under
+AGPL-3.0-only.
+
+This file is generated from `Cargo.lock` by [cargo-about](https://github.com/EmbarkStudios/cargo-about)
+with [about.toml](about.toml) and [about.hbs](about.hbs). Do not edit it by hand; see
+[docs/licenses.md](docs/licenses.md) for how to regenerate it.
+
+## libwebrtc (not a Cargo dependency)
+
+The `livekit` feature (on by default) uses a prebuilt static library of
+[libwebrtc](https://webrtc.googlesource.com/src/), the WebRTC project's C++ media
+engine. `webrtc-sys-build` downloads it at build time from
+[livekit/rust-sdks](https://github.com/livekit/rust-sdks/releases) (release
+`webrtc-a6e4448`) and links it into the binary. It is not a Cargo crate, so
+cargo-about and cargo-deny do not see it.
+
+libwebrtc is distributed under the BSD 3-Clause license, with a patent grant
+(the WebRTC `PATENTS` file). Its own license file, which also covers the
+third-party code bundled inside libwebrtc, ships in the downloaded archive
+as `LICENSE.md`.
+
+## Overview
+
+{{#each overview}}
+- {{{name}}}: {{{count}}}
+{{/each}}
+
+## Crates and license texts
+
+{{#each licenses}}
+### {{{name}}} (`{{{id}}}`)
+
+Used by: {{#each used_by}}{{{crate.name}}} {{{crate.version}}}{{#unless @last}}, {{/unless}}{{/each}}
+
+````text
+{{{text}}}
+````
+
+{{/each}}
