@@ -22,7 +22,7 @@ cargo test --workspace
 
 System packages:
 
-- **Linux** (Debian/Ubuntu): `build-essential cmake clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libssl-dev`
+- **Linux** (Debian/Ubuntu): `build-essential cmake clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev`
 - **macOS**: Xcode
 - **Windows**: Visual Studio Build Tools with "Desktop development with C++"
 

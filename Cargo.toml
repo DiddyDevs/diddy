@@ -12,6 +12,7 @@ authors = ["Lndr2501"]
 publish = false
 
 [workspace.dependencies]
+diddy-audio = { path = "crates/diddy-audio" }
 diddy-core = { path = "crates/diddy-core" }
 diddy-ui = { path = "crates/diddy-ui" }
 

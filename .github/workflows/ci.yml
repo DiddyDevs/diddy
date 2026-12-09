@@ -51,7 +51,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends cmake clang pkg-config \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
             libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev \
-            libfontconfig-dev libfreetype-dev libssl-dev
+            libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev
       - uses: Swatinem/rust-cache@v2
         with:
           # PR builds reuse the cache from main but don't fill the quota with their own.

@@ -24,11 +24,13 @@ fn main() -> Result<()> {
     };
     tracing::info!(data = %paths.data_dir().display(), "starting Diddy");
 
+    let audio = diddy_ui::audio::Audio::new(paths.data_dir());
     let (core, events) = Core::new(paths)?;
 
     gpui_platform::application()
         .with_assets(diddy_ui::DiddyAssets)
         .run(move |cx: &mut App| {
+            cx.set_global(audio);
             diddy_ui::init(core, events, cx);
             install_actions(cx);
             diddy_ui::open_main_window(cx);

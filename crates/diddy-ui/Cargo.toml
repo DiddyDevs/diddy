@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+diddy-audio.workspace = true
 diddy-core.workspace = true
 gpui.workspace = true
 unicode-segmentation.workspace = true

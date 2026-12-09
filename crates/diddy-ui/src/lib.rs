@@ -2,6 +2,7 @@
 //! [`diddy_core::Core`]; this crate never sees matrix-sdk types.
 
 pub mod assets;
+pub mod audio;
 pub mod components;
 pub mod rail;
 pub mod state;
