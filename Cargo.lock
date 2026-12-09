@@ -849,6 +849,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "blurhash"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e79769241dcd44edf79a732545e8b5cec84c247ac060f5252cd51885d093a8fc"
+
+[[package]]
 name = "bmrng"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1817,13 +1823,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "blurhash",
  "diddy-call",
  "directories",
  "futures-util",
  "hex",
+ "image",
  "keyring",
  "matrix-sdk",
  "matrix-sdk-ui",
+ "mime",
+ "mime_guess",
  "rand 0.9.5",
  "reqwest 0.13.5",
  "rustls",
@@ -1843,6 +1853,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "blurhash",
  "chrono",
  "diddy-audio",
  "diddy-core",
@@ -5249,6 +5260,16 @@ name = "mime2ext"
 version = "0.1.54"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cbf6f36070878c42c5233846cd3de24cf9016828fd47bc22957a687298bb21fc"
+
+[[package]]
+name = "mime_guess"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
+dependencies = [
+ "mime",
+ "unicase",
+]
 
 [[package]]
 name = "miniz_oxide"

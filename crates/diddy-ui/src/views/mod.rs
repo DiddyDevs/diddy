@@ -1,5 +1,8 @@
+mod attachments;
 mod call;
+mod image_viewer;
 mod login;
+mod media_message;
 mod message_actions;
 mod register;
 mod root;

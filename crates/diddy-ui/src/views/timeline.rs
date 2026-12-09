@@ -705,6 +705,7 @@ fn render_content(
                 })
                 .into_any_element()
         }
+        EventContent::Media(media) => super::media_message::render_media(event, media, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         EventContent::Redacted => italic_line("Message deleted".into(), muted),
         EventContent::UnableToDecrypt => italic_line(
