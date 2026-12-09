@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod audio;
+mod call_state;
 pub mod components;
 mod desktop;
 pub mod emoji;
@@ -48,6 +49,18 @@ pub fn init(
     let state = cx.new(|cx| AppState::new(core, events, cx));
     cx.set_global(state::GlobalAppState(state));
     desktop::init(cx);
+    leave_call_on_quit(cx);
+}
+
+/// Removes our call membership right away on quit instead of letting it expire.
+fn leave_call_on_quit(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let leave = AppState::global(cx).read(cx).core().leave_call();
+        async move {
+            let _ = leave.await;
+        }
+    })
+    .detach();
 }
 
 pub fn open_main_window(cx: &mut App) {

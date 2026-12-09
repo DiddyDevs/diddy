@@ -1,0 +1,374 @@
+//! Group calls (MatrixRTC over LiveKit): the commands the UI uses and the
+//! indicator of which rooms have a call running.
+//!
+//! The protocol and media work is in `diddy-call` on top of Element's
+//! MatrixRTC SDK; this module only connects it to the logged-in client and the
+//! event channel.
+
+use std::sync::Mutex as StdMutex;
+
+#[cfg(feature = "livekit")]
+use anyhow::Context as _;
+use anyhow::Result;
+#[cfg(not(feature = "livekit"))]
+use anyhow::bail;
+use diddy_call::{AudioDevices, CallEvent, ShareSource};
+use matrix_sdk::ruma::OwnedRoomId;
+use matrix_sdk::{Client, Room};
+use std::collections::HashMap;
+use tokio::sync::broadcast::error::RecvError;
+#[cfg(not(feature = "livekit"))]
+use tracing::{debug, warn};
+
+use crate::events::CoreEvent;
+use crate::service::{Core, CoreFuture};
+
+#[cfg(feature = "livekit")]
+use diddy_call::session::{self, CallHandle, JoinOptions};
+
+/// Call state owned by [`Core`].
+#[derive(Default)]
+pub(crate) struct Calls {
+    /// Serialises joining and leaving, which take a while.
+    #[cfg(feature = "livekit")]
+    lifecycle: tokio::sync::Mutex<()>,
+    /// The running call, readable while another join is still in flight.
+    #[cfg(feature = "livekit")]
+    current: StdMutex<Option<CallHandle>>,
+    /// Chosen devices (names), applied to calls started later.
+    devices: StdMutex<DevicePreferences>,
+}
+
+#[derive(Default, Clone)]
+struct DevicePreferences {
+    input: Option<String>,
+    output: Option<String>,
+}
+
+/// Installs the process-wide rustls provider. The tree contains both `ring`
+/// (LiveKit) and `aws-lc-rs` (matrix-sdk), so rustls cannot choose by itself and
+/// would panic on the first TLS connection. Harmless if already installed.
+pub(crate) fn install_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+#[cfg(feature = "livekit")]
+impl Calls {
+    fn current(&self) -> Option<CallHandle> {
+        self.current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .filter(CallHandle::is_running)
+    }
+
+    fn set_current(&self, handle: Option<CallHandle>) {
+        *self
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = handle;
+    }
+}
+
+#[cfg(feature = "livekit")]
+impl Calls {
+    fn devices(&self) -> DevicePreferences {
+        self.devices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Core {
+    /// Joins the call in `room_id`, starting it if nobody is in it and leaving
+    /// the current call first. Progress arrives as [`CallEvent::Session`];
+    /// the future resolves once the call is up, or fails with a message fit
+    /// for the user.
+    pub fn join_call(&self, room_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.join_call_inner(room_id).await })
+    }
+
+    /// Leaves the current call, if any. Also call this when the app quits so
+    /// the membership is removed right away instead of expiring.
+    pub fn leave_call(&self) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            core.leave_call_inner().await;
+            Ok(())
+        })
+    }
+
+    pub fn set_call_muted(&self, muted: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.with_call(|call| call.set_muted(muted)) })
+    }
+
+    /// Deafening silences everybody locally.
+    pub fn set_call_deafened(&self, deafened: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.with_call(|call| call.set_deafened(deafened)) })
+    }
+
+    /// Shares `source`, or the default screen (on Wayland the one chosen in
+    /// the desktop portal) when `None`.
+    pub fn start_call_screen_share(&self, source: Option<ShareSource>) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.start_screen_share_inner(source).await })
+    }
+
+    pub fn stop_call_screen_share(&self) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.with_call(|call| call.stop_screen_share()) })
+    }
+
+    /// Camera capture is not available in this build (the SDK takes frames
+    /// from the host and no platform capture backend is wired up).
+    pub fn set_call_camera(&self, on: bool) -> CoreFuture<()> {
+        self.run(async move {
+            if on && !diddy_call::CAMERA_CAPTURE_AVAILABLE {
+                anyhow::bail!("Camera capture is not available in this version of Diddy yet.");
+            }
+            Ok(())
+        })
+    }
+
+    /// Switches the microphone, now and for later calls (`None`: default).
+    pub fn set_call_input_device(&self, name: Option<String>) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            core.calls()
+                .devices
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .input
+                .clone_from(&name);
+            core.switch_device(name, true).await
+        })
+    }
+
+    /// Switches the speakers, now and for later calls (`None`: default).
+    pub fn set_call_output_device(&self, name: Option<String>) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            core.calls()
+                .devices
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .output
+                .clone_from(&name);
+            core.switch_device(name, false).await
+        })
+    }
+
+    pub fn call_audio_devices(&self) -> CoreFuture<AudioDevices> {
+        self.run(async move { blocking_audio_devices().await })
+    }
+
+    /// Screens and windows that can be shared.
+    pub fn call_share_sources(&self) -> CoreFuture<Vec<ShareSource>> {
+        self.run(async move { blocking_share_sources().await })
+    }
+
+    /// Publishes which rooms have a call and who is in it.
+    pub(crate) async fn watch_room_calls(self, client: Client) {
+        let mut updates = client.subscribe_to_all_room_updates();
+        let mut known: HashMap<OwnedRoomId, Vec<String>> = HashMap::new();
+        loop {
+            match updates.recv().await {
+                Ok(update) => {
+                    for room_id in update.joined.keys() {
+                        if let Some(room) = client.get_room(room_id) {
+                            self.refresh_room_call(&room, &mut known);
+                        }
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    for room in client.joined_rooms() {
+                        self.refresh_room_call(&room, &mut known);
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    }
+
+    fn refresh_room_call(&self, room: &Room, known: &mut HashMap<OwnedRoomId, Vec<String>>) {
+        let participants = room_call_participants(room);
+        let previous = known.get(room.room_id());
+        if previous == Some(&participants) || (previous.is_none() && participants.is_empty()) {
+            return;
+        }
+        known.insert(room.room_id().to_owned(), participants.clone());
+        self.emit(CoreEvent::Call(CallEvent::RoomCall {
+            room_id: room.room_id().to_string(),
+            participants,
+        }));
+    }
+}
+
+/// Matrix IDs of everyone in the room's call, sorted, from the SDK's own
+/// reading of the membership events (current and pre-2026 formats).
+fn room_call_participants(room: &Room) -> Vec<String> {
+    if !room.has_active_room_call() {
+        return Vec::new();
+    }
+    let mut ids: Vec<String> = room
+        .active_room_call_participants()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[cfg(feature = "livekit")]
+impl Core {
+    async fn join_call_inner(&self, room_id: String) -> Result<()> {
+        let _lifecycle = self.calls().lifecycle.lock().await;
+        if let Some(current) = self.calls().current() {
+            if current.room_id() == room_id {
+                return Ok(());
+            }
+            self.calls().set_current(None);
+            current.leave().await;
+        }
+
+        let client = self.client().await?;
+        let room_id = matrix_sdk::ruma::RoomId::parse(&room_id)?;
+        let room = client.get_room(&room_id).context("unknown room")?;
+
+        let (call_events, receiver) = async_channel::unbounded();
+        let events = self.clone();
+        self.spawn(async move {
+            while let Ok(event) = receiver.recv().await {
+                events.emit(CoreEvent::Call(event));
+            }
+        });
+
+        let devices = self.calls().devices();
+        match session::join(
+            room,
+            JoinOptions {
+                legacy_format: false,
+                input_device: devices.input,
+                output_device: devices.output,
+            },
+            call_events,
+        )
+        .await
+        {
+            Ok(handle) => {
+                self.calls().set_current(Some(handle));
+                Ok(())
+            }
+            Err(err) => {
+                // Clears the "connecting" panel.
+                self.emit(CoreEvent::Call(CallEvent::Session(None)));
+                Err(err)
+            }
+        }
+    }
+
+    pub(crate) async fn leave_call_inner(&self) {
+        let _lifecycle = self.calls().lifecycle.lock().await;
+        if let Some(current) = self.calls().current() {
+            self.calls().set_current(None);
+            current.leave().await;
+        }
+    }
+
+    fn with_call(&self, action: impl FnOnce(&CallHandle) -> Result<()>) -> Result<()> {
+        let call = self.calls().current().context("You are not in a call.")?;
+        action(&call)
+    }
+
+    async fn start_screen_share_inner(&self, source: Option<ShareSource>) -> Result<()> {
+        let call = self.calls().current().context("You are not in a call.")?;
+        call.start_screen_share(source).await
+    }
+
+    async fn switch_device(&self, name: Option<String>, input: bool) -> Result<()> {
+        // Without a running call (or with the default chosen) the preference is
+        // enough; it applies at the next join.
+        let (Some(call), Some(name)) = (self.calls().current(), name) else {
+            return Ok(());
+        };
+        if input {
+            call.set_input_device(name).await
+        } else {
+            call.set_output_device(name).await
+        }
+    }
+}
+
+#[cfg(feature = "livekit")]
+async fn blocking_audio_devices() -> Result<AudioDevices> {
+    tokio::task::spawn_blocking(session::list_audio_devices)
+        .await
+        .context("listing audio devices failed")?
+}
+
+#[cfg(feature = "livekit")]
+async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
+    tokio::task::spawn_blocking(session::list_share_sources)
+        .await
+        .context("listing share sources failed")
+}
+
+/// Stands in for the call handle so the commands above compile either way.
+#[cfg(not(feature = "livekit"))]
+struct CallHandle;
+
+#[cfg(not(feature = "livekit"))]
+impl CallHandle {
+    fn set_muted(&self, _muted: bool) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    fn set_deafened(&self, _deafened: bool) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    fn stop_screen_share(&self) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+}
+
+#[cfg(not(feature = "livekit"))]
+const UNSUPPORTED: &str = "This build of Diddy was made without call support.";
+
+#[cfg(not(feature = "livekit"))]
+impl Core {
+    async fn join_call_inner(&self, _room_id: String) -> Result<()> {
+        warn!("{UNSUPPORTED}");
+        bail!(UNSUPPORTED)
+    }
+
+    pub(crate) async fn leave_call_inner(&self) {
+        debug!("no call to leave in a build without call support");
+    }
+
+    fn with_call(&self, _action: impl FnOnce(&CallHandle) -> Result<()>) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    async fn start_screen_share_inner(&self, _source: Option<ShareSource>) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    async fn switch_device(&self, _name: Option<String>, _input: bool) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "livekit"))]
+async fn blocking_audio_devices() -> Result<AudioDevices> {
+    Ok(AudioDevices::default())
+}
+
+#[cfg(not(feature = "livekit"))]
+async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
+    Ok(Vec::new())
+}

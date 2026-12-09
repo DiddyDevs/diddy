@@ -4,7 +4,7 @@ use gpui::prelude::*;
 use gpui::{Entity, Focusable, FontWeight, Window, div, px};
 
 use super::timeline::TimelineView;
-use super::{SecurityCenter, Sidebar};
+use super::{CallPanel, SecurityCenter, Sidebar, call};
 use crate::components::{Avatar, Button, InputEvent, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPicker, EmojiPickerEvent};
 use crate::state::AppState;
@@ -22,6 +22,7 @@ pub struct Workspace {
     typing_generation: u64,
     /// Open while the user picks an emoji for the composer.
     emoji_picker: Option<Entity<EmojiPicker>>,
+    call_panel: Entity<CallPanel>,
 }
 
 impl Workspace {
@@ -50,6 +51,8 @@ impl Workspace {
         let timeline = cx.new(|cx| TimelineView::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(security.clone(), window, cx));
 
+        let call_panel = cx.new(CallPanel::new);
+
         Self {
             state,
             composer,
@@ -59,6 +62,7 @@ impl Workspace {
             typing: TypingNotifier::default(),
             typing_generation: 0,
             emoji_picker: None,
+            call_panel,
         }
     }
 
@@ -198,8 +202,11 @@ impl Workspace {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(room.name.clone()),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .child(call::header_controls(&self.state, &room.id, cx)),
             )
+            .child(self.call_panel.clone())
             .child(self.timeline.clone())
             .child(
                 h_flex()

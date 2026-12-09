@@ -7,6 +7,7 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
 
+use crate::call_state::CallUiState;
 use crate::desktop;
 use crate::rail::{self, RailSelection};
 use crate::views::update_banner::Updates;
@@ -41,6 +42,7 @@ pub struct AppState {
     dismissed_verifications: HashSet<String>,
     window_focused: bool,
     pub(crate) updates: Updates,
+    pub calls: CallUiState,
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -88,6 +90,7 @@ impl AppState {
             dismissed_verifications: HashSet::new(),
             window_focused: false,
             updates: Updates::default(),
+            calls: CallUiState::default(),
         }
     }
 
@@ -174,6 +177,7 @@ impl AppState {
                     self.presences.clear();
                     self.own_presence = PresenceSettings::default();
                     self.own_avatar_url = None;
+                    self.calls = CallUiState::default();
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {
                     self.session_expired = false;
@@ -233,6 +237,7 @@ impl AppState {
                     None => self.verifications.push(flow),
                 }
             }
+            CoreEvent::Call(event) => self.calls.apply(event),
             CoreEvent::Notification {
                 room_id,
                 title,

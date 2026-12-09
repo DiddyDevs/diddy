@@ -71,6 +71,7 @@ struct Inner {
     /// Privacy settings; see [`Core::set_privacy`].
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
+    calls: crate::call::Calls,
 }
 
 impl Drop for Inner {
@@ -90,11 +91,12 @@ struct Active {
     tasks: Vec<JoinHandle<()>>,
 }
 
-pub(crate) type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
+pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
 impl Core {
     /// The receiver must be drained by the UI for as long as the app runs.
     pub fn new(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
+        crate::call::install_tls_provider();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .thread_name("diddy-core")
             .enable_all()
@@ -117,6 +119,7 @@ impl Core {
                 timelines: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
+                calls: Default::default(),
             }),
         };
         Ok((core, receiver))
@@ -290,6 +293,10 @@ impl Core {
         let _ = self.inner.events.try_send(event);
     }
 
+    pub(crate) fn calls(&self) -> &crate::call::Calls {
+        &self.inner.calls
+    }
+
     pub(crate) fn encryption_runtime(&self) -> &EncryptionRuntime {
         &self.inner.encryption
     }
@@ -417,6 +424,7 @@ impl Core {
             self.spawn(self.clone().watch_sync(sync.clone())),
             self.spawn(self.clone().watch_session(client.clone(), stored.clone())),
             self.spawn(self.clone().watch_encryption(client.clone())),
+            self.spawn(self.clone().watch_room_calls(client.clone())),
         ];
         // Before the first sync, so no incoming verification request is missed.
         self.register_verification_handlers(&client);
@@ -487,6 +495,7 @@ impl Core {
     }
 
     async fn logout_inner(&self) -> Result<()> {
+        self.leave_call_inner().await;
         let Some(active) = self.inner.active.lock().await.take() else {
             return Ok(());
         };

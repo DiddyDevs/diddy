@@ -1,0 +1,406 @@
+//! Microphone capture and playback of the other participants.
+//!
+//! The SDK deals in 48 kHz mono PCM and leaves the sound devices to the host.
+//! Capture and playback each run on their own thread because `cpal` streams
+//! must stay on the thread that made them on some platforms. libwebrtc's audio
+//! processing module (echo cancellation, noise suppression) sits between the
+//! two so the call can be used on speakers.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+
+use anyhow::{Context, Result, anyhow, bail};
+use livekit::webrtc::native::apm::AudioProcessingModule;
+use matrix_rtc_transport::AudioFrame;
+use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
+use rodio::{OutputStreamBuilder, Source};
+use tracing::{debug, warn};
+
+use crate::pcm::{
+    self, Chunker, FRAME_SAMPLES, Mixer, Resampler, SAMPLE_RATE, downmix, f32_to_i16, i16_to_f32,
+};
+use crate::view::{AudioDevice, AudioDevices};
+
+/// Echo canceller shared by capture (the near end) and playback (the far end
+/// it has to subtract).
+#[derive(Clone)]
+pub struct Processing(Arc<Mutex<AudioProcessingModule>>);
+
+impl Processing {
+    pub fn new() -> Self {
+        // Echo cancellation, no automatic gain (it fights the user's own mic
+        // level), high-pass filter and noise suppression.
+        Self(Arc::new(Mutex::new(AudioProcessingModule::new(
+            true, false, true, true,
+        ))))
+    }
+
+    fn near_end(&self, frame: &mut [i16]) {
+        let mut apm = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(err) = apm.process_stream(frame, SAMPLE_RATE as i32, 1) {
+            debug!("processing microphone audio failed: {err}");
+        }
+    }
+
+    fn far_end(&self, frame: &mut [i16]) {
+        let mut apm = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(err) = apm.process_reverse_stream(frame, SAMPLE_RATE as i32, 1) {
+            debug!("processing playback audio failed: {err}");
+        }
+    }
+}
+
+impl Default for Processing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn device_name(device: &cpal::Device) -> Option<String> {
+    device.name().ok()
+}
+
+fn find_device(
+    devices: impl Iterator<Item = cpal::Device>,
+    wanted: Option<&str>,
+    fallback: Option<cpal::Device>,
+) -> Option<cpal::Device> {
+    match wanted {
+        Some(wanted) => {
+            let found = devices
+                .into_iter()
+                .find(|device| device_name(device).as_deref() == Some(wanted));
+            if found.is_none() {
+                warn!("audio device {wanted:?} not found, using the default");
+            }
+            found.or(fallback)
+        }
+        None => fallback,
+    }
+}
+
+/// Microphones and speakers the system offers. A device's ID is its name.
+pub fn list_devices() -> Result<AudioDevices> {
+    let host = cpal::default_host();
+    let names = |devices: Vec<cpal::Device>| -> Vec<AudioDevice> {
+        devices
+            .iter()
+            .filter_map(device_name)
+            .map(|name| AudioDevice {
+                id: name.clone(),
+                name,
+            })
+            .collect()
+    };
+    Ok(AudioDevices {
+        inputs: names(
+            host.input_devices()
+                .map(Iterator::collect)
+                .unwrap_or_default(),
+        ),
+        outputs: names(
+            host.output_devices()
+                .map(Iterator::collect)
+                .unwrap_or_default(),
+        ),
+    })
+}
+
+/// A running microphone. Dropping it stops the device.
+pub struct Capture {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Capture {
+    /// Starts capturing from `device` (the default when `None`) and sends
+    /// 10 ms frames to `frames`. Frames are dropped, not queued, when the
+    /// receiver falls behind: late audio is worse than lost audio.
+    pub fn start(
+        device: Option<&str>,
+        processing: Processing,
+        frames: async_channel::Sender<AudioFrame>,
+    ) -> Result<Self> {
+        let wanted = device.map(str::to_owned);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("diddy-mic".into())
+            .spawn(move || {
+                let stream = open_input(wanted.as_deref(), processing, frames);
+                match stream {
+                    Ok(stream) => {
+                        let _ = ready_tx.send(Ok(()));
+                        // Park until told to stop; the stream lives on this thread.
+                        let _ = stop_rx.recv();
+                        drop(stream);
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                    }
+                }
+            })
+            .context("could not start the microphone thread")?;
+        ready_rx
+            .recv()
+            .map_err(|_| anyhow!("the microphone thread stopped unexpectedly"))??;
+        Ok(Self {
+            stop: Some(stop_tx),
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn open_input(
+    wanted: Option<&str>,
+    processing: Processing,
+    frames: async_channel::Sender<AudioFrame>,
+) -> Result<cpal::Stream> {
+    let host = cpal::default_host();
+    let device = find_device(
+        host.input_devices().context("no audio input system")?,
+        wanted,
+        host.default_input_device(),
+    )
+    .context("no microphone found")?;
+    let supported = device
+        .default_input_config()
+        .context("the microphone has no usable format")?;
+    let config: cpal::StreamConfig = supported.config();
+    let channels = usize::from(config.channels);
+    let rate = config.sample_rate.0;
+
+    let mut resampler = Resampler::new(rate, SAMPLE_RATE);
+    let mut chunker = Chunker::default();
+    let (mut mono, mut resampled) = (Vec::new(), Vec::new());
+    let sink = move |samples: &[f32]| {
+        mono.clear();
+        resampled.clear();
+        downmix(samples, channels, &mut mono);
+        resampler.process(&mono, &mut resampled);
+        chunker.push(&resampled);
+        while let Some(mut frame) = chunker.next_frame() {
+            processing.near_end(&mut frame);
+            let _ = frames.try_send(AudioFrame {
+                data: frame,
+                sample_rate: SAMPLE_RATE,
+                num_channels: 1,
+                samples_per_channel: FRAME_SAMPLES as u32,
+            });
+        }
+    };
+
+    let on_error = |err| warn!("microphone error: {err}");
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => input_stream::<f32>(&device, &config, sink, on_error),
+        cpal::SampleFormat::I16 => input_stream::<i16>(&device, &config, sink, on_error),
+        cpal::SampleFormat::U16 => input_stream::<u16>(&device, &config, sink, on_error),
+        cpal::SampleFormat::I32 => input_stream::<i32>(&device, &config, sink, on_error),
+        other => {
+            bail!("unsupported microphone sample format {other:?}")
+        }
+    }?;
+    stream.play().context("could not start the microphone")?;
+    Ok(stream)
+}
+
+fn input_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    mut sink: impl FnMut(&[f32]) + Send + 'static,
+    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+) -> Result<cpal::Stream>
+where
+    T: SizedSample + Send + 'static,
+    f32: FromSample<T>,
+{
+    let mut scratch: Vec<f32> = Vec::new();
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                scratch.clear();
+                scratch.extend(data.iter().map(|&sample| f32::from_sample(sample)));
+                sink(&scratch);
+            },
+            on_error,
+            None,
+        )
+        .context("could not open the microphone")
+}
+
+/// Cloneable access to the playback mix for the tasks that receive audio.
+#[derive(Clone)]
+pub struct PlaybackMix(Arc<Mutex<Mixer>>);
+
+impl PlaybackMix {
+    /// Queues a frame from `member`, converting it to mono 48 kHz.
+    pub fn push(&self, member: &str, frame: &AudioFrame, resampler: &mut Resampler) {
+        let samples: Vec<f32> = frame.data.iter().copied().map(i16_to_f32).collect();
+        let (mut mono, mut resampled) = (Vec::new(), Vec::new());
+        downmix(&samples, frame.num_channels.max(1) as usize, &mut mono);
+        resampler.process(&mono, &mut resampled);
+        self.lock().push(member, &resampled);
+    }
+
+    pub fn remove(&self, member: &str) {
+        self.lock().remove(member);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Mixer> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The speakers. Dropping it closes the device.
+pub struct Playback {
+    mix: PlaybackMix,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Playback {
+    pub fn start(device: Option<&str>, processing: Processing) -> Result<Self> {
+        let mix = PlaybackMix(Arc::new(Mutex::new(Mixer::default())));
+        let wanted = device.map(str::to_owned);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let source_mix = mix.clone();
+        let thread = std::thread::Builder::new()
+            .name("diddy-speakers".into())
+            .spawn(move || {
+                let stream = open_output(wanted.as_deref(), source_mix, processing);
+                match stream {
+                    Ok(stream) => {
+                        let _ = ready_tx.send(Ok(()));
+                        let _ = stop_rx.recv();
+                        drop(stream);
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                    }
+                }
+            })
+            .context("could not start the playback thread")?;
+        ready_rx
+            .recv()
+            .map_err(|_| anyhow!("the playback thread stopped unexpectedly"))??;
+        Ok(Self {
+            mix,
+            stop: Some(stop_tx),
+            thread: Some(thread),
+        })
+    }
+
+    pub fn mix(&self) -> PlaybackMix {
+        self.mix.clone()
+    }
+
+    pub fn set_deafened(&self, deafened: bool) {
+        self.mix.lock().set_deafened(deafened);
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn open_output(
+    wanted: Option<&str>,
+    mix: PlaybackMix,
+    processing: Processing,
+) -> Result<rodio::OutputStream> {
+    let host = cpal::default_host();
+    let device = find_device(
+        host.output_devices().context("no audio output system")?,
+        wanted,
+        host.default_output_device(),
+    )
+    .context("no speakers found")?;
+    let mut stream = OutputStreamBuilder::from_device(device)
+        .and_then(|builder| builder.open_stream_or_fallback())
+        .context("could not open the speakers")?;
+    stream.log_on_drop(false);
+    stream.mixer().add(MixSource {
+        mix,
+        processing,
+        buffer: Vec::new(),
+        position: 0,
+    });
+    Ok(stream)
+}
+
+/// Endless stereo source that pulls 10 ms of the mix at a time.
+struct MixSource {
+    mix: PlaybackMix,
+    processing: Processing,
+    /// Interleaved stereo.
+    buffer: Vec<f32>,
+    position: usize,
+}
+
+impl MixSource {
+    fn refill(&mut self) {
+        let mut mono = [0.0_f32; FRAME_SAMPLES];
+        self.mix.lock().mix(&mut mono);
+        // The echo canceller needs to know what the speakers play.
+        let mut reference: Vec<i16> = mono.iter().copied().map(f32_to_i16).collect();
+        self.processing.far_end(&mut reference);
+        self.buffer.clear();
+        self.buffer
+            .extend(mono.iter().flat_map(|&sample| [sample, sample]));
+        self.position = 0;
+    }
+}
+
+impl Iterator for MixSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.position >= self.buffer.len() {
+            self.refill();
+        }
+        let sample = self.buffer[self.position];
+        self.position += 1;
+        Some(sample)
+    }
+}
+
+impl Source for MixSource {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        2
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        SAMPLE_RATE
+    }
+
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+/// A resampler for one remote stream: frames normally arrive at 48 kHz, but
+/// the SDK does not promise it.
+pub fn resampler_for(frame: &AudioFrame) -> Resampler {
+    Resampler::new(frame.sample_rate, pcm::SAMPLE_RATE)
+}

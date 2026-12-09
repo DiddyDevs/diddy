@@ -1,0 +1,208 @@
+//! Screen and window sharing through libwebrtc's desktop capturer
+//! (X11 and PipeWire portal on Linux, ScreenCaptureKit/CoreGraphics on macOS,
+//! DXGI/GDI on Windows).
+//!
+//! The capturer is polled on its own thread; each frame is converted to I420
+//! and pushed into the published track.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use livekit::webrtc::desktop_capturer::{
+    CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
+};
+use livekit::webrtc::native::yuv_helper;
+use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, VideoFrame, VideoRotation};
+use tracing::{info, warn};
+
+use crate::view::ShareSource;
+
+/// Frames per second of a screen share: text stays readable and the encoder
+/// load stays low.
+const CAPTURE_INTERVAL: Duration = Duration::from_millis(66);
+
+fn screen_source_type() -> DesktopCaptureSourceType {
+    #[cfg(target_os = "linux")]
+    {
+        // Wayland cannot list screens; the capturer shows the desktop portal's
+        // picker instead.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            return DesktopCaptureSourceType::Generic;
+        }
+    }
+    DesktopCaptureSourceType::Screen
+}
+
+fn capturer(kind: DesktopCaptureSourceType) -> Option<DesktopCapturer> {
+    let mut options = DesktopCapturerOptions::new(kind);
+    options.set_include_cursor(true);
+    DesktopCapturer::new(options)
+}
+
+/// Screens and (where the platform lists them) windows.
+pub fn list_sources() -> Vec<ShareSource> {
+    let mut sources = Vec::new();
+    for (kind, is_window) in [
+        (screen_source_type(), false),
+        (DesktopCaptureSourceType::Window, true),
+    ] {
+        if let Some(capturer) = capturer(kind) {
+            sources.extend(
+                capturer
+                    .get_source_list()
+                    .into_iter()
+                    .map(|source| ShareSource {
+                        id: source.id(),
+                        title: source.title(),
+                        is_window,
+                    }),
+            );
+        }
+    }
+    sources
+}
+
+/// Converts a captured BGRA frame (what libyuv calls ARGB on little-endian
+/// machines) to the I420 the SDK publishes.
+fn to_i420(data: &[u8], width: u32, height: u32, stride: u32) -> Option<VideoFrame> {
+    if width == 0 || height == 0 || stride < width * 4 {
+        return None;
+    }
+    let needed = stride as usize * (height as usize - 1) + width as usize * 4;
+    if data.len() < needed {
+        return None;
+    }
+    let chroma_w = width.div_ceil(2);
+    let chroma_h = height.div_ceil(2);
+    let mut y = vec![0_u8; (width * height) as usize];
+    let mut u = vec![0_u8; (chroma_w * chroma_h) as usize];
+    let mut v = vec![0_u8; (chroma_w * chroma_h) as usize];
+    yuv_helper::argb_to_i420(
+        data,
+        stride,
+        &mut y,
+        width,
+        &mut u,
+        chroma_w,
+        &mut v,
+        chroma_w,
+        width as i32,
+        height as i32,
+    );
+    Some(VideoFrame {
+        buffer: I420Buffer {
+            width,
+            height,
+            data_y: y,
+            stride_y: width,
+            data_u: u,
+            stride_u: chroma_w,
+            data_v: v,
+            stride_v: chroma_w,
+        },
+        rotation: VideoRotation::Deg0,
+        timestamp_us: 0,
+    })
+}
+
+/// A running capture. Dropping it stops the thread.
+pub struct ScreenCapture {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ScreenCapture {
+    /// Starts capturing `source` (the default screen, or the portal's choice
+    /// on Wayland, when `None`) into `track`. Resolves once the capturer is up
+    /// or failed to start.
+    pub async fn start(
+        track: Arc<dyn LocalTrackHandle>,
+        source: Option<ShareSource>,
+    ) -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let thread_stop = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("diddy-screen-capture".into())
+            .spawn(move || capture_loop(track, source, thread_stop, ready_tx))
+            .context("could not start the capture thread")?;
+        let capture = Self {
+            stop,
+            thread: Some(thread),
+        };
+        match ready_rx.await {
+            Ok(Ok(())) => {
+                info!("screen share started");
+                Ok(capture)
+            }
+            Ok(Err(message)) => bail!(message),
+            Err(_) => bail!("the capture thread stopped unexpectedly"),
+        }
+    }
+}
+
+impl Drop for ScreenCapture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn capture_loop(
+    track: Arc<dyn LocalTrackHandle>,
+    requested: Option<ShareSource>,
+    stop: Arc<AtomicBool>,
+    ready: tokio::sync::oneshot::Sender<Result<(), String>>,
+) {
+    let kind = match &requested {
+        Some(source) if source.is_window => DesktopCaptureSourceType::Window,
+        _ => screen_source_type(),
+    };
+    let Some(mut capturer) = capturer(kind) else {
+        let _ = ready.send(Err(
+            "Screen capture is not available here (missing permission or display server support)."
+                .into(),
+        ));
+        return;
+    };
+
+    let sources = capturer.get_source_list();
+    let selected = match &requested {
+        Some(wanted) => sources.into_iter().find(|s| s.id() == wanted.id),
+        None => sources.into_iter().next(),
+    };
+
+    let failed = Arc::new(AtomicBool::new(false));
+    let failed_in_callback = failed.clone();
+    let started = Instant::now();
+    capturer.start_capture(selected, move |result| match result {
+        Ok(frame) => {
+            let width = u32::try_from(frame.width()).unwrap_or(0);
+            let height = u32::try_from(frame.height()).unwrap_or(0);
+            if let Some(mut video) = to_i420(frame.data(), width, height, frame.stride()) {
+                video.timestamp_us = i64::try_from(started.elapsed().as_micros()).unwrap_or(0);
+                if let Err(err) = track.capture_video(video) {
+                    // The track is gone (we left); the loop ends with `stop`.
+                    tracing::debug!("screen frame rejected: {err}");
+                }
+            }
+        }
+        Err(CaptureError::Temporary) => {}
+        Err(CaptureError::Permanent) => failed_in_callback.store(true, Ordering::Relaxed),
+    });
+    let _ = ready.send(Ok(()));
+
+    while !stop.load(Ordering::Relaxed) {
+        if failed.load(Ordering::Relaxed) {
+            warn!("screen capture failed permanently");
+            break;
+        }
+        capturer.capture_frame();
+        std::thread::sleep(CAPTURE_INTERVAL);
+    }
+}

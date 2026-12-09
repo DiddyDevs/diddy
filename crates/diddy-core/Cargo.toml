@@ -11,7 +11,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Calls need the LiveKit stack (prebuilt libwebrtc); without it every join fails
+# with a clear message and the rest of the core is unaffected.
+default = ["livekit"]
+livekit = ["diddy-call/livekit"]
+
 [dependencies]
+diddy-call.workspace = true
+# livekit (ring) and matrix-sdk (aws-lc-rs) put two rustls providers in the tree,
+# so one has to be installed explicitly before the first TLS connection.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
 tokio = { workspace = true, features = ["io-util", "process"] }

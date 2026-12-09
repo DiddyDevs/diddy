@@ -3,6 +3,7 @@
 //! The UI talks to [`Core`] through commands (futures) and receives
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
+mod call;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
@@ -19,6 +20,11 @@ mod spaces;
 pub mod timeline;
 mod update;
 
+pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
+pub use diddy_call::{
+    AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
+    ShareSource, VideoFrame, VideoSource, VideoStream,
+};
 pub use encryption::{
     BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
     LogoutCheck, PasswordRequired, QrImage, RecoveryStatus, VerificationFlow, VerificationStage,
@@ -29,7 +35,7 @@ pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, 
 pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
 pub use service::{
-    Core, LoginRequest, PAGINATION_BATCH, RegistrationAction, RegistrationCommand,
+    Core, CoreFuture, LoginRequest, PAGINATION_BATCH, RegistrationAction, RegistrationCommand,
     RegistrationPolicy, RegistrationProgress, RegistrationRequest, RegistrationStep,
     RegistrationVerification, normalize_registration_username,
 };

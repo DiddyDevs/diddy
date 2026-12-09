@@ -1,0 +1,755 @@
+//! One running call: joins through the MatrixRTC SDK, runs the audio and
+//! screen pipelines and keeps the UI's view of the call up to date.
+//!
+//! The session is an actor. [`join`] does the slow part (slot, membership,
+//! key exchange, SFU connection, devices) and returns a [`CallHandle`];
+//! afterwards a single task owns everything and serves commands, SDK events
+//! and roster changes, so no state needs locking.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use futures_util::StreamExt as _;
+use matrix_rtc_call::CallStatus as RtcStatus;
+use matrix_rtc_call_sdk::{
+    CallEvent as SdkEvent, LiveKitCall, LiveKitCallError, LiveKitCallOptions, SdkMatrixBackend,
+};
+use matrix_rtc_core::compat::MembershipFormat;
+use matrix_rtc_core::{RoomOptions, SlotEncryption};
+use matrix_rtc_transport::{
+    I420Buffer, LocalTrackHandle, MediaStreamKind, PublishOptions, VideoSourceConfig,
+};
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+
+use crate::audio::{self, Capture, Playback, PlaybackMix, Processing};
+use crate::model::{self, LocalFlags, SessionInputs};
+use crate::screen::{self, ScreenCapture};
+use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
+use crate::view::{
+    AudioDevices, CallEvent, CallSessionView, FrameSlot, ShareSource, VideoSource, VideoStream,
+};
+
+/// Where [`CallEvent`]s go.
+pub type EventSink = async_channel::Sender<CallEvent>;
+
+/// The slot of the room-wide call, as Element Call names it.
+const SLOT_ID: &str = "m.call#ROOM";
+const APPLICATION: &str = "m.call";
+
+#[derive(Clone, Debug, Default)]
+pub struct JoinOptions {
+    /// Join in the pre-2026 Element Call format (membership as room state):
+    /// only visible to Element Call builds that predate MSC4143's rewrite.
+    pub legacy_format: bool,
+    /// Device names from [`list_audio_devices`]; `None` is the system default.
+    pub input_device: Option<String>,
+    pub output_device: Option<String>,
+}
+
+enum Command {
+    SetMuted(bool),
+    SetDeafened(bool),
+    ScreenShare {
+        source: Option<ShareSource>,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    StopScreenShare,
+    InputDevice {
+        id: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    OutputDevice {
+        id: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    Leave(oneshot::Sender<()>),
+}
+
+/// Control of a running call. Cheap to clone.
+#[derive(Clone)]
+pub struct CallHandle {
+    room_id: String,
+    commands: async_channel::Sender<Command>,
+}
+
+impl CallHandle {
+    pub fn room_id(&self) -> &str {
+        &self.room_id
+    }
+
+    /// False once the call has ended for any reason.
+    pub fn is_running(&self) -> bool {
+        !self.commands.is_closed()
+    }
+
+    pub fn set_muted(&self, muted: bool) -> Result<()> {
+        self.send(Command::SetMuted(muted))
+    }
+
+    /// Deafening silences everybody locally.
+    pub fn set_deafened(&self, deafened: bool) -> Result<()> {
+        self.send(Command::SetDeafened(deafened))
+    }
+
+    /// Shares `source`, or the default screen (on Wayland: the one picked in
+    /// the desktop portal).
+    pub async fn start_screen_share(&self, source: Option<ShareSource>) -> Result<()> {
+        self.request(|reply| Command::ScreenShare { source, reply })
+            .await
+    }
+
+    pub fn stop_screen_share(&self) -> Result<()> {
+        self.send(Command::StopScreenShare)
+    }
+
+    pub async fn set_input_device(&self, id: String) -> Result<()> {
+        self.request(|reply| Command::InputDevice { id, reply })
+            .await
+    }
+
+    pub async fn set_output_device(&self, id: String) -> Result<()> {
+        self.request(|reply| Command::OutputDevice { id, reply })
+            .await
+    }
+
+    /// Leaves and waits until the membership is gone from the room.
+    pub async fn leave(&self) {
+        let (done, wait) = oneshot::channel();
+        if self.commands.send(Command::Leave(done)).await.is_ok() {
+            let _ = wait.await;
+        }
+    }
+
+    fn send(&self, command: Command) -> Result<()> {
+        self.commands
+            .try_send(command)
+            .map_err(|_| anyhow!("the call has ended"))
+    }
+
+    async fn request(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<()>>) -> Command,
+    ) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(command(reply))
+            .await
+            .map_err(|_| anyhow!("the call has ended"))?;
+        response.await.map_err(|_| anyhow!("the call has ended"))?
+    }
+}
+
+/// Microphones and speakers; call from a blocking thread.
+pub fn list_audio_devices() -> Result<AudioDevices> {
+    audio::list_devices()
+}
+
+/// Screens and windows that can be shared; call from a blocking thread.
+pub fn list_share_sources() -> Vec<ShareSource> {
+    screen::list_sources()
+}
+
+/// Joins the call in `room` (starting it if nobody is in it) and spawns the
+/// task that runs it on the current Tokio runtime.
+///
+/// Progress is reported on `events`, starting with a "connecting" session.
+pub async fn join(
+    room: matrix_sdk::Room,
+    options: JoinOptions,
+    events: EventSink,
+) -> Result<CallHandle> {
+    let room_id = room.room_id().to_string();
+    let format = if options.legacy_format {
+        MembershipFormat::RoomState
+    } else {
+        MembershipFormat::Msc
+    };
+    let _ = events.try_send(CallEvent::Session(Some(connecting_view(&room_id))));
+
+    ensure_slot(&room, format).await?;
+    let call = LiveKitCall::join(
+        &room,
+        LiveKitCallOptions {
+            slot_id: SLOT_ID.to_owned(),
+            application: APPLICATION.to_owned(),
+            format,
+            ..LiveKitCallOptions::default()
+        },
+    )
+    .await
+    .map_err(describe_join_error)?;
+    info!(room = %room_id, "joined the call");
+
+    let local_member = call.membership_id().to_owned();
+    let processing = Processing::new();
+    let mut notice = None;
+
+    // Microphone: publish the track first, then feed it from the device.
+    let mic = call
+        .publish(PublishOptions::microphone())
+        .await
+        .context("could not publish the microphone")?;
+    let (frames_tx, frames_rx) = async_channel::bounded(50);
+    let muted = Arc::new(AtomicBool::new(false));
+    let mic_pump = spawn_mic_pump(mic.clone(), frames_rx, muted.clone());
+    let capture = match Capture::start(
+        options.input_device.as_deref(),
+        processing.clone(),
+        frames_tx.clone(),
+    ) {
+        Ok(capture) => Some(capture),
+        Err(err) => {
+            warn!("microphone unavailable: {err:#}");
+            notice = Some("No microphone available: you can listen but not speak.".to_owned());
+            None
+        }
+    };
+    let playback = match Playback::start(options.output_device.as_deref(), processing.clone()) {
+        Ok(playback) => Some(playback),
+        Err(err) => {
+            warn!("speakers unavailable: {err:#}");
+            notice = Some("No speakers available: you cannot hear the call.".to_owned());
+            None
+        }
+    };
+
+    let (commands_tx, commands_rx) = async_channel::unbounded();
+    let actor = Actor {
+        room_id: room_id.clone(),
+        call: Some(call),
+        events,
+        local_member,
+        local: LocalFlags::default(),
+        notice,
+        speaking: HashSet::new(),
+        processing,
+        input_device: options.input_device,
+        frames_tx,
+        muted,
+        mic,
+        mic_pump,
+        capture,
+        playback,
+        remote: HashMap::new(),
+        video: HashMap::new(),
+        screen: None,
+    };
+    tokio::spawn(actor.run(commands_rx));
+    Ok(CallHandle {
+        room_id,
+        commands: commands_tx,
+    })
+}
+
+fn connecting_view(room_id: &str) -> CallSessionView {
+    CallSessionView {
+        room_id: room_id.to_owned(),
+        status: crate::view::CallStatus::Connecting,
+        muted: false,
+        deafened: false,
+        camera_on: false,
+        screen_sharing: false,
+        encrypted: true,
+        participants: Vec::new(),
+        video: Vec::new(),
+        notice: None,
+    }
+}
+
+/// MSC4143 counts nobody as in the call until a slot is open, so open it when
+/// we are the first. Starting a call needs the power level to write
+/// `m.rtc.slot` state, which only admins have by default.
+async fn ensure_slot(room: &matrix_sdk::Room, format: MembershipFormat) -> Result<()> {
+    if format != MembershipFormat::Msc {
+        return Ok(());
+    }
+    let client =
+        matrix_rtc_call::RtcClient::new(Arc::new(SdkMatrixBackend::new(room.client().clone())));
+    let rtc_room = client
+        .room(room.room_id().to_string(), RoomOptions { format })
+        .await
+        .map_err(|err| anyhow!("could not read the room's call state: {err}"))?;
+    rtc_room.seeded().await;
+    let result = if rtc_room.slot_state(SLOT_ID).await.is_none() {
+        let encrypted = room
+            .latest_encryption_state()
+            .await
+            .is_ok_and(|state| state.is_encrypted());
+        let encryption = encrypted.then(|| SlotEncryption {
+            encryption_type: "m.per_member".to_owned(),
+            extra: Default::default(),
+        });
+        rtc_room
+            .open_slot(SLOT_ID, APPLICATION, encryption)
+            .await
+            .map_err(|err| {
+                debug!("opening the call slot failed: {err}");
+                anyhow!("You need permission to start calls in this room.")
+            })
+    } else {
+        Ok(())
+    };
+    // Detach this temporary view of the room; the call opens its own.
+    rtc_room.close().await;
+    result
+}
+
+fn describe_join_error(error: LiveKitCallError) -> anyhow::Error {
+    let text = error.to_string();
+    warn!("joining the call failed: {text}");
+    if text.contains("no LiveKit") || text.contains("transport") && text.contains("advertis") {
+        anyhow!("This homeserver has no call service configured (no LiveKit focus).")
+    } else {
+        anyhow!("Could not join the call: {text}")
+    }
+}
+
+/// Sends captured frames to the SDK unless muted.
+fn spawn_mic_pump(
+    track: Arc<dyn LocalTrackHandle>,
+    frames: async_channel::Receiver<matrix_rtc_transport::AudioFrame>,
+    muted: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Ok(frame) = frames.recv().await {
+            if muted.load(Ordering::Relaxed) {
+                continue;
+            }
+            if let Err(err) = track.capture_audio(frame).await {
+                debug!("microphone frame rejected: {err}");
+            }
+        }
+    })
+}
+
+struct RemoteVideo {
+    user_id: String,
+    slot: FrameSlot,
+}
+
+struct Screen {
+    capture: ScreenCapture,
+    track: Arc<dyn LocalTrackHandle>,
+}
+
+struct Actor {
+    room_id: String,
+    /// Taken when leaving, since leaving consumes the call.
+    call: Option<LiveKitCall>,
+    events: EventSink,
+    local_member: String,
+    local: LocalFlags,
+    notice: Option<String>,
+    speaking: HashSet<String>,
+    processing: Processing,
+    input_device: Option<String>,
+    frames_tx: async_channel::Sender<matrix_rtc_transport::AudioFrame>,
+    muted: Arc<AtomicBool>,
+    mic: Arc<dyn LocalTrackHandle>,
+    mic_pump: JoinHandle<()>,
+    capture: Option<Capture>,
+    playback: Option<Playback>,
+    /// Receiving tasks by (member, stream).
+    remote: HashMap<(String, MediaStreamKind), JoinHandle<()>>,
+    video: HashMap<(String, VideoSource), RemoteVideo>,
+    screen: Option<Screen>,
+}
+
+impl Actor {
+    async fn run(mut self, commands: async_channel::Receiver<Command>) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let mut sdk_events = call.subscribe_call_events();
+        let mut roster = call.subscribe_participants();
+        let mut status = call.subscribe_status();
+        self.sync_streams();
+        self.publish();
+
+        let mut leaving: Option<oneshot::Sender<()>> = None;
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    Ok(Command::Leave(done)) => {
+                        leaving = Some(done);
+                        break;
+                    }
+                    Ok(command) => self.command(command).await,
+                    Err(_) => break,
+                },
+                event = sdk_events.recv() => match event {
+                    Ok(event) => self.sdk_event(event),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        self.sync_streams();
+                        self.publish();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                changed = roster.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    self.sync_streams();
+                    self.publish();
+                }
+                changed = status.changed() => {
+                    if changed.is_err() || self.status_ended(&status) {
+                        break;
+                    }
+                    self.publish();
+                }
+            }
+        }
+        self.finish(leaving).await;
+    }
+
+    fn status_ended(&self, status: &watch::Receiver<RtcStatus>) -> bool {
+        matches!(&*status.borrow(), RtcStatus::Ended { .. })
+    }
+
+    async fn command(&mut self, command: Command) {
+        match command {
+            Command::SetMuted(muted) => {
+                self.local.muted = muted;
+                self.muted.store(muted, Ordering::Relaxed);
+                // Tells the others too, so their tile shows the mute icon.
+                if let Err(err) = self.mic.set_muted(muted) {
+                    debug!("muting the published microphone failed: {err}");
+                }
+                self.publish();
+            }
+            Command::SetDeafened(deafened) => {
+                self.local.deafened = deafened;
+                if let Some(playback) = &self.playback {
+                    playback.set_deafened(deafened);
+                }
+                self.publish();
+            }
+            Command::ScreenShare { source, reply } => {
+                let result = self.start_screen_share(source).await;
+                let _ = reply.send(result);
+                self.publish();
+            }
+            Command::StopScreenShare => {
+                self.stop_screen_share().await;
+                self.publish();
+            }
+            Command::InputDevice { id, reply } => {
+                let result = self.switch_input(id);
+                let _ = reply.send(result);
+                self.publish();
+            }
+            Command::OutputDevice { id, reply } => {
+                let result = self.switch_output(id);
+                let _ = reply.send(result);
+                self.publish();
+            }
+            // Handled by the loop.
+            Command::Leave(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+
+    fn switch_input(&mut self, id: String) -> Result<()> {
+        // Release the old device first: some systems allow one capture stream.
+        self.capture = None;
+        let capture = Capture::start(Some(&id), self.processing.clone(), self.frames_tx.clone());
+        self.input_device = Some(id);
+        match capture {
+            Ok(capture) => {
+                self.capture = Some(capture);
+                if self
+                    .notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("microphone"))
+                {
+                    self.notice = None;
+                }
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn switch_output(&mut self, id: String) -> Result<()> {
+        self.playback = None;
+        let playback = Playback::start(Some(&id), self.processing.clone())?;
+        playback.set_deafened(self.local.deafened);
+        self.playback = Some(playback);
+        // Running receive tasks hold the old mix; restart them on the new one.
+        for (_, task) in self.remote.drain() {
+            task.abort();
+        }
+        self.sync_streams();
+        Ok(())
+    }
+
+    async fn start_screen_share(&mut self, source: Option<ShareSource>) -> Result<()> {
+        if self.screen.is_some() {
+            return Ok(());
+        }
+        let Some(call) = self.call.as_ref() else {
+            bail!("the call has ended");
+        };
+        let track = call
+            .publish(PublishOptions::screen_share(VideoSourceConfig {
+                width: 1920,
+                height: 1080,
+            }))
+            .await
+            .context("could not publish the screen share")?;
+        match ScreenCapture::start(track.clone(), source).await {
+            Ok(capture) => {
+                self.screen = Some(Screen { capture, track });
+                Ok(())
+            }
+            Err(err) => {
+                let _ = track.unpublish().await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn stop_screen_share(&mut self) {
+        if let Some(Screen { capture, track }) = self.screen.take() {
+            drop(capture);
+            if let Err(err) = track.unpublish().await {
+                debug!("unpublishing the screen share failed: {err}");
+            }
+        }
+    }
+
+    fn sdk_event(&mut self, event: SdkEvent) {
+        match event {
+            SdkEvent::ActiveSpeakers { speakers } => {
+                self.speaking = speakers
+                    .into_iter()
+                    .filter(|speaker| speaker.level > 0.)
+                    .map(|speaker| speaker.member_id)
+                    .collect();
+            }
+            SdkEvent::StreamStarted { member_id, kind } => {
+                self.start_receiving(&member_id, kind);
+            }
+            SdkEvent::StreamStopped { member_id, kind } => {
+                self.stop_receiving(&member_id, kind);
+            }
+            _ => {}
+        }
+        self.publish();
+    }
+
+    /// Makes the receiving tasks match the roster: starts what is missing and
+    /// stops what is gone. Safe to call often.
+    fn sync_streams(&mut self) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let mut wanted = HashSet::new();
+        for participant in call.participants() {
+            if participant.is_local {
+                continue;
+            }
+            for stream in participant.streams {
+                if matches!(
+                    stream.kind,
+                    MediaStreamKind::Microphone
+                        | MediaStreamKind::Camera
+                        | MediaStreamKind::ScreenShare
+                ) {
+                    wanted.insert((participant.member_id.clone(), stream.kind));
+                }
+            }
+        }
+        let gone: Vec<_> = self
+            .remote
+            .keys()
+            .filter(|key| !wanted.contains(*key))
+            .cloned()
+            .collect();
+        for (member, kind) in gone {
+            self.stop_receiving(&member, kind);
+        }
+        for (member, kind) in wanted {
+            self.start_receiving(&member, kind);
+        }
+    }
+
+    fn start_receiving(&mut self, member: &str, kind: MediaStreamKind) {
+        if member == self.local_member || self.remote.contains_key(&(member.to_owned(), kind)) {
+            return;
+        }
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        // Not subscribed yet: a later roster change or event retries.
+        let Some(track) = call.remote_track(member, kind) else {
+            return;
+        };
+        let key = (member.to_owned(), kind);
+        match kind {
+            MediaStreamKind::Microphone => {
+                let (Some(mut frames), Some(playback)) =
+                    (track.audio_frames(), self.playback.as_ref())
+                else {
+                    return;
+                };
+                let mix: PlaybackMix = playback.mix();
+                let member = member.to_owned();
+                let task = tokio::spawn(async move {
+                    let mut resampler = None;
+                    while let Some(frame) = frames.next().await {
+                        let resampler =
+                            resampler.get_or_insert_with(|| audio::resampler_for(&frame));
+                        mix.push(&member, &frame, resampler);
+                    }
+                    mix.remove(&member);
+                });
+                self.remote.insert(key, task);
+            }
+            MediaStreamKind::Camera | MediaStreamKind::ScreenShare => {
+                let Some(mut frames) = track.video_frames() else {
+                    return;
+                };
+                let source = if kind == MediaStreamKind::Camera {
+                    VideoSource::Camera
+                } else {
+                    VideoSource::ScreenShare
+                };
+                let user_id = call
+                    .participants()
+                    .into_iter()
+                    .find(|p| p.member_id == member)
+                    .map(|p| p.user_id)
+                    .unwrap_or_default();
+                let slot = FrameSlot::new();
+                let task_slot = slot.clone();
+                let task = tokio::spawn(async move {
+                    // Converting is the expensive part; skip it for frames
+                    // the UI would not paint anyway.
+                    let mut last = Instant::now() - Duration::from_millis(FRAME_INTERVAL_MS);
+                    while let Some(frame) = frames.next().await {
+                        if last.elapsed() < Duration::from_millis(FRAME_INTERVAL_MS) {
+                            continue;
+                        }
+                        last = Instant::now();
+                        if let Some(bgra) = convert(&frame.buffer) {
+                            task_slot.publish(bgra);
+                        }
+                    }
+                });
+                self.video
+                    .insert((member.to_owned(), source), RemoteVideo { user_id, slot });
+                self.remote.insert(key, task);
+            }
+            _ => {}
+        }
+    }
+
+    fn stop_receiving(&mut self, member: &str, kind: MediaStreamKind) {
+        if let Some(task) = self.remote.remove(&(member.to_owned(), kind)) {
+            task.abort();
+        }
+        let source = match kind {
+            MediaStreamKind::Camera => Some(VideoSource::Camera),
+            MediaStreamKind::ScreenShare => Some(VideoSource::ScreenShare),
+            _ => None,
+        };
+        if let Some(source) = source {
+            self.video.remove(&(member.to_owned(), source));
+        }
+    }
+
+    fn view(&self) -> Option<CallSessionView> {
+        let call = self.call.as_ref()?;
+        let participants = call.participants();
+        let status = call.status();
+        let video = self
+            .video
+            .iter()
+            .map(|((member_id, source), video)| VideoStream {
+                member_id: member_id.clone(),
+                user_id: video.user_id.clone(),
+                source: *source,
+                slot: video.slot.clone(),
+            })
+            .collect();
+        let mut view = model::session_view(SessionInputs {
+            room_id: &self.room_id,
+            status: &status,
+            local: &self.local,
+            participants: &participants,
+            speaking: &self.speaking,
+            video,
+            encrypted: true,
+        });
+        view.notice = self.notice.clone();
+        Some(view)
+    }
+
+    fn publish(&self) {
+        if let Some(view) = self.view() {
+            let _ = self.events.try_send(CallEvent::Session(Some(view)));
+        }
+    }
+
+    async fn finish(mut self, leaving: Option<oneshot::Sender<()>>) {
+        self.stop_screen_share().await;
+        for (_, task) in self.remote.drain() {
+            task.abort();
+        }
+        self.video.clear();
+        // Stop the devices before the network goes away.
+        self.capture = None;
+        self.playback = None;
+        self.mic_pump.abort();
+
+        let mut reason = None;
+        if let Some(call) = self.call.take() {
+            // Why it ended, unless we are the ones leaving.
+            if let RtcStatus::Ended { reason: end } = call.status() {
+                reason = model::end_reason(&end);
+            }
+            if let Err(err) = call.leave().await {
+                debug!("leaving the call reported: {err}");
+            }
+        }
+        let ended_by_server = leaving.is_none();
+        let event = if ended_by_server {
+            let mut view = connecting_view(&self.room_id);
+            view.status = crate::view::CallStatus::Ended(Some(
+                reason.unwrap_or_else(|| "The call ended.".to_owned()),
+            ));
+            CallEvent::Session(Some(view))
+        } else {
+            CallEvent::Session(None)
+        };
+        let _ = self.events.try_send(event);
+        if let Some(done) = leaving {
+            let _ = done.send(());
+        }
+        // Closing the channel marks the handle as no longer running.
+    }
+}
+
+fn convert(buffer: &I420Buffer) -> Option<crate::view::VideoFrame> {
+    video::i420_to_bgra(
+        &I420 {
+            width: buffer.width,
+            height: buffer.height,
+            y: &buffer.data_y,
+            u: &buffer.data_u,
+            v: &buffer.data_v,
+            stride_y: buffer.stride_y,
+            stride_u: buffer.stride_u,
+            stride_v: buffer.stride_v,
+        },
+        MAX_FRAME_WIDTH,
+    )
+}

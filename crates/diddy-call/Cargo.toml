@@ -1,0 +1,46 @@
+[package]
+name = "diddy-call"
+description = "Diddy calls: a thin adapter from Element's MatrixRTC SDK to plain data for the UI, plus audio and video I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The LiveKit media stack downloads a prebuilt libwebrtc at build time; turning
+# the feature off keeps the data types and the roster logic buildable without it.
+default = ["livekit"]
+livekit = [
+    "matrix-rtc-call-sdk/matrix-sdk",
+    "dep:matrix-sdk",
+    "dep:rodio",
+    "dep:livekit",
+    "dep:futures-util",
+    "dep:anyhow",
+    "dep:tracing",
+    "dep:tokio",
+    "dep:async-channel",
+]
+
+[dependencies]
+matrix-rtc-call-sdk.workspace = true
+matrix-rtc-call.workspace = true
+matrix-rtc-core.workspace = true
+matrix-rtc-transport.workspace = true
+matrix-sdk = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+async-channel = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true, features = ["std"] }
+# Microphone capture and playback of the other participants (the SDK hands over
+# PCM and leaves the devices to us). `rodio` re-exports the `cpal` it uses.
+rodio = { version = "0.21.1", default-features = false, features = ["playback"], optional = true }
+# Same crate and TLS features as the SDK's own dependency, so there is exactly one
+# copy; we use it for libwebrtc's echo canceller and desktop capturer.
+livekit = { version = "0.9.7", features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"], optional = true }
