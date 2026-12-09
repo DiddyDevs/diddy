@@ -25,6 +25,8 @@ livekit = [
     "dep:tracing",
     "dep:tokio",
     "dep:async-channel",
+    "dep:camera",
+    "dep:image",
 ]
 
 [dependencies]
@@ -44,3 +46,8 @@ rodio = { version = "0.21.1", default-features = false, features = ["playback"],
 # Same crate and TLS features as the SDK's own dependency, so there is exactly one
 # copy; we use it for libwebrtc's echo canceller and desktop capturer.
 livekit = { version = "0.9.7", features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"], optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+# Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.
+camera = { package = "camera-rs", version = "0.5.1", default-features = false, features = ["backend-v4l2", "backend-avfoundation", "backend-mf", "convert-rgb"], optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }

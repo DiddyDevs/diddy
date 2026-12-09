@@ -64,6 +64,41 @@ impl Accent {
     ];
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallDeviceKind {
+    Microphone,
+    Speakers,
+    Camera,
+}
+
+/// Local device IDs. An unset audio device follows the OS default, and an
+/// unset camera uses the platform camera backend's default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallDevicePreferences {
+    pub microphone: Option<String>,
+    pub speakers: Option<String>,
+    pub camera: Option<String>,
+}
+
+impl CallDevicePreferences {
+    pub fn device(&self, kind: CallDeviceKind) -> Option<&str> {
+        match kind {
+            CallDeviceKind::Microphone => self.microphone.as_deref(),
+            CallDeviceKind::Speakers => self.speakers.as_deref(),
+            CallDeviceKind::Camera => self.camera.as_deref(),
+        }
+    }
+
+    pub fn set_device(&mut self, kind: CallDeviceKind, id: Option<String>) {
+        match kind {
+            CallDeviceKind::Microphone => self.microphone = id,
+            CallDeviceKind::Speakers => self.speakers = id,
+            CallDeviceKind::Camera => self.camera = id,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -80,6 +115,7 @@ pub struct Settings {
     pub send_read_receipts: bool,
     /// Desktop notifications and their sounds.
     pub show_notifications: bool,
+    pub call_devices: CallDevicePreferences,
 }
 
 impl Default for Settings {
@@ -92,6 +128,7 @@ impl Default for Settings {
             send_typing_notifications: true,
             send_read_receipts: true,
             show_notifications: true,
+            call_devices: CallDevicePreferences::default(),
         }
     }
 }
@@ -170,6 +207,11 @@ mod tests {
             send_typing_notifications: false,
             send_read_receipts: false,
             show_notifications: false,
+            call_devices: CallDevicePreferences {
+                microphone: Some("USB Microphone".into()),
+                speakers: Some("Headphones".into()),
+                camera: Some("v4l2|63616d657261".into()),
+            },
         };
         save(&path, &settings).unwrap();
         assert_eq!(load(&path).unwrap(), settings);
@@ -183,6 +225,17 @@ mod tests {
             serde_json::from_str(r#"{"theme_mode":"light","from_the_future":{"a":1}}"#).unwrap();
         assert_eq!(settings.theme_mode, ThemeMode::Light);
         assert_eq!(settings.accent, Accent::Pink);
+    }
+
+    #[test]
+    fn call_device_preferences_accept_missing_and_future_fields() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"call_devices":{"camera":"camera-id","future_device":"future-id"}}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.call_devices.microphone, None);
+        assert_eq!(settings.call_devices.speakers, None);
+        assert_eq!(settings.call_devices.camera.as_deref(), Some("camera-id"));
     }
 
     #[test]

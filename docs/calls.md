@@ -1,6 +1,11 @@
 # Calls
 
-Group voice calls and screen sharing in rooms, compatible with Element Call.
+Group voice and video calls and screen sharing in rooms, compatible with Element Call.
+
+Use **Devices** in the call panel or **Voice & video** in Settings to choose
+a microphone, speakers, and camera. These choices persist in `settings.json`.
+The camera starts off in every call. **Turn camera on** publishes video and
+adds a **You** tile to the call panel.
 
 ## How it works
 
@@ -13,8 +18,9 @@ Group voice calls and screen sharing in rooms, compatible with Element Call.
   copies of `matrix-sdk` in the tree, `Room` and `Client` types stop matching.
 * `crates/diddy-call` is the thin adapter. It turns the SDK's roster and status
   into plain data (`CallSessionView`), runs the microphone and speakers
-  (`cpal` via `rodio`, with libwebrtc's echo canceller) and screen capture
-  (libwebrtc's desktop capturer), and converts remote video to BGRA for GPUI.
+  (`cpal` via `rodio`, with libwebrtc's echo canceller), camera capture
+  (`camera-rs`), and screen capture (libwebrtc's desktop capturer). It publishes
+  camera frames as I420 and converts video to BGRA for GPUI.
 * `diddy-core` exposes `join_call`, `leave_call`, `set_call_muted`,
   `set_call_deafened`, `start_call_screen_share`, device selection and emits
   `CoreEvent::Call`.
@@ -31,6 +37,10 @@ Group voice calls and screen sharing in rooms, compatible with Element Call.
   account's device must be verified for others to hear it, and vice versa.
 * Sliding sync must deliver sticky events (`matrix-sdk-ui/unstable-msc4354`);
   without it nobody shows up as being in a call.
+* Camera capture uses V4L2 on Linux, AVFoundation on macOS, and Media Foundation
+  on Windows. The Linux backend needs access to `/dev/video*`. The Flatpak
+  manifest exposes GPU devices only, and the camera backend has no PipeWire
+  camera portal support.
 
 ## Building
 
@@ -44,10 +54,5 @@ On the local T3 builder: `. ~/.local/diddy-env.sh && . ~/.local/diddy-livekit-en
 The `ring` (LiveKit) and `aws-lc-rs` (matrix-sdk) rustls providers both end up
 in the tree; `Core::new` installs `aws-lc-rs` explicitly.
 
-## Not done yet
-
-* Camera: the SDK takes frames from the host and no capture backend is wired
-  up. `CAMERA_CAPTURE_AVAILABLE` is `false` and the button is disabled.
-* Device pickers in the UI (the core API exists).
-* Nothing here has been run against a real LiveKit server or with audio
-  hardware.
+The call stack still needs testing against a real LiveKit server with audio
+and video hardware.

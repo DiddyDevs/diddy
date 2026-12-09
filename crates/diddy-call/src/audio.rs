@@ -61,23 +61,24 @@ fn device_name(device: &cpal::Device) -> Option<String> {
     device.name().ok()
 }
 
-fn find_device(
-    devices: impl Iterator<Item = cpal::Device>,
+fn find_device<I: Iterator<Item = cpal::Device>>(
+    devices: impl FnOnce() -> Result<I>,
     wanted: Option<&str>,
     fallback: Option<cpal::Device>,
-) -> Option<cpal::Device> {
-    match wanted {
-        Some(wanted) => {
-            let found = devices
-                .into_iter()
-                .find(|device| device_name(device).as_deref() == Some(wanted));
-            if found.is_none() {
-                warn!("audio device {wanted:?} not found, using the default");
-            }
-            found.or(fallback)
+    allow_fallback: bool,
+) -> Result<Option<cpal::Device>> {
+    if let Some(wanted) = wanted {
+        if let Some(device) =
+            devices()?.find(|device| device_name(device).as_deref() == Some(wanted))
+        {
+            return Ok(Some(device));
         }
-        None => fallback,
+        if !allow_fallback {
+            bail!("The selected audio device is no longer available.");
+        }
+        warn!("audio device {wanted:?} not found, using the default");
     }
+    Ok(fallback)
 }
 
 /// Microphones and speakers the system offers. A device's ID is its name.
@@ -121,6 +122,7 @@ impl Capture {
         device: Option<&str>,
         processing: Processing,
         frames: async_channel::Sender<AudioFrame>,
+        allow_fallback: bool,
     ) -> Result<Self> {
         let wanted = device.map(str::to_owned);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -128,7 +130,7 @@ impl Capture {
         let thread = std::thread::Builder::new()
             .name("diddy-mic".into())
             .spawn(move || {
-                let stream = open_input(wanted.as_deref(), processing, frames);
+                let stream = open_input(wanted.as_deref(), processing, frames, allow_fallback);
                 match stream {
                     Ok(stream) => {
                         let _ = ready_tx.send(Ok(()));
@@ -165,13 +167,15 @@ fn open_input(
     wanted: Option<&str>,
     processing: Processing,
     frames: async_channel::Sender<AudioFrame>,
+    allow_fallback: bool,
 ) -> Result<cpal::Stream> {
     let host = cpal::default_host();
     let device = find_device(
-        host.input_devices().context("no audio input system")?,
+        || host.input_devices().context("no audio input system"),
         wanted,
         host.default_input_device(),
-    )
+        allow_fallback,
+    )?
     .context("no microphone found")?;
     let supported = device
         .default_input_config()
@@ -270,7 +274,11 @@ pub struct Playback {
 }
 
 impl Playback {
-    pub fn start(device: Option<&str>, processing: Processing) -> Result<Self> {
+    pub fn start(
+        device: Option<&str>,
+        processing: Processing,
+        allow_fallback: bool,
+    ) -> Result<Self> {
         let mix = PlaybackMix(Arc::new(Mutex::new(Mixer::default())));
         let wanted = device.map(str::to_owned);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -279,7 +287,7 @@ impl Playback {
         let thread = std::thread::Builder::new()
             .name("diddy-speakers".into())
             .spawn(move || {
-                let stream = open_output(wanted.as_deref(), source_mix, processing);
+                let stream = open_output(wanted.as_deref(), source_mix, processing, allow_fallback);
                 match stream {
                     Ok(stream) => {
                         let _ = ready_tx.send(Ok(()));
@@ -324,13 +332,15 @@ fn open_output(
     wanted: Option<&str>,
     mix: PlaybackMix,
     processing: Processing,
+    allow_fallback: bool,
 ) -> Result<rodio::OutputStream> {
     let host = cpal::default_host();
     let device = find_device(
-        host.output_devices().context("no audio output system")?,
+        || host.output_devices().context("no audio output system"),
         wanted,
         host.default_output_device(),
-    )
+        allow_fallback,
+    )?
     .context("no speakers found")?;
     let mut stream = OutputStreamBuilder::from_device(device)
         .and_then(|builder| builder.open_stream_or_fallback())

@@ -25,7 +25,7 @@ mod update;
 pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
-    ShareSource, VideoFrame, VideoSource, VideoStream,
+    MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
 };
 pub use encryption::{
     BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,

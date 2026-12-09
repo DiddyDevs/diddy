@@ -6,9 +6,11 @@ use diddy_core::settings::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FontWeight, MouseButton, Window, actions, div, px,
+    AnyElement, App, Context, Entity, EventEmitter, FontWeight, MouseButton, Window, actions, div,
+    px,
 };
 
+use super::call_devices::DevicePicker;
 use crate::components::{Button, SegmentedControl, Toggle, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _};
@@ -22,13 +24,21 @@ pub enum SettingsEvent {
     Close,
 }
 
-pub struct SettingsView;
+pub struct SettingsView {
+    devices: Entity<DevicePicker>,
+}
 
 impl SettingsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
-        Self
+        Self {
+            devices: cx.new(DevicePicker::new),
+        }
+    }
+
+    pub fn refresh_devices(&self, cx: &mut App) {
+        self.devices.update(cx, DevicePicker::refresh);
     }
 }
 
@@ -45,6 +55,11 @@ impl Render for SettingsView {
             .child(appearance_section(&settings, cx))
             .child(privacy_section(&settings, cx))
             .child(notifications_section(&settings, cx))
+            .child(section(
+                &theme,
+                "Voice & video",
+                vec![self.devices.clone().into_any_element()],
+            ))
             .child(about_section(&theme));
 
         let panel = v_flex()
