@@ -16,6 +16,7 @@ use crate::notifications::Notifications;
 use crate::paths::AppPaths;
 use crate::room_state;
 use crate::session::{self, StoredSession};
+use crate::update::{self, UpdateAsset, UpdateOutcome};
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -74,6 +75,7 @@ impl Core {
             .build()
             .context("failed to start the Tokio runtime")?;
         let (events, receiver) = async_channel::unbounded();
+        runtime.spawn(update::watch(events.clone()));
         let core = Self {
             inner: Arc::new(Inner {
                 runtime: Some(runtime),
@@ -126,6 +128,10 @@ impl Core {
     pub fn logout(&self) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.logout_inner().await })
+    }
+
+    pub fn install_update(&self, asset: UpdateAsset) -> CoreFuture<UpdateOutcome> {
+        self.run(update::install(asset))
     }
 
     /// Sends `body` as Markdown.

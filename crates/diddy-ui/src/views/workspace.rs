@@ -118,11 +118,14 @@ impl Render for Workspace {
                 .text_color(theme.danger_foreground)
                 .child("Your session has expired. Sign out and sign in again.")
         });
+        let notices = expired
+            .into_iter()
+            .chain(super::update_banner::render(&self.state, cx));
         let verify_banner = self.security.update(cx, |security, cx| security.banner(cx));
         v_flex()
             .size_full()
             .relative()
-            .children(expired)
+            .children(notices)
             .children(verify_banner)
             .child(
                 h_flex()

@@ -9,6 +9,7 @@ use gpui::{App, Entity, Global};
 
 use crate::desktop;
 use crate::rail::{self, RailSelection};
+use crate::views::update_banner::Updates;
 
 pub struct GlobalAppState(pub Entity<AppState>);
 
@@ -35,6 +36,7 @@ pub struct AppState {
     /// Closed flows; late events for them must not reopen the dialog.
     dismissed_verifications: HashSet<String>,
     window_focused: bool,
+    pub(crate) updates: Updates,
 }
 
 impl AppState {
@@ -74,6 +76,7 @@ impl AppState {
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
             window_focused: false,
+            updates: Updates::default(),
         }
     }
 
@@ -215,6 +218,13 @@ impl AppState {
                     desktop::show_notification(room_id, title, body, cx);
                 }
                 return;
+            }
+            CoreEvent::UpdateAvailable {
+                version,
+                notes_url,
+                asset,
+            } => {
+                self.updates.announce(version, notes_url, asset);
             }
         }
         cx.notify();

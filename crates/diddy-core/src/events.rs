@@ -76,4 +76,10 @@ pub enum CoreEvent {
         body: String,
         is_highlight: bool,
     },
+    UpdateAvailable {
+        version: String,
+        notes_url: String,
+        /// Absent when the user should install through their package manager or the release page.
+        asset: Option<crate::UpdateAsset>,
+    },
 }

@@ -34,4 +34,4 @@ Feature reference: the [previous client](https://github.com/Lndr2501/diddy).
 - [ ] Linux: AppImage, .deb/.rpm, Flatpak, Nix
 - [ ] macOS: signed and notarised .app/.dmg
 - [ ] Windows: signed installer
-- [ ] Auto-update
+- [x] Auto-update

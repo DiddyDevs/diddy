@@ -13,6 +13,7 @@ mod room_state;
 mod service;
 mod session;
 mod spaces;
+mod update;
 
 pub use encryption::{
     BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
@@ -23,6 +24,7 @@ pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState};
 pub use paths::AppPaths;
 pub use service::{Core, LoginRequest};
+pub use update::{UpdateAsset, UpdateOutcome};
 
 /// Shown in the user's device list on the homeserver.
 pub const DEVICE_DISPLAY_NAME: &str = "Diddy Desktop";
