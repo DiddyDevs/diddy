@@ -1,0 +1,68 @@
+; Inno Setup script for the Diddy installer.
+; Build with: ISCC.exe /DAppVersion=<version> packaging\windows\diddy.iss
+; CI runs it in .github/workflows/release-windows.yml.
+;
+; Per-user by default (no admin rights, installs under %LocalAppData%\Programs).
+; The installer dialog offers "Install for all users", which asks for admin
+; rights and installs under Program Files.
+
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+#ifndef SourceExe
+  #define SourceExe "..\..\target\release\diddy.exe"
+#endif
+
+#define MyAppName "Diddy"
+#define MyAppExeName "diddy.exe"
+; Must match app.diddy.Diddy (the Linux desktop ID and macOS bundle ID). Windows
+; uses it to group notifications under the Start menu shortcut.
+#define MyAppUserModelId "app.diddy.Diddy"
+
+[Setup]
+; Fixed forever: Windows identifies an installed app by this GUID, so changing it
+; would leave a second copy installed on upgrade.
+AppId={{8FDF5D08-7F23-46DB-A185-5E9D9B5F667E}
+AppName={#MyAppName}
+AppVersion={#AppVersion}
+AppVerName={#MyAppName} {#AppVersion}
+AppPublisher=DiddyDevs
+AppPublisherURL=https://github.com/DiddyDevs/diddy
+AppSupportURL=https://github.com/DiddyDevs/diddy/issues
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName={#MyAppName}
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+CloseApplications=yes
+UninstallDisplayName={#MyAppName}
+UninstallDisplayIcon={app}\{#MyAppExeName}
+SetupIconFile=diddy.ico
+WizardStyle=modern
+Compression=lzma2/max
+SolidCompression=yes
+OutputDir=..\..\dist
+OutputBaseFilename=Diddy-{#AppVersion}-windows-x64-setup
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelId}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelId}"; Tasks: desktopicon
+Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+
