@@ -17,6 +17,8 @@
 
 pub mod model;
 pub mod pcm;
+#[cfg(any(feature = "livekit", test))]
+mod soundboard;
 pub mod video;
 pub mod view;
 
@@ -28,6 +30,8 @@ pub mod audio;
     path = "camera_unsupported.rs"
 )]
 mod camera;
+#[cfg(feature = "livekit")]
+mod microphone;
 #[cfg(feature = "livekit")]
 pub mod observe;
 #[cfg(feature = "livekit")]

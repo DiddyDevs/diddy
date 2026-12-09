@@ -248,6 +248,11 @@ where
 pub struct PlaybackMix(Arc<Mutex<Mixer>>);
 
 impl PlaybackMix {
+    pub(crate) fn push_soundboard(&self, samples: &[f32]) {
+        // MatrixRTC member IDs are nonempty. Keep the local clip in its own queue.
+        self.lock().push("", samples);
+    }
+
     /// Queues a frame from `member`, converting it to mono 48 kHz.
     pub fn push(&self, member: &str, frame: &AudioFrame, resampler: &mut Resampler) {
         let samples: Vec<f32> = frame.data.iter().copied().map(i16_to_f32).collect();
@@ -263,6 +268,21 @@ impl PlaybackMix {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Mixer> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+impl PlaybackMix {
+    /// A mix no device reads from.
+    pub(crate) fn detached() -> Self {
+        Self(Arc::new(Mutex::new(Mixer::default())))
+    }
+
+    /// Takes the next 10 ms, as the speakers would.
+    pub(crate) fn take_frame(&self) -> [f32; FRAME_SAMPLES] {
+        let mut frame = [0.0; FRAME_SAMPLES];
+        self.lock().mix(&mut frame);
+        frame
     }
 }
 
