@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{Entity, ExternalPaths, Focusable, FontWeight, Window, div, px};
+use gpui::{Entity, ExternalPaths, Focusable, FontWeight, SharedString, Task, Window, div, px};
 
 use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
@@ -11,6 +11,7 @@ use super::timeline::TimelineView;
 use super::{CallPanel, SecurityCenter, Sidebar, call};
 use crate::components::{Avatar, Button, InputEvent, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPicker, EmojiPickerEvent};
+use crate::plugins;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
@@ -35,6 +36,10 @@ pub struct Workspace {
     attachments: Entity<Attachments>,
     /// The full-size picture overlay, open while the user looks at one.
     viewer: Option<Entity<ImageViewer>>,
+    /// A plugin's slash command is running; Enter waits for it.
+    command_running: bool,
+    /// Why the last slash command failed, and the room it was run in.
+    command_error: Option<(String, SharedString)>,
 }
 
 impl Workspace {
@@ -123,6 +128,8 @@ impl Workspace {
             message_ui: Default::default(),
             attachments,
             viewer: None,
+            command_running: false,
+            command_error: None,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -130,6 +137,9 @@ impl Workspace {
     }
 
     fn on_composer_change(&mut self, cx: &mut Context<Self>) {
+        if self.command_error.take().is_some() {
+            cx.notify();
+        }
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
@@ -216,10 +226,14 @@ impl Workspace {
         let Some(room_id) = state.selected_room.clone() else {
             return;
         };
-        if body.is_empty() {
+        if body.is_empty() || self.command_running {
             return;
         }
-        let send = state.core().send_text(room_id, body);
+        if let Some(command) = plugins::run_command(&body, &room_id, cx) {
+            self.await_command(command, room_id, window, cx);
+            return;
+        }
+        let send = self.state.read(cx).core().send_text(room_id, body);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.stop_typing(cx);
@@ -229,6 +243,42 @@ impl Workspace {
             if let Err(err) = send.await {
                 tracing::warn!("sending failed: {err:#}");
             }
+        })
+        .detach();
+    }
+
+    /// Clears the composer once a plugin's slash command succeeded; keeps
+    /// what was typed and says why if it did not.
+    fn await_command(
+        &mut self,
+        command: Task<Result<(), String>>,
+        room_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = self.composer.read(cx).value().to_string();
+        self.command_running = true;
+        self.command_error = None;
+        self.stop_typing(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = command.await;
+            this.update_in(cx, |this, window, cx| {
+                this.command_running = false;
+                match result {
+                    Ok(()) => {
+                        // Unless something else was typed in the meantime.
+                        if this.composer.read(cx).value() == typed {
+                            this.composer
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        this.timeline
+                            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+                    }
+                    Err(message) => this.command_error = Some((room_id, message.into())),
+                }
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -248,6 +298,18 @@ impl Workspace {
                 )
                 .into_any_element();
         };
+
+        let command_error = self
+            .command_error
+            .as_ref()
+            .filter(|(room_id, _)| *room_id == room.id)
+            .map(|(_, message)| {
+                div()
+                    .px_4()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(message.clone())
+            });
 
         v_flex()
             .flex_1()
@@ -282,6 +344,7 @@ impl Workspace {
             .child(self.timeline.clone())
             .children(self.render_mode_bar(cx))
             .child(self.attachments.clone())
+            .children(command_error)
             .child(
                 h_flex()
                     .relative()

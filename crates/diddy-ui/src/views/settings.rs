@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use super::call_devices::DevicePicker;
+use super::plugins_settings::PluginsSettings;
 use crate::components::{Button, SegmentedControl, Toggle, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _};
@@ -26,6 +27,7 @@ pub enum SettingsEvent {
 
 pub struct SettingsView {
     devices: Entity<DevicePicker>,
+    plugins: Entity<PluginsSettings>,
 }
 
 impl SettingsView {
@@ -34,6 +36,7 @@ impl SettingsView {
             .detach();
         Self {
             devices: cx.new(DevicePicker::new),
+            plugins: cx.new(PluginsSettings::new),
         }
     }
 
@@ -60,6 +63,7 @@ impl Render for SettingsView {
                 "Voice & video",
                 vec![self.devices.clone().into_any_element()],
             ))
+            .child(self.plugins.clone())
             .child(about_section(&theme));
 
         let panel = v_flex()
@@ -287,7 +291,11 @@ fn about_section(theme: &theme::Theme) -> AnyElement {
     .into_any_element()
 }
 
-fn section(theme: &theme::Theme, title: &str, rows: Vec<AnyElement>) -> impl IntoElement {
+pub(super) fn section(
+    theme: &theme::Theme,
+    title: &str,
+    rows: Vec<AnyElement>,
+) -> impl IntoElement {
     v_flex()
         .gap_3()
         .child(

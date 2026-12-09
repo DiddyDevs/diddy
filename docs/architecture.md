@@ -10,7 +10,8 @@ covers building and changing the code.
 ```
 diddy (binary) ──> diddy-ui ──> diddy-core ──> diddy-call
                       │
-                      └──────────────────────> diddy-audio
+                      ├──────────────────────> diddy-audio
+                      └──────────────────────> diddy-plugins
 ```
 
 | Crate | Path | Role |
@@ -20,6 +21,7 @@ diddy (binary) ──> diddy-ui ──> diddy-core ──> diddy-call
 | `diddy-ui` | `crates/diddy-ui` | The GPUI 0.3.0 front end (upstream Zed GPUI, not gpui-component/gpui-kit). Views read [`AppState`](../crates/diddy-ui/src/state.rs) and call `Core` commands; it has no matrix-sdk dependency at all. |
 | `diddy-call` | `crates/diddy-call` | A thin adapter between Element's MatrixRTC SDK (`matrix-rust-rtc`) and the UI: call roster as plain data, microphone/speaker I/O, screen capture, video conversion. The `livekit` feature (default) pulls in the media stack; without it every call command fails with a clear message. See [calls.md](calls.md). |
 | `diddy-audio` | `crates/diddy-audio` | App sounds (synthesised) and the local soundboard, independent of the UI and Matrix. Playback runs on its own thread via `rodio`. |
+| `diddy-plugins` | `crates/diddy-plugins` | The sandboxed WebAssembly plugin host (wasmtime): manifests, installing, permissions, limits and routing events to plugins. See [plugins.md](plugins.md). |
 | `xtask` | `crates/xtask` | Release tooling run by `release.yml` (`cargo xtask plan`, `cargo xtask set-version`). Not linked into the app; see [RELEASING.md](RELEASING.md). |
 
 Dependency rules that keep this honest:
@@ -32,7 +34,7 @@ Dependency rules that keep this honest:
   conversions ([`pcm.rs`](../crates/diddy-call/src/pcm.rs),
   [`video.rs`](../crates/diddy-call/src/video.rs)) are pure and build with and
   without the `livekit` feature.
-- `diddy-audio` depends on neither GPUI nor Matrix.
+- `diddy-audio` and `diddy-plugins` depend on neither GPUI nor Matrix.
 
 ### Pinned git dependencies
 
@@ -319,6 +321,7 @@ which is how two accounts run side by side.
 | `stores/<random>/` | login/registration | One encrypted SQLite store per login (passphrase in the keychain). Deleted on logout and on failed login. |
 | `emoji-recents.json` | [`emoji/mod.rs`](../crates/diddy-ui/src/emoji/mod.rs) | The 30 most used emoji, ranked by frequency then recency. |
 | `soundboard/` | [`soundboard.rs`](../crates/diddy-audio/src/soundboard.rs) | `soundboard.json` metadata plus `<uuid>.<ogg|mp3|wav|flac>` clip files (≤ 1 MB each), guarded by a lock file. |
+| `plugins/` | [`store.rs`](../crates/diddy-plugins/src/store.rs) | One folder per installed plugin (manifest, component, its data) and `state.json` with what is enabled and which permissions were granted. |
 
 The window title, tray icon and macOS dock badge show the summed unread count
 ([`desktop.rs`](../crates/diddy-ui/src/desktop.rs),
@@ -377,6 +380,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/media_cache.rs`](../crates/diddy-ui/src/media_cache.rs) — Decoded timeline pictures and blurhash placeholders, and the state of "Save" downloads.
 - [`src/media_model.rs`](../crates/diddy-ui/src/media_model.rs) — Pure helpers for media: box sizes, labels, upload progress, safe file names.
 - [`src/audio.rs`](../crates/diddy-ui/src/audio.rs) — `Audio` global wrapping the `diddy-audio` player and soundboard.
+- [`src/plugins.rs`](../crates/diddy-ui/src/plugins.rs) — `Plugins` global around the plugin host: delivers new messages, runs slash commands, performs what plugins ask for.
 - [`src/desktop.rs`](../crates/diddy-ui/src/desktop.rs) — App identity, system notifications (tagged per room), unread totals, window title.
 - [`src/assets.rs`](../crates/diddy-ui/src/assets.rs) — Compiled-in SVG assets (logo, app icon, spinner) as a GPUI `AssetSource`.
 - [`src/call_state.rs`](../crates/diddy-ui/src/call_state.rs) — `CallUiState`: which rooms have calls, our session, join/error state from `CallEvent`s.
@@ -414,6 +418,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/attachments.rs`](../crates/diddy-ui/src/views/attachments.rs) — Files waiting to be sent (picked, dropped or pasted), in a bar above the composer.
 - [`src/views/security.rs`](../crates/diddy-ui/src/views/security.rs) — Security center: verify banner, verification dialogs (emoji/QR), recovery key and backup dialogs, logout warning.
 - [`src/views/settings.rs`](../crates/diddy-ui/src/views/settings.rs) — Settings modal: appearance (theme, accent, text size), privacy, notifications, about.
+- [`src/views/plugins_settings.rs`](../crates/diddy-ui/src/views/plugins_settings.rs) — The Plugins settings section: install after showing permissions, enable, uninstall.
 - [`src/views/call.rs`](../crates/diddy-ui/src/views/call.rs) — Room-header call control and the call panel: participants, video tiles, mute/deafen/share controls.
 - [`src/views/call_devices.rs`](../crates/diddy-ui/src/views/call_devices.rs) — Shared camera/microphone/speaker pickers for the call panel's Devices popover and the Voice & video settings.
 - [`src/views/update_banner.rs`](../crates/diddy-ui/src/views/update_banner.rs) — Update banner and its install/download/restart state machine.
@@ -439,6 +444,17 @@ One line per file. Paths are relative to the repository root.
 - [`src/decode.rs`](../crates/diddy-audio/src/decode.rs) — Symphonia decoding of clips to interleaved PCM (≤ 5 s).
 - [`src/soundboard.rs`](../crates/diddy-audio/src/soundboard.rs) — The clip library in `<data dir>/soundboard`: metadata JSON, import/rename/emoji/volume/delete, lock file.
 - [`src/synthesis.rs`](../crates/diddy-audio/src/synthesis.rs) — Synthesised app sounds (sine/triangle waveforms) as rodio sources.
+
+### `crates/diddy-plugins` (plugin host)
+
+- [`src/lib.rs`](../crates/diddy-plugins/src/lib.rs) — Crate docs, bindings generated from [`wit/plugin.wit`](../crates/diddy-plugins/wit/plugin.wit), re-exports.
+- [`src/manifest.rs`](../crates/diddy-plugins/src/manifest.rs) — `plugin.json` and the permissions, strictly validated.
+- [`src/store.rs`](../crates/diddy-plugins/src/store.rs) — Installing from a folder or zip, enabling, uninstalling.
+- [`src/manager.rs`](../crates/diddy-plugins/src/manager.rs) — `PluginManager`, the application's only entry point: loads plugins, routes messages and commands, disables ones that keep crashing.
+- [`src/runtime.rs`](../crates/diddy-plugins/src/runtime.rs) — The wasmtime sandbox: fuel, wall clock and memory limits.
+- [`src/host.rs`](../crates/diddy-plugins/src/host.rs) — The functions plugins can call, each checking its permission; rate limits.
+- [`src/storage.rs`](../crates/diddy-plugins/src/storage.rs) — The size-limited key-value store per plugin.
+- [`src/api.rs`](../crates/diddy-plugins/src/api.rs) — Plain-data types exchanged with the application.
 
 ### `crates/xtask` (release tooling)
 

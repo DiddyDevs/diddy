@@ -5,6 +5,7 @@ mod image_viewer;
 mod login;
 mod media_message;
 mod message_actions;
+mod plugins_settings;
 mod register;
 mod root;
 mod security;

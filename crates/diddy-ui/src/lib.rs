@@ -11,6 +11,7 @@ mod images;
 mod media_cache;
 pub mod media_model;
 pub mod message_model;
+mod plugins;
 pub mod rail;
 pub mod rich_text;
 pub mod settings;
@@ -50,8 +51,10 @@ pub fn init(
         apply_settings_to_core(&settings_core, store.read(cx).settings());
     })
     .detach();
+    let plugin_dir = core.data_dir().join("plugins");
     let state = cx.new(|cx| AppState::new(core, events, cx));
     cx.set_global(state::GlobalAppState(state));
+    plugins::init(plugin_dir, cx);
     desktop::init(cx);
     leave_call_on_quit(cx);
 }

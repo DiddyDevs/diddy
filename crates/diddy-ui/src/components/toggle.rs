@@ -16,7 +16,7 @@ pub struct Toggle {
 }
 
 impl Toggle {
-    pub fn new(id: &'static str, checked: bool) -> Self {
+    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
         Self {
             id: id.into(),
             checked,
