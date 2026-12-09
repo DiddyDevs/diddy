@@ -132,6 +132,11 @@ impl Core {
             .store(send_read_receipts, Ordering::Relaxed);
     }
 
+    /// Where per-profile files such as emoji recents belong.
+    pub fn data_dir(&self) -> std::path::PathBuf {
+        self.inner.paths.data_dir().to_path_buf()
+    }
+
     pub fn set_notifications_enabled(&self, enabled: bool) {
         self.inner.notifications.set_enabled(enabled);
     }

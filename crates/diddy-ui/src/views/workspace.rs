@@ -1,11 +1,12 @@
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{Entity, FontWeight, Window, div, px};
+use gpui::{Entity, Focusable, FontWeight, Window, div, px};
 
 use super::timeline::TimelineView;
 use super::{SecurityCenter, Sidebar};
-use crate::components::{Avatar, InputEvent, TextInput, h_flex, v_flex};
+use crate::components::{Avatar, Button, InputEvent, TextInput, h_flex, v_flex};
+use crate::emoji::{self, EmojiPicker, EmojiPickerEvent};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
@@ -19,6 +20,8 @@ pub struct Workspace {
     typing: TypingNotifier,
     /// Bumped on every edit; an idle timer only fires if it is still current.
     typing_generation: u64,
+    /// Open while the user picks an emoji for the composer.
+    emoji_picker: Option<Entity<EmojiPicker>>,
 }
 
 impl Workspace {
@@ -55,6 +58,7 @@ impl Workspace {
             timeline,
             typing: TypingNotifier::default(),
             typing_generation: 0,
+            emoji_picker: None,
         }
     }
 
@@ -83,6 +87,36 @@ impl Workspace {
         .detach();
     }
 
+    fn toggle_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.emoji_picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let recents = self
+            .state
+            .read(cx)
+            .core()
+            .data_dir()
+            .join("emoji-recents.json");
+        let picker = cx.new(|cx| EmojiPicker::new(recents, window, cx));
+        cx.subscribe_in(
+            &picker,
+            window,
+            |this, _, event: &EmojiPickerEvent, window, cx| {
+                if let EmojiPickerEvent::Picked(emoji) = event {
+                    this.composer
+                        .update(cx, |input, cx| input.insert(emoji, window, cx));
+                }
+                this.emoji_picker = None;
+                this.composer.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            },
+        )
+        .detach();
+        self.emoji_picker = Some(picker);
+        cx.notify();
+    }
+
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
         if let Some((room_id, typing)) = self.typing.stop() {
             self.send_typing(room_id, typing, cx);
@@ -107,7 +141,7 @@ impl Workspace {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let body = self.composer.read(cx).value().trim().to_string();
+        let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
         let state = self.state.read(cx);
         let Some(room_id) = state.selected_room.clone() else {
             return;
@@ -163,7 +197,23 @@ impl Workspace {
                     ),
             )
             .child(self.timeline.clone())
-            .child(div().p_3().child(self.composer.clone()))
+            .child(
+                h_flex()
+                    .relative()
+                    .p_3()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                    .child(Button::new("emoji", "☺").ghost().on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_emoji_picker(window, cx)),
+                    ))
+                    .children(self.emoji_picker.clone().map(|picker| {
+                        div()
+                            .absolute()
+                            .bottom(px(56.))
+                            .right(px(12.))
+                            .child(picker)
+                    })),
+            )
             .into_any_element()
     }
 }

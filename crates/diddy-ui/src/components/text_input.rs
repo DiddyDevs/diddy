@@ -245,6 +245,12 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Inserts `text` at the cursor, replacing the selection, as one undo step.
+    pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selected_range.clone();
+        self.edit(range, text, EditKind::Atomic, window, cx);
+    }
+
     fn cursor_offset(&self) -> usize {
         if self.selection_reversed {
             self.selected_range.start
