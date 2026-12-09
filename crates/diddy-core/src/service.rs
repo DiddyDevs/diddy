@@ -68,6 +68,9 @@ struct Inner {
     idle: AtomicBool,
     is_dnd: AtomicBool,
     timelines: timelines::Timelines,
+    /// Privacy settings; see [`Core::set_privacy`].
+    send_typing: AtomicBool,
+    public_receipts: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -112,9 +115,21 @@ impl Core {
                 idle: AtomicBool::new(false),
                 is_dnd: AtomicBool::new(false),
                 timelines: Default::default(),
+                send_typing: AtomicBool::new(true),
+                public_receipts: AtomicBool::new(true),
             }),
         };
         Ok((core, receiver))
+    }
+
+    /// Without typing notices only "stopped typing" is still sent, so nobody
+    /// is left showing as typing. Without public receipts, reading a room sends
+    /// a private receipt: unread counts still sync, others see nothing.
+    pub fn set_privacy(&self, send_typing: bool, send_read_receipts: bool) {
+        self.inner.send_typing.store(send_typing, Ordering::Relaxed);
+        self.inner
+            .public_receipts
+            .store(send_read_receipts, Ordering::Relaxed);
     }
 
     pub fn set_notifications_enabled(&self, enabled: bool) {
@@ -128,7 +143,7 @@ impl Core {
 
     /// Check again at presentation time in case the window or setting changed.
     pub fn notifications_allowed_in(&self, room_id: &str) -> bool {
-        self.inner.notifications.allows_room(room_id)
+        !self.is_dnd() && self.inner.notifications.allows_room(room_id)
     }
 
     /// Resolves to `true` if a stored session was restored and sync started.
@@ -181,6 +196,7 @@ impl Core {
             };
             core.persist_presence(&settings).await?;
             *core.inner.presence.lock().await = settings.clone();
+            core.emit(CoreEvent::OwnPresence(settings.clone()));
             core.inner.idle.store(false, Ordering::Relaxed);
             core.inner
                 .is_dnd
@@ -354,8 +370,14 @@ impl Core {
         self.inner
             .is_dnd
             .store(settings.presence.is_dnd(), Ordering::Relaxed);
-        apply_presence(&client, &settings, settings.presence, true).await?;
-        publish_dnd_marker(&client, settings.presence.is_dnd()).await?;
+        // Presence is optional on many servers; it must never block signing in.
+        if let Err(err) = apply_presence(&client, &settings, settings.presence, true).await {
+            warn!("setting the presence failed: {err:#}");
+        }
+        if let Err(err) = publish_dnd_marker(&client, settings.presence.is_dnd()).await {
+            warn!("publishing the DND marker failed: {err:#}");
+        }
+        self.emit(CoreEvent::OwnPresence(settings.clone()));
 
         let events = self.inner.events.clone();
         client.add_event_handler(move |event: PresenceEvent| {

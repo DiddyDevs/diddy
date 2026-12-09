@@ -234,7 +234,7 @@ fn notifications_section(settings: &Settings, cx: &App) -> AnyElement {
         vec![row(
             &theme,
             "Show notifications",
-            Some("Notify about new messages. Not active yet."),
+            Some("Desktop notifications and sounds for messages that match your push rules."),
             Toggle::new("notifications", settings.show_notifications)
                 .on_change(|value, _, cx| prefs::edit(cx, |s| s.show_notifications = value)),
         )],

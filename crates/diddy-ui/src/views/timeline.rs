@@ -2,6 +2,9 @@
 //! visible rows, sticks to the bottom, loads history when scrolled to the top
 //! and keeps the room's read receipt up to date.
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use diddy_core::{
     CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, PAGINATION_BATCH, SendState,
     TimelineItem, TimelineUpdate, UserRef,
@@ -13,8 +16,9 @@ use gpui::{
 };
 
 use crate::components::{Avatar, Button, Spinner, h_flex, v_flex};
+use crate::rich_text::{RichText, rich_text_element};
 use crate::state::AppState;
-use crate::theme::{self, ActiveTheme as _};
+use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{
     self as model, MAX_RECEIPT_AVATARS, RowChange, apply_diff, is_group_start, neighbours,
     summarise_receipts, typing_text,
@@ -50,6 +54,9 @@ pub struct TimelineView {
     /// Event the room was last marked as read up to.
     last_read_event: Option<String>,
     typing: Vec<String>,
+    /// Parsed message bodies by item id, with the source they were parsed
+    /// from so edits are re-parsed. Also keeps revealed spoilers across frames.
+    rich: HashMap<String, (String, Rc<RichText>)>,
 }
 
 impl TimelineView {
@@ -87,6 +94,7 @@ impl TimelineView {
             at_bottom: true,
             last_read_event: None,
             typing: Vec::new(),
+            rich: HashMap::new(),
         }
     }
 
@@ -109,6 +117,7 @@ impl TimelineView {
             detach_logged(cx, core.close_room(old), "closing the room");
         }
         self.items.clear();
+        self.rich.clear();
         self.list.reset(0);
         self.list.set_follow_mode(FollowMode::Tail);
         self.loaded = false;
@@ -298,8 +307,10 @@ impl TimelineView {
         match &item.kind {
             ItemKind::Event(event) => {
                 let event = event.clone();
+                let id = item.id.clone();
                 let group_start = is_group_start(&self.items, ix);
-                self.render_event(ix, &event, group_start, cx)
+                let rich = self.rich_text_for(id, &event);
+                self.render_event(ix, &event, group_start, rich, cx)
             }
             ItemKind::DateDivider { timestamp_ms } => h_flex()
                 .px_4()
@@ -316,10 +327,10 @@ impl TimelineView {
                 .py_1()
                 .gap_3()
                 .text_xs()
-                .text_color(theme::brand())
-                .child(div().flex_1().h(px(1.)).bg(theme::brand()))
+                .text_color(theme.primary)
+                .child(div().flex_1().h(px(1.)).bg(theme.primary))
                 .child("New messages")
-                .child(div().flex_1().h(px(1.)).bg(theme::brand()))
+                .child(div().flex_1().h(px(1.)).bg(theme.primary))
                 .into_any_element(),
             ItemKind::TimelineStart => div()
                 .w_full()
@@ -332,11 +343,40 @@ impl TimelineView {
         }
     }
 
+    fn rich_text_for(&mut self, id: String, event: &EventItem) -> Option<Rc<RichText>> {
+        let EventContent::Message {
+            style,
+            body,
+            formatted_html,
+            ..
+        } = &event.content
+        else {
+            return None;
+        };
+        // Emotes are rendered with the sender's name in front, as plain text.
+        if *style == MessageStyle::Emote {
+            return None;
+        }
+        let source = formatted_html.as_ref().unwrap_or(body);
+        if let Some((cached_source, rich)) = self.rich.get(&id)
+            && cached_source == source
+        {
+            return Some(rich.clone());
+        }
+        let rich = Rc::new(match formatted_html {
+            Some(html) => RichText::from_html(html),
+            None => RichText::from_plain(body),
+        });
+        self.rich.insert(id, (source.clone(), rich.clone()));
+        Some(rich)
+    }
+
     fn render_event(
         &self,
         ix: usize,
         event: &EventItem,
         group_start: bool,
+        rich: Option<Rc<RichText>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -432,7 +472,7 @@ impl TimelineView {
                     .flex_1()
                     .min_w_0()
                     .children(header)
-                    .child(render_content(event, cx))
+                    .child(render_content(event, rich, cx))
                     .children(actions)
                     .children(receipts),
             )
@@ -448,7 +488,11 @@ fn latest_event_id(items: &[TimelineItem]) -> Option<&str> {
     })
 }
 
-fn render_content(event: &EventItem, cx: &mut Context<TimelineView>) -> AnyElement {
+fn render_content(
+    event: &EventItem,
+    rich: Option<Rc<RichText>>,
+    cx: &mut Context<TimelineView>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let muted = theme.muted_foreground;
     match &event.content {
@@ -458,14 +502,26 @@ fn render_content(event: &EventItem, cx: &mut Context<TimelineView>) -> AnyEleme
             edited,
             ..
         } => {
-            let text = match style {
-                MessageStyle::Emote => format!("* {} {body}", event.sender.name),
-                _ => body.clone(),
+            let content = match rich {
+                Some(rich) => {
+                    let emoji_only = rich.emoji_only();
+                    // Mentions only render as pills for now; opening profiles
+                    // and rooms from them comes with the profile card.
+                    div()
+                        .when(emoji_only, |el| el.text_size(px(32.)))
+                        .child(rich_text_element(&rich, &theme, |_| {}))
+                        .into_any_element()
+                }
+                None => match style {
+                    MessageStyle::Emote => format!("* {} {body}", event.sender.name),
+                    _ => body.clone(),
+                }
+                .into_any_element(),
             };
             div()
                 .when(*style == MessageStyle::Notice, |el| el.text_color(muted))
                 .when(*style == MessageStyle::Emote, |el| el.italic())
-                .child(text)
+                .child(content)
                 .when(*edited, |el| {
                     el.child(div().text_xs().text_color(muted).child(" (edited)"))
                 })

@@ -199,7 +199,8 @@ impl Core {
                 return Ok(());
             }
             tokio::time::sleep(READ_RECEIPT_DEBOUNCE).await;
-            let result = send_read_receipts(&timeline).await;
+            let public = core.inner.public_receipts.load(Ordering::Relaxed);
+            let result = send_read_receipts(&timeline, public).await;
             pending.store(false, Ordering::Release);
             result
         })
@@ -210,6 +211,9 @@ impl Core {
     pub fn set_typing(&self, room_id: String, typing: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            if typing && !core.inner.send_typing.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             let (_, room) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
             room.typing_notice(typing).await?;
             Ok(())
@@ -337,17 +341,25 @@ impl Core {
 
 /// Public read receipt and fully-read marker on the latest event. The SDK skips
 /// receipts that would not move forward.
-async fn send_read_receipts(timeline: &Timeline) -> Result<()> {
+async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
     match timeline.latest_event_id().await {
         Some(event_id) => {
-            let receipts = Receipts::new()
-                .public_read_receipt(event_id.clone())
-                .fully_read_marker(event_id);
+            let receipts = Receipts::new().fully_read_marker(event_id.clone());
+            let receipts = if public {
+                receipts.public_read_receipt(event_id)
+            } else {
+                receipts.private_read_receipt(event_id)
+            };
             timeline.send_multiple_receipts(receipts).await?;
         }
         // Nothing to point at: this just clears the manual "unread" flag.
         None => {
-            timeline.mark_as_read(ReceiptType::Read).await?;
+            let kind = if public {
+                ReceiptType::Read
+            } else {
+                ReceiptType::ReadPrivate
+            };
+            timeline.mark_as_read(kind).await?;
         }
     }
     Ok(())

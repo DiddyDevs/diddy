@@ -1,9 +1,8 @@
 //! User preferences, stored as `settings.json` in the data directory.
 //!
-//! The UI applies the theme mode, accent and text size. Everything else
-//! (compact layout, typing notifications, read receipts, system notifications)
-//! is stored and exposed for the features that read it later. Changing those
-//! fields has no effect yet.
+//! The UI applies the theme mode, accent and text size; the core enforces the
+//! privacy and notification switches. Only the compact layout is stored
+//! without effect so far.
 //!
 //! Loading is forward compatible: unknown keys are ignored, missing keys take
 //! their defaults, and unknown enum values fall back to the default variant, so
@@ -75,11 +74,11 @@ pub struct Settings {
     pub font_scale: u16,
     /// Denser message rows. Stored only, the timeline does not read it yet.
     pub compact_layout: bool,
-    /// Stored only, not sent yet.
+    /// Off: only "stopped typing" is sent.
     pub send_typing_notifications: bool,
-    /// Stored only, not sent yet.
+    /// Off: rooms are marked read with a private receipt.
     pub send_read_receipts: bool,
-    /// Stored only, no system notifications yet.
+    /// Desktop notifications and their sounds.
     pub show_notifications: bool,
 }
 

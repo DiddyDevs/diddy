@@ -95,6 +95,8 @@ pub enum CoreEvent {
         /// Absent when the user should install through their package manager or the release page.
         asset: Option<crate::UpdateAsset>,
     },
+    /// The user's own chosen presence and status message.
+    OwnPresence(crate::presence::PresenceSettings),
     /// Presence changed for a user in the current sync stream.
     Presence(UserPresence),
     /// Items of an open room's timeline changed. Only sent for rooms the UI

@@ -38,6 +38,12 @@ pub fn init(
     settings::init(settings_file, cx);
     theme::init(cx);
     components::init(cx);
+    apply_settings_to_core(&core, &settings::current(cx));
+    let settings_core = core.clone();
+    cx.observe(&settings::store(cx), move |store, cx| {
+        apply_settings_to_core(&settings_core, store.read(cx).settings());
+    })
+    .detach();
     let state = cx.new(|cx| AppState::new(core, events, cx));
     cx.set_global(state::GlobalAppState(state));
     desktop::init(cx);
@@ -73,4 +79,13 @@ pub fn show_main_window(cx: &mut App) {
         open_main_window(cx);
     }
     cx.activate(true);
+}
+
+/// Settings the core enforces itself, pushed again after every change.
+fn apply_settings_to_core(core: &Core, settings: &diddy_core::settings::Settings) {
+    core.set_notifications_enabled(settings.show_notifications);
+    core.set_privacy(
+        settings.send_typing_notifications,
+        settings.send_read_receipts,
+    );
 }

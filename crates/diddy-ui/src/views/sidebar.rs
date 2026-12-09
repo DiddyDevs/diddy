@@ -1,15 +1,17 @@
 //! Space rail, room list and the account footer.
 
-use diddy_core::{RoomSummary, SessionState, SpaceSummary, SyncState};
+use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
 use gpui::prelude::*;
 use gpui::{ElementId, Entity, FontWeight, SharedString, Window, div, px, svg};
 
 use super::SecurityCenter;
 use crate::assets::LOGO_MARK;
-use crate::components::{Avatar, Button, InputEvent, TextInput, Tooltip, h_flex, v_flex};
+use crate::components::{
+    Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex, v_flex,
+};
 use crate::rail::{self, ListEntry, RailSelection, Unread};
 use crate::state::AppState;
-use crate::theme::{self, ActiveTheme as _, Theme};
+use crate::theme::{ActiveTheme as _, Theme};
 
 const RAIL_WIDTH: f32 = 64.;
 const LIST_WIDTH: f32 = 240.;
@@ -23,6 +25,10 @@ pub struct Sidebar {
     dm_form_open: bool,
     dm_busy: bool,
     dm_error: Option<SharedString>,
+    /// Open while the user picks a presence; `None` when closed.
+    status_menu: Option<Entity<StatusMenu>>,
+    /// Typed but not yet sent; applied when the menu closes or a state is picked.
+    pending_status: Option<String>,
 }
 
 impl Sidebar {
@@ -53,7 +59,52 @@ impl Sidebar {
             dm_form_open: false,
             dm_busy: false,
             dm_error: None,
+            status_menu: None,
+            pending_status: None,
         }
+    }
+
+    fn toggle_status_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.status_menu.take().is_some() {
+            self.apply_status(None, cx);
+            cx.notify();
+            return;
+        }
+        let own = self.state.read(cx).own_presence.clone();
+        self.pending_status = None;
+        let menu =
+            cx.new(|cx| StatusMenu::new(window, cx, own.presence, own.status_message.as_deref()));
+        cx.subscribe(&menu, |this, _, event: &StatusMenuEvent, cx| match event {
+            StatusMenuEvent::PresenceSelected(presence) => this.apply_status(Some(*presence), cx),
+            // Sending on every keystroke would spam the server.
+            StatusMenuEvent::StatusMessageChanged(text) => this.pending_status = Some(text.clone()),
+            StatusMenuEvent::ClearStatus => {
+                this.pending_status = Some(String::new());
+                this.apply_status(None, cx);
+            }
+        })
+        .detach();
+        self.status_menu = Some(menu);
+        cx.notify();
+    }
+
+    /// Sends the chosen presence (or the current one) with the typed status.
+    fn apply_status(&mut self, presence: Option<Presence>, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let own = &state.own_presence;
+        let message = self.pending_status.take();
+        if presence.is_none() && message.is_none() {
+            return;
+        }
+        let presence = presence.unwrap_or(own.presence);
+        let message = message.or_else(|| own.status_message.clone());
+        let request = state.core().set_presence(presence, message);
+        cx.background_spawn(async move {
+            if let Err(err) = request.await {
+                tracing::warn!("setting the presence failed: {err:#}");
+            }
+        })
+        .detach();
     }
 
     /// Warns first if signing out would lose the encrypted history.
@@ -123,7 +174,7 @@ impl Sidebar {
             svg()
                 .path(LOGO_MARK)
                 .size(px(22.))
-                .text_color(theme::brand()),
+                .text_color(theme.primary),
             RailSelection::Home,
             &theme,
             cx,
@@ -434,17 +485,47 @@ impl Sidebar {
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let user_id = match &self.state.read(cx).session {
+        let state = self.state.read(cx);
+        let user_id = match &state.session {
             SessionState::LoggedIn { user_id, .. } => user_id.clone(),
             _ => String::new(),
         };
+        let own = state.own_presence.clone();
         h_flex()
             .p_3()
             .gap_2()
             .border_t_1()
             .border_color(theme.sidebar_border)
-            .child(Avatar::new(user_id.clone()).size(px(28.)))
-            .child(div().text_sm().flex_1().min_w_0().truncate().child(user_id))
+            .child(
+                h_flex()
+                    .id("own-status")
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.list_hover))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_status_menu(window, cx)),
+                    )
+                    .child(
+                        Avatar::new(user_id.clone())
+                            .size(px(28.))
+                            .presence(own.presence),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(div().text_sm().truncate().child(user_id))
+                            .children(own.status_message.map(|message| {
+                                div()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(theme.muted_foreground)
+                                    .child(message)
+                            })),
+                    ),
+            )
             .child(
                 Button::new("security", "Security")
                     .ghost()
@@ -465,6 +546,7 @@ impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         v_flex()
+            .relative()
             .h_full()
             .flex_none()
             .bg(theme.sidebar)
@@ -480,13 +562,18 @@ impl Render for Sidebar {
                     .child(self.render_list(cx)),
             )
             .child(self.render_footer(cx))
+            .children(
+                self.status_menu
+                    .clone()
+                    .map(|menu| div().absolute().bottom(px(60.)).left(px(8.)).child(menu)),
+            )
     }
 }
 
 /// Red-ish for mentions, grey for plain unread messages.
 fn unread_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<> {
     let color = if unread.highlights > 0 {
-        theme::brand()
+        theme.primary
     } else {
         theme.muted_foreground
     };

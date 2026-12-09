@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
-    Core, CoreEvent, EncryptionStatus, RoomSummary, SessionState, SpaceSummary, SyncState,
-    UserPresence, VerificationFlow, VerificationStage,
+    Core, CoreEvent, EncryptionStatus, PresenceSettings, RoomSummary, SessionState, SpaceSummary,
+    SyncState, UserPresence, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -21,6 +21,7 @@ pub struct AppState {
     pub sync: SyncState,
     pub rooms: Vec<RoomSummary>,
     pub presences: HashMap<String, UserPresence>,
+    pub own_presence: PresenceSettings,
     pub selected_room: Option<String>,
     pub session_expired: bool,
     pub spaces: Vec<SpaceSummary>,
@@ -72,6 +73,7 @@ impl AppState {
             sync: SyncState::Idle,
             rooms: Vec::new(),
             presences: HashMap::new(),
+            own_presence: PresenceSettings::default(),
             selected_room: None,
             session_expired: false,
             spaces: Vec::new(),
@@ -167,6 +169,7 @@ impl AppState {
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
                     self.presences.clear();
+                    self.own_presence = PresenceSettings::default();
                 }
                 if matches!(session, SessionState::LoggedIn { .. }) {
                     self.session_expired = false;
@@ -219,10 +222,18 @@ impl AppState {
                 room_id,
                 title,
                 body,
+                is_highlight,
                 ..
             } => {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
                     desktop::show_notification(room_id, title, body, cx);
+                    if let Some(audio) = cx.try_global::<crate::audio::Audio>() {
+                        audio.player.play(if is_highlight {
+                            crate::audio::AppSound::Mention
+                        } else {
+                            crate::audio::AppSound::Message
+                        });
+                    }
                 }
                 return;
             }
@@ -233,6 +244,7 @@ impl AppState {
             } => {
                 self.updates.announce(version, notes_url, asset);
             }
+            CoreEvent::OwnPresence(settings) => self.own_presence = settings,
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }
