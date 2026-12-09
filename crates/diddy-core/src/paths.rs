@@ -35,6 +35,11 @@ impl AppPaths {
         self.data.join("presence.json")
     }
 
+    /// User preferences, see [`crate::settings`].
+    pub fn settings_file(&self) -> PathBuf {
+        self.data.join("settings.json")
+    }
+
     /// One encrypted SQLite store per login lives below this directory.
     pub fn stores_dir(&self) -> PathBuf {
         self.data.join("stores")

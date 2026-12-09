@@ -14,6 +14,7 @@ pub mod presence;
 mod room_state;
 mod service;
 mod session;
+pub mod settings;
 mod spaces;
 mod update;
 
