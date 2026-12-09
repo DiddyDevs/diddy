@@ -54,3 +54,21 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+
+  # Dependency policy: licenses (must stay shippable under AGPL-3.0-only),
+  # security advisories, bans and source allow-lists. cargo-deny only resolves
+  # the dependency graph, so this needs neither the libwebrtc build nor a
+  # compiler toolchain beyond cargo itself.
+  deny:
+    name: Dependency policy (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The action runs in its own container with a Rust toolchain and a
+      # prebuilt cargo-deny; no system packages or libwebrtc build needed.
+      - uses: EmbarkStudios/cargo-deny-action@bb137d7af7e4fb67e5f82a49c4fce4fad40782fe # v2.0.20
+        with:
+          command: check licenses advisories bans sources
+          arguments: --locked
+          log-level: warn
