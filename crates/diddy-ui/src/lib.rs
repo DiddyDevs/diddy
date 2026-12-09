@@ -5,6 +5,7 @@ pub mod assets;
 pub mod audio;
 pub mod components;
 mod desktop;
+pub mod emoji;
 pub mod rail;
 pub mod rich_text;
 pub mod state;

@@ -1,0 +1,290 @@
+//! Searchable, virtualized emoji picker.
+
+use std::path::PathBuf;
+
+use emojis::{Emoji, SkinTone};
+use gpui::prelude::*;
+use gpui::{
+    Context, Entity, EventEmitter, KeyDownEvent, MouseButton, Render, UniformListScrollHandle,
+    Window, div, px, uniform_list,
+};
+
+use crate::components::{InputEvent, TextInput, h_flex, v_flex};
+use crate::theme::ActiveTheme;
+
+use super::{EmojiCategory, EmojiMatch, EmojiRecents, group_for_tab, search_with_skin_tone};
+
+const COLUMNS: usize = 8;
+const CATEGORIES: [(EmojiCategory, &str); 10] = [
+    (EmojiCategory::Recent, "Recent"),
+    (EmojiCategory::Smileys, "Smileys"),
+    (EmojiCategory::People, "People"),
+    (EmojiCategory::Animals, "Animals"),
+    (EmojiCategory::Food, "Food"),
+    (EmojiCategory::Activities, "Activities"),
+    (EmojiCategory::Travel, "Travel"),
+    (EmojiCategory::Objects, "Objects"),
+    (EmojiCategory::Symbols, "Symbols"),
+    (EmojiCategory::Flags, "Flags"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmojiPickerEvent {
+    Picked(String),
+    Dismissed,
+}
+
+pub struct EmojiPicker {
+    search_input: Entity<TextInput>,
+    query: String,
+    category: EmojiCategory,
+    skin_tone: SkinTone,
+    recents: EmojiRecents,
+    selected: usize,
+    hovered: Option<&'static Emoji>,
+    scroll_handle: UniformListScrollHandle,
+}
+
+impl EventEmitter<EmojiPickerEvent> for EmojiPicker {}
+
+impl EmojiPicker {
+    pub fn new(path: impl Into<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Search emoji"));
+        cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.query = this.search_input.read(cx).value().to_owned();
+                this.selected = 0;
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            search_input,
+            query: String::new(),
+            category: EmojiCategory::Smileys,
+            skin_tone: SkinTone::Default,
+            recents: EmojiRecents::new(path),
+            selected: 0,
+            hovered: None,
+            scroll_handle: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn results(&self) -> Vec<EmojiMatch> {
+        if !self.query.trim().is_empty() {
+            return search_with_skin_tone(&self.query, 200, self.skin_tone);
+        }
+        if self.category == EmojiCategory::Recent {
+            return self
+                .recents
+                .ranked()
+                .filter_map(emojis::get)
+                .map(|emoji| EmojiMatch {
+                    emoji,
+                    shortcode: emoji.shortcode().unwrap_or(""),
+                    score: 0,
+                })
+                .collect();
+        }
+        let Some(group) = group_for_tab(self.category) else {
+            return Vec::new();
+        };
+        group
+            .emojis()
+            .filter_map(|emoji| {
+                let selected = if self.skin_tone == SkinTone::Default {
+                    emoji
+                } else {
+                    emoji.with_skin_tone(self.skin_tone).unwrap_or(emoji)
+                };
+                Some(EmojiMatch {
+                    emoji: selected,
+                    shortcode: selected.shortcode().or(emoji.shortcode())?,
+                    score: 0,
+                })
+            })
+            .collect()
+    }
+
+    fn pick(&mut self, emoji: &Emoji, cx: &mut Context<Self>) {
+        let value = emoji.as_str().to_owned();
+        let _ = self.recents.record(&value);
+        cx.emit(EmojiPickerEvent::Picked(value));
+    }
+
+    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let count = self.results().len();
+        match key {
+            "up" if count > 0 => {
+                self.selected = self.selected.saturating_sub(COLUMNS);
+                cx.notify();
+            }
+            "down" if count > 0 => {
+                self.selected = (self.selected + COLUMNS).min(count.saturating_sub(1));
+                cx.notify();
+            }
+            "left" if count > 0 => {
+                self.selected = self.selected.saturating_sub(1);
+                cx.notify();
+            }
+            "right" if count > 0 => {
+                self.selected = (self.selected + 1).min(count.saturating_sub(1));
+                cx.notify();
+            }
+            "enter" if count > 0 => {
+                if let Some(result) = self.results().get(self.selected) {
+                    let emoji = result.emoji;
+                    self.pick(emoji, cx);
+                }
+            }
+            "escape" => cx.emit(EmojiPickerEvent::Dismissed),
+            _ => {}
+        }
+        let _ = window;
+    }
+}
+
+impl Render for EmojiPicker {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let results = self.results();
+        let row_count = results.len().div_ceil(COLUMNS);
+        let selected = self.selected;
+        let owner = cx.entity();
+        let categories = CATEGORIES.into_iter().map(|(category, label)| {
+            let active = self.category == category && self.query.is_empty();
+            let owner = owner.clone();
+            div()
+                .id(label)
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .text_color(if active {
+                    theme.primary
+                } else {
+                    theme.muted_foreground
+                })
+                .bg(if active {
+                    theme.list_active
+                } else {
+                    theme.background
+                })
+                .child(label)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    owner.update(cx, |this, cx| {
+                        this.category = category;
+                        this.selected = 0;
+                        cx.notify();
+                    });
+                })
+        });
+        let owner_for_rows = owner.clone();
+        let row_list = uniform_list("emoji-grid", row_count, move |rows, _window, cx| {
+            rows.map(|row| {
+                let start = row * COLUMNS;
+                let end = (start + COLUMNS).min(results.len());
+                let cells = (start..end).map(|index| {
+                    let hit = results[index];
+                    let owner = owner_for_rows.clone();
+                    let hover_owner = owner.clone();
+                    let chosen = index == selected;
+                    div()
+                        .id(index)
+                        .w(px(36.))
+                        .h(px(36.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .text_lg()
+                        .bg(if chosen {
+                            cx.theme().list_active
+                        } else {
+                            cx.theme().background
+                        })
+                        .child(hit.emoji.as_str())
+                        .on_hover(move |hovered, _, cx| {
+                            hover_owner.update(cx, |this, cx| {
+                                this.hovered = hovered.then_some(hit.emoji);
+                                cx.notify();
+                            });
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            owner.update(cx, |this, cx| this.pick(hit.emoji, cx));
+                        })
+                });
+                h_flex().gap_1().children(cells).into_any_element()
+            })
+            .collect::<Vec<_>>()
+        })
+        .track_scroll(&self.scroll_handle)
+        .h(px(220.));
+
+        let preview = self.hovered.map(|emoji| {
+            let shortcode = emoji.shortcode().unwrap_or("");
+            format!("{}  :{}:", emoji.name(), shortcode)
+        });
+        let tones = [
+            (SkinTone::Default, "Default"),
+            (SkinTone::Light, "Light"),
+            (SkinTone::MediumLight, "Medium light"),
+            (SkinTone::Medium, "Medium"),
+            (SkinTone::MediumDark, "Medium dark"),
+            (SkinTone::Dark, "Dark"),
+        ];
+        let tone_selector = h_flex()
+            .gap_1()
+            .children(tones.into_iter().map(|(tone, label)| {
+                let owner = owner.clone();
+                let active = self.skin_tone == tone;
+                div()
+                    .id(label)
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_xs()
+                    .bg(if active {
+                        theme.list_active
+                    } else {
+                        theme.background
+                    })
+                    .text_color(if active {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(label)
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        owner.update(cx, |this, cx| {
+                            this.skin_tone = tone;
+                            this.selected = 0;
+                            cx.notify();
+                        });
+                    })
+            }));
+
+        v_flex()
+            .key_context("EmojiPicker")
+            .on_key_down(cx.listener(Self::handle_key))
+            .w(px(360.))
+            .p_3()
+            .gap_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .child(self.search_input.clone())
+            .child(h_flex().gap_1().children(categories))
+            .child(tone_selector)
+            .child(row_list)
+            .child(
+                div()
+                    .h(px(18.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(preview.unwrap_or_default()),
+            )
+    }
+}

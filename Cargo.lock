@@ -1658,9 +1658,13 @@ dependencies = [
  "async-channel",
  "diddy-audio",
  "diddy-core",
+ "emojis",
  "gpui",
  "html5ever 0.27.0",
  "markup5ever_rcdom",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tracing",
  "unicode-segmentation",
 ]
