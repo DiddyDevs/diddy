@@ -24,62 +24,26 @@ struct Credit {
     parts: &'static [(&'static str, Option<&'static str>)],
 }
 
-const CREDITS: [Credit; 3] = [
-    Credit {
-        parts: &[
-            ("The ", None),
-            (
-                "matrix-rust-sdk",
-                Some("https://github.com/matrix-org/matrix-rust-sdk"),
-            ),
-            (" is © ", None),
-            (
-                "The Matrix.org Foundation C.I.C",
-                Some("https://matrix.org"),
-            ),
-            (" used under the terms of ", None),
-            (
-                "Apache 2.0",
-                Some("https://www.apache.org/licenses/LICENSE-2.0"),
-            ),
-            (".", None),
-        ],
-    },
-    Credit {
-        parts: &[
-            ("The ", None),
-            ("Twemoji", Some("https://github.com/jdecked/twemoji")),
-            (" emoji art is © ", None),
-            (
-                "Twitter, Inc and other contributors",
-                Some("https://github.com/jdecked/twemoji"),
-            ),
-            (" used under the terms of ", None),
-            (
-                "CC-BY 4.0",
-                Some("https://creativecommons.org/licenses/by/4.0/"),
-            ),
-            (".", None),
-        ],
-    },
-    Credit {
-        parts: &[
-            ("The ", None),
-            (
-                "Material sound resources",
-                Some("https://m3.material.io/styles/sound/sound-resources"),
-            ),
-            (" are © ", None),
-            ("Google", Some("https://www.google.com")),
-            (" used under the terms of ", None),
-            (
-                "CC-BY 4.0",
-                Some("https://creativecommons.org/licenses/by/4.0/"),
-            ),
-            (".", None),
-        ],
-    },
-];
+const CREDITS: [Credit; 1] = [Credit {
+    parts: &[
+        ("The ", None),
+        (
+            "matrix-rust-sdk",
+            Some("https://github.com/matrix-org/matrix-rust-sdk"),
+        ),
+        (" is © ", None),
+        (
+            "The Matrix.org Foundation C.I.C",
+            Some("https://matrix.org"),
+        ),
+        (" used under the terms of ", None),
+        (
+            "Apache 2.0",
+            Some("https://www.apache.org/licenses/LICENSE-2.0"),
+        ),
+        (".", None),
+    ],
+}];
 
 impl SettingsView {
     pub(super) fn about_page(

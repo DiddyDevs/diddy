@@ -362,8 +362,7 @@ impl Core {
             }
             let room = match client.get_dm_room(&user_id) {
                 Some(room) => room,
-                None => client
-                    .create_dm(&user_id)
+                None => membership::create_dm(&client, user_id)
                     .await
                     .context("Could not create the chat.")?,
             };

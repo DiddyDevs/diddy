@@ -261,9 +261,19 @@ impl Core {
 
     /// Sends through the timeline so the message shows up as a local echo.
     pub(super) async fn send_markdown(&self, room_id: &str, body: String) -> Result<()> {
-        let (timeline, _) = self.timeline_for(&RoomId::parse(room_id)?).await?;
-        let content =
-            matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_markdown(body);
+        self.send_content(
+            &RoomId::parse(room_id)?,
+            matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_markdown(body),
+        )
+        .await
+    }
+
+    pub(crate) async fn send_content(
+        &self,
+        room_id: &RoomId,
+        content: matrix_sdk::ruma::events::room::message::RoomMessageEventContent,
+    ) -> Result<()> {
+        let (timeline, _) = self.timeline_for(room_id).await?;
         timeline.send(content.into()).await?;
         Ok(())
     }

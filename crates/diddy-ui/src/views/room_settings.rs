@@ -1,6 +1,6 @@
 //! The room settings dialog: name, topic, picture and address under
-//! "General", encryption, joining and history under "Security". Controls the
-//! user may not use stay visible, disabled, with the reason below.
+//! "General", encryption, joining, history and calls under "Security".
+//! Controls the user may not use stay visible, disabled, with the reason below.
 
 use diddy_core::{
     CoreEvent, HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings,
@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::components::{
-    Avatar, Button, InputEvent, Modal, SegmentedControl, Spinner, TextInput, h_flex, v_flex,
+    Avatar, Button, InputEvent, Modal, SegmentedControl, Spinner, TextInput, Toggle, h_flex, v_flex,
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme};
@@ -360,7 +360,44 @@ impl RoomSettingsDialog {
             .child(self.encryption(theme, settings, cx))
             .child(self.join_rule(theme, settings, cx))
             .child(self.history(theme, settings, cx))
+            .child(self.calls(theme, settings, cx))
             .into_any_element()
+    }
+
+    fn calls(
+        &self,
+        theme: &Theme,
+        settings: &RoomSettings,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let denial = settings.access.denial(RoomSetting::Calls);
+        let view = cx.weak_entity();
+        let toggle = Toggle::new("room-calls", settings.everybody_may_call)
+            .disabled(denial.is_some() || self.busy.is_some())
+            .on_change(move |allow, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.change(RoomChange::EverybodyMayCall(allow), cx)
+                })
+                .ok();
+            });
+        v_flex()
+            .gap_1()
+            .child(label("Calls"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(toggle)
+                    .child("Allow everybody to call"),
+            )
+            .child(hint(
+                theme,
+                if settings.everybody_may_call {
+                    "Everybody in the room can start and join calls."
+                } else {
+                    "Only people with the power level for it can start calls."
+                },
+            ))
+            .children(denial.map(|reason| hint(theme, reason)))
     }
 
     fn encryption(

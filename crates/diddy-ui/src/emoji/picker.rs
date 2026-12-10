@@ -43,6 +43,8 @@ pub struct EmojiPicker {
     selected: usize,
     hovered: Option<&'static Emoji>,
     scroll_handle: UniformListScrollHandle,
+    /// Draws its own border and background; off inside the emoji board.
+    framed: bool,
 }
 
 impl EventEmitter<EmojiPickerEvent> for EmojiPicker {}
@@ -67,7 +69,20 @@ impl EmojiPicker {
             selected: 0,
             hovered: None,
             scroll_handle: UniformListScrollHandle::new(),
+            framed: true,
         }
+    }
+
+    /// Leaves the border and background to the owner, like the emoji board.
+    pub fn unframed(mut self) -> Self {
+        self.framed = false;
+        self
+    }
+
+    /// Puts the search field in focus.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::Focusable as _;
+        self.search_input.focus_handle(cx).focus(window, cx);
     }
 
     fn results(&self) -> Vec<EmojiMatch> {
@@ -234,36 +249,38 @@ impl Render for EmojiPicker {
             (SkinTone::MediumDark, "Medium dark"),
             (SkinTone::Dark, "Dark"),
         ];
-        let tone_selector = h_flex()
-            .gap_1()
-            .children(tones.into_iter().map(|(tone, label)| {
-                let owner = owner.clone();
-                let active = self.skin_tone == tone;
-                div()
-                    .id(label)
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .text_xs()
-                    .bg(if active {
-                        theme.list_active
-                    } else {
-                        theme.background
-                    })
-                    .text_color(if active {
-                        theme.primary
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(label)
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        owner.update(cx, |this, cx| {
-                            this.skin_tone = tone;
-                            this.selected = 0;
-                            cx.notify();
-                        });
-                    })
-            }));
+        let tone_selector =
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .children(tones.into_iter().map(|(tone, label)| {
+                    let owner = owner.clone();
+                    let active = self.skin_tone == tone;
+                    div()
+                        .id(label)
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .bg(if active {
+                            theme.list_active
+                        } else {
+                            theme.background
+                        })
+                        .text_color(if active {
+                            theme.primary
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(label)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            owner.update(cx, |this, cx| {
+                                this.skin_tone = tone;
+                                this.selected = 0;
+                                cx.notify();
+                            });
+                        })
+                }));
 
         v_flex()
             .key_context("EmojiPicker")
@@ -271,12 +288,14 @@ impl Render for EmojiPicker {
             .w(px(360.))
             .p_3()
             .gap_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
+            .when(self.framed, |el| {
+                el.rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+            })
             .child(self.search_input.clone())
-            .child(h_flex().gap_1().children(categories))
+            .child(h_flex().gap_1().flex_wrap().children(categories))
             .child(tone_selector)
             .child(row_list)
             .child(
