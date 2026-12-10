@@ -14,6 +14,13 @@ use crate::desktop;
 use crate::rail::{self, RailSelection};
 use crate::views::update_banner::Updates;
 
+/// A page shown in place of the selected room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// The public room directory.
+    Explore,
+}
+
 pub struct GlobalAppState(pub Entity<AppState>);
 
 impl Global for GlobalAppState {}
@@ -42,6 +49,9 @@ pub struct AppState {
     pub left_rooms: Vec<LeftRoomSummary>,
     /// Whether the member panel is shown next to the room.
     pub show_members: bool,
+    /// What covers the room, if anything. Selecting a room or a rail entry
+    /// closes it.
+    pub page: Option<Page>,
     pub encryption: EncryptionStatus,
     /// Verification flows in the order they started, finished ones included
     /// until the user closes their dialog.
@@ -100,6 +110,7 @@ impl AppState {
             invites: Vec::new(),
             left_rooms: Vec::new(),
             show_members: false,
+            page: None,
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
@@ -125,13 +136,34 @@ impl AppState {
 
     pub fn select_room(&mut self, room_id: String, cx: &mut Context<Self>) {
         self.selected_room = Some(room_id);
+        self.page = None;
         self.update_focused_room();
         cx.notify();
     }
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.rail = selection;
+        self.page = None;
+        self.update_focused_room();
         cx.notify();
+    }
+
+    pub fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = Some(page);
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    pub fn close_page(&mut self, cx: &mut Context<Self>) {
+        self.page = None;
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    /// Whether the user is in the room or space.
+    pub fn is_joined(&self, room_id: &str) -> bool {
+        self.rooms.iter().any(|room| room.id == room_id)
+            || self.spaces.iter().any(|space| space.id == room_id)
     }
 
     pub fn toggle_space_collapsed(&mut self, space_id: &str, cx: &mut Context<Self>) {
@@ -227,11 +259,13 @@ impl AppState {
     }
 
     fn update_focused_room(&self) {
-        self.core.set_focused_room(if self.window_focused {
-            self.selected_room.clone()
-        } else {
-            None
-        });
+        // Behind a page the room is not being looked at.
+        self.core
+            .set_focused_room(if self.window_focused && self.page.is_none() {
+                self.selected_room.clone()
+            } else {
+                None
+            });
     }
 
     fn apply(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
@@ -248,6 +282,7 @@ impl AppState {
                     self.invites.clear();
                     self.left_rooms.clear();
                     self.show_members = false;
+                    self.page = None;
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
@@ -307,6 +342,7 @@ impl AppState {
                         self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
                     }
                     self.selected_room = Some(id);
+                    self.page = None;
                     self.update_focused_room();
                 }
                 if let Some(id) = &self.selected_room

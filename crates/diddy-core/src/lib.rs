@@ -4,6 +4,7 @@
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
 mod call;
+pub mod directory;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
@@ -35,6 +36,7 @@ pub use diddy_call::{
     AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
     MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
 };
+pub use directory::{DirectoryPage, DirectoryQuery, PublicRoom};
 pub use encryption::{
     BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
     LogoutCheck, PasswordRequired, QrImage, RecoveryStatus, VerificationFlow, VerificationStage,

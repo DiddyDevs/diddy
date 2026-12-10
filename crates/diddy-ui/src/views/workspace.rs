@@ -18,6 +18,7 @@ use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
 mod membership;
+mod pages;
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -41,6 +42,8 @@ pub struct Workspace {
     membership: membership::MembershipUi,
     /// Notification and settings entries of the room menus, and their dialogs.
     room_menu: Entity<RoomMenu>,
+    /// The pages shown in place of the room.
+    pages: pages::Pages,
 }
 
 impl Workspace {
@@ -50,6 +53,7 @@ impl Workspace {
             this.stop_typing_outside_selected_room(cx);
             this.sync_message_room(window, cx);
             this.sync_member_panel(window, cx);
+            this.sync_pages(window, cx);
             cx.notify()
         })
         .detach();
@@ -142,10 +146,12 @@ impl Workspace {
             viewer: None,
             membership,
             room_menu,
+            pages: Default::default(),
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
         this.sync_member_panel(window, cx);
+        this.sync_pages(window, cx);
         this
     }
 
@@ -350,6 +356,7 @@ impl Render for Workspace {
             .into_iter()
             .chain(super::update_banner::render(&self.state, cx));
         let verify_banner = self.security.update(cx, |security, cx| security.banner(cx));
+        let page = self.page_view(cx);
         v_flex()
             .size_full()
             .relative()
@@ -361,9 +368,13 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .child(self.sidebar.clone())
-                    .child(self.render_room(cx))
-                    .children(self.thread_panel())
-                    .children(self.member_panel()),
+                    .map(|row| match page {
+                        Some(page) => row.child(page),
+                        None => row
+                            .child(self.render_room(cx))
+                            .children(self.thread_panel())
+                            .children(self.member_panel()),
+                    }),
             )
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))

@@ -1,7 +1,7 @@
 //! What the "join room" field accepts: an alias, a room ID or a `matrix.to`
 //! link, including the `via` servers of a link.
 
-use matrix_sdk::ruma::{MatrixToUri, OwnedServerName, RoomOrAliasId, matrix_uri::MatrixId};
+use matrix_sdk::ruma::{MatrixToUri, OwnedServerName, RoomId, RoomOrAliasId, matrix_uri::MatrixId};
 
 /// More routing servers than this add nothing but request time.
 const MAX_VIA: usize = 5;
@@ -88,6 +88,26 @@ pub fn parse_room_address(input: &str) -> Result<RoomAddress, AddressError> {
             })
         }
         _ => Err(AddressError::Invalid),
+    }
+}
+
+/// How to join a room found in a directory or a space: by its address if it
+/// has one, with `via` and then the server named in the ID to route through.
+pub(crate) fn route_to(
+    room_id: &RoomId,
+    alias: Option<&str>,
+    via: &[OwnedServerName],
+) -> RoomAddress {
+    let mut servers: Vec<String> = Vec::new();
+    let own = room_id.server_name().map(|server| server.as_str());
+    for server in via.iter().map(|server| server.as_str()).chain(own) {
+        if servers.len() < MAX_VIA && !servers.iter().any(|known| known == server) {
+            servers.push(server.to_owned());
+        }
+    }
+    RoomAddress {
+        target: alias.map_or_else(|| room_id.to_string(), str::to_owned),
+        via: servers,
     }
 }
 

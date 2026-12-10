@@ -1,6 +1,7 @@
 //! Space rail, room list and the account footer.
 
 mod membership;
+mod spaces;
 
 use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
 use gpui::Action as _;
@@ -10,6 +11,7 @@ use gpui::{
 };
 
 use self::membership::{Menu, SidebarMembership};
+use self::spaces::TileTarget;
 use super::SecurityCenter;
 use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
@@ -19,7 +21,7 @@ use crate::components::{
     Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex, v_flex,
 };
 use crate::rail::{self, ListEntry, RailSelection, Unread};
-use crate::state::AppState;
+use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme};
 
 const RAIL_WIDTH: f32 = 64.;
@@ -196,7 +198,9 @@ impl Sidebar {
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
-        let selection = state.rail.clone();
+        let exploring = state.page == Some(Page::Explore);
+        // Explore takes the highlight from whatever the list next to it shows.
+        let selection = (!exploring).then(|| state.rail.clone());
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
         let invite_count = state.invites.len();
@@ -204,26 +208,26 @@ impl Sidebar {
         let home = self.rail_tile(
             "rail-home".into(),
             "Home".into(),
-            selection == RailSelection::Home,
+            selection == Some(RailSelection::Home),
             rail::unread_for(&RailSelection::Home, &rooms, &spaces),
             svg()
                 .path(LOGO_MARK)
                 .size(px(22.))
                 .text_color(theme.primary),
-            RailSelection::Home,
+            RailSelection::Home.into(),
             &theme,
             cx,
         );
         let dms = self.rail_tile(
             "rail-dms".into(),
             "Direct messages".into(),
-            selection == RailSelection::DirectMessages,
+            selection == Some(RailSelection::DirectMessages),
             rail::unread_for(&RailSelection::DirectMessages, &rooms, &spaces),
             div()
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("DM"),
-            RailSelection::DirectMessages,
+            RailSelection::DirectMessages.into(),
             &theme,
             cx,
         );
@@ -231,14 +235,24 @@ impl Sidebar {
             self.rail_tile(
                 "rail-invites".into(),
                 "Invites".into(),
-                selection == RailSelection::Invites,
+                selection == Some(RailSelection::Invites),
                 rail::invite_badge(invite_count),
                 div().text_lg().child("✉"),
-                RailSelection::Invites,
+                RailSelection::Invites.into(),
                 &theme,
                 cx,
             )
         });
+        let explore = self.rail_tile(
+            "rail-explore".into(),
+            "Explore public rooms".into(),
+            exploring,
+            Unread::default(),
+            div().text_lg().child("⌕"),
+            TileTarget::Page(Page::Explore),
+            &theme,
+            cx,
+        );
         let tiles: Vec<_> = rail::top_level_spaces(&spaces)
             .into_iter()
             .map(|space| {
@@ -246,12 +260,12 @@ impl Sidebar {
                 self.rail_tile(
                     ElementId::Name(format!("rail-{}", space.id).into()),
                     space.name.clone().into(),
-                    selection == target,
+                    selection.as_ref() == Some(&target),
                     rail::unread_for(&target, &rooms, &spaces),
                     Avatar::new(space.name.clone())
                         .image(space.avatar_url.clone())
                         .size(px(40.)),
-                    target,
+                    target.into(),
                     &theme,
                     cx,
                 )
@@ -269,6 +283,7 @@ impl Sidebar {
             .child(home)
             .child(dms)
             .children(invites)
+            .child(explore)
             .child(div().mx_4().my_1().h(px(1.)).bg(theme.sidebar_border))
             .child(
                 v_flex()
@@ -289,7 +304,7 @@ impl Sidebar {
         selected: bool,
         unread: Unread,
         body: B,
-        target: RailSelection,
+        target: TileTarget,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<B> {
@@ -334,11 +349,9 @@ impl Sidebar {
                             .right(px(-2.))
                             .child(unread_badge(unread, theme))
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let target = target.clone();
-                        this.state
-                            .update(cx, |state, cx| state.select_rail(target, cx));
-                    })),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_tile(target.clone(), cx)),
+                    ),
             )
     }
 

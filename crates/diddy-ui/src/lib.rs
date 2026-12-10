@@ -7,6 +7,7 @@ mod call_state;
 pub mod components;
 mod desktop;
 pub mod emoji;
+pub mod explore_model;
 mod images;
 mod media_cache;
 pub mod media_model;

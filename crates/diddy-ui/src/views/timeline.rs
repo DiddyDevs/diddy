@@ -70,6 +70,8 @@ pub struct TimelineView {
     /// The right-click menu: where it opened and for which message.
     menu: Option<(Point<Pixels>, Box<EventItem>)>,
     picker: Option<ReactionPicker>,
+    /// Whether a page hides the room.
+    covered: bool,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -77,8 +79,15 @@ impl EventEmitter<MessageIntent> for TimelineView {}
 impl TimelineView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |this, _, cx| this.sync_room(cx))
-            .detach();
+        cx.observe_in(&state, window, |this, state, window, cx| {
+            this.sync_room(cx);
+            // Messages that arrived behind a page count as read once it closes.
+            let covered = state.read(cx).page.is_some();
+            if std::mem::replace(&mut this.covered, covered) && !covered {
+                this.mark_read(window.is_window_active(), cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
             this.on_core_event(event, window, cx)
         })
@@ -113,6 +122,7 @@ impl TimelineView {
             permissions: RoomPermissions::default(),
             menu: None,
             picker: None,
+            covered: false,
         }
     }
 
@@ -393,7 +403,8 @@ impl TimelineView {
     /// debounces; the check against the last marked event avoids even asking
     /// again while nothing new arrived.
     fn mark_read(&mut self, window_active: bool, cx: &mut Context<Self>) {
-        if !(self.at_bottom && window_active && self.loaded) {
+        let covered = self.state.read(cx).page.is_some();
+        if !(self.at_bottom && window_active && self.loaded) || covered {
             return;
         }
         let Some(room_id) = self.room_id.clone() else {
