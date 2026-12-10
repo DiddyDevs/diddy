@@ -28,7 +28,6 @@ pub mod issue {
     pub const IGNORED_USERS: u32 = 76;
     pub const CONTACT_INFO: u32 = 77;
     pub const ACCOUNT_DATA: u32 = 78;
-    pub const SILENT_NOTIFICATIONS: u32 = 79;
     pub const EMOJI_PACKS: u32 = 80;
     pub const KEY_EXPORT: u32 = 81;
     pub const TRANSLATIONS: u32 = 82;
@@ -73,29 +72,6 @@ pub struct ThirdPartyId {
     /// `email` or `msisdn`.
     pub medium: String,
     pub address: String,
-}
-
-/// Which notifications a [`NotifyMode`] applies to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotifyTarget {
-    DirectChats,
-    DirectChatsEncrypted,
-    Rooms,
-    RoomsEncrypted,
-    MentionUserId,
-    ContainsDisplayName,
-    ContainsUsername,
-    MentionRoom,
-    ContainsRoom,
-}
-
-/// How a kind of message notifies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotifyMode {
-    Sound,
-    /// Notifies without a sound.
-    Silent,
-    Off,
 }
 
 impl Core {
@@ -143,14 +119,6 @@ impl Core {
 
     pub fn set_email_notifications(&self, _enabled: bool) -> CoreFuture<()> {
         planned("Email notification", issue::CONTACT_INFO)
-    }
-
-    /// Sets how a kind of message notifies, silent mode included (#79).
-    pub fn set_notify_mode(&self, _target: NotifyTarget, _mode: NotifyMode) -> CoreFuture<()> {
-        planned(
-            "Changing this notification rule",
-            issue::SILENT_NOTIFICATIONS,
-        )
     }
 
     /// Types of the account data events of the account or of one room (#78).
