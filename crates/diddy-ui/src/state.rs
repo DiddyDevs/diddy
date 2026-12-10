@@ -1,14 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
-    Core, CoreEvent, EncryptionStatus, InviteSummary, LeftRoomSummary, PresenceSettings,
-    RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence, VerificationFlow,
-    VerificationStage,
+    Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind, InviteSummary,
+    LeftRoomSummary, PresenceSettings, RoomSummary, SessionState, SpaceSummary, SyncState,
+    UserPresence, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
 
-use crate::call_state::CallUiState;
+use crate::audio::{AppSound, Audio};
+use crate::call_state::{self, CallUiState};
 use crate::desktop;
 use crate::rail::{self, RailSelection};
 use crate::views::update_banner::Updates;
@@ -193,6 +194,35 @@ impl AppState {
         self.update_focused_room();
     }
 
+    /// Starts or stops the ringtone to match the incoming calls and the user's
+    /// settings. Cheap, so call it whenever either may have changed.
+    pub(crate) fn sync_ringing(&self, cx: &App) {
+        let Some(audio) = cx.try_global::<Audio>() else {
+            return;
+        };
+        let allowed = !self.session_expired && self.core.call_alerts_allowed();
+        if self.calls.should_ring(allowed) {
+            // Ignored while it is already ringing.
+            audio.player.play(AppSound::CallRinging);
+        } else {
+            audio.player.stop(AppSound::CallRinging);
+        }
+    }
+
+    fn announce_incoming_call(&self, call: &IncomingCall, cx: &App) {
+        if self.session_expired || !self.core.notifications_allowed_in(&call.room_id) {
+            return;
+        }
+        let (title, body) = call_state::incoming_notification(call);
+        desktop::show_notification(call.room_id.clone(), title, body, cx);
+        // A ring has its own sound, played by `sync_ringing`.
+        if call.kind == IncomingCallKind::Notify
+            && let Some(audio) = cx.try_global::<Audio>()
+        {
+            audio.player.play(AppSound::Notification);
+        }
+    }
+
     fn update_focused_room(&self) {
         self.core.set_focused_room(if self.window_focused {
             self.selected_room.clone()
@@ -222,6 +252,7 @@ impl AppState {
                     self.own_presence = PresenceSettings::default();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
+                    self.sync_ringing(cx);
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {
                     self.session_expired = false;
@@ -282,7 +313,10 @@ impl AppState {
                 }
                 self.rooms = rooms;
             }
-            CoreEvent::SessionExpired => self.session_expired = true,
+            CoreEvent::SessionExpired => {
+                self.session_expired = true;
+                self.sync_ringing(cx);
+            }
             CoreEvent::Encryption(status) => self.encryption = status,
             CoreEvent::Verification(flow) => {
                 if self.dismissed_verifications.contains(&flow.flow_id) {
@@ -302,7 +336,19 @@ impl AppState {
                     None => self.verifications.push(flow),
                 }
             }
-            CoreEvent::Call(event) => self.calls.apply(event),
+            CoreEvent::Call(event) => {
+                self.calls.apply(event);
+                self.sync_ringing(cx);
+            }
+            CoreEvent::IncomingCall(call) => {
+                self.announce_incoming_call(&call, cx);
+                self.calls.add_incoming(call);
+                self.sync_ringing(cx);
+            }
+            CoreEvent::IncomingCallEnded { room_id } => {
+                self.calls.end_incoming(&room_id);
+                self.sync_ringing(cx);
+            }
             CoreEvent::Notification {
                 room_id,
                 title,
@@ -312,11 +358,11 @@ impl AppState {
             } => {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
                     desktop::show_notification(room_id, title, body, cx);
-                    if let Some(audio) = cx.try_global::<crate::audio::Audio>() {
+                    if let Some(audio) = cx.try_global::<Audio>() {
                         audio.player.play(if is_highlight {
-                            crate::audio::AppSound::Mention
+                            AppSound::Mention
                         } else {
-                            crate::audio::AppSound::Message
+                            AppSound::Message
                         });
                     }
                 }
@@ -329,7 +375,11 @@ impl AppState {
             } => {
                 self.updates.announce(version, notes_url, asset);
             }
-            CoreEvent::OwnPresence(settings) => self.own_presence = settings,
+            CoreEvent::OwnPresence(settings) => {
+                self.own_presence = settings;
+                // Do Not Disturb silences a call that is ringing.
+                self.sync_ringing(cx);
+            }
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }

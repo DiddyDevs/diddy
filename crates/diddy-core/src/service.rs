@@ -161,6 +161,12 @@ impl Core {
         !self.is_dnd() && self.inner.notifications.allows_room(room_id)
     }
 
+    /// Whether an incoming call may make noise. Unlike a message, it rings
+    /// even when its room is the one on screen.
+    pub fn call_alerts_allowed(&self) -> bool {
+        !self.is_dnd() && self.inner.notifications.enabled()
+    }
+
     /// Resolves to `true` if a stored session was restored and sync started.
     pub fn restore(&self) -> CoreFuture<bool> {
         let core = self.clone();
@@ -211,11 +217,12 @@ impl Core {
             };
             core.persist_presence(&settings).await?;
             *core.inner.presence.lock().await = settings.clone();
-            core.emit(CoreEvent::OwnPresence(settings.clone()));
             core.inner.idle.store(false, Ordering::Relaxed);
             core.inner
                 .is_dnd
                 .store(presence.is_dnd(), Ordering::Relaxed);
+            // After the flag: the UI re-reads it to start or stop ringing.
+            core.emit(CoreEvent::OwnPresence(settings.clone()));
             let client = core.client().await?;
             apply_presence(&client, &settings, presence, true).await?;
             publish_dnd_marker(&client, presence.is_dnd()).await?;
@@ -436,8 +443,10 @@ impl Core {
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
         ];
-        // Before the first sync, so no incoming verification request is missed.
+        // Before the first sync, so no incoming verification request or call
+        // is missed.
         self.register_verification_handlers(&client);
+        self.register_incoming_call_handler(&client);
         sync.start().await;
 
         let logged_in = SessionState::LoggedIn {
@@ -519,6 +528,7 @@ impl Core {
             task.abort();
         }
         self.reset_encryption();
+        self.clear_incoming_calls();
         if let Err(err) = active.client.logout().await {
             // Log out locally anyway; the device stays listed on the server.
             warn!("server-side logout failed: {err:#}");

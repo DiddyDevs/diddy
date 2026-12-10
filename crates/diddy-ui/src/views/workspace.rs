@@ -339,6 +339,7 @@ impl Render for Workspace {
             .size_full()
             .relative()
             .children(notices)
+            .children(super::incoming_call::render(&self.state, cx))
             .children(verify_banner)
             .child(
                 h_flex()

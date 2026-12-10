@@ -22,9 +22,55 @@ adds a **You** tile to the call panel.
   (`camera-rs`), and screen capture (libwebrtc's desktop capturer). It publishes
   camera frames as I420 and converts video to BGRA for GPUI.
 * `diddy-core` exposes `join_call`, `leave_call`, `set_call_muted`,
-  `set_call_deafened`, `start_call_screen_share`, device selection and emits
-  `CoreEvent::Call`.
+  `set_call_deafened`, `start_call_screen_share`, device selection,
+  `decline_call`, `dismiss_incoming_call` and emits `CoreEvent::Call`,
+  `IncomingCall` and `IncomingCallEnded`.
 * `diddy-ui/src/views/call.rs` has the header button and the call panel.
+
+## Ringing and notifications
+
+Starting a call tells the others (MSC4075). Joining or answering one does not.
+Diddy starts calls in the current MatrixRTC format; it joins in the pre-2026
+format when the call being joined, or the invitation being answered, uses it.
+
+| Room | What is sent | What the receiver does |
+|---|---|---|
+| One-to-one chat | a ring, 90 s | rings until answered, declined, dismissed or expired |
+| Anything else | a notification mentioning the room | shows it once, without ringing |
+
+The SDK sends it, from the `CallKind` Diddy passes when joining. In a one-to-one
+call it also runs the caller's side: the call ends if the ring is declined or
+unanswered, or when the other person leaves.
+
+The SDK has no receiving side, so Diddy's is in `diddy-core`
+(`incoming_call.rs`):
+
+* An invitation counts if someone else sent it, it mentions us or the room, the
+  room is not muted and its lifetime (counted from the sender's timestamp,
+  capped at two minutes) has not passed. Old ones arriving with a sync that is
+  catching up are ignored.
+* A banner offers **Join**, **Dismiss** and, for a ring, **Decline**, which
+  sends an MSC4310 decline. A system notification is raised unless the room is
+  on screen. A ring also plays the ringtone.
+* Do Not Disturb and turning notifications off silence the ringtone and the
+  system notification; the banner still shows.
+* It ends on join, decline or dismiss, when it expires, when the caller
+  withdraws it or everyone leaves, and when another of our devices joins or
+  declines.
+
+Two shapes of invitation are in use, both under the type
+`org.matrix.msc4075.rtc.notification`:
+
+* `m.rtc.notification`, with a `notification_type` of `ring` or `notification`.
+  Element's released clients send this, with call memberships in the pre-2026
+  format, so Diddy answers it in that format.
+* `m.rtc.invite`, which the SDK sends for calls in the current format, Diddy's
+  own default. It does not say ring or notify, so the receiver rings in a
+  one-to-one chat. Its sender withdraws it by hanging up before anyone answers.
+
+**Interoperability caveat:** a client that reads only the first shape (ruma's
+`RtcNotificationEventContent` requires `notification_type`) will not ring for a
+call Diddy starts.
 
 ## Requirements
 

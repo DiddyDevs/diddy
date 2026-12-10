@@ -7,6 +7,8 @@ mod call;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+mod incoming_call;
+mod incoming_call_service;
 mod keychain;
 pub mod media;
 pub mod media_message;
@@ -36,6 +38,7 @@ pub use encryption::{
 };
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
