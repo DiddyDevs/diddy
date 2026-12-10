@@ -158,6 +158,33 @@ pub fn can_edit_message(is_own: bool, has_event_id: bool, kind: Editable) -> boo
     is_own && has_event_id && kind == Editable::Text
 }
 
+/// The reason sent with a report: the user's text, or the previous client's
+/// fallback when it is blank.
+pub fn report_reason(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        "No reason provided".to_owned()
+    } else {
+        reason.to_owned()
+    }
+}
+
+/// One event as "View Source" shows it: the JSON the client works with
+/// (decrypted, for an encrypted event) and, for an encrypted event, the event
+/// as the server sent it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventSource {
+    pub decrypted: String,
+    pub original: Option<String>,
+}
+
+/// A message and its edits, oldest edit first, for "View Source".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageSource {
+    pub main: EventSource,
+    pub edits: Vec<EventSource>,
+}
+
 /// Removes the legacy reply fallback (`> <@alice:example.org> quoted`, then a
 /// blank line) that older clients put in front of a reply's body. The
 /// timeline already strips it for the message itself; this covers quoted
@@ -222,6 +249,8 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
                         quote_snippet(&media_summary(&media), SNIPPET_CHARS)
                     }
                     EventContent::Placeholder(text) => text,
+                    EventContent::Location { .. } => "Location".to_owned(),
+                    EventContent::Unsupported => "Unsupported message".to_owned(),
                     _ => String::new(),
                 }
             }
@@ -232,7 +261,8 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
             MsgLikeKind::Poll(poll) => {
                 quote_snippet(&format!("📊 {}", poll.results().question), SNIPPET_CHARS)
             }
-            MsgLikeKind::Other(_) | MsgLikeKind::LiveLocation(_) => "[Unsupported message]".into(),
+            MsgLikeKind::LiveLocation(_) => "Live location".to_owned(),
+            MsgLikeKind::Other(_) => "Unsupported message".into(),
         },
         _ => String::new(),
     }
@@ -490,5 +520,12 @@ mod tests {
         assert!(can_delete_message(false, moderator));
         let muted = RoomPermissions::default();
         assert!(!can_delete_message(true, muted));
+    }
+
+    #[test]
+    fn report_reasons_fall_back_when_blank() {
+        assert_eq!(report_reason("  spam  "), "spam");
+        assert_eq!(report_reason("   "), "No reason provided");
+        assert_eq!(report_reason(""), "No reason provided");
     }
 }

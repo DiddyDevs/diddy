@@ -713,7 +713,7 @@ impl Watch {
             event
                 .content
                 .as_ref()
-                .map_or_else(|| "[Unsupported message]".to_owned(), content_snippet)
+                .map_or_else(|| "Unsupported message".to_owned(), content_snippet)
         };
         let latest = match &item.latest_event {
             Some(latest) => Some(ThreadReply {

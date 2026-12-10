@@ -22,6 +22,7 @@ use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::message_fallback::{fallback_line, location_content};
 use super::poll_card::PollCard;
 use crate::media_model::IMAGE_MAX;
 use crate::message_model::{
@@ -463,6 +464,19 @@ impl TimelineView {
             }
             MessageAction::Pin(pin) => self.set_pinned(event_id, pin, cx),
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
+            MessageAction::ViewSource => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::ViewSource {
+                        event_id,
+                        thread_root: None,
+                    });
+                }
+            }
+            MessageAction::Report => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::Report { event_id });
+                }
+            }
             MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
             MessageAction::EndPoll => self.end_poll(event_id, cx),
         }
@@ -1405,11 +1419,12 @@ fn render_content(
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         // Drawn by the row, which knows who may vote.
         EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
-        EventContent::Redacted => italic_line("Message deleted".into(), muted),
-        EventContent::UnableToDecrypt => italic_line(
-            "Unable to decrypt this message. Waiting for the key…".into(),
-            theme.warning,
-        ),
+        EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
+        content @ (EventContent::Redacted { .. }
+        | EventContent::UnableToDecrypt { .. }
+        | EventContent::Unsupported) => {
+            fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
+        }
         EventContent::State(text) => italic_line(text.clone(), muted),
     }
 }
@@ -1472,7 +1487,8 @@ impl Render for TimelineView {
         let busy = self.paginating || (!self.loaded && self.room_id.is_some());
         let typing = typing_text(&self.typing);
         let menu = self.menu.clone().map(|(position, event)| {
-            let available = self.available(&event);
+            let mut available = self.available(&event);
+            available.source = crate::settings::current(cx).developer_tools;
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
             actions::context_menu(position, available, &handler, move |_, cx| {

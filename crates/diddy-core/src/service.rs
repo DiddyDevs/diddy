@@ -46,6 +46,8 @@ mod accounts;
 mod cache;
 mod create_space;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
+mod devices;
+pub use devices::{DeviceAccountAction, device_account_url};
 
 mod ignored_users;
 mod members;

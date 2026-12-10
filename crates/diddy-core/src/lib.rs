@@ -124,6 +124,7 @@ pub use service::{
     RoomAvatar, RoutePreview, ScheduleOutcome, ScheduleRequest, SwitchedAccount,
     normalize_registration_username,
 };
+pub use service::{DeviceAccountAction, device_account_url};
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use space_join::{JoinAll, JoinOutcome};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};

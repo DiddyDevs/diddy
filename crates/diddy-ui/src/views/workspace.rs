@@ -31,6 +31,7 @@ mod commands;
 mod membership;
 mod pages;
 mod profiles;
+mod report_source;
 mod room_bars;
 mod send_later;
 mod threads;
@@ -1036,6 +1037,8 @@ impl Render for Workspace {
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
             .children(self.render_command_dialog(cx))
+            .children(self.render_report_dialog(cx))
+            .children(self.render_source_dialog(cx))
             .children(self.send_later_dialog())
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
