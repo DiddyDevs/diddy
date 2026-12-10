@@ -17,12 +17,11 @@ The UI is plain [GPUI](https://github.com/zed-industries/gpui) with our own comp
 
 ```sh
 cargo run --release
-cargo test --workspace
 ```
 
 System packages:
 
-- **Linux** (Debian/Ubuntu): `build-essential cmake clang pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev libglib2.0-dev`, plus clang 21 or newer for libwebrtc (calls), e.g. from [apt.llvm.org](https://apt.llvm.org), with `CC=clang-21 CXX=clang++-21`
+- **Linux**: the packages in [`.github/actions/linux-deps`](.github/actions/linux-deps/action.yml) (what CI installs), including clang 21 or newer for libwebrtc with `CC=clang-21 CXX=clang++-21`
 - **macOS**: Xcode
 - **Windows**: Visual Studio Build Tools with "Desktop development with C++"
 
@@ -30,19 +29,12 @@ System packages:
 |---|---|
 | `DIDDY_LOG` | Log filter, e.g. `debug,matrix_sdk=info` |
 | `DIDDY_PROFILE_DIR` | Use this directory instead of the system data directory |
+| `DIDDY_NO_UPDATE_CHECK` | `1` disables the check for new releases |
 
-## Documentation
+## Installers
 
-- [Architecture](docs/architecture.md) — crates, data flows, persisted state, module map
-- [Development](docs/development.md) — building, testing, code conventions
-- [Roadmap](docs/roadmap.md) · [Calls](docs/calls.md) · [Auto-update](docs/auto-update.md) · [Packaging](docs/packaging.md)
-
-## Packaging
-
-Linux packages (.deb, .rpm, AppImage, Flatpak) and the Nix flake are
-documented in [docs/packaging.md](docs/packaging.md). Tags matching `v*`
-build and publish them automatically via
-[.github/workflows/release-linux.yml](.github/workflows/release-linux.yml).
+Every release on GitHub has `.deb`, `.rpm`, AppImage and Flatpak (Linux x86_64), a universal `.dmg` (macOS) and a `-setup.exe` (Windows); [`release.yml`](.github/workflows/release.yml) explains the channels.
+The macOS and Windows installers are not code-signed, so the OS warns on first start.
 
 ## License
 

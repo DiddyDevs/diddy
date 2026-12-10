@@ -30,7 +30,7 @@ env:
 
 jobs:
   # No Rust cache here: a release build cache is as large as a CI one, and the repository's
-  # 10 GB are better spent on CI, which runs far more often. See docs/RELEASING.md.
+  # 10 GB are better spent on CI, which runs far more often.
   build:
     name: .deb, .rpm and AppImage
     runs-on: ubuntu-22.04
