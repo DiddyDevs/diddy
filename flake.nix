@@ -13,24 +13,58 @@
 # Calls need clang 21 or newer (libwebrtc's hermetic libc++) and the glib
 # headers, so both outputs use the LLVM 21 stdenv.
 #
-# Known to fail, not yet solved:
-#   * webrtc-sys downloads a prebuilt libwebrtc from GitHub in its build script,
-#     and the nix build sandbox has no network. `nix build` therefore stops
-#     there. Fixing it means fetching that archive as its own fixed-output
-#     derivation and pointing LK_CUSTOM_WEBRTC at the unpacked directory.
-#   * Cargo.toml requires Rust 1.100, which may be newer than the rustc in the
-#     nixpkgs release pinned below.
-# None of this has been tested with nix.
+# libwebrtc: webrtc-sys downloads a prebuilt archive in its build script, which
+# the nix sandbox forbids. The archive is fetched here as its own fixed-output
+# derivation and LK_CUSTOM_WEBRTC points at it. When webrtc-sys moves to another
+# libwebrtc release, update `webrtcTag` and the two hashes (build once with
+# lib.fakeHash and copy the hash from the error).
+#
+# Rust: Cargo.toml requires a newer rustc than nixpkgs ships, so the toolchain
+# comes from oxalica/rust-overlay (stable, as in rust-toolchain.toml).
+#
+# Only Linux is covered; macOS would need the Apple SDK, a different libwebrtc
+# archive and the app bundle step, none of which is done here.
 {
   description = "Diddy, a Matrix client in pure Rust with a GPUI front end";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+  inputs.rust-overlay = {
+    url = "github:oxalica/rust-overlay";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, rust-overlay }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems f;
-      pkgsFor = system: import nixpkgs { inherit system; };
+      pkgsFor = system: import nixpkgs {
+        inherit system;
+        overlays = [ rust-overlay.overlays.default ];
+      };
+      rustFor = pkgs: pkgs.rust-bin.stable.latest.default;
+
+      # The libwebrtc archive webrtc-sys-build would download (see
+      # WEBRTC_TAG and download_url() in webrtc-sys-build).
+      webrtcTag = "webrtc-a6e4448";
+      webrtcArchives = {
+        x86_64-linux = {
+          triple = "linux-x64-release";
+          hash = "sha256-8TK1dE3Fs9Ckpc9eBrgzGgpx/JVec5AcrLnwygJwMfo=";
+        };
+        aarch64-linux = {
+          triple = "linux-arm64-release";
+          hash = "sha256-pk0vFOEl5RzreoVVJ0Ad8NP84hdyxn4q75Wv/wyuvfM=";
+        };
+      };
+      webrtcFor = pkgs: system:
+        let a = webrtcArchives.${system}; in
+        pkgs.runCommand "libwebrtc-${webrtcTag}" { nativeBuildInputs = [ pkgs.unzip ]; } ''
+          unzip -q ${pkgs.fetchurl {
+            url = "https://github.com/livekit/rust-sdks/releases/download/${webrtcTag}/webrtc-${a.triple}.zip";
+            inherit (a) hash;
+          }}
+          mv ${a.triple} $out
+        '';
       llvmFor = pkgs: pkgs.llvmPackages_21;
 
       # System libraries Diddy links against or loads at runtime; the same
@@ -56,7 +90,10 @@
           runtimeLibs = libraries pkgs;
         in
         {
-          default = (pkgs.rustPlatform.buildRustPackage.override {
+          default = ((pkgs.makeRustPlatform {
+            cargo = rustFor pkgs;
+            rustc = rustFor pkgs;
+          }).buildRustPackage.override {
             inherit (llvmFor pkgs) stdenv;
           }) (finalAttrs: {
             pname = "diddy";
@@ -80,6 +117,8 @@
                 "matrix-rtc-call-sdk-0.6.1" = nixpkgs.lib.fakeHash;
               };
             };
+
+            env.LK_CUSTOM_WEBRTC = webrtcFor pkgs system;
 
             # clang 21 comes from the stdenv above.
             nativeBuildInputs = with pkgs; [
@@ -128,11 +167,9 @@
         {
           default = pkgs.mkShell.override { inherit (llvmFor pkgs) stdenv; } {
             packages = with pkgs; [
-              cargo
-              rustc
-              clippy
-              rustfmt
+              (rustFor pkgs)
             ];
+            LK_CUSTOM_WEBRTC = webrtcFor pkgs system;
             buildInputs = libraries pkgs ++ [ pkgs.glib ];
             nativeBuildInputs = with pkgs; [
               pkg-config
