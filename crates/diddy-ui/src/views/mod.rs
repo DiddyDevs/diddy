@@ -23,6 +23,7 @@ mod root;
 mod security;
 pub mod settings;
 mod sidebar;
+mod sync_banner;
 mod thread_list;
 mod thread_panel;
 mod timeline;
@@ -32,7 +33,7 @@ mod welcome;
 mod workspace;
 
 pub use call::{CallHeaderButton, CallView, call_panel};
-pub use connections::OpenConnections;
+pub use connections::{OpenConnections, row_hint as connection_hint};
 pub use login::LoginView;
 pub use root::DiddyRoot;
 pub use security::SecurityCenter;

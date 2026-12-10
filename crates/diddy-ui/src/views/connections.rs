@@ -236,7 +236,7 @@ impl ConnectionsView {
 }
 
 /// The second line of a row, as in the previous client's list.
-fn row_hint(profile: &ConnectionProfile) -> String {
+pub fn row_hint(profile: &ConnectionProfile) -> String {
     if profile.current {
         return "This account".to_owned();
     }

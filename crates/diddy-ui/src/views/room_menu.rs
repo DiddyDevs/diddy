@@ -8,6 +8,7 @@ use gpui::{App, Context, Entity, SharedString, Window, div};
 
 use super::room_settings::{RoomSettingsDialog, RoomSettingsEvent};
 use crate::components::{Button, ContextMenu, Modal};
+use crate::icons::Icon;
 use crate::state::AppState;
 
 /// Rendered by the workspace as one of its last children, so its dialogs lie
@@ -123,10 +124,11 @@ pub fn notification_items(
     for level in NotificationLevel::ALL {
         let view = view.clone();
         let room_id = room_id.to_owned();
-        let check = (current == Some(level)).then(|| "✓".into());
-        menu = menu.item(level.label(), check, false, move |_, _, cx| {
-            view.update(cx, |view, cx| view.set_level(room_id.clone(), level, cx));
-        });
+        menu = menu
+            .item(level.label(), None, false, move |_, _, cx| {
+                view.update(cx, |view, cx| view.set_level(room_id.clone(), level, cx));
+            })
+            .checked(current == Some(level));
     }
     menu
 }
@@ -135,7 +137,7 @@ pub fn notification_items(
 pub fn settings_item(menu: ContextMenu, view: &Entity<RoomMenu>, room_id: &str) -> ContextMenu {
     let view = view.clone();
     let room_id = room_id.to_owned();
-    menu.item("Room settings…", None, false, move |_, window, cx| {
+    menu.item_with_icon("Room settings…", Icon::Setting, move |_, window, cx| {
         view.update(cx, |view, cx| {
             view.open_settings(room_id.clone(), window, cx)
         });

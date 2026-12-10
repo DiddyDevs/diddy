@@ -8,6 +8,12 @@ pub const LOGO_MARK: &str = "brand/diddy-mark.svg";
 pub const APP_ICON: &str = "brand/diddy-pink-rounded.svg";
 pub const SPINNER: &str = "icons/spinner.svg";
 pub const BELL_OFF: &str = "icons/bell-off.svg";
+/// Presence shapes (filled circle, crescent, circle with a bar, ring), drawn
+/// in the presence colours.
+pub const STATUS_ONLINE: &str = "icons/status/online.svg";
+pub const STATUS_IDLE: &str = "icons/status/idle.svg";
+pub const STATUS_DND: &str = "icons/status/dnd.svg";
+pub const STATUS_OFFLINE: &str = "icons/status/offline.svg";
 
 const FILES: &[(&str, &[u8])] = &[
     (
@@ -22,6 +28,22 @@ const FILES: &[(&str, &[u8])] = &[
     (
         BELL_OFF,
         include_bytes!("../../../assets/icons/bell-off.svg"),
+    ),
+    (
+        STATUS_ONLINE,
+        include_bytes!("../../../assets/icons/status/online.svg"),
+    ),
+    (
+        STATUS_IDLE,
+        include_bytes!("../../../assets/icons/status/idle.svg"),
+    ),
+    (
+        STATUS_DND,
+        include_bytes!("../../../assets/icons/status/dnd.svg"),
+    ),
+    (
+        STATUS_OFFLINE,
+        include_bytes!("../../../assets/icons/status/offline.svg"),
     ),
 ];
 
