@@ -411,20 +411,19 @@ impl Core {
                 ),
             }
         };
-        if let Some(delay_id) = delay_id {
-            if let Err(err) = client
+        if let Some(delay_id) = delay_id
+            && let Err(err) = client
                 .update_delayed_event(delay_id.clone(), action, None)
                 .await
-            {
-                warn!("updating the delayed event failed: {err:#}");
-                // The server forgets a message once it is sent or cancelled;
-                // then it is gone for good, and what is on screen is stale.
-                if self.server_lost(client, &delay_id).await {
-                    self.forget(key);
-                    bail!("The server already sent or cancelled this message.");
-                }
-                return Err(anyhow!("The server did not accept that: {err}"));
+        {
+            warn!("updating the delayed event failed: {err:#}");
+            // The server forgets a message once it is sent or cancelled;
+            // then it is gone for good, and what is on screen is stale.
+            if self.server_lost(client, &delay_id).await {
+                self.forget(key);
+                bail!("The server already sent or cancelled this message.");
             }
+            return Err(anyhow!("The server did not accept that: {err}"));
         }
         self.forget(key);
         Ok(())

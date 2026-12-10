@@ -173,7 +173,7 @@ pub fn route_explanation(choice: RouteChoice, max_delay_ms: Option<u64>) -> Rout
 /// "1 hour", "2 days", "30 minutes": the server's limit in the dialog.
 pub fn format_duration(ms: u64) -> String {
     let unit = |n: u64, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-    if ms >= DAY && ms % DAY == 0 {
+    if ms >= DAY && ms.is_multiple_of(DAY) {
         unit(ms / DAY, "day")
     } else if ms >= HOUR {
         unit(ms / HOUR, "hour")

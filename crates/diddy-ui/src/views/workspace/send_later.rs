@@ -193,13 +193,14 @@ impl Workspace {
             }),
             _ => None,
         };
+        let markdown = crate::settings::current(cx).markdown_formatting;
         let request = self
             .state
             .read(cx)
             .core()
             .schedule_message(ScheduleRequest {
                 room_id,
-                message: autocomplete::outgoing(body, self.mentions.clone()),
+                message: autocomplete::outgoing(body, self.mentions.clone(), markdown),
                 composer_text: typed,
                 reply,
                 send_at_ms,
