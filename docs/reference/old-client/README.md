@@ -6,6 +6,7 @@ Cinny-based): take exact values from its source and compare with these screensho
 | File | What | Origin |
 |---|---|---|
 | `home-light.png`, `home-dark.png` | Home with room list, DMs, user panel, space rail (1280x800) | web build of the old client in Playwright Chromium against a local tuwunel, theme `light-theme` / `dark-theme` |
+| `room-light.png`, `room-dark.png` | Room "studio-chat" with replies, reactions, formatting, threads, member list closed (1280x800) | same web build; the members drawer is closed because it crashes in the web build against tuwunel (React error 185 in `MembersDrawer`) |
 | `chat-light.png`, `chat-dark.png` | Room with replies, reactions, image, member list (1280x900) | `docs/screenshots/chat-*.png` of the old repo (its own Playwright run, example data), scaled to 50 % |
 
 Where the values come from:
@@ -19,5 +20,6 @@ Where the values come from:
 How to rebuild the reference locally: clone the old repo, `cd cinny && cp ../config.json . && npm install && npm run build`,
 serve `dist` (`npx vite preview`), start a throwaway homeserver, and log in with a session injected into `localStorage`
 (`cinny_access_token`, `cinny_device_id`, `cinny_user_id`, `cinny_hs_base_url`; `settings` with `themeId` and
-`syncSettings: false`). Known problem on tuwunel: opening a room in the web build ends in React error 185 (maximum update depth),
-so room views are taken from the old repo's own screenshots.
+`syncSettings: false`). Known problem on tuwunel: opening the members drawer in the web build ends in React error 185 (maximum update depth in
+`MemberRowViewBase`), so set `isPeopleDrawer: false` in `settings`; the member list reference is the old repo's own screenshot
+(`chat-*.png`).
