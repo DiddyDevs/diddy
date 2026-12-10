@@ -24,6 +24,7 @@ pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
+pub mod search;
 mod service;
 mod session;
 pub mod settings;
@@ -61,7 +62,9 @@ pub use message_actions::{
 };
 pub use oauth::LoginOptions;
 pub use paths::AppPaths;
-pub use planned::{PublicRoom, PublicRooms, SearchHit, SearchResults, not_implemented};
+pub use planned::{
+    ConnectionProfile, PublicRoom, PublicRooms, StickerPack, StickerRef, VoiceClip, not_implemented,
+};
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{
@@ -71,6 +74,7 @@ pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
 };
+pub use search::{SearchHit, SearchResults};
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,

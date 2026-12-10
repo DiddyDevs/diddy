@@ -19,6 +19,7 @@ pub struct Avatar {
     tinted: bool,
     radius: Option<Pixels>,
     letters: usize,
+    person: bool,
 }
 
 impl Avatar {
@@ -32,6 +33,7 @@ impl Avatar {
             tinted: false,
             radius: None,
             letters: 0,
+            person: false,
         }
     }
 
@@ -52,6 +54,13 @@ impl Avatar {
     /// Rounded square instead of a circle.
     pub fn radius(mut self, radius: Pixels) -> Self {
         self.radius = Some(radius);
+        self
+    }
+
+    /// Draw the person glyph instead of letters when there is no image, as
+    /// the previous client does for senders and members.
+    pub fn person(mut self) -> Self {
+        self.person = true;
         self
     }
 
@@ -130,7 +139,14 @@ impl RenderOnce for Avatar {
                         .text_color(text)
                         .text_size(self.size * 0.42)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(label),
+                        .child(if self.person {
+                            crate::components::icon(crate::icons::Icon::User, self.size * 0.55)
+                                .filled(true)
+                                .color(text)
+                                .into_any_element()
+                        } else {
+                            label.into_any_element()
+                        }),
                 ))
             })
             .children(badge_color.map(|color| {

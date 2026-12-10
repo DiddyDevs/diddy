@@ -38,6 +38,14 @@ pub struct RoomSummary {
     pub avatar_url: Option<String>,
     /// The room's own notification setting.
     pub notification_level: NotificationLevel,
+    /// The room topic, when set.
+    pub topic: Option<String>,
+    /// Joined members.
+    pub member_count: u64,
+    /// End-to-end encrypted (shown as a lock on the room icon).
+    pub is_encrypted: bool,
+    /// Anyone can join (shown as a globe on the room icon).
+    pub is_public: bool,
 }
 
 impl RoomSummary {
