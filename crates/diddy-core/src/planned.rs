@@ -12,7 +12,6 @@ use crate::service::{Core, CoreFuture};
 /// Issue numbers of the open backends.
 pub mod issue {
     pub const EXPLORE_ROOMS: u32 = 47;
-    pub const PASSWORD_RESET: u32 = 57;
     pub const CONNECTIONS: u32 = 58;
 }
 
@@ -60,11 +59,6 @@ impl Core {
         _next_batch: Option<String>,
     ) -> CoreFuture<PublicRooms> {
         planned("The room directory", issue::EXPLORE_ROOMS)
-    }
-
-    /// Asks the homeserver to reset the password of `identifier` (#57).
-    pub fn request_password_reset(&self, _identifier: String) -> CoreFuture<()> {
-        planned("Password reset", issue::PASSWORD_RESET)
     }
 
     /// Lists the saved connection profiles (#58).

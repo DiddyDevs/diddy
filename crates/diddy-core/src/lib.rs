@@ -18,6 +18,7 @@ pub mod membership;
 pub mod message_actions;
 mod notifications;
 pub mod oauth;
+pub mod password_reset;
 pub mod paths;
 pub mod planned;
 pub mod presence;
@@ -65,6 +66,7 @@ pub use message_actions::{
     ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
 };
 pub use oauth::LoginOptions;
+pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
 pub use planned::{ConnectionProfile, PublicRoom, PublicRooms, not_implemented};
 pub use presence::{Presence, PresenceSettings};

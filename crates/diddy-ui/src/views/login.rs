@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use diddy_core::{LoginOptions, LoginRequest, OAuthLoginRequest};
+use diddy_core::{LoginOptions, LoginRequest, OAuthLoginRequest, normalize_reset_email};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Div, Entity, EventEmitter, Focusable as _, Pixels, Point,
@@ -49,6 +49,15 @@ pub(super) struct CreateAccount {
 }
 
 impl EventEmitter<CreateAccount> for LoginView {}
+
+/// "Forget Password?": open the reset page for this homeserver.
+pub(super) struct ResetPassword {
+    pub homeserver: String,
+    /// The username field when it holds an email address.
+    pub email: String,
+}
+
+impl EventEmitter<ResetPassword> for LoginView {}
 
 impl LoginView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -306,9 +315,15 @@ impl LoginView {
             "Forget Password?",
             theme.link,
             cx.listener(|this, _, _, cx| {
-                let identifier = this.username.read(cx).value().to_string();
-                let core = AppState::global(cx).read(cx).core().clone();
-                this.report_planned(core.request_password_reset(identifier), cx);
+                if this.busy || this.waiting_for_browser {
+                    return;
+                }
+                this.error = None;
+                cx.emit(ResetPassword {
+                    homeserver: this.homeserver.read(cx).value().trim().to_owned(),
+                    email: normalize_reset_email(this.username.read(cx).value())
+                        .unwrap_or_default(),
+                });
             }),
         );
         auth::field(
