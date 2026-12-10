@@ -149,8 +149,10 @@ a vanished UI receiver can never block the core.
    `info,matrix_sdk=warn,matrix_sdk_ui=warn,matrix_sdk::http_client=info`; see
    [Log filtering](#log-filtering)), resolves
    the data directory (`DIDDY_PROFILE_DIR` or the system one via
-   [`AppPaths`](../crates/diddy-core/src/paths.rs)), creates the
-   [`Audio`](../crates/diddy-ui/src/audio.rs) global and `Core::new`.
+   [`AppPaths`](../crates/diddy-core/src/paths.rs)), picks the account that
+   was open last ([`accounts::startup_paths`](../crates/diddy-core/src/accounts.rs),
+   see [Several accounts](#several-accounts)), creates the
+   [`Audio`](../crates/diddy-ui/src/audio.rs) global and `Core::new` for it.
 2. `Core::new` installs the rustls provider (the tree contains both `ring`
    from LiveKit and `aws-lc-rs` from matrix-sdk; rustls cannot choose by
    itself — [`call.rs`](../crates/diddy-core/src/call.rs)
@@ -208,6 +210,45 @@ a vanished UI receiver can never block the core.
    issuer, after refreshing them so that a live one is revoked), then deletes
    the session file, the keychain entry and the store. A server that cannot be
    reached does not stop the local part.
+
+### Several accounts
+
+Diddy keeps several Matrix accounts ("connections", issue #58) and switches
+between them in one process. Each account has a `Core` of its own over its
+own data directory; only the account on screen has a `Core` that runs.
+
+- The registry is [`accounts.rs`](../crates/diddy-core/src/accounts.rs):
+  `accounts.json` in the profile root lists the accounts in order, the active
+  one, and the server and Matrix ID of each once known (plain data, no
+  secrets). The pure rules (forward-compatible loading, adding, removing,
+  server-address checks as in the previous client: `https://`, plain
+  `http://` only on loopback) are unit-tested there.
+- The account that existed before is the original account `main`, and its
+  data directory is the profile root itself, so upgrading moves no files.
+  Further accounts live in `accounts/<id>/`
+  ([`AppPaths::for_account`](../crates/diddy-core/src/paths.rs)).
+- The commands are in
+  [`service/accounts.rs`](../crates/diddy-core/src/service/accounts.rs):
+  `connection_profiles`, `add_account`, `switch_account` and
+  `remove_account`. Switching stops this core's session the way logging out
+  does (call, sync, watchers, client; shared `stop_session`), but keeps it
+  stored, and returns a new `Core` plus event receiver for the other account.
+  An added account that was never signed in to is dropped when it is left.
+  Deleting refuses the original and the open account, then removes the
+  entry, the session file with its keychain entry and the data directory.
+  The session is not ended on the server.
+- [`AppState::switch_account`](../crates/diddy-ui/src/state.rs) takes the new
+  core: it clears everything of the old account as signing out does, pushes
+  the settings into the new core, starts a new event pump (the old one stops
+  at the generation check) and calls `restore`. `DiddyRoot` then builds a
+  fresh sign-in (pre-filled with the account's server) and workspace.
+- The UI is [`views/connections.rs`](../crates/diddy-ui/src/views/connections.rs)
+  ("Your connections"), opened with the `OpenConnections` action from the
+  sign-in card's "Connections" button and the "Connections…" entry of the
+  account menu in the sidebar footer.
+
+Accounts that are not on screen do not sync, so they show no badges and send
+no notifications until opened.
 
 ### Sync → room list and spaces
 
@@ -478,18 +519,23 @@ See [auto-update.md](auto-update.md).
 
 ## Persisted state
 
-Everything lives in one data directory
+Everything lives in one profile directory
 ([`AppPaths`](../crates/diddy-core/src/paths.rs)):
 `~/.local/share/diddy` (Linux), `~/Library/Application Support/app.diddy.Diddy`
 (macOS) or `%APPDATA%\diddy\Diddy\data` (Windows), or `DIDDY_PROFILE_DIR` —
-which is how two accounts run side by side.
+which is how two separate instances run side by side. The original account's
+files are in the profile directory itself; every further account has the
+per-account files (session, stores, presence, OAuth client ids, emoji recents)
+in `accounts/<id>/` (see [Several accounts](#several-accounts)).
 
 | File | Written by | Contents |
 |---|---|---|
 | `session.json` | [`session.rs`](../crates/diddy-core/src/session.rs) | Homeserver URL, store directory, user/device id, the OAuth client id for browser logins — and, only when the keychain is unavailable, the tokens and store passphrase (file mode 0600). Atomic write via temp file + rename. |
 | OS keychain | [`keychain.rs`](../crates/diddy-core/src/keychain.rs) | Access token, refresh token, store passphrase under service `app.diddy.Diddy`, account `<user_id>/<device_id>` (so profiles do not collide). Keychain Services / Credential Manager / Secret Service via the `keyring` crate. Saving migrates old secret-carrying files. |
+| `accounts.json` | [`accounts.rs`](../crates/diddy-core/src/accounts.rs) | The accounts in order, the active one, and each one's server and Matrix ID. No secrets. Missing means the original account only. App-wide. |
+| `accounts/<id>/` | [`service/accounts.rs`](../crates/diddy-core/src/service/accounts.rs) | The data directory of every account but the original one, with its own `session.json`, `stores/`, `presence.json`, `oauth_clients.json`, `emoji-recents.json`. Deleted with the account. |
 | `oauth_clients.json` | [`oauth.rs`](../crates/diddy-core/src/oauth.rs) | The client id each OAuth issuer gave Diddy (not a secret). Safe to delete; the next login registers again. |
-| `settings.json` | [`settings.rs`](../crates/diddy-core/src/settings.rs) | User preferences, forward compatible. |
+| `settings.json` | [`settings.rs`](../crates/diddy-core/src/settings.rs) | User preferences, forward compatible. App-wide. |
 | `presence.json` | [`service.rs`](../crates/diddy-core/src/service.rs) | The selected presence preset and status message (automatic idle is not persisted). |
 | `stores/<name>/` | login/registration | One encrypted SQLite store per login (passphrase in the keychain). Deleted on logout and on failed login. |
 | `emoji-recents.json` | [`emoji/mod.rs`](../crates/diddy-ui/src/emoji/mod.rs) | The 30 most used emoji, ranked by frequency then recency. |
@@ -519,6 +565,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/lib.rs`](../crates/diddy-core/src/lib.rs) — Crate docs, public re-exports, the device display name.
 - [`src/service.rs`](../crates/diddy-core/src/service.rs) — `Core`: runtime, `run`/`spawn`/`emit` plumbing, login/restore/logout/activate, the watcher tasks, presence application, room sorting.
 - [`src/service/membership.rs`](../crates/diddy-core/src/service/membership.rs) — Invites, join, leave, forget, create room (optionally in a space) and invite as `Core` commands.
+- [`src/service/accounts.rs`](../crates/diddy-core/src/service/accounts.rs) — Several accounts as `Core` commands: list, add, switch (stop this session, hand over the other account's `Core`), delete.
 - [`src/service/members.rs`](../crates/diddy-core/src/service/members.rs) — Watches the member list of the open member panel (`CoreEvent::Members`).
 - [`src/service/register.rs`](../crates/diddy-core/src/service/register.rs) — Registration: UIAA flow handling (token, terms, captcha/e-mail fallback), browser-signup fallback, username normalisation.
 - [`src/service/oauth.rs`](../crates/diddy-core/src/service/oauth.rs) — Browser login as `Core` commands: login options, begin/complete/cancel, account management link.
@@ -526,7 +573,8 @@ One line per file. Paths are relative to the repository root.
 - [`src/service/timelines.rs`](../crates/diddy-core/src/service/timelines.rs) — Room timelines: build/cache (LRU 3), open/close, back-pagination, read receipts (debounced), typing, send/retry/abort.
 - [`src/service/message_actions.rs`](../crates/diddy-core/src/service/message_actions.rs) — Replies, edits, deletions, reactions and threads as `Core` commands; open/close/paginate the thread timeline (`CoreEvent::Thread`), room permissions.
 - [`src/events.rs`](../crates/diddy-core/src/events.rs) — `CoreEvent` and the plain-data summaries (`RoomSummary`, `SpaceSummary`, `SessionState`, `SyncState`, `UserPresence`).
-- [`src/paths.rs`](../crates/diddy-core/src/paths.rs) — `AppPaths`: data directory and the locations of every persisted file.
+- [`src/paths.rs`](../crates/diddy-core/src/paths.rs) — `AppPaths`: profile root, per-account data directory and the locations of every persisted file.
+- [`src/accounts.rs`](../crates/diddy-core/src/accounts.rs) — The account registry (`accounts.json`): forward-compatible load/save, add/remove/activate, `ConnectionProfile`, server-address checks, the account to start with.
 - [`src/session.rs`](../crates/diddy-core/src/session.rs) — `StoredSession` (Matrix or OAuth tokens), `session.json` load/save/remove with keychain integration and atomic writes.
 - [`src/oauth.rs`](../crates/diddy-core/src/oauth.rs) — OAuth building blocks: client metadata, server discovery (`LoginOptions`), the loopback redirect listener, the per-issuer client id store.
 - [`src/keychain.rs`](../crates/diddy-core/src/keychain.rs) — `Keychain` trait (testable) and `OsKeychain` over the `keyring` crate.
@@ -554,7 +602,7 @@ One line per file. Paths are relative to the repository root.
 ### `crates/diddy-ui` (GPUI front end)
 
 - [`src/lib.rs`](../crates/diddy-ui/src/lib.rs) — `init` (settings, theme, `AppState`, settings→core push), main window open/show, quit-handles-call.
-- [`src/state.rs`](../crates/diddy-ui/src/state.rs) — `AppState` entity: event pump, `apply` for every `CoreEvent`, room/rail selection, focused room.
+- [`src/state.rs`](../crates/diddy-ui/src/state.rs) — `AppState` entity: event pump, `apply` for every `CoreEvent`, room/rail selection, focused room, switching to another account's `Core`.
 - [`src/settings.rs`](../crates/diddy-ui/src/settings.rs) — `SettingsStore` global: load, edit-and-save, theme re-apply, window refresh.
 - [`src/theme.rs`](../crates/diddy-ui/src/theme.rs) — Light/dark palettes, accent colours, system-appearance following, rem size for font scaling.
 - [`src/rail.rs`](../crates/diddy-ui/src/rail.rs) — Pure rail/room-list logic: selection validity, list rows, unread aggregation, Matrix-ID shape check.
@@ -591,6 +639,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/root.rs`](../crates/diddy-ui/src/views/root.rs) — `DiddyRoot`: switches between login, registration, workspace and the settings overlay; window title and focus handling.
 - [`src/views/login.rs`](../crates/diddy-ui/src/views/login.rs) — Login form: password and/or "Continue with <server>", depending on what the homeserver offers.
 - [`src/views/register.rs`](../crates/diddy-ui/src/views/register.rs) — Registration wizard UI driven by `RegistrationStep`s, or just the browser sign-up where the server requires it.
+- [`src/views/connections.rs`](../crates/diddy-ui/src/views/connections.rs) — "Your connections": the accounts with Open / Delete ("Really delete?") and "Open a separate login" for another server.
 - [`src/views/oauth.rs`](../crates/diddy-ui/src/views/oauth.rs) — Shared by login and register: server lookup while typing, opening the browser, the waiting/cancel state.
 - [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, security, sign out).
 - [`src/views/sidebar/membership.rs`](../crates/diddy-ui/src/views/sidebar/membership.rs) — The invite list, the left rooms and the sidebar's create/join/leave menus.
