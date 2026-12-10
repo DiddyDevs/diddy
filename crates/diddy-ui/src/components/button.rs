@@ -19,6 +19,9 @@ pub enum ButtonVariant {
     /// No background until hovered.
     #[default]
     Ghost,
+    /// Filled red, for an action that destroys data, as the previous client's
+    /// critical buttons.
+    Danger,
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -98,6 +101,12 @@ impl Button {
         self
     }
 
+    /// Red, for destructive actions.
+    pub fn danger(mut self) -> Self {
+        self.variant = ButtonVariant::Danger;
+        self
+    }
+
     /// Shows a spinner and ignores clicks.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
@@ -146,6 +155,12 @@ impl RenderOnce for Button {
                 theme.ghost_hover,
                 theme.ghost_active,
                 theme.foreground,
+            ),
+            ButtonVariant::Danger => (
+                theme.danger,
+                theme.danger.opacity(0.85),
+                theme.danger.opacity(0.7),
+                theme.danger_foreground,
             ),
         };
 

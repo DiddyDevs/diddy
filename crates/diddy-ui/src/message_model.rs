@@ -9,8 +9,8 @@ use diddy_core::{
 /// Offered in the hover bar of every message.
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
-/// Names listed in a reaction tooltip before "and n more".
-const TOOLTIP_NAMES: usize = 10;
+/// Names listed in a reaction tooltip before "and n others".
+const TOOLTIP_NAMES: usize = 3;
 
 /// What the composer's next "send" does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,6 +66,11 @@ pub struct Available {
     pub edit: bool,
     pub delete: bool,
     pub copy: bool,
+    /// Report the message to the server: only for other people's messages.
+    pub report: bool,
+    /// Read the event's JSON; only with Developer Tools on. Set by the caller,
+    /// which knows the settings.
+    pub source: bool,
     /// The poll is open and we started it or may delete other people's
     /// messages, as the previous client allows.
     pub end_poll: bool,
@@ -87,7 +92,7 @@ impl Available {
         let present = settled
             && !matches!(
                 event.content,
-                EventContent::Redacted | EventContent::State(_)
+                EventContent::Redacted { .. } | EventContent::State(_)
             );
         let replyable = present && event.relations.can_reply;
         Self {
@@ -97,6 +102,8 @@ impl Available {
             edit: present && event.relations.can_edit,
             delete: present && can_delete_message(event.is_own, permissions),
             copy: is_message,
+            report: settled && !event.is_own,
+            source: false,
             end_poll: present
                 && !in_thread
                 && matches!(&event.content, EventContent::Poll(poll) if !poll.ended)
@@ -114,6 +121,8 @@ impl Available {
             || self.edit
             || self.delete
             || self.copy
+            || self.report
+            || self.source
             || self.end_poll
             || self.pin
     }
@@ -196,21 +205,46 @@ pub fn index_of_event(items: &[TimelineItem], event_id: &str) -> Option<usize> {
     })
 }
 
-/// Hover text of a reaction chip, e.g. "Alice, Bob and 3 more reacted with 👍".
+/// Hover text of a reaction chip, e.g. "Ava and Leo reacted with :thumbsup:".
+/// The emoji is named by its shortcode, as in the previous client.
 pub fn reaction_tooltip(group: &ReactionGroup) -> String {
-    let shown = group.senders.len().min(TOOLTIP_NAMES);
-    let names = &group.senders[..shown];
-    let more = group.count.saturating_sub(shown);
-    let who = match (names, more) {
-        ([], _) => "Someone".to_owned(),
+    format!(
+        "{} reacted with :{}:",
+        reactors_label(&group.senders, group.count),
+        reaction_shortcode(&group.key)
+    )
+}
+
+/// Who reacted: up to three names, then "and n others" for the rest.
+/// `count` is the number of reactors, which may exceed the names we know.
+pub fn reactors_label(senders: &[String], count: usize) -> String {
+    let total = count.max(senders.len());
+    let shown = senders.len().min(TOOLTIP_NAMES);
+    let names = &senders[..shown];
+    let others = total.saturating_sub(shown);
+    match (names, others) {
+        ([], 0) => "Someone".to_owned(),
+        ([], n) => format!("{n} people"),
         ([one], 0) => one.clone(),
         (names, 0) => {
             let (last, rest) = names.split_last().unwrap_or((&names[0], &[]));
             format!("{} and {last}", rest.join(", "))
         }
-        (names, more) => format!("{} and {more} more", names.join(", ")),
-    };
-    format!("{who} reacted with {}", group.key)
+        (names, n) => format!("{} and {n} {}", names.join(", "), plural_others(n)),
+    }
+}
+
+fn plural_others(n: usize) -> &'static str {
+    if n == 1 { "other" } else { "others" }
+}
+
+/// The shortcode of a reaction emoji, e.g. `thumbs_up` for 👍. Keys without
+/// a known shortcode, such as custom reactions, stay as they are.
+pub fn reaction_shortcode(key: &str) -> String {
+    emojis::get(key)
+        .and_then(|emoji| emoji.shortcode())
+        .map(str::to_owned)
+        .unwrap_or_else(|| key.to_owned())
 }
 
 /// "1 reply" / "n replies".
@@ -406,24 +440,45 @@ mod tests {
 
     #[test]
     fn reaction_tooltips_name_the_senders() {
+        let thumbs = reaction_shortcode("👍");
         assert_eq!(
-            reaction_tooltip(&group(1, &["Alice"])),
-            "Alice reacted with 👍"
+            reaction_tooltip(&group(1, &["Ava"])),
+            format!("Ava reacted with :{thumbs}:")
         );
         assert_eq!(
-            reaction_tooltip(&group(2, &["Alice", "Bob"])),
-            "Alice and Bob reacted with 👍"
+            reaction_tooltip(&group(2, &["Ava", "Leo"])),
+            format!("Ava and Leo reacted with :{thumbs}:")
         );
         assert_eq!(
-            reaction_tooltip(&group(3, &["Alice", "Bob", "Cy"])),
-            "Alice, Bob and Cy reacted with 👍"
+            reaction_tooltip(&group(3, &["Ava", "Bob", "Cy"])),
+            format!("Ava, Bob and Cy reacted with :{thumbs}:")
+        );
+        // Three names, then the rest counted, as the previous client does.
+        assert_eq!(
+            reaction_tooltip(&group(5, &["A", "B", "C", "D", "E"])),
+            format!("A, B, C and 2 others reacted with :{thumbs}:")
         );
         assert_eq!(
-            reaction_tooltip(&group(
-                15,
-                &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
-            )),
-            "A, B, C, D, E, F, G, H, I, J and 5 more reacted with 👍"
+            reaction_tooltip(&group(4, &["A", "B", "C", "D"])),
+            format!("A, B, C and 1 other reacted with :{thumbs}:")
+        );
+    }
+
+    #[test]
+    fn reactors_label_counts_reactors_we_do_not_know_by_name() {
+        assert_eq!(reactors_label(&[], 0), "Someone");
+        assert_eq!(reactors_label(&[], 3), "3 people");
+        assert_eq!(
+            reactors_label(&["A".into(), "B".into()], 4),
+            "A, B and 2 others"
+        );
+    }
+
+    #[test]
+    fn reaction_shortcodes_fall_back_to_the_key() {
+        assert_eq!(
+            reaction_shortcode("mxc://example.org/abc"),
+            "mxc://example.org/abc"
         );
     }
 
@@ -471,7 +526,7 @@ mod tests {
         assert!(!actions.react && !actions.edit && !actions.delete);
 
         pending.send_state = SendState::Sent;
-        pending.content = EventContent::Redacted;
+        pending.content = EventContent::Redacted { reason: None };
         assert!(!Available::for_event(&pending, all, false).any());
     }
 
@@ -516,7 +571,7 @@ mod tests {
         let actions = Available::for_event(&event, moderator, false);
         assert!(actions.pin && actions.has_more() && !actions.pinned);
         assert!(!Available::for_event(&event, moderator, true).pin);
-        event.content = EventContent::Redacted;
+        event.content = EventContent::Redacted { reason: None };
         assert!(!Available::for_event(&event, moderator, false).pin);
     }
 }
