@@ -70,6 +70,7 @@ pub(crate) async fn load(
             member_count: room.joined_members_count(),
             is_encrypted: room.encryption_state().is_encrypted(),
             is_public: room.is_public().unwrap_or(false),
+            is_favourite: room.is_favourite(),
         });
     }
 
