@@ -14,7 +14,7 @@ use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
 use super::{CallPanel, SecurityCenter, Sidebar, SpaceRail, call};
 use crate::components::{Avatar, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex};
-use crate::emoji::{self, EmojiPicker, EmojiPickerEvent};
+use crate::emoji::{self, EmojiPicker, EmojiPickerEvent, StickerPicker, StickerPickerEvent};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -52,6 +52,8 @@ pub struct Workspace {
     toolbar_open: bool,
     /// The composer's microphone button and the recording it runs.
     voice: Entity<VoiceRecorderButton>,
+    /// Open while the user picks a sticker for the selected room.
+    sticker_picker: Option<Entity<StickerPicker>>,
 }
 
 impl Workspace {
@@ -169,6 +171,7 @@ impl Workspace {
             notice: None,
             toolbar_open: false,
             voice,
+            sticker_picker: None,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -202,6 +205,7 @@ impl Workspace {
     }
 
     fn toggle_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sticker_picker = None;
         if self.emoji_picker.take().is_some() {
             cx.notify();
             return;
@@ -229,6 +233,69 @@ impl Workspace {
         .detach();
         self.emoji_picker = Some(picker);
         cx.notify();
+    }
+
+    /// Loads the packs of the selected room and opens the sticker board; a
+    /// click on a sticker sends it. Failures show under the composer.
+    fn toggle_sticker_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.emoji_picker = None;
+        if self.sticker_picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
+            return;
+        };
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .sticker_packs(Some(room_id.clone()));
+        cx.spawn_in(window, async move |this, cx| {
+            let packs = request.await;
+            this.update_in(cx, |this, window, cx| {
+                // The user may have switched rooms while the packs loaded.
+                if this.state.read(cx).selected_room.as_deref() != Some(room_id.as_str()) {
+                    return;
+                }
+                match packs {
+                    Ok(packs) => this.open_sticker_picker(packs, window, cx),
+                    Err(err) => this.notice = Some(format!("{err:#}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_sticker_picker(
+        &mut self,
+        packs: Vec<diddy_core::StickerPack>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picker = cx.new(|_| StickerPicker::new(packs));
+        cx.subscribe_in(
+            &picker,
+            window,
+            |this, _, event: &StickerPickerEvent, window, cx| {
+                let StickerPickerEvent::Picked(sticker) = event;
+                this.sticker_picker = None;
+                if let Some(room_id) = this.state.read(cx).selected_room.clone() {
+                    let request = this
+                        .state
+                        .read(cx)
+                        .core()
+                        .send_sticker(room_id, sticker.clone());
+                    this.show_notice_on_error(request, cx);
+                }
+                this.composer.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            },
+        )
+        .detach();
+        self.sticker_picker = Some(picker);
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
@@ -464,8 +531,7 @@ impl Workspace {
     }
 
     /// The composer card of the previous client: add, input, voice, formatting,
-    /// sticker, emoji and send. The formatting toolbar and stickers are not
-    /// in the core yet and report so.
+    /// sticker, emoji and send.
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let hover = theme.list_hover;
@@ -560,18 +626,9 @@ impl Workspace {
                             },
                         )),
                     )
-                    .child(
-                        button("sticker", Icon::Sticker, "Sticker").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let request = this
-                                    .state
-                                    .read(cx)
-                                    .core()
-                                    .sticker_packs(this.state.read(cx).selected_room.clone());
-                                this.show_notice_on_error(request, cx);
-                            },
-                        )),
-                    )
+                    .child(button("sticker", Icon::Sticker, "Sticker").on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_sticker_picker(window, cx)),
+                    ))
                     .child(button("emoji", Icon::Smile, "Emoji").on_click(
                         cx.listener(|this, _, window, cx| this.toggle_emoji_picker(window, cx)),
                     ))
@@ -599,6 +656,13 @@ impl Workspace {
                             .child(icon(Icon::Send, px(24.)))
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     )
+                    .children(self.sticker_picker.clone().map(|picker| {
+                        div()
+                            .absolute()
+                            .bottom(px(56.))
+                            .right(px(12.))
+                            .child(picker)
+                    }))
                     .children(self.emoji_picker.clone().map(|picker| {
                         div()
                             .absolute()

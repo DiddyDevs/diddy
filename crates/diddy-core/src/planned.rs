@@ -12,7 +12,6 @@ use crate::service::{Core, CoreFuture};
 /// Issue numbers of the open backends.
 pub mod issue {
     pub const EXPLORE_ROOMS: u32 = 47;
-    pub const STICKERS: u32 = 55;
     pub const PASSWORD_RESET: u32 = 57;
     pub const CONNECTIONS: u32 = 58;
 }
@@ -52,22 +51,6 @@ pub struct PublicRooms {
     pub next_batch: Option<String>,
 }
 
-/// A sticker pack: the user's own, a room's or a global one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StickerPack {
-    pub id: String,
-    pub name: String,
-    pub stickers: Vec<StickerRef>,
-}
-
-/// One sticker of a pack.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StickerRef {
-    pub shortcode: String,
-    pub body: String,
-    pub mxc_uri: String,
-}
-
 impl Core {
     /// Lists public rooms and spaces of `server` (the own server when `None`) (#47).
     pub fn public_rooms(
@@ -87,16 +70,6 @@ impl Core {
     /// Lists the saved connection profiles (#58).
     pub fn connection_profiles(&self) -> CoreFuture<Vec<ConnectionProfile>> {
         planned("Connections", issue::CONNECTIONS)
-    }
-
-    /// Sticker packs usable in a room (#55).
-    pub fn sticker_packs(&self, _room_id: Option<String>) -> CoreFuture<Vec<StickerPack>> {
-        planned("Stickers", issue::STICKERS)
-    }
-
-    /// Sends a sticker (#55).
-    pub fn send_sticker(&self, _room_id: String, _sticker: StickerRef) -> CoreFuture<()> {
-        planned("Stickers", issue::STICKERS)
     }
 }
 

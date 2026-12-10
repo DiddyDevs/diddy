@@ -207,7 +207,7 @@ async fn left_rooms(client: &Client) -> Vec<LeftRoomSummary> {
     left
 }
 
-async fn room_name(room: &Room) -> String {
+pub(crate) async fn room_name(room: &Room) -> String {
     match room.cached_display_name() {
         Some(name) => name.to_string(),
         None => match room.display_name().await {
@@ -217,7 +217,7 @@ async fn room_name(room: &Room) -> String {
     }
 }
 
-async fn space_children(space: &Room) -> Vec<RawChild> {
+pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
     let Ok(events) = space
         .get_state_events_static::<SpaceChildEventContent>()
         .await
