@@ -29,6 +29,7 @@ use crate::presence::{Presence, PresenceSettings};
 use crate::room_notifications::NotificationRules;
 use crate::room_state;
 use crate::session::{self, StoredAuth, StoredSession};
+use crate::space_hierarchy::SpaceListings;
 use crate::update::{self, UpdateAsset, UpdateOutcome};
 
 mod register;
@@ -118,6 +119,9 @@ struct Inner {
     public_receipts: AtomicBool,
     calls: crate::call::Calls,
     members: members::MemberWatch,
+    /// Pages of `/hierarchy` the space browser has opened; see
+    /// [`Core::load_space_children`].
+    space_listings: SpaceListings,
     notification_rules: NotificationRules,
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
@@ -177,6 +181,7 @@ impl Core {
                 public_receipts: AtomicBool::new(true),
                 calls: Default::default(),
                 members: Default::default(),
+                space_listings: Default::default(),
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
             }),
@@ -369,6 +374,10 @@ impl Core {
 
     pub(crate) fn encryption_runtime(&self) -> &EncryptionRuntime {
         &self.inner.encryption
+    }
+
+    pub(crate) fn space_listings(&self) -> &SpaceListings {
+        &self.inner.space_listings
     }
 
     pub(crate) async fn client(&self) -> Result<Client> {
@@ -627,6 +636,7 @@ impl Core {
         self.inner.timelines.clear();
         self.inner.threads.close();
         self.inner.members.close();
+        self.inner.space_listings.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();

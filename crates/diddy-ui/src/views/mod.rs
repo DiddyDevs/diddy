@@ -7,6 +7,7 @@ mod explore;
 mod image_viewer;
 mod incoming_call;
 mod listing;
+mod lobby;
 mod login;
 mod media_message;
 mod member_panel;

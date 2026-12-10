@@ -1,5 +1,6 @@
 //! Space rail, room list and the account footer.
 
+mod lobby;
 mod membership;
 
 use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
@@ -618,6 +619,8 @@ impl Sidebar {
                 ))
         });
 
+        let space_actions = self.space_actions(&selection, &theme, cx);
+
         v_flex()
             .flex_1()
             .min_h_0()
@@ -688,6 +691,7 @@ impl Sidebar {
                     .pt(px(8.))
                     .gap(px(0.))
                     .children(home_actions)
+                    .children(space_actions)
                     .children(empty)
                     .children(rows)
                     .children(membership_rows),

@@ -32,6 +32,7 @@ pub mod search;
 mod service;
 mod session;
 pub mod settings;
+pub mod space_hierarchy;
 mod spaces;
 pub mod stickers;
 mod sync_state;
@@ -89,6 +90,7 @@ pub use service::{
     RegistrationRequest, RegistrationStep, RegistrationVerification, SwitchedAccount,
     normalize_registration_username,
 };
+pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};
 pub use timeline::{
     EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
