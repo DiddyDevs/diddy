@@ -24,6 +24,10 @@ pub enum StateKind {
     RoomTopic,
     RoomAvatar,
     CallStarted,
+    /// Someone's device joined a call (`org.matrix.msc3401.call.member`).
+    CallJoined,
+    /// Someone's device left a call.
+    CallEnded,
     Other,
 }
 
@@ -147,6 +151,34 @@ pub(crate) fn call_started(sender: &str) -> StateContent {
         StateKind::CallStarted,
         &[Part::N(sender), Part::T(" started a call")],
     )
+}
+
+/// The line for a call membership: `joined` is true when the member is in the
+/// call now, false when they left it.
+pub(crate) fn call_membership(sender: &str, joined: bool) -> StateContent {
+    if joined {
+        state(
+            StateKind::CallJoined,
+            &[Part::N(sender), Part::T(" joined the call")],
+        )
+    } else {
+        state(
+            StateKind::CallEnded,
+            &[Part::N(sender), Part::T(" ended the call")],
+        )
+    }
+}
+
+/// Whether a call membership gets a row, and which one: `Some(true)` for
+/// "joined the call", `Some(false)` for "ended the call". `in_call` is whether
+/// the event puts the member in a call, `was_in_call` the same for the content
+/// it replaces, if the server sent it. As in the previous client, a membership
+/// that is only renewed shows nothing; neither does one that stays empty.
+pub(crate) fn call_membership_row(in_call: bool, was_in_call: Option<bool>) -> Option<bool> {
+    match (in_call, was_in_call) {
+        (true, Some(true)) | (false, Some(false)) => None,
+        (in_call, _) => Some(in_call),
+    }
 }
 
 /// `actor` is whoever sent the state event.
@@ -280,6 +312,27 @@ mod tests {
         let text = other_state(&content, "Ava");
         assert_eq!(text.to_plain(), "Ava changed room name");
         assert_eq!(text.kind, StateKind::RoomName);
+    }
+
+    #[test]
+    fn call_membership_sentences() {
+        let joined = call_membership("Ava", true);
+        assert_eq!(joined.to_plain(), "Ava joined the call");
+        assert_eq!(joined.kind, StateKind::CallJoined);
+        assert_eq!(joined.spans[0], StateSpan::Name("Ava".into()));
+        let ended = call_membership("Ava", false);
+        assert_eq!(ended.to_plain(), "Ava ended the call");
+        assert_eq!(ended.kind, StateKind::CallEnded);
+    }
+
+    #[test]
+    fn renewed_call_memberships_get_no_row() {
+        assert_eq!(call_membership_row(true, None), Some(true));
+        assert_eq!(call_membership_row(true, Some(false)), Some(true));
+        assert_eq!(call_membership_row(false, Some(true)), Some(false));
+        assert_eq!(call_membership_row(false, None), Some(false));
+        assert_eq!(call_membership_row(true, Some(true)), None);
+        assert_eq!(call_membership_row(false, Some(false)), None);
     }
 
     #[test]

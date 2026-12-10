@@ -12,7 +12,11 @@ use crate::incoming_call::is_notification_event;
 use crate::message_actions::{self, MessageRelations};
 use crate::state_text;
 use matrix_sdk::Room;
+use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
+use matrix_sdk::ruma::events::{
+    AnySyncStateEvent, AnySyncTimelineEvent, StateEventType, SyncStateEvent,
+};
 use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
@@ -307,7 +311,10 @@ impl NameCache {
             .collect();
         order_receipts(&mut receipts);
 
-        let mut content = map_content(event.content(), &sender_name);
+        let mut content = match call_membership_of(event) {
+            Some(joined) => EventContent::State(state_text::call_membership(&sender_name, joined)),
+            None => map_content(event.content(), &sender_name),
+        };
         if let Some(EventSendState::NotSentYet {
             progress: Some(progress),
         }) = event.send_state()
@@ -426,7 +433,8 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
 /// Slot the call opens in (`org.matrix.msc4143.rtc.slot`) and the membership
 /// of each participant (`org.matrix.msc3401.call.member`, pre-2026 format).
 /// Both are call plumbing, so the timeline drops them; a call shows up through
-/// its invitation instead.
+/// its invitation, and a membership only where it joins or leaves a call (see
+/// [`shows_in_timeline`]).
 const CALL_PLUMBING_EVENT_TYPES: [&str; 2] = [
     "org.matrix.msc4143.rtc.slot",
     "org.matrix.msc3401.call.member",
@@ -435,6 +443,46 @@ const CALL_PLUMBING_EVENT_TYPES: [&str; 2] = [
 /// Whether the timeline leaves this event out altogether.
 pub(crate) fn is_call_plumbing_event(event_type: &str) -> bool {
     CALL_PLUMBING_EVENT_TYPES.contains(&event_type)
+}
+
+/// Whether the timeline shows this event at all (on top of the SDK's default
+/// filter): call plumbing is dropped, except a membership that joins or leaves
+/// a call, which reads "Ava joined the call" / "Ava ended the call".
+pub(crate) fn shows_in_timeline(event: &AnySyncTimelineEvent) -> bool {
+    match event {
+        AnySyncTimelineEvent::State(AnySyncStateEvent::CallMember(member)) => {
+            call_membership_change(member).is_some()
+        }
+        _ => !is_call_plumbing_event(&event.event_type().to_string()),
+    }
+}
+
+/// `Some(true)` if this membership puts its sender in a call, `Some(false)` if
+/// it takes them out, `None` if it changes neither (or was deleted).
+fn call_membership_change(member: &SyncStateEvent<CallMemberEventContent>) -> Option<bool> {
+    let member = member.as_original()?;
+    let in_call = |content: &CallMemberEventContent| !content.memberships().is_empty();
+    state_text::call_membership_row(
+        in_call(&member.content),
+        member.unsigned.prev_content.as_ref().map(in_call),
+    )
+}
+
+/// The SDK keeps no content for call memberships, so this reads it from the
+/// event itself: `Some(joined)` for a membership the timeline shows.
+fn call_membership_of(event: &EventTimelineItem) -> Option<bool> {
+    let TimelineItemContent::OtherState(state) = event.content() else {
+        return None;
+    };
+    if state.content().event_type() != StateEventType::CallMember {
+        return None;
+    }
+    match event.original_json()?.deserialize().ok()? {
+        AnySyncTimelineEvent::State(AnySyncStateEvent::CallMember(member)) => {
+            call_membership_change(&member)
+        }
+        _ => None,
+    }
 }
 
 /// Text, notices and emotes keep their text, media becomes

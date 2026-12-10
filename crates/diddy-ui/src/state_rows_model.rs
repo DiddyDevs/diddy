@@ -25,7 +25,8 @@ pub fn state_icon(kind: StateKind) -> Icon {
         StateKind::NameChange => Icon::Mention,
         StateKind::AvatarChange => Icon::User,
         StateKind::RoomName | StateKind::RoomTopic | StateKind::RoomAvatar => Icon::Hash,
-        StateKind::CallStarted => Icon::Phone,
+        StateKind::CallStarted | StateKind::CallJoined => Icon::Phone,
+        StateKind::CallEnded => Icon::PhoneDown,
         StateKind::Other => Icon::Info,
     }
 }
@@ -50,7 +51,10 @@ pub fn bold_ranges(content: &StateContent) -> (String, Vec<Range<usize>>) {
 /// and changes of the room's name, topic and avatar. Calls and other room
 /// settings are shown on their own.
 pub fn is_update(kind: StateKind) -> bool {
-    !matches!(kind, StateKind::CallStarted | StateKind::Other)
+    !matches!(
+        kind,
+        StateKind::CallStarted | StateKind::CallJoined | StateKind::CallEnded | StateKind::Other
+    )
 }
 
 /// A folded run of updates: the items it covers and what to show for it.
@@ -304,6 +308,8 @@ mod tests {
         assert_eq!(state_icon(StateKind::Invite), Icon::ArrowGoRightPlus);
         assert_eq!(state_icon(StateKind::RoomTopic), Icon::Hash);
         assert_eq!(state_icon(StateKind::CallStarted), Icon::Phone);
+        assert_eq!(state_icon(StateKind::CallJoined), Icon::Phone);
+        assert_eq!(state_icon(StateKind::CallEnded), Icon::PhoneDown);
     }
 
     #[test]
