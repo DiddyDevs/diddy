@@ -1,0 +1,20 @@
+[package]
+name = "diddy-spell"
+description = "Spell checking for Diddy's composer: Hunspell dictionaries and the rules for what is checked"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+# The dictionaries are data under their own licenses (dictionaries/LICENSE-*).
+include = ["src", "dictionaries", "Cargo.toml"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# Hunspell-compatible checker in pure Rust (Helix's), so every platform checks the same way.
+spellbook = "0.4.2"
+sys-locale = "0.3"
+unicode-segmentation.workspace = true

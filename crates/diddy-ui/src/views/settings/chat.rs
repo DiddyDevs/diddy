@@ -314,6 +314,14 @@ impl SettingsView {
                 ),
                 switch_row(
                     cx,
+                    "spell-check",
+                    "Spell Checking",
+                    Some("Underline misspelled words while you type."),
+                    s.spell_check,
+                    |v, _, cx| prefs::edit(cx, |s| s.spell_check = v),
+                ),
+                switch_row(
+                    cx,
                     "hide-activity",
                     "Hide Typing & Read Receipts",
                     Some(
@@ -397,10 +405,7 @@ impl SettingsView {
                 date_row,
             ],
         );
-        let date_time = section(
-            "Date & Time",
-            vec![date_time, kit::not_applied(cx, "The date format is")],
-        );
+        let date_time = section("Date & Time", vec![date_time]);
         vec![messages, timeline, media, editor, date_time]
     }
 }

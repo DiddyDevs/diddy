@@ -4,7 +4,7 @@
 //! without widening their visibility.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -12,11 +12,11 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt as _;
 use matrix_sdk::room::Receipts;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
-use matrix_sdk::ruma::{OwnedRoomId, OwnedTransactionId, RoomId};
+use matrix_sdk::ruma::{EventId, OwnedRoomId, OwnedTransactionId, RoomId};
 use matrix_sdk::{Room, RoomState};
 use matrix_sdk_ui::timeline::{
-    RoomExt as _, SendTarget, Timeline, TimelineEventItemId, TimelineFocus,
-    TimelineReadReceiptTracking, default_event_filter,
+    RoomExt as _, SendTarget, Timeline, TimelineEventFocusThreadMode, TimelineEventItemId,
+    TimelineFocus, TimelineReadReceiptTracking, default_event_filter,
 };
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
@@ -35,9 +35,15 @@ const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(800);
 /// Events requested per back-pagination.
 pub const PAGINATION_BATCH: u16 = 30;
 
+/// Events loaded around the target when a timeline opens at an event.
+const CONTEXT_EVENTS: u16 = 30;
+
 #[derive(Default)]
 pub(super) struct Timelines {
     inner: Mutex<TimelineCache>,
+    /// Numbers each request to show a room (live or at an event), so a slower
+    /// older request cannot replace what a newer one shows.
+    view_seq: AtomicU64,
 }
 
 #[derive(Default)]
@@ -45,10 +51,16 @@ struct TimelineCache {
     entries: HashMap<OwnedRoomId, Entry>,
     /// Monotonic counter for "least recently used".
     clock: u64,
+    /// The newest request to show each room, see [`Timelines::view_seq`].
+    latest_view: HashMap<OwnedRoomId, u64>,
 }
 
 struct Entry {
     timeline: Arc<Timeline>,
+    /// A timeline around one event that the UI shows instead of the live one
+    /// (after jumping to an event that was not loaded). Sending, receipts and
+    /// typing keep using the live timeline.
+    focused: Option<Arc<Timeline>>,
     last_used: u64,
     /// Forwarding tasks; non-empty while the UI has the room open.
     tasks: Vec<JoinHandle<()>>,
@@ -99,6 +111,7 @@ impl Timelines {
             .entry(room_id)
             .or_insert_with(|| Entry {
                 timeline,
+                focused: None,
                 last_used: clock,
                 tasks: Vec::new(),
                 read_pending: Arc::default(),
@@ -137,6 +150,56 @@ impl Timelines {
         }
     }
 
+    /// Stops forwarding the room and drops a timeline opened at an event; the
+    /// live timeline stays cached.
+    fn close_view(&self, room_id: &RoomId) {
+        if let Some(entry) = self.lock().entries.get_mut(room_id) {
+            entry.close();
+            entry.focused = None;
+        }
+    }
+
+    /// Records a new request to show `room_id` and returns its number.
+    fn begin_view(&self, room_id: &RoomId) -> u64 {
+        let seq = self.view_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.lock().latest_view.insert(room_id.to_owned(), seq);
+        seq
+    }
+
+    /// Whether `seq` is still the newest request to show `room_id`.
+    fn is_latest_view(&self, room_id: &RoomId, seq: u64) -> bool {
+        self.lock().latest_view.get(room_id) == Some(&seq)
+    }
+
+    /// Stops forwarding what the room shows and sets the timeline it shows
+    /// next: `None` for the live one. Returns `false`, changing nothing, if a
+    /// newer request to show the room came in meanwhile.
+    fn switch_view(&self, room_id: &RoomId, seq: u64, focused: Option<Arc<Timeline>>) -> bool {
+        let mut cache = self.lock();
+        if cache.latest_view.get(room_id) != Some(&seq) {
+            return false;
+        }
+        let Some(entry) = cache.entries.get_mut(room_id) else {
+            return false;
+        };
+        entry.close();
+        entry.focused = focused;
+        true
+    }
+
+    /// The timeline the UI shows and pages through: the one around an event
+    /// if the room was opened at one, otherwise the live one.
+    fn shown(&self, room_id: &RoomId) -> Option<Arc<Timeline>> {
+        let cache = self.lock();
+        let entry = cache.entries.get(room_id)?;
+        Some(
+            entry
+                .focused
+                .clone()
+                .unwrap_or_else(|| entry.timeline.clone()),
+        )
+    }
+
     fn read_state(&self, room_id: &RoomId) -> Option<(Arc<Timeline>, Arc<AtomicBool>)> {
         let cache = self.lock();
         let entry = cache.entries.get(room_id)?;
@@ -155,9 +218,35 @@ impl Timelines {
 impl Core {
     /// Starts streaming the room's timeline as [`CoreEvent::Timeline`] (first a
     /// snapshot, then diffs) and its typing notices as [`CoreEvent::Typing`].
+    /// If the room was opened at an event, goes back to the live timeline.
     pub fn open_room(&self, room_id: String) -> CoreFuture<()> {
         let core = self.clone();
-        self.run(async move { core.open_room_inner(&room_id).await })
+        let parsed = RoomId::parse(&room_id);
+        let seq = parsed
+            .as_ref()
+            .map(|id| self.inner.timelines.begin_view(id))
+            .ok();
+        self.run(async move { core.open_room_inner(&parsed?, seq.unwrap_or(0), None).await })
+    }
+
+    /// Like [`Core::open_room`], but streams a timeline around `event_id`
+    /// (loaded with `/context` if needed) instead of the live one, for jumping
+    /// to a message that is not loaded. Page with [`Core::paginate_backwards`]
+    /// and [`Core::paginate_forwards`]; [`Core::open_room`] goes back to live.
+    /// On failure the room keeps showing what it showed.
+    pub fn open_room_at(&self, room_id: String, event_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        let parsed = RoomId::parse(&room_id);
+        let seq = parsed
+            .as_ref()
+            .map(|id| self.inner.timelines.begin_view(id))
+            .ok();
+        self.run(async move {
+            let room_id = parsed?;
+            let event_id = EventId::parse(&event_id)?;
+            core.open_room_inner(&room_id, seq.unwrap_or(0), Some(event_id))
+                .await
+        })
     }
 
     /// Stops the streams of [`Core::open_room`]. The timeline stays cached.
@@ -165,7 +254,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
-            core.inner.timelines.set_tasks(&room_id, Vec::new());
+            core.inner.timelines.close_view(&room_id);
             if let Some(active) = core.inner.active.lock().await.as_ref() {
                 active
                     .sync
@@ -176,14 +265,32 @@ impl Core {
         })
     }
 
-    /// Loads older events. Resolves to `true` once the start of the room is
-    /// reached.
+    /// Loads older events into the timeline the room shows. Resolves to `true`
+    /// once the start of the room is reached.
     pub fn paginate_backwards(&self, room_id: String, count: u16) -> CoreFuture<bool> {
         let core = self.clone();
         self.run(async move {
-            let (timeline, _) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
+            let timeline = core.shown_timeline(&RoomId::parse(&room_id)?).await?;
             Ok(timeline.paginate_backwards(count).await?)
         })
+    }
+
+    /// Loads newer events into a timeline opened at an event (see
+    /// [`Core::open_room_at`]). Resolves to `true` once the newest event is
+    /// loaded; always for the live timeline.
+    pub fn paginate_forwards(&self, room_id: String, count: u16) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move {
+            let timeline = core.shown_timeline(&RoomId::parse(&room_id)?).await?;
+            Ok(timeline.paginate_forwards(count).await?)
+        })
+    }
+
+    async fn shown_timeline(&self, room_id: &RoomId) -> Result<Arc<Timeline>> {
+        if let Some(timeline) = self.inner.timelines.shown(room_id) {
+            return Ok(timeline);
+        }
+        Ok(self.timeline_for(room_id).await?.0)
     }
 
     /// Marks the room's main timeline as read up to its latest event (read
@@ -312,9 +419,44 @@ impl Core {
         Ok((timeline, room))
     }
 
-    async fn open_room_inner(&self, room_id: &str) -> Result<()> {
-        let room_id = RoomId::parse(room_id)?;
+    async fn open_room_inner(
+        &self,
+        room_id: &RoomId,
+        seq: u64,
+        at_event: Option<matrix_sdk::ruma::OwnedEventId>,
+    ) -> Result<()> {
+        let room_id = room_id.to_owned();
         let (timeline, room) = self.timeline_for(&room_id).await?;
+        let focused = match at_event {
+            Some(target) => Some(Arc::new(
+                room.timeline_builder()
+                    .with_focus(TimelineFocus::Event {
+                        target,
+                        num_context_events: CONTEXT_EVENTS,
+                        thread_mode: TimelineEventFocusThreadMode::Automatic {
+                            hide_threaded_events: true,
+                        },
+                    })
+                    .event_filter(|event, rules| {
+                        default_event_filter(event, rules)
+                            && !is_call_plumbing_event(&event.event_type().to_string())
+                    })
+                    .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
+                    .build()
+                    .await?,
+            )),
+            None => None,
+        };
+        // Stops the old forwarding before the new snapshot goes out, so no
+        // diff of the timeline shown before lands on the new items.
+        if !self
+            .inner
+            .timelines
+            .switch_view(&room_id, seq, focused.clone())
+        {
+            debug!(%room_id, "a newer request to show the room came first");
+            return Ok(());
+        }
         if let Some(active) = self.inner.active.lock().await.as_ref() {
             // Makes sliding sync deliver this room's events even if it is far
             // down the room list.
@@ -324,11 +466,15 @@ impl Core {
                 .set_room_subscriptions(&[&room_id])
                 .await;
         }
+        if !self.inner.timelines.is_latest_view(&room_id, seq) {
+            return Ok(());
+        }
+        let shown = focused.unwrap_or_else(|| timeline.clone());
         let tasks = vec![
-            self.watch_threads(room.clone(), timeline.clone()),
+            self.watch_threads(room.clone(), timeline),
             self.spawn(
                 self.clone()
-                    .forward_timeline(room_id.clone(), timeline, room.clone()),
+                    .forward_timeline(room_id.clone(), shown, room.clone()),
             ),
             self.spawn(self.clone().forward_typing(room_id.clone(), room)),
         ];

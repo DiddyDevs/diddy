@@ -21,6 +21,7 @@ pub mod rail;
 pub mod rich_text;
 pub mod settings;
 pub mod space_model;
+mod spelling;
 pub mod state;
 pub mod theme;
 mod theme_data;
@@ -52,7 +53,9 @@ pub fn init(
     cx: &mut App,
 ) {
     assets::register_fonts(cx);
+    let spelling_file = settings_file.with_file_name(diddy_spell::personal::FILE_NAME);
     settings::init(settings_file, cx);
+    spelling::init(spelling_file, cx);
     window_bounds::init(window_state_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
@@ -60,8 +63,10 @@ pub fn init(
     apply_settings_to_core(&core, &settings::current(cx));
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
+    timeline_model::set_date_format(&settings::current(cx).date_format);
     cx.observe(&settings::store(cx), move |store, cx| {
         timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
+        timeline_model::set_date_format(&store.read(cx).settings().date_format);
         apply_settings_to_audio(store.read(cx).settings(), cx);
         // The core of the account on screen, which changes on switching.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {
