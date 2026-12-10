@@ -13,6 +13,7 @@ pub mod media_message;
 pub mod membership;
 pub mod message_actions;
 mod notifications;
+pub mod oauth;
 pub mod paths;
 pub mod presence;
 pub mod room_address;
@@ -51,6 +52,7 @@ pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
     ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
 };
+pub use oauth::LoginOptions;
 pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
@@ -62,9 +64,10 @@ pub use room_settings::{
     SettingsAccess,
 };
 pub use service::{
-    Core, CoreFuture, LoginRequest, PAGINATION_BATCH, RegistrationAction, RegistrationCommand,
-    RegistrationPolicy, RegistrationProgress, RegistrationRequest, RegistrationStep,
-    RegistrationVerification, normalize_registration_username,
+    Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
+    RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
+    RegistrationRequest, RegistrationStep, RegistrationVerification,
+    normalize_registration_username,
 };
 pub use timeline::{
     EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
