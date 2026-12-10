@@ -60,6 +60,8 @@ const REFRESH_BEFORE_LOGOUT: Duration = Duration::from_secs(10);
 /// so that the counts of one sync response are shown together.
 const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 
+mod profiles;
+
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
     /// Server name (`matrix.org`) or URL (`https://matrix.org`).
@@ -117,6 +119,10 @@ struct Inner {
     /// Privacy settings; see [`Core::set_privacy`].
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
+    /// Read by the update watcher before every check.
+    update_checks: Arc<AtomicBool>,
+    /// See [`Core::set_show_options_rooms`].
+    show_options_rooms: AtomicBool,
     calls: crate::call::Calls,
     members: members::MemberWatch,
     /// Pages of `/hierarchy` the space browser has opened; see
@@ -125,6 +131,7 @@ struct Inner {
     notification_rules: NotificationRules,
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
+    profiles: profiles::Profiles,
 }
 
 impl Drop for Inner {
@@ -160,7 +167,8 @@ impl Core {
             .build()
             .context("failed to start the Tokio runtime")?;
         let (events, receiver) = async_channel::unbounded();
-        runtime.spawn(update::watch(events.clone()));
+        let update_checks = Arc::new(AtomicBool::new(true));
+        runtime.spawn(update::watch(events.clone(), update_checks.clone()));
         let core = Self {
             inner: Arc::new(Inner {
                 runtime: Some(runtime),
@@ -179,14 +187,23 @@ impl Core {
                 threads: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
+                update_checks,
+                show_options_rooms: AtomicBool::new(false),
                 calls: Default::default(),
                 members: Default::default(),
                 space_listings: Default::default(),
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
+                profiles: Default::default(),
             }),
         };
         Ok((core, receiver))
+    }
+
+    /// Whether Diddy looks for newer releases. The first look is delayed, so
+    /// switching it off right after the start already prevents it.
+    pub fn set_update_checks(&self, enabled: bool) {
+        self.inner.update_checks.store(enabled, Ordering::Relaxed);
     }
 
     /// Without typing notices only "stopped typing" is still sent, so nobody
@@ -197,6 +214,19 @@ impl Core {
         self.inner
             .public_receipts
             .store(send_read_receipts, Ordering::Relaxed);
+    }
+
+    /// The rooms that carry Diddy profile cards stay out of the room list,
+    /// as in the previous client, unless this is on (developer tools).
+    pub fn set_show_options_rooms(&self, show: bool) {
+        if self.inner.show_options_rooms.swap(show, Ordering::Relaxed) != show {
+            let core = self.clone();
+            self.spawn(async move {
+                if let Ok(client) = core.client().await {
+                    core.emit_room_state(&client).await;
+                }
+            });
+        }
     }
 
     /// Where per-profile files such as emoji recents belong.
@@ -283,6 +313,8 @@ impl Core {
             let client = core.client().await?;
             apply_presence(&client, &settings, presence, true).await?;
             publish_dnd_marker(&client, presence.is_dnd()).await?;
+            // Other Diddy clients read the status from the profile.
+            core.mirror_status(presence);
             Ok(())
         })
     }
@@ -330,8 +362,7 @@ impl Core {
             }
             let room = match client.get_dm_room(&user_id) {
                 Some(room) => room,
-                None => client
-                    .create_dm(&user_id)
+                None => membership::create_dm(&client, user_id)
                     .await
                     .context("Could not create the chat.")?,
             };
@@ -598,7 +629,8 @@ impl Core {
 
     /// Spaces first, so the UI never sees rooms that point to unknown spaces.
     pub(crate) async fn emit_room_state(&self, client: &Client) {
-        let mut state = room_state::load(client).await;
+        let show_options_rooms = self.inner.show_options_rooms.load(Ordering::Relaxed);
+        let mut state = room_state::load(client, show_options_rooms).await;
         self.apply_notification_levels(&mut state.rooms).await;
         self.emit(CoreEvent::Invites(state.invites));
         self.emit(CoreEvent::LeftRooms(state.left_rooms));
@@ -637,6 +669,7 @@ impl Core {
         self.inner.threads.close();
         self.inner.members.close();
         self.inner.space_listings.clear();
+        self.inner.profiles.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();

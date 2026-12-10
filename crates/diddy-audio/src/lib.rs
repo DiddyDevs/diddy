@@ -28,6 +28,90 @@ pub enum AppSound {
     Unmute,
     Deafen,
     Undeafen,
+    /// Invited to a room.
+    Invitation,
+    /// Repeats like [`AppSound::CallRinging`] while an outgoing call rings.
+    CallRingback,
+    CallDeclined,
+    ConnectionLost,
+    CameraOn,
+    CameraOff,
+    ScreenShareOn,
+    ScreenShareOff,
+    PushToTalkOn,
+    PushToTalkOff,
+    MicrophoneChanged,
+    /// Someone else joins the call.
+    ParticipantJoin,
+    /// Someone else leaves the call.
+    ParticipantLeave,
+}
+
+impl AppSound {
+    /// Every sound, in the order of the settings page.
+    pub const ALL: [AppSound; 23] = [
+        AppSound::Message,
+        AppSound::Mention,
+        AppSound::Invitation,
+        AppSound::CallRinging,
+        AppSound::CallRingback,
+        AppSound::CallJoin,
+        AppSound::Notification,
+        AppSound::ParticipantJoin,
+        AppSound::ParticipantLeave,
+        AppSound::CallLeave,
+        AppSound::CallDeclined,
+        AppSound::ConnectionLost,
+        AppSound::Mute,
+        AppSound::Unmute,
+        AppSound::Deafen,
+        AppSound::Undeafen,
+        AppSound::CameraOn,
+        AppSound::CameraOff,
+        AppSound::ScreenShareOn,
+        AppSound::ScreenShareOff,
+        AppSound::PushToTalkOn,
+        AppSound::PushToTalkOff,
+        AppSound::MicrophoneChanged,
+    ];
+
+    /// Stable name used in the settings file.
+    pub const fn id(self) -> &'static str {
+        match self {
+            AppSound::Message => "message",
+            AppSound::Mention => "mention",
+            AppSound::Notification => "notification",
+            AppSound::CallRinging => "ringing",
+            AppSound::CallJoin => "call-join",
+            AppSound::CallLeave => "call-leave",
+            AppSound::Mute => "mute",
+            AppSound::Unmute => "unmute",
+            AppSound::Deafen => "deafen",
+            AppSound::Undeafen => "undeafen",
+            AppSound::Invitation => "invitation",
+            AppSound::CallRingback => "ringback",
+            AppSound::CallDeclined => "call-declined",
+            AppSound::ConnectionLost => "connection-lost",
+            AppSound::CameraOn => "camera-on",
+            AppSound::CameraOff => "camera-off",
+            AppSound::ScreenShareOn => "screen-share-on",
+            AppSound::ScreenShareOff => "screen-share-off",
+            AppSound::PushToTalkOn => "ptt-on",
+            AppSound::PushToTalkOff => "ptt-off",
+            AppSound::MicrophoneChanged => "microphone-changed",
+            AppSound::ParticipantJoin => "participant-join",
+            AppSound::ParticipantLeave => "participant-leave",
+        }
+    }
+
+    /// Whether the sound repeats until stopped with [`AudioPlayer::stop`].
+    pub const fn repeats(self) -> bool {
+        matches!(self, AppSound::CallRinging | AppSound::CallRingback)
+    }
+
+    pub fn from_id(id: &str) -> Option<AppSound> {
+        AppSound::ALL.into_iter().find(|sound| sound.id() == id)
+    }
 }
 
 /// Shared playback volume and individual app sound preferences.

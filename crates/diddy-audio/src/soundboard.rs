@@ -17,8 +17,11 @@ pub struct Clip {
     pub id: ClipId,
     pub name: String,
     pub emoji: Option<String>,
-    /// Local playback volume as a percentage of the master volume.
+    /// Clip gain as a percentage, before the master volume for local playback.
     pub volume: u8,
+    /// Older libraries did not store the duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     format: Format,
 }
 
@@ -82,7 +85,8 @@ impl Soundboard {
         let source = source.as_ref();
         let format = Format::from_path(source)?;
         let bytes = read_clip(source)?;
-        decode::decode(bytes.clone(), format.extension()).context("validate soundboard clip")?;
+        let pcm = decode::decode(bytes.clone(), format.extension())
+            .context("validate soundboard clip")?;
         let name = source
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -94,6 +98,7 @@ impl Soundboard {
             name: name.into(),
             emoji: None,
             volume: 100,
+            duration_ms: Some(pcm.duration_ms()),
             format,
         };
         let _lock = self.lock()?;
@@ -145,16 +150,32 @@ impl Soundboard {
         self.load_clip(id).map(|(_, pcm)| pcm)
     }
 
+    /// Reads the duration from the file if the clip predates duration metadata.
+    pub fn duration_ms(&self, clip: &Clip) -> Result<u64> {
+        match clip.duration_ms {
+            Some(duration) => Ok(duration),
+            None => Ok(self.decode_stored_clip(clip)?.duration_ms()),
+        }
+    }
+
+    /// Loads the PCM and its volume from the same metadata snapshot.
+    pub fn decode_for_call(&self, id: ClipId) -> Result<(PcmClip, u8)> {
+        self.load_clip(id).map(|(clip, pcm)| (pcm, clip.volume))
+    }
+
     pub(crate) fn load_clip(&self, id: ClipId) -> Result<(Clip, PcmClip)> {
         let clip = self
             .list()?
             .into_iter()
             .find(|clip| clip.id == id)
             .context("unknown soundboard clip")?;
-        let bytes = read_clip(&self.clip_path(&clip))?;
-        let pcm =
-            decode::decode(bytes, clip.format.extension()).context("decode soundboard clip")?;
+        let pcm = self.decode_stored_clip(&clip)?;
         Ok((clip, pcm))
+    }
+
+    fn decode_stored_clip(&self, clip: &Clip) -> Result<PcmClip> {
+        let bytes = read_clip(&self.clip_path(clip))?;
+        decode::decode(bytes, clip.format.extension()).context("decode soundboard clip")
     }
 
     fn update(&self, id: ClipId, change: impl FnOnce(&mut Clip)) -> Result<()> {

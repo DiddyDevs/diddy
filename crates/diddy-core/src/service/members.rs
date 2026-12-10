@@ -55,6 +55,21 @@ impl Core {
         *current = Some((room_id, task));
     }
 
+    /// The joined and invited members once, for autocomplete and for labelling
+    /// people in the call view. Unlike
+    /// [`Core::open_members`] it does not watch and does not disturb the
+    /// member panel.
+    pub fn room_members(&self, room_id: String) -> super::CoreFuture<RoomMembers> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
+            load_members(&room).await
+        })
+    }
+
     pub fn close_members(&self, room_id: &str) {
         if self.inner.members.is_watching(room_id) {
             self.inner.members.close();

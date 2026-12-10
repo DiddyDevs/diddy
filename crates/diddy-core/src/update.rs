@@ -3,6 +3,8 @@
 mod install;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -115,7 +117,7 @@ fn http_client() -> Result<Client> {
         .build()?)
 }
 
-pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>) {
+pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, enabled: Arc<AtomicBool>) {
     if std::env::var_os("DIDDY_NO_UPDATE_CHECK").is_some_and(|value| value == "1") {
         return;
     }
@@ -140,6 +142,9 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>) {
         checks.tick().await;
         if events.is_closed() {
             break;
+        }
+        if !enabled.load(Ordering::Relaxed) {
+            continue;
         }
         match latest_release(&client).await {
             Ok(release) => {

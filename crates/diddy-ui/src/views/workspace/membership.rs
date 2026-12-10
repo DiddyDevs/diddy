@@ -79,9 +79,8 @@ impl Workspace {
                     .dialogs
                     .update(cx, |dialogs, cx| dialogs.open_invite(room_id, window, cx));
             }
-            // Where the profile card will be opened.
-            MemberPanelEvent::MemberClicked { user_id } => {
-                tracing::debug!("profile cards are not implemented yet: {user_id}");
+            MemberPanelEvent::MemberClicked(user) => {
+                self.open_profile_card(user.clone(), window, cx)
             }
         }
     }
