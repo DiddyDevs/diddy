@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::timeline::{NameCache, TimelineUpdate, is_call_plumbing_event};
+use crate::timeline::{NameCache, TimelineUpdate, is_call_plumbing_event, is_unknown_message_type};
 
 /// Built timelines kept alive after the UI leaves a room, so coming back is
 /// instant and keeps the loaded history. Others are dropped.
@@ -298,8 +298,9 @@ impl Core {
             })
             // Keeps the SDK's default filter and drops call slot and membership
             // events, which would otherwise show as "updated the room settings".
+            // Messages of unknown types stay, to show as unsupported.
             .event_filter(|event, rules| {
-                default_event_filter(event, rules)
+                (default_event_filter(event, rules) || is_unknown_message_type(event))
                     && !is_call_plumbing_event(&event.event_type().to_string())
             })
             .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)

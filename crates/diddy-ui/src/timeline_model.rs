@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
-use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineItem, UserRef};
+use diddy_core::{EventContent, EventItem, ItemKind, TimelineDiff, TimelineItem, UserRef};
 
 /// Messages of one sender closer together than this share a header.
 pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
@@ -129,6 +129,8 @@ pub fn neighbours(change: &RowChange, new_len: usize) -> Range<usize> {
 
 /// Whether the event at `ix` starts a group, i.e. shows avatar and name.
 /// Only plain messages are grouped; state lines and virtual items stand alone.
+/// A hidden deleted message still ends the group before it: in the previous
+/// client the deletion itself sits between the two and does the same.
 pub fn is_group_start(items: &[TimelineItem], ix: usize) -> bool {
     let Some(ItemKind::Event(event)) = items.get(ix).map(|item| &item.kind) else {
         return true;
@@ -144,6 +146,12 @@ pub fn is_group_start(items: &[TimelineItem], ix: usize) -> bool {
         && groupable(&previous.content)
         && previous.sender.id == event.sender.id
         && event.timestamp_ms.abs_diff(previous.timestamp_ms) <= GROUP_WINDOW_MS)
+}
+
+/// Whether an event is left out of the timeline: deleted messages are, unless
+/// "Show hidden events" is on, as in the previous client.
+pub fn is_hidden(event: &EventItem, show_hidden_events: bool) -> bool {
+    !show_hidden_events && matches!(event.content, EventContent::Redacted { .. })
 }
 
 /// Receipts to show as avatars plus how many more there are.
@@ -492,6 +500,22 @@ mod tests {
         assert!(is_group_start(&items, 3));
         assert!(is_group_start(&items, 4));
         assert!(is_group_start(&items, 99));
+    }
+
+    #[test]
+    fn deleted_messages_are_hidden_unless_hidden_events_are_shown() {
+        let mut deleted = text("b", "bo", 1);
+        if let ItemKind::Event(event) = &mut deleted.kind {
+            event.content = EventContent::Redacted { reason: None };
+        }
+        let items = vec![text("a", "al", 0), deleted, text("c", "al", 2)];
+        let ItemKind::Event(event) = &items[1].kind else {
+            unreachable!()
+        };
+        assert!(is_hidden(event, false));
+        assert!(!is_hidden(event, true));
+        // The deleted message between them still splits al's group.
+        assert!(is_group_start(&items, 2));
     }
 
     #[test]

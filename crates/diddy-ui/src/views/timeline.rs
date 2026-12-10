@@ -508,6 +508,10 @@ impl TimelineView {
         let theme = cx.theme().clone();
         match &item.kind {
             ItemKind::Event(event) => {
+                let show_hidden = crate::settings::current(cx).show_hidden_events;
+                if model::is_hidden(event, show_hidden) {
+                    return div().into_any_element();
+                }
                 let event = event.clone();
                 let id = item.id.clone();
                 let group_start = is_group_start(&self.items, ix);
@@ -859,7 +863,7 @@ fn render_content(
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         // Drawn by the row, which knows who may vote.
         EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
-        EventContent::Location { geo_uri, live } => location_content(geo_uri, *live, &theme),
+        EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
         content @ (EventContent::Redacted { .. }
         | EventContent::UnableToDecrypt { .. }
         | EventContent::Unsupported) => {

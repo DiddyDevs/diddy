@@ -254,8 +254,9 @@ fn render_card<V: 'static>(
         .into_any_element()
 }
 
-/// Header with the badge, name and round download button, then the download
-/// button, then the status of the save or upload.
+/// Header with the badge and name (and, for video and audio, a round
+/// download button), then the download button, then the status of the save
+/// or upload. Like the previous client, a plain file has no round button.
 fn file_card_content<V: 'static>(
     key: &str,
     media: &MediaContent,
@@ -268,7 +269,7 @@ fn file_card_content<V: 'static>(
     let failed = matches!(state, Some(SaveState::Failed(_)));
     let uploading = media.upload.is_some();
     let owned = media.clone();
-    let header_button = {
+    let header_button = matches!(media.kind, MediaKind::Video | MediaKind::Audio).then(|| {
         let owned = owned.clone();
         let mut button = div()
             .id(ElementId::Name(SharedString::from(format!(
@@ -297,7 +298,7 @@ fn file_card_content<V: 'static>(
             )
         };
         button
-    };
+    });
     v_flex()
         .child(
             h_flex()
@@ -309,11 +310,14 @@ fn file_card_content<V: 'static>(
                         .flex_none()
                         .max_w(px(100.))
                         .truncate()
-                        .px_2()
-                        .py_0p5()
+                        .h(px(20.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
                         .rounded_full()
                         .bg(theme.secondary)
-                        .text_xs()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
                         .child(file_badge(media)),
                 )
                 .child(
@@ -321,23 +325,14 @@ fn file_card_content<V: 'static>(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_sm()
                         .child(media.filename.clone()),
                 )
-                .child(header_button),
+                .children(header_button),
         )
-        .child(
-            div().px_3().pb_3().child(
-                Button::new(
-                    ElementId::Name(SharedString::from(format!("download-label-{key}"))),
-                    download_label(media.size, failed),
-                )
-                .secondary()
-                .loading(saving)
-                .disabled(uploading)
-                .on_click(move |_, _, cx| media_cache::save(&owned, cx)),
-            ),
-        )
+        .child(div().px_3().pb_3().child(download_button(
+            key, owned, saving, failed, uploading, &theme,
+        )))
         .children(status.map(|(text, color)| {
             div()
                 .px_3()
@@ -347,6 +342,65 @@ fn file_card_content<V: 'static>(
                 .child(SharedString::from(text))
         }))
         .into_any_element()
+}
+
+/// The previous client's "Download (size)" button: filled grey with a
+/// download icon, or outlined red with a warning icon after a failed save.
+fn download_button(
+    key: &str,
+    media: MediaContent,
+    saving: bool,
+    failed: bool,
+    uploading: bool,
+    theme: &crate::theme::Theme,
+) -> impl IntoElement {
+    let inert = saving || uploading;
+    let (bg, fg) = if failed {
+        (theme.danger.opacity(0.1), theme.danger)
+    } else {
+        (theme.secondary, theme.foreground)
+    };
+    let glyph = if failed {
+        crate::icons::Icon::Warning
+    } else {
+        crate::icons::Icon::Download
+    };
+    h_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "download-label-{key}"
+        ))))
+        .h(px(40.))
+        .px_3()
+        .gap_2()
+        .justify_center()
+        .items_center()
+        .rounded(crate::theme::radius::CONTROL)
+        .bg(bg)
+        .when(failed, |el| el.border_1().border_color(theme.danger))
+        .text_color(fg)
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .when(uploading, |el| el.opacity(0.5))
+        .map(|el| {
+            if saving {
+                el.child(Spinner::new().size(px(16.)).color(fg))
+            } else {
+                el.child(
+                    crate::components::icon(glyph, px(16.))
+                        .filled(true)
+                        .color(fg),
+                )
+            }
+        })
+        .child(download_label(media.size, failed))
+        .when(!inert, |el| {
+            el.cursor_pointer()
+                .hover(move |el| el.bg(bg.opacity(0.85)))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    media_cache::save(&media, cx)
+                })
+        })
 }
 
 /// The line under a file: the upload, the save in progress, or its outcome.

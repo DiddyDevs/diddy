@@ -538,6 +538,11 @@ impl ThreadPanel {
         let theme = cx.theme().clone();
         match &item.kind {
             ItemKind::Event(event) => {
+                let show_hidden = crate::settings::current(cx).show_hidden_events;
+                let is_root = event.event_id.as_deref() == Some(self.root_event_id.as_str());
+                if !is_root && model::is_hidden(event, show_hidden) {
+                    return div().into_any_element();
+                }
                 let event = event.clone();
                 let id = item.id.clone();
                 let group_start = is_group_start(&self.items, ix);
@@ -650,7 +655,7 @@ impl ThreadPanel {
                 .text_color(muted)
                 .child(text.clone())
                 .into_any_element(),
-            EventContent::Location { geo_uri, live } => location_content(geo_uri, *live, &theme),
+            EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
             content @ (EventContent::Redacted { .. }
             | EventContent::UnableToDecrypt { .. }
             | EventContent::Unsupported) => {

@@ -5,9 +5,9 @@
 
 use diddy_core::EventContent;
 use gpui::prelude::*;
-use gpui::{AnyElement, ElementId, SharedString, div, px};
+use gpui::{AnyElement, ElementId, FontWeight, SharedString, div, px};
 
-use crate::components::{Button, h_flex, icon};
+use crate::components::{h_flex, icon};
 use crate::icons::Icon;
 use crate::theme::{Theme, font_size};
 
@@ -85,7 +85,7 @@ pub fn fallback_line(content: &EventContent, theme: &Theme) -> Option<AnyElement
 
 /// A location: its coordinates and a button that opens them on a map. A URI
 /// that does not parse shows as a broken message, as before.
-pub fn location_content(geo_uri: &str, live: bool, theme: &Theme) -> AnyElement {
+pub fn location_content(geo_uri: &str, theme: &Theme) -> AnyElement {
     let Some((latitude, longitude)) = parse_geo_uri(geo_uri) else {
         return h_flex()
             .gap_1()
@@ -98,27 +98,34 @@ pub fn location_content(geo_uri: &str, live: bool, theme: &Theme) -> AnyElement 
             .into_any_element();
     };
     let url = openstreetmap_url(latitude, longitude);
-    let caption = if live { "Live location" } else { "Location" };
+    // The previous client's `MLocation`: the URI, then a small pill-shaped
+    // primary chip, for live locations too.
     div()
         .flex()
         .flex_col()
         .items_start()
-        .gap_1()
-        .child(
-            div()
-                .text_size(px(font_size::BODY))
-                .text_color(theme.muted_foreground)
-                .child(caption),
-        )
+        .gap(px(4.))
         .child(div().child(SharedString::from(geo_uri.to_owned())))
         .child(
-            Button::new(
-                ElementId::Name(SharedString::from(format!("open-location-{geo_uri}"))),
-                OPEN_LOCATION,
-            )
-            .primary()
-            .before(icon(Icon::External, px(12.)))
-            .on_click(move |_, _, cx| cx.open_url(&url)),
+            h_flex()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "open-location-{geo_uri}"
+                ))))
+                .h(px(24.))
+                .pl(px(8.))
+                .pr(px(10.))
+                .gap(px(4.))
+                .items_center()
+                .rounded_full()
+                .bg(theme.primary_container)
+                .text_color(theme.primary_on_container)
+                .text_size(px(font_size::CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.primary_container.opacity(0.85)))
+                .child(icon(Icon::External, px(12.)).color(theme.primary_on_container))
+                .child(OPEN_LOCATION)
+                .on_click(move |_, _, cx| cx.open_url(&url)),
         )
         .into_any_element()
 }

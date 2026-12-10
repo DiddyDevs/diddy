@@ -19,7 +19,9 @@ use matrix_sdk::ruma::api::client::room::get_room_event;
 use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
-use matrix_sdk_ui::timeline::{RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus};
+use matrix_sdk_ui::timeline::{
+    RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, default_event_filter,
+};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
@@ -337,6 +339,10 @@ impl Core {
                 room.timeline_builder()
                     .with_focus(TimelineFocus::Thread {
                         thread_id: root.clone(),
+                    })
+                    .event_filter(|event, rules| {
+                        default_event_filter(event, rules)
+                            || crate::timeline::is_unknown_message_type(event)
                     })
                     .build()
                     .await?,

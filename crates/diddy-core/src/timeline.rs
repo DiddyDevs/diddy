@@ -12,7 +12,8 @@ use crate::incoming_call::is_notification_event;
 use crate::message_actions::{self, MessageRelations};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::StateEventContentChange;
-use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
+use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType, Relation};
+use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent};
 use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
@@ -474,6 +475,22 @@ const CALL_PLUMBING_EVENT_TYPES: [&str; 2] = [
     "org.matrix.msc3401.call.member",
 ];
 
+/// A message whose type this client does not know, such as a custom
+/// `msgtype`. The SDK's default filter drops these; the previous client shows
+/// them as "Unsupported message", so the timelines let them through. Edits
+/// stay hidden, as for every other message.
+pub(crate) fn is_unknown_message_type(event: &AnySyncTimelineEvent) -> bool {
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) = event
+    else {
+        return false;
+    };
+    let Some(content) = message.as_original().map(|original| &original.content) else {
+        return false;
+    };
+    !matches!(content.relates_to, Some(Relation::Replacement(_)))
+        && matches!(content.msgtype, MessageType::_Custom(_))
+}
+
 /// Whether the timeline leaves this event out altogether.
 pub(crate) fn is_call_plumbing_event(event_type: &str) -> bool {
     CALL_PLUMBING_EVENT_TYPES.contains(&event_type)
@@ -722,6 +739,35 @@ mod tests {
             describe_other_state(&content, "Alice"),
             "Alice changed the room name to Lounge"
         );
+    }
+
+    fn sync_event(json: serde_json::Value) -> AnySyncTimelineEvent {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn unknown_message_types_are_let_through_but_not_their_edits() {
+        let message = |content: serde_json::Value| {
+            sync_event(serde_json::json!({
+                "type": "m.room.message",
+                "event_id": "$a",
+                "sender": "@a:example.org",
+                "origin_server_ts": 1,
+                "content": content,
+            }))
+        };
+        assert!(is_unknown_message_type(&message(
+            serde_json::json!({"msgtype": "org.example.custom", "body": "x"})
+        )));
+        assert!(!is_unknown_message_type(&message(
+            serde_json::json!({"msgtype": "m.text", "body": "x"})
+        )));
+        assert!(!is_unknown_message_type(&message(serde_json::json!({
+            "msgtype": "org.example.custom",
+            "body": "* x",
+            "m.new_content": {"msgtype": "org.example.custom", "body": "x"},
+            "m.relates_to": {"rel_type": "m.replace", "event_id": "$b"},
+        }))));
     }
 
     #[test]
