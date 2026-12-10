@@ -16,6 +16,7 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 use super::call_devices::DevicePicker;
+use crate::call_state;
 use crate::components::{Avatar, Button, h_flex, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -270,19 +271,6 @@ impl CallPanel {
     }
 }
 
-fn status_text(session: &CallSessionView) -> String {
-    match &session.status {
-        CallStatus::Connecting => "Connecting…".to_owned(),
-        CallStatus::Connected => {
-            let n = session.participants.len();
-            format!("In call · {n} participant{}", if n == 1 { "" } else { "s" })
-        }
-        CallStatus::Reconnecting => "Connection lost, reconnecting…".to_owned(),
-        CallStatus::Ended(Some(reason)) => reason.clone(),
-        CallStatus::Ended(None) => "The call ended.".to_owned(),
-    }
-}
-
 impl Render for CallPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -355,7 +343,7 @@ impl Render for CallPanel {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(status_text(&session)),
+                            .child(call_state::status_text(&session)),
                     )
                     .when(session.encrypted && !ended, |el| {
                         el.child(
@@ -534,6 +522,7 @@ fn controls(
         if on { button.primary() } else { button.ghost() }
     };
     let (muted, deafened, sharing) = (session.muted, session.deafened, session.screen_sharing);
+    let leave_label = call_state::leave_label(&session.status);
     h_flex()
         .gap_2()
         .flex_wrap()
@@ -594,7 +583,7 @@ fn controls(
         )
         .child(devices)
         .child(div().flex_1())
-        .child(Button::new("call-leave", "Leave").primary().on_click({
+        .child(Button::new("call-leave", leave_label).primary().on_click({
             let state = state.clone();
             move |_, _, cx| run_command(&state, cx, |core| core.leave_call())
         }))
