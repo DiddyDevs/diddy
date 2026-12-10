@@ -2,8 +2,10 @@ use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{Entity, Window, div};
 
-use super::login::CreateAccount;
+use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
+use super::login::{CreateAccount, ResetPassword};
 use super::register::{BackToLogin, RegisterView};
+use super::reset_password::ResetPasswordView;
 use super::settings::{OpenSettings, SettingsEvent, SettingsView};
 use super::{LoginView, Workspace};
 use crate::components::{Spinner, v_flex};
@@ -15,9 +17,14 @@ pub struct DiddyRoot {
     state: Entity<AppState>,
     login: Entity<LoginView>,
     register: Option<Entity<RegisterView>>,
+    reset_password: Option<Entity<ResetPasswordView>>,
     workspace: Entity<Workspace>,
     settings: Entity<SettingsView>,
     settings_open: bool,
+    /// The "Your connections" dialog, while open.
+    connections: Option<Entity<ConnectionsView>>,
+    /// [`AppState::core_generation`] the views below were made for.
+    core_generation: u64,
 }
 
 impl DiddyRoot {
@@ -25,8 +32,13 @@ impl DiddyRoot {
         let state = AppState::global(cx);
         let mut unread = state.read(cx).unread_total();
         cx.observe_in(&state, window, move |this, state, window, cx| {
+            if this.core_generation != state.read(cx).core_generation() {
+                this.core_generation = state.read(cx).core_generation();
+                this.reset_for_account(window, cx);
+            }
             if matches!(state.read(cx).session, SessionState::LoggedIn { .. }) {
                 this.register = None;
+                this.reset_password = None;
             }
             let total = state.read(cx).unread_total();
             if unread != total {
@@ -45,23 +57,8 @@ impl DiddyRoot {
         state.update(cx, |state, _| {
             state.set_window_focused(window.is_window_active())
         });
-        let login = cx.new(|cx| LoginView::new(window, cx));
-        cx.subscribe_in(
-            &login,
-            window,
-            |this, _, event: &CreateAccount, window, cx| {
-                let register = cx.new(|cx| RegisterView::new(&event.homeserver, window, cx));
-                cx.subscribe_in(&register, window, |this, _, _: &BackToLogin, window, cx| {
-                    this.register = None;
-                    this.login.update(cx, |login, cx| login.focus(window, cx));
-                    cx.notify();
-                })
-                .detach();
-                this.register = Some(register);
-                cx.notify();
-            },
-        )
-        .detach();
+        let login = Self::new_login(window, cx);
+        let core_generation = state.read(cx).core_generation();
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
         let settings = cx.new(|cx| SettingsView::new(window, cx));
@@ -79,10 +76,88 @@ impl DiddyRoot {
             state,
             login,
             register: None,
+            reset_password: None,
             workspace: cx.new(|cx| Workspace::new(window, cx)),
             settings,
             settings_open: false,
+            connections: None,
+            core_generation,
         }
+    }
+
+    fn new_login(window: &mut Window, cx: &mut Context<Self>) -> Entity<LoginView> {
+        let login = cx.new(|cx| LoginView::new(window, cx));
+        cx.subscribe_in(
+            &login,
+            window,
+            |this, _, event: &CreateAccount, window, cx| {
+                let register = cx.new(|cx| RegisterView::new(&event.homeserver, window, cx));
+                cx.subscribe_in(&register, window, |this, _, _: &BackToLogin, window, cx| {
+                    this.register = None;
+                    this.login.update(cx, |login, cx| login.focus(window, cx));
+                    cx.notify();
+                })
+                .detach();
+                this.register = Some(register);
+                cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &login,
+            window,
+            |this, _, event: &ResetPassword, window, cx| {
+                let reset = cx
+                    .new(|cx| ResetPasswordView::new(&event.homeserver, &event.email, window, cx));
+                cx.subscribe_in(&reset, window, |this, _, _: &BackToLogin, window, cx| {
+                    this.reset_password = None;
+                    this.login.update(cx, |login, cx| login.focus(window, cx));
+                    cx.notify();
+                })
+                .detach();
+                this.reset_password = Some(reset);
+                cx.notify();
+            },
+        )
+        .detach();
+        login
+    }
+
+    /// Another account is on screen: start its sign-in and workspace afresh,
+    /// the sign-in pre-filled with its server.
+    fn reset_for_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.register = None;
+        self.reset_password = None;
+        self.login = Self::new_login(window, cx);
+        let server = self
+            .state
+            .read(cx)
+            .switched_account
+            .as_ref()
+            .filter(|account| !account.server.is_empty())
+            .map(|account| account.server.clone());
+        if let Some(server) = server {
+            self.login.update(cx, |login, cx| {
+                login.set_homeserver(&server, window, cx);
+            });
+        }
+        self.workspace = cx.new(|cx| Workspace::new(window, cx));
+    }
+
+    fn open_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connections.is_some() {
+            return;
+        }
+        let connections = cx.new(|cx| ConnectionsView::new(window, cx));
+        cx.subscribe(&connections, |this, _, event: &ConnectionsEvent, cx| {
+            match event {
+                ConnectionsEvent::Close => this.connections = None,
+            }
+            cx.notify();
+        })
+        .detach();
+        self.connections = Some(connections);
+        cx.notify();
     }
 }
 
@@ -91,10 +166,15 @@ impl Render for DiddyRoot {
         let theme = cx.theme().clone();
         window.set_rem_size(theme::rem_size(prefs::current(cx).font_scale));
         let content = match &self.state.read(cx).session {
-            SessionState::LoggedOut => self.register.as_ref().map_or_else(
-                || self.login.clone().into_any_element(),
-                |register| register.clone().into_any_element(),
-            ),
+            SessionState::LoggedOut => {
+                if let Some(register) = &self.register {
+                    register.clone().into_any_element()
+                } else if let Some(reset) = &self.reset_password {
+                    reset.clone().into_any_element()
+                } else {
+                    self.login.clone().into_any_element()
+                }
+            }
             SessionState::LoggedIn { .. } => self.workspace.clone().into_any_element(),
             SessionState::Restoring => v_flex()
                 .size_full()
@@ -120,7 +200,13 @@ impl Render for DiddyRoot {
                     .update(cx, |settings, cx| settings.refresh_devices(cx));
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
+                this.open_connections(window, cx);
+            }))
             .child(content)
             .when(self.settings_open, |el| el.child(self.settings.clone()))
+            .when_some(self.connections.clone(), |el, connections| {
+                el.child(connections)
+            })
     }
 }

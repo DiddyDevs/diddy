@@ -39,11 +39,16 @@ pub use register::{
     normalize_registration_username,
 };
 
+mod accounts;
+mod create_space;
+pub use accounts::SwitchedAccount;
+
 mod members;
 mod membership;
 mod message_actions;
 mod oauth;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
+mod password_reset;
 
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
@@ -118,6 +123,8 @@ struct Inner {
     /// [`Core::load_space_children`].
     space_listings: SpaceListings,
     notification_rules: NotificationRules,
+    /// A password reset whose mail is out, see [`Core::request_password_reset`].
+    password_reset: Mutex<Option<password_reset::PendingReset>>,
 }
 
 impl Drop for Inner {
@@ -176,6 +183,7 @@ impl Core {
                 members: Default::default(),
                 space_listings: Default::default(),
                 notification_rules: Default::default(),
+                password_reset: Mutex::new(None),
             }),
         };
         Ok((core, receiver))
@@ -553,6 +561,7 @@ impl Core {
         // Only now: the UI issues commands as soon as it sees this, and they
         // need the active client.
         self.emit(CoreEvent::Session(logged_in));
+        self.record_account_login().await;
         Ok(())
     }
 
@@ -618,11 +627,12 @@ impl Core {
         }
     }
 
-    async fn logout_inner(&self) -> Result<()> {
+    /// Leaves the call and stops sync, the watchers and everything else that
+    /// uses the session, then hands it over. Shared by logging out and by
+    /// switching to another account, which keeps the session.
+    async fn stop_session(&self) -> Option<Active> {
         self.leave_call_inner().await;
-        let Some(active) = self.inner.active.lock().await.take() else {
-            return Ok(());
-        };
+        let active = self.inner.active.lock().await.take()?;
         self.inner.timelines.clear();
         self.inner.threads.close();
         self.inner.members.close();
@@ -634,6 +644,13 @@ impl Core {
         self.reset_encryption();
         self.clear_incoming_calls();
         self.inner.notification_rules.detach();
+        Some(active)
+    }
+
+    async fn logout_inner(&self) -> Result<()> {
+        let Some(active) = self.stop_session().await else {
+            return Ok(());
+        };
         if active.stored.session.is_oauth() {
             // Logging out revokes the access token, and issuers ignore the
             // revocation of an expired one. Any request refreshes it first.
@@ -740,6 +757,10 @@ mod tests {
             dm_display_name: None,
             avatar_url: None,
             notification_level: Default::default(),
+            topic: None,
+            member_count: 0,
+            is_encrypted: false,
+            is_public: false,
         }
     }
 

@@ -1,0 +1,355 @@
+//! "Your connections": the saved accounts with Open and Delete, and a field to
+//! add a login on another server (issue #58).
+//!
+//! The previous client (Lndr2501/diddy,
+//! `cinny/src/app/components/connection-recovery/ConnectionRecovery.tsx`)
+//! opens every connection in a window of its own. Diddy switches accounts in
+//! the one window instead, so its wording says "account" where the previous
+//! client says "window". Deleting takes two clicks ("Really delete?") as
+//! there. Reached from the "Connections" button of the sign-in card and from
+//! the account menu in the sidebar footer; `DiddyRoot` shows it as a modal.
+
+use diddy_core::ConnectionProfile;
+use gpui::prelude::*;
+use gpui::{Entity, EventEmitter, FontWeight, SharedString, Window, actions, div, px};
+
+use crate::components::{Button, InputEvent, Modal, TextInput, h_flex, v_flex};
+use crate::state::AppState;
+use crate::theme::ActiveTheme as _;
+
+actions!(diddy, [OpenConnections]);
+
+/// Address of a homeserver running on this machine, for testing.
+const LOCAL_TEST_SERVER: &str = "http://127.0.0.1:8008";
+
+pub enum ConnectionsEvent {
+    Close,
+}
+
+pub struct ConnectionsView {
+    /// `None` while loading.
+    profiles: Option<Vec<ConnectionProfile>>,
+    server: Entity<TextInput>,
+    /// An account is being opened, added or deleted.
+    busy: bool,
+    /// The account whose Delete was clicked once.
+    confirm_remove: Option<String>,
+    error: Option<SharedString>,
+}
+
+impl EventEmitter<ConnectionsEvent> for ConnectionsView {}
+
+impl ConnectionsView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let server = cx.new(|cx| {
+            TextInput::new(window, cx).placeholder("matrix.example.org or http://127.0.0.1:8008")
+        });
+        cx.subscribe_in(
+            &server,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.add(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
+        .detach();
+        let mut view = Self {
+            profiles: None,
+            server,
+            busy: false,
+            confirm_remove: None,
+            error: None,
+        };
+        view.reload(cx);
+        view
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let list = AppState::global(cx).read(cx).core().connection_profiles();
+        cx.spawn(async move |this, cx| {
+            let result = list.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(profiles) => this.profiles = Some(profiles),
+                    Err(_) => {
+                        this.profiles.get_or_insert_default();
+                        this.error = Some(
+                            "The connection list could not be loaded. Your account is unchanged."
+                                .into(),
+                        );
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens account `id` in place of the current one.
+    fn open(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.start(cx);
+        let switch = AppState::global(cx).read(cx).core().switch_account(id);
+        cx.spawn(async move |this, cx| {
+            let result = switch.await;
+            this.update(cx, |this, cx| this.finish_switch(result, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// "Open a separate login": saves an account for the typed server and
+    /// shows its sign-in.
+    fn add(&mut self, cx: &mut Context<Self>) {
+        let server = self.server.read(cx).value().trim().to_owned();
+        if self.busy || server.is_empty() {
+            return;
+        }
+        self.start(cx);
+        let core = AppState::global(cx).read(cx).core().clone();
+        cx.spawn(async move |this, cx| {
+            let result = match core.add_account(server).await {
+                Ok(profile) => core.switch_account(profile.id).await,
+                Err(err) => Err(err),
+            };
+            this.update(cx, |this, cx| this.finish_switch(result, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The first click arms Delete, the second deletes the account with its
+    /// stored login and keys.
+    fn delete(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.confirm_remove.as_ref() != Some(&id) {
+            self.confirm_remove = Some(id);
+            cx.notify();
+            return;
+        }
+        self.start(cx);
+        let remove = AppState::global(cx).read(cx).core().remove_account(id);
+        cx.spawn(async move |this, cx| {
+            let result = remove.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                this.confirm_remove = None;
+                if let Err(err) = result {
+                    this.error = Some(format!("{err:#}").into());
+                }
+                // The entry may be gone even if deleting its data failed.
+                this.reload(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.error = None;
+        self.confirm_remove = None;
+        cx.notify();
+    }
+
+    fn finish_switch(
+        &mut self,
+        result: anyhow::Result<diddy_core::SwitchedAccount>,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        match result {
+            Ok(switched) => {
+                AppState::global(cx).update(cx, |state, cx| state.switch_account(switched, cx));
+                cx.emit(ConnectionsEvent::Close);
+            }
+            Err(err) => {
+                self.error = Some(format!("{err:#}").into());
+                self.reload(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_row(&self, profile: &ConnectionProfile, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let hint = row_hint(profile);
+        let open_id = profile.id.clone();
+        let open = Button::new(
+            SharedString::from(format!("connection-open-{}", profile.id)),
+            if profile.current {
+                "This account"
+            } else {
+                "Open"
+            },
+        )
+        .secondary()
+        .disabled(self.busy || profile.current)
+        .on_click(cx.listener(move |this, _, _, cx| this.open(open_id.clone(), cx)));
+        let deletable = !profile.original && !profile.current;
+        let armed = self.confirm_remove.as_deref() == Some(profile.id.as_str());
+        let delete_id = profile.id.clone();
+        let delete = deletable.then(|| {
+            Button::new(
+                SharedString::from(format!("connection-delete-{}", profile.id)),
+                if armed { "Really delete?" } else { "Delete" },
+            )
+            .when(armed, |button| button.primary())
+            .disabled(self.busy)
+            .on_click(cx.listener(move |this, _, _, cx| this.delete(delete_id.clone(), cx)))
+        });
+        h_flex()
+            .gap_3()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(profile.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(hint),
+                    ),
+            )
+            .child(open)
+            .children(delete)
+    }
+}
+
+/// The second line of a row, as in the previous client's list.
+fn row_hint(profile: &ConnectionProfile) -> String {
+    if profile.current {
+        return "This account".to_owned();
+    }
+    let mut hint = if profile.original {
+        "Your existing login".to_owned()
+    } else {
+        let short = profile.id.get(..6).unwrap_or(&profile.id);
+        format!("Separate login · {short}")
+    };
+    if !profile.signed_in {
+        hint.push_str(" · not signed in");
+    }
+    hint
+}
+
+impl Render for ConnectionsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let rows: Vec<_> = self
+            .profiles
+            .iter()
+            .flatten()
+            .map(|profile| self.render_row(profile, cx).into_any_element())
+            .collect();
+        let can_add = !self.busy && !self.server.read(cx).value().trim().is_empty();
+        let form = v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Connect to another server"),
+            )
+            .child(self.server.clone())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new(
+                            "connection-add",
+                            if self.busy {
+                                "Opening …"
+                            } else {
+                                "Open a separate login"
+                            },
+                        )
+                        .primary()
+                        .disabled(!can_add)
+                        .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
+                    )
+                    .child(
+                        Button::new("connection-local", "Local test server")
+                            .secondary()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.server.update(cx, |input, cx| {
+                                    input.set_value(LOCAL_TEST_SERVER, window, cx)
+                                });
+                            })),
+                    ),
+            );
+        Modal::new("connections", "Your connections")
+            .width(px(520.))
+            .child(div().text_color(theme.muted_foreground).child(
+                "Every account keeps its own login, messages and encryption keys; \
+                     switching signs nothing out. Another homeserver needs an account of its \
+                     own; your account is not moved. Deleting an entry removes its stored login \
+                     together with its keys from this device.",
+            ))
+            .children(rows)
+            .child(form)
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| div().text_color(theme.danger).child(error)),
+            )
+            .footer(
+                Button::new("connections-close", "Close")
+                    .ghost()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ConnectionsEvent::Close))),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(id: &str, original: bool, current: bool, signed_in: bool) -> ConnectionProfile {
+        ConnectionProfile {
+            id: id.into(),
+            name: String::new(),
+            server: String::new(),
+            user_id: None,
+            signed_in,
+            original,
+            current,
+        }
+    }
+
+    #[test]
+    fn hints() {
+        assert_eq!(
+            row_hint(&profile("main", true, true, false)),
+            "This account"
+        );
+        assert_eq!(
+            row_hint(&profile("main", true, false, true)),
+            "Your existing login"
+        );
+        assert_eq!(
+            row_hint(&profile("0123456789abcdef", false, false, false)),
+            "Separate login · 012345 · not signed in"
+        );
+    }
+}

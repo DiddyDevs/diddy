@@ -1,0 +1,657 @@
+//! The registry of accounts ("connections") of one profile, as plain data.
+//!
+//! Diddy can keep several Matrix accounts and switch between them in one
+//! process (issue #58). Each account has its own data directory with its own
+//! `session.json`, stores and presence ([`AppPaths::for_account`]); the
+//! account that existed before multi-account support is the
+//! [`ORIGINAL_ID`] account and keeps living in the profile root, so upgrading
+//! moves no files.
+//!
+//! `accounts.json` in the profile root lists them in order, remembers the
+//! active one and, once known, the server and Matrix ID of each. It holds no
+//! secrets: tokens and store passphrases stay in the OS keychain, keyed by
+//! user and device id ([`crate::session`]). A missing file means the original
+//! account only. Loading is forward compatible: unknown keys are ignored and
+//! broken entries dropped.
+//!
+//! Everything here is pure or plain file I/O; the `Core` commands that use it
+//! are in `service/accounts.rs`.
+//!
+//! [`AppPaths::for_account`]: crate::paths::AppPaths::for_account
+
+use std::fs;
+use std::io::Write;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::Path;
+use std::sync::Mutex;
+
+use anyhow::{Context, Result, bail};
+use rand::Rng;
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use tracing::warn;
+
+use crate::paths::AppPaths;
+
+/// Id of the account that lives in the profile root.
+pub const ORIGINAL_ID: &str = "main";
+
+/// Format version written to `accounts.json`.
+const VERSION: u32 = 1;
+
+/// Longest server address accepted, in bytes (as in the previous client).
+const MAX_SERVER_BYTES: usize = 2048;
+
+/// Serialises read-modify-write cycles of the registry within the process.
+static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
+
+/// One saved account, as listed by [`Core::connection_profiles`].
+///
+/// [`Core::connection_profiles`]: crate::Core::connection_profiles
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionProfile {
+    pub id: String,
+    /// What the list shows: the Matrix ID once signed in, otherwise the
+    /// server, or "Original login" for the original account.
+    pub name: String,
+    /// The homeserver as shown to the user (`matrix.org`); empty while unknown.
+    pub server: String,
+    /// The Matrix ID last signed in there, once known.
+    pub user_id: Option<String>,
+    /// Whether a session is stored, so opening it needs no sign-in.
+    pub signed_in: bool,
+    /// The account in the profile root; it cannot be deleted.
+    pub original: bool,
+    /// The account this `Core` belongs to, the one on screen.
+    pub current: bool,
+}
+
+/// One account in `accounts.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountEntry {
+    pub id: String,
+    /// Homeserver URL: the one entered when adding the account, replaced by
+    /// the one signed in to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// The Matrix ID last signed in. Kept after signing out, to name the
+    /// entry; [`ConnectionProfile::signed_in`] says whether a session is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+}
+
+impl AccountEntry {
+    fn new(id: impl Into<String>, server: Option<String>) -> Self {
+        Self {
+            id: id.into(),
+            server,
+            user_id: None,
+        }
+    }
+
+    pub fn is_original(&self) -> bool {
+        self.id == ORIGINAL_ID
+    }
+
+    /// The row of the connections list.
+    pub fn profile(&self, current_id: &str, signed_in: bool) -> ConnectionProfile {
+        let server = self
+            .server
+            .as_deref()
+            .map(display_server)
+            .unwrap_or_default();
+        let name = match (&self.user_id, self.is_original()) {
+            (Some(user_id), _) => user_id.clone(),
+            (None, true) => "Original login".to_owned(),
+            (None, false) if !server.is_empty() => server.clone(),
+            (None, false) => "New login".to_owned(),
+        };
+        ConnectionProfile {
+            id: self.id.clone(),
+            name,
+            server,
+            user_id: self.user_id.clone(),
+            signed_in,
+            original: self.is_original(),
+            current: self.id == current_id,
+        }
+    }
+}
+
+/// The accounts in order (the original one first) and the active one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registry {
+    accounts: Vec<AccountEntry>,
+    active: String,
+}
+
+impl Default for Registry {
+    /// What a profile without `accounts.json` has: the original account.
+    fn default() -> Self {
+        Self {
+            accounts: vec![AccountEntry::new(ORIGINAL_ID, None)],
+            active: ORIGINAL_ID.to_owned(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RegistryFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    active: Option<String>,
+    /// Kept as raw values so one broken entry does not lose the others.
+    #[serde(default)]
+    accounts: Vec<serde_json::Value>,
+}
+
+impl Registry {
+    /// Reads `accounts.json` text. Never fails on content written by another
+    /// version: broken or duplicate entries are dropped, the original
+    /// account is always there and first, an unknown active account falls
+    /// back to the original one.
+    pub fn decode(text: &str) -> Result<Self> {
+        let file: RegistryFile =
+            serde_json::from_str(text).context("accounts.json is not valid JSON")?;
+        let mut accounts: Vec<AccountEntry> = Vec::new();
+        for value in file.accounts {
+            match serde_json::from_value::<AccountEntry>(value) {
+                Ok(entry) if is_valid_id(&entry.id) => {
+                    if !accounts.iter().any(|known| known.id == entry.id) {
+                        accounts.push(entry);
+                    }
+                }
+                Ok(entry) => warn!(id = entry.id, "ignoring an account with an invalid id"),
+                Err(err) => warn!("ignoring a broken account entry: {err}"),
+            }
+        }
+        match accounts.iter().position(AccountEntry::is_original) {
+            Some(0) => {}
+            Some(index) => {
+                let original = accounts.remove(index);
+                accounts.insert(0, original);
+            }
+            None => accounts.insert(0, AccountEntry::new(ORIGINAL_ID, None)),
+        }
+        let active = file
+            .active
+            .filter(|id| accounts.iter().any(|entry| &entry.id == id))
+            .unwrap_or_else(|| ORIGINAL_ID.to_owned());
+        Ok(Self { accounts, active })
+    }
+
+    pub fn encode(&self) -> Result<String> {
+        let file = RegistryFile {
+            version: VERSION,
+            active: Some(self.active.clone()),
+            accounts: self
+                .accounts
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<_, _>>()?,
+        };
+        Ok(serde_json::to_string_pretty(&file)?)
+    }
+
+    pub fn accounts(&self) -> &[AccountEntry] {
+        &self.accounts
+    }
+
+    pub fn get(&self, id: &str) -> Option<&AccountEntry> {
+        self.accounts.iter().find(|entry| entry.id == id)
+    }
+
+    fn get_mut(&mut self, id: &str) -> Option<&mut AccountEntry> {
+        self.accounts.iter_mut().find(|entry| entry.id == id)
+    }
+
+    /// The account to open on start.
+    pub fn active(&self) -> &str {
+        &self.active
+    }
+
+    /// The rows of the connections list, in order. `signed_in` tells
+    /// whether an account has a stored session.
+    pub fn profiles(
+        &self,
+        current_id: &str,
+        signed_in: impl Fn(&str) -> bool,
+    ) -> Vec<ConnectionProfile> {
+        self.accounts
+            .iter()
+            .map(|entry| entry.profile(current_id, signed_in(&entry.id)))
+            .collect()
+    }
+
+    /// Appends a new account for `server` (already normalised, see
+    /// [`normalize_server`]) under the fresh id `id`.
+    pub fn add(&mut self, id: String, server: String) -> Result<&AccountEntry> {
+        if !is_valid_id(&id) || id == ORIGINAL_ID {
+            bail!("Invalid connection id.");
+        }
+        if self.get(&id).is_some() {
+            bail!("This connection already exists.");
+        }
+        self.accounts.push(AccountEntry::new(id, Some(server)));
+        Ok(self.accounts.last().expect("just pushed"))
+    }
+
+    /// Removes the account `id`. The original account lives in the profile
+    /// root and the active one is in use, so neither can be removed.
+    pub fn remove(&mut self, id: &str) -> Result<AccountEntry> {
+        if id == ORIGINAL_ID {
+            bail!("The original login cannot be removed.");
+        }
+        if id == self.active {
+            bail!("This account is open. Switch to another one before deleting it.");
+        }
+        let index = self
+            .accounts
+            .iter()
+            .position(|entry| entry.id == id)
+            .context("This connection does not exist (any more).")?;
+        Ok(self.accounts.remove(index))
+    }
+
+    pub fn set_active(&mut self, id: &str) -> Result<()> {
+        if self.get(id).is_none() {
+            bail!("This connection does not exist (any more).");
+        }
+        self.active = id.to_owned();
+        Ok(())
+    }
+
+    /// Notes who signed in to account `id` and where. Returns whether
+    /// anything changed.
+    pub fn record_login(&mut self, id: &str, user_id: &str, server: &str) -> bool {
+        let Some(entry) = self.get_mut(id) else {
+            return false;
+        };
+        let server = server.trim_end_matches('/');
+        let changed =
+            entry.user_id.as_deref() != Some(user_id) || entry.server.as_deref() != Some(server);
+        entry.user_id = Some(user_id.to_owned());
+        entry.server = Some(server.to_owned());
+        changed
+    }
+}
+
+/// Whether leaving account `entry` should drop it from the list: an added
+/// account that was never signed in to (no session file) is an abandoned
+/// "Open a separate login" and would only clutter the list.
+pub fn is_abandoned(entry: &AccountEntry, has_session: bool) -> bool {
+    !entry.is_original() && entry.user_id.is_none() && !has_session
+}
+
+/// [`ORIGINAL_ID`] or 32 lowercase hex digits ([`new_id`]). Ids name
+/// directories, so nothing else is accepted.
+pub fn is_valid_id(id: &str) -> bool {
+    id == ORIGINAL_ID
+        || (id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// A fresh random account id.
+pub fn new_id() -> String {
+    let bytes: [u8; 16] = rand::rng().random();
+    hex::encode(bytes)
+}
+
+/// Checks and normalises a server address typed into "Connect to another
+/// server", with the previous client's rules: a bare name means `https://`,
+/// plain `http://` is only allowed for a test server on this machine, and the
+/// address may carry no credentials, query or fragment.
+pub fn normalize_server(input: &str) -> Result<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_SERVER_BYTES {
+        bail!("Please enter a homeserver address.");
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let url = Url::parse(&with_scheme).context("The homeserver address is not valid.")?;
+    let loopback = url.host_str().is_some_and(is_loopback);
+    match url.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        _ => bail!("Please use HTTPS; HTTP is only allowed for local test servers."),
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.host_str().is_none_or(str::is_empty)
+    {
+        bail!("Enter only the server address, without password, query or fragment.");
+    }
+    let normalized = url.as_str().trim_end_matches('/').to_owned();
+    if normalized.len() > MAX_SERVER_BYTES {
+        bail!("The homeserver address is too long.");
+    }
+    Ok(normalized)
+}
+
+/// `localhost`, `127.x.x.x` or `[::1]`, as the URL parser writes hosts.
+fn is_loopback(host: &str) -> bool {
+    if let Some(ip) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return ip.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback());
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The server as people write it: `matrix.org` for `https://matrix.org`,
+/// the whole URL when it has a port, a path or plain HTTP. Also what the
+/// sign-in form of a new account is pre-filled with, so that the usual
+/// server-name discovery (`.well-known`) applies.
+pub fn display_server(server: &str) -> String {
+    match Url::parse(server) {
+        Ok(url)
+            if url.scheme() == "https"
+                && url.port().is_none()
+                && matches!(url.path(), "" | "/") =>
+        {
+            url.host_str().unwrap_or(server).to_owned()
+        }
+        _ => server.trim_end_matches('/').to_owned(),
+    }
+}
+
+/// Reads the registry; a missing file is the original account alone, and an
+/// unreadable one is logged and treated the same (it holds no secrets and is
+/// rebuilt as accounts sign in).
+pub fn load(path: &Path) -> Registry {
+    match fs::read_to_string(path) {
+        Ok(text) => Registry::decode(&text).unwrap_or_else(|err| {
+            warn!("{err:#}; starting with the original account only");
+            Registry::default()
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Registry::default(),
+        Err(err) => {
+            warn!("failed to read {}: {err}", path.display());
+            Registry::default()
+        }
+    }
+}
+
+/// Writes the registry atomically (temporary file, then rename).
+pub fn save(path: &Path, registry: &Registry) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(registry.encode()?.as_bytes())?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, path).with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
+}
+
+/// Loads the registry, lets `change` edit it and saves it if `change`
+/// returns `Ok` and changed something. Serialised within the process.
+pub fn update<T>(path: &Path, change: impl FnOnce(&mut Registry) -> Result<T>) -> Result<T> {
+    let _guard = REGISTRY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let mut registry = load(path);
+    let before = registry.clone();
+    let result = change(&mut registry)?;
+    if registry != before || !path.exists() {
+        save(path, &registry)?;
+    }
+    Ok(result)
+}
+
+/// The paths of the account to open on start: the active one of the
+/// registry under `root`, or the original account if its directory is gone
+/// (which then becomes the active one). Blocks on file I/O.
+pub fn startup_paths(root: &AppPaths) -> AppPaths {
+    let registry = load(&root.accounts_file());
+    let paths = root.for_account(registry.active());
+    // The original account's directory is the root, created on demand.
+    if registry.active() == ORIGINAL_ID || paths.data_dir().is_dir() {
+        return paths;
+    }
+    warn!(
+        account = registry.active(),
+        "the active account's directory is missing; opening the original account"
+    );
+    if let Err(err) = update(&root.accounts_file(), |registry| {
+        registry.set_active(ORIGINAL_ID)
+    }) {
+        warn!("failed to update the account registry: {err:#}");
+    }
+    root.for_account(ORIGINAL_ID)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "0123456789abcdef0123456789abcdef";
+    const B: &str = "fedcba9876543210fedcba9876543210";
+
+    fn registry_with(ids: &[&str]) -> Registry {
+        let mut registry = Registry::default();
+        for id in ids {
+            registry
+                .add((*id).to_owned(), "https://example.org".into())
+                .unwrap();
+        }
+        registry
+    }
+
+    fn ids(registry: &Registry) -> Vec<&str> {
+        registry.accounts().iter().map(|e| e.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_profile_without_registry_has_the_original_account() {
+        let registry = Registry::default();
+        assert_eq!(ids(&registry), [ORIGINAL_ID]);
+        assert_eq!(registry.active(), ORIGINAL_ID);
+    }
+
+    #[test]
+    fn round_trips_through_json() {
+        let mut registry = registry_with(&[A, B]);
+        registry.set_active(B).unwrap();
+        registry.record_login(A, "@alice:example.org", "https://matrix.example.org/");
+        let decoded = Registry::decode(&registry.encode().unwrap()).unwrap();
+        assert_eq!(decoded, registry);
+        assert_eq!(
+            decoded.get(A).unwrap().server.as_deref(),
+            Some("https://matrix.example.org")
+        );
+    }
+
+    #[test]
+    fn decoding_is_forward_compatible() {
+        let text = format!(
+            r#"{{
+                "version": 9,
+                "future": true,
+                "active": "{B}",
+                "accounts": [
+                    {{ "id": "{A}", "server": "https://a.org", "colour": "red" }},
+                    {{ "id": "../../etc" }},
+                    {{ "server": "no id" }},
+                    {{ "id": "{A}", "server": "https://duplicate.org" }},
+                    {{ "id": "main", "user_id": "@me:x.org" }},
+                    {{ "id": "{B}" }}
+                ]
+            }}"#
+        );
+        let registry = Registry::decode(&text).unwrap();
+        // The original comes first, the broken and duplicate entries are gone.
+        assert_eq!(ids(&registry), [ORIGINAL_ID, A, B]);
+        assert_eq!(
+            registry.get(A).unwrap().server.as_deref(),
+            Some("https://a.org")
+        );
+        assert_eq!(
+            registry.get(ORIGINAL_ID).unwrap().user_id.as_deref(),
+            Some("@me:x.org")
+        );
+        assert_eq!(registry.active(), B);
+    }
+
+    #[test]
+    fn decoding_repairs_a_missing_original_and_unknown_active() {
+        let text = format!(r#"{{ "active": "{B}", "accounts": [ {{ "id": "{A}" }} ] }}"#);
+        let registry = Registry::decode(&text).unwrap();
+        assert_eq!(ids(&registry), [ORIGINAL_ID, A]);
+        assert_eq!(registry.active(), ORIGINAL_ID);
+        assert!(Registry::decode("not json").is_err());
+        assert_eq!(Registry::decode("{}").unwrap(), Registry::default());
+    }
+
+    #[test]
+    fn adds_in_order_and_refuses_bad_ids() {
+        let mut registry = registry_with(&[A]);
+        registry.add(B.to_owned(), "https://b.org".into()).unwrap();
+        assert_eq!(ids(&registry), [ORIGINAL_ID, A, B]);
+        assert!(registry.add(B.to_owned(), "https://b.org".into()).is_err());
+        assert!(registry.add(ORIGINAL_ID.to_owned(), "x".into()).is_err());
+        assert!(registry.add("..".to_owned(), "x".into()).is_err());
+    }
+
+    #[test]
+    fn removes_neither_the_original_nor_the_active_account() {
+        let mut registry = registry_with(&[A, B]);
+        registry.set_active(A).unwrap();
+        assert!(registry.remove(ORIGINAL_ID).is_err());
+        assert!(registry.remove(A).is_err());
+        assert_eq!(registry.remove(B).unwrap().id, B);
+        assert!(registry.remove(B).is_err());
+        assert_eq!(ids(&registry), [ORIGINAL_ID, A]);
+        assert!(registry.set_active(B).is_err());
+    }
+
+    #[test]
+    fn records_logins() {
+        let mut registry = registry_with(&[A]);
+        assert!(registry.record_login(A, "@a:b.org", "https://b.org"));
+        assert!(!registry.record_login(A, "@a:b.org", "https://b.org/"));
+        let entry = registry.get(A).unwrap();
+        assert_eq!(entry.user_id.as_deref(), Some("@a:b.org"));
+        assert_eq!(entry.server.as_deref(), Some("https://b.org"));
+        assert!(!registry.record_login(B, "@x:y", "https://y"));
+    }
+
+    #[test]
+    fn profiles_name_the_account() {
+        let mut registry = registry_with(&[A, B]);
+        registry.record_login(B, "@bob:b.org", "https://b.org");
+        let profiles = registry.profiles(B, |id| id == B);
+        assert_eq!(profiles[0].name, "Original login");
+        assert!(profiles[0].original && !profiles[0].current);
+        assert_eq!(profiles[0].server, "");
+        assert_eq!(profiles[1].name, "example.org");
+        assert_eq!(profiles[1].server, "example.org");
+        assert_eq!(profiles[2].name, "@bob:b.org");
+        assert_eq!(profiles[2].user_id.as_deref(), Some("@bob:b.org"));
+        assert!(profiles[2].current && !profiles[2].original);
+        assert!(profiles[2].signed_in && !profiles[1].signed_in);
+    }
+
+    #[test]
+    fn abandoned_accounts() {
+        let mut entry = AccountEntry::new(A, Some("https://a.org".into()));
+        assert!(is_abandoned(&entry, false));
+        assert!(!is_abandoned(&entry, true));
+        entry.user_id = Some("@a:a.org".into());
+        assert!(!is_abandoned(&entry, false));
+        assert!(!is_abandoned(&AccountEntry::new(ORIGINAL_ID, None), false));
+    }
+
+    #[test]
+    fn account_ids() {
+        assert!(is_valid_id(ORIGINAL_ID));
+        assert!(is_valid_id(A));
+        assert!(!is_valid_id(&A.to_uppercase()));
+        assert!(!is_valid_id(&A[1..]));
+        assert!(!is_valid_id("../0123456789abcdef0123456789abc"));
+        let id = new_id();
+        assert!(is_valid_id(&id), "{id}");
+        assert_ne!(new_id(), id);
+    }
+
+    #[test]
+    fn server_addresses() {
+        let ok = |input: &str| normalize_server(input).unwrap();
+        assert_eq!(ok(" matrix.org "), "https://matrix.org");
+        assert_eq!(ok("https://matrix.org/"), "https://matrix.org");
+        assert_eq!(ok("https://Example.org:8448"), "https://example.org:8448");
+        assert_eq!(ok("http://127.0.0.1:8008"), "http://127.0.0.1:8008");
+        assert_eq!(ok("http://localhost:8008"), "http://localhost:8008");
+        assert_eq!(ok("http://[::1]:8008"), "http://[::1]:8008");
+        for bad in [
+            "",
+            "   ",
+            "http://matrix.org",
+            "ftp://matrix.org",
+            "https://user:pw@matrix.org",
+            "https://matrix.org/?a=b",
+            "https://matrix.org/#x",
+            "https://",
+            "not a url",
+        ] {
+            assert!(normalize_server(bad).is_err(), "{bad:?} was accepted");
+        }
+        assert!(normalize_server(&"a".repeat(MAX_SERVER_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn displayed_servers() {
+        assert_eq!(display_server("https://matrix.org"), "matrix.org");
+        assert_eq!(
+            display_server("https://example.org:8448"),
+            "https://example.org:8448"
+        );
+        assert_eq!(
+            display_server("http://127.0.0.1:8008/"),
+            "http://127.0.0.1:8008"
+        );
+        assert_eq!(
+            display_server("https://example.org/matrix"),
+            "https://example.org/matrix"
+        );
+    }
+
+    #[test]
+    fn file_round_trip_and_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        // A fresh install: not even the root exists yet.
+        let root = AppPaths::in_dir(dir.path().join("profile"));
+        // No file yet: the original account, and nothing is created.
+        assert_eq!(load(&root.accounts_file()), Registry::default());
+        assert_eq!(startup_paths(&root).account_id(), ORIGINAL_ID);
+        assert!(!root.root_dir().exists());
+
+        update(&root.accounts_file(), |registry| {
+            registry.add(A.to_owned(), "https://a.org".into())?;
+            registry.set_active(A)
+        })
+        .unwrap();
+        fs::create_dir_all(root.for_account(A).data_dir()).unwrap();
+        assert_eq!(startup_paths(&root).account_id(), A);
+        // Its directory vanished: fall back to the original, for good.
+        fs::remove_dir(root.for_account(A).data_dir()).unwrap();
+        assert_eq!(startup_paths(&root).account_id(), ORIGINAL_ID);
+        assert_eq!(load(&root.accounts_file()).active(), ORIGINAL_ID);
+        update(&root.accounts_file(), |registry| registry.set_active(A)).unwrap();
+
+        // A failing change saves nothing.
+        assert!(update(&root.accounts_file(), |registry| registry.remove(A)).is_err());
+        assert_eq!(load(&root.accounts_file()).active(), A);
+
+        fs::write(root.accounts_file(), "garbage").unwrap();
+        assert_eq!(load(&root.accounts_file()), Registry::default());
+    }
+}
