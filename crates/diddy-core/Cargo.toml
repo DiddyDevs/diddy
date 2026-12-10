@@ -20,12 +20,15 @@ livekit = ["diddy-call/livekit"]
 [dependencies]
 diddy-audio.workspace = true
 diddy-call.workspace = true
+# Constants of the call protocol: event types and ring lifetimes.
+matrix-rtc-call.workspace = true
 # livekit (ring) and matrix-sdk (aws-lc-rs) put two rustls providers in the tree,
 # so one has to be installed explicitly before the first TLS connection.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 matrix-sdk.workspace = true
+matrix-sdk-base.workspace = true
 matrix-sdk-ui.workspace = true
-tokio = { workspace = true, features = ["io-util", "process"] }
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
 async-channel.workspace = true
 futures-util.workspace = true
 anyhow.workspace = true

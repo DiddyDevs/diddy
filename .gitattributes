@@ -1,0 +1,7 @@
+# LF in every checkout, Windows included. Git for Windows otherwise converts to CRLF
+# (core.autocrlf), and the release tooling edits Cargo.toml and Cargo.lock line by line.
+* text=auto eol=lf
+
+# Windows-only scripts keep the line endings Windows tools expect.
+*.iss text eol=crlf
+*.ps1 text eol=crlf

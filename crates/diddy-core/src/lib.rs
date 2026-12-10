@@ -7,18 +7,26 @@ mod call;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+mod incoming_call;
+mod incoming_call_service;
 mod keychain;
 pub mod media;
 pub mod media_message;
+pub mod membership;
 pub mod message_actions;
 mod notifications;
+pub mod oauth;
 pub mod paths;
 pub mod presence;
+pub mod room_address;
+pub mod room_notifications;
+pub mod room_settings;
 mod room_state;
 mod service;
 mod session;
 pub mod settings;
 mod spaces;
+mod sync_state;
 pub mod timeline;
 mod update;
 
@@ -34,21 +42,36 @@ pub use encryption::{
 };
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
     format_size, kind_for_mime, kind_label, media_summary,
 };
+pub use membership::{
+    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
+    MemberSummary, NewRoom, RoomMembers, alias_local_part,
+};
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
     ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
 };
+pub use oauth::LoginOptions;
 pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
+pub use room_address::{AddressError, RoomAddress, parse_room_address};
+pub use room_notifications::{
+    NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
+};
+pub use room_settings::{
+    HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
+    SettingsAccess,
+};
 pub use service::{
-    Core, CoreFuture, LoginRequest, PAGINATION_BATCH, RegistrationAction, RegistrationCommand,
-    RegistrationPolicy, RegistrationProgress, RegistrationRequest, RegistrationStep,
-    RegistrationVerification, normalize_registration_username,
+    Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
+    RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
+    RegistrationRequest, RegistrationStep, RegistrationVerification,
+    normalize_registration_username,
 };
 pub use timeline::{
     EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,

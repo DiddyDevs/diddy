@@ -17,6 +17,7 @@ use image::{Frame, RgbaImage};
 
 use super::call_devices::DevicePicker;
 use super::call_soundboard::CallSoundboard;
+use crate::call_state;
 use crate::components::{Avatar, Button, h_flex, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -274,19 +275,6 @@ impl CallPanel {
     }
 }
 
-fn status_text(session: &CallSessionView) -> String {
-    match &session.status {
-        CallStatus::Connecting => "Connecting…".to_owned(),
-        CallStatus::Connected => {
-            let n = session.participants.len();
-            format!("In call · {n} participant{}", if n == 1 { "" } else { "s" })
-        }
-        CallStatus::Reconnecting => "Connection lost, reconnecting…".to_owned(),
-        CallStatus::Ended(Some(reason)) => reason.clone(),
-        CallStatus::Ended(None) => "The call ended.".to_owned(),
-    }
-}
-
 impl Render for CallPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -360,7 +348,7 @@ impl Render for CallPanel {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(status_text(&session)),
+                            .child(call_state::status_text(&session)),
                     )
                     .when(session.encrypted && !ended, |el| {
                         el.child(
@@ -398,21 +386,29 @@ fn notice_bar(
 ) -> impl IntoElement {
     let state = state.clone();
     h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
         .px_4()
         .py_2()
         .gap_3()
         .bg(theme.danger)
         .text_color(theme.danger_foreground)
-        .child(div().flex_1().child(message))
+        // A long message wraps inside the bar rather than running off the
+        // window: the text may shrink below its longest line, and the button
+        // keeps its width.
+        .child(div().flex_1().min_w_0().whitespace_normal().child(message))
         .child(
-            Button::new("call-error-dismiss", "Dismiss")
-                .ghost()
-                .on_click(move |_, _, cx| {
-                    state.update(cx, |state, cx| {
-                        state.calls.dismiss();
-                        cx.notify();
-                    });
-                }),
+            div().flex_none().child(
+                Button::new("call-error-dismiss", "Dismiss")
+                    .ghost()
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |state, cx| {
+                            state.calls.dismiss();
+                            cx.notify();
+                        });
+                    }),
+            ),
         )
 }
 
@@ -540,6 +536,7 @@ fn controls(
         if on { button.primary() } else { button.ghost() }
     };
     let (muted, deafened, sharing) = (session.muted, session.deafened, session.screen_sharing);
+    let leave_label = call_state::leave_label(&session.status);
     h_flex()
         .gap_2()
         .flex_wrap()
@@ -601,7 +598,7 @@ fn controls(
         .child(soundboard.clone())
         .child(devices)
         .child(div().flex_1())
-        .child(Button::new("call-leave", "Leave").primary().on_click({
+        .child(Button::new("call-leave", leave_label).primary().on_click({
             let state = state.clone();
             move |_, _, cx| run_command(&state, cx, |core| core.leave_call())
         }))

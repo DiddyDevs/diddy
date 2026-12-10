@@ -4,16 +4,20 @@ use std::collections::{HashMap, HashSet};
 
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
-use matrix_sdk::{Client, Room};
+use matrix_sdk::{Client, Room, RoomState as Membership};
+use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use tracing::trace;
 
 use crate::events::{RoomSummary, SpaceSummary};
+use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
 use crate::spaces::{self, RawChild, RawSpace};
 
-/// Everything the sidebar needs, computed from one pass over the joined rooms.
+/// Everything the sidebar needs, computed from one pass over the known rooms.
 pub(crate) struct RoomState {
     pub spaces: Vec<SpaceSummary>,
     pub rooms: Vec<RoomSummary>,
+    pub invites: Vec<InviteSummary>,
+    pub left_rooms: Vec<LeftRoomSummary>,
 }
 
 pub(crate) async fn load(client: &Client) -> RoomState {
@@ -30,19 +34,31 @@ pub(crate) async fn load(client: &Client) -> RoomState {
             });
             continue;
         }
-        let counts = room.unread_notification_counts();
+        let counts = select_counts(
+            room.encryption_state().is_encrypted(),
+            ServerCounts {
+                notifications: room.unread_notification_counts().notification_count,
+                highlights: room.unread_notification_counts().highlight_count,
+            },
+            ClientCounts {
+                notifications: room.num_unread_notifications(),
+                mentions: room.num_unread_mentions(),
+            },
+        );
         let (dm_user_id, dm_display_name) = dm_partner(&room).await;
         rooms.push(RoomSummary {
             id: room.room_id().to_string(),
             name,
             is_direct: room.is_direct().await.unwrap_or(false),
-            unread_notifications: counts.notification_count,
-            unread_highlights: counts.highlight_count,
+            unread_notifications: counts.notifications,
+            unread_highlights: counts.highlights,
             recency: room.recency_stamp().map(u64::from),
             parent_space_ids: Vec::new(),
             dm_user_id,
             dm_display_name,
             avatar_url: room.avatar_url().map(|url| url.to_string()),
+            // Filled in by the core, which holds the push rules.
+            notification_level: Default::default(),
         });
     }
 
@@ -56,7 +72,135 @@ pub(crate) async fn load(client: &Client) -> RoomState {
         }
     }
     crate::service::sort_rooms(&mut rooms);
-    RoomState { spaces, rooms }
+    RoomState {
+        spaces,
+        rooms,
+        invites: invites(client).await,
+        left_rooms: left_rooms(client).await,
+    }
+}
+
+/// What the homeserver says is unread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ServerCounts {
+    pub notifications: u64,
+    pub highlights: u64,
+}
+
+/// What the SDK counted itself from the decrypted events, the push rules in
+/// force when they arrived and the read receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClientCounts {
+    pub notifications: u64,
+    pub mentions: u64,
+}
+
+/// The counts a room's badge shows. `highlights` are the mentions, and they
+/// are part of `notifications`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BadgeCounts {
+    pub notifications: u64,
+    pub highlights: u64,
+}
+
+/// Picks which counts a room's badge is made of, as Element and Cinny do
+/// (matrix-js-sdk tracks them itself in encrypted rooms only).
+///
+/// The server cannot read an encrypted message. It counts every one as a
+/// notification and never sees a mention, so a room set to "Mentions and
+/// keywords" would show a badge for each message, or none for a mention. The
+/// client counts from the decrypted events with the push rules, which also
+/// puts the room's own level into the count: a muted room counts nothing, a
+/// room on "Mentions and keywords" only its mentions and keywords. Rooms in
+/// the clear keep the server's counts, which are exact and available before
+/// the SDK has loaded any events.
+pub(crate) fn select_counts(
+    encrypted: bool,
+    server: ServerCounts,
+    client: ClientCounts,
+) -> BadgeCounts {
+    let (notifications, highlights) = if encrypted {
+        (client.notifications, client.mentions)
+    } else {
+        (server.notifications, server.highlights)
+    };
+    BadgeCounts {
+        // A mention always notifies, even when a custom rule only highlights.
+        notifications: notifications.max(highlights),
+        highlights,
+    }
+}
+
+/// Whether a room info update can have changed the unread counts: the event
+/// cache reports new counts as a read receipt update, and a room marked unread
+/// by hand is one of its own.
+pub(crate) fn counts_may_have_changed(reasons: RoomInfoNotableUpdateReasons) -> bool {
+    reasons.intersects(
+        RoomInfoNotableUpdateReasons::READ_RECEIPT | RoomInfoNotableUpdateReasons::UNREAD_MARKER,
+    )
+}
+
+/// Most recent first.
+async fn invites(client: &Client) -> Vec<InviteSummary> {
+    let mut rooms = client.invited_rooms();
+    rooms.sort_by_key(|room| std::cmp::Reverse(room.recency_stamp().map(u64::from)));
+    let mut invites = Vec::with_capacity(rooms.len());
+    for room in rooms {
+        invites.push(invite_summary(&room).await);
+    }
+    invites
+}
+
+async fn invite_summary(room: &Room) -> InviteSummary {
+    let details = room.invite_details().await.ok();
+    let inviter = details
+        .as_ref()
+        .and_then(|details| details.inviter.as_ref());
+    let kind = if room.is_space() {
+        InviteKind::Space
+    } else if room.is_direct().await.unwrap_or(false) {
+        InviteKind::DirectMessage
+    } else {
+        InviteKind::Room
+    };
+    let mut avatar_url = room.avatar_url().map(|url| url.to_string());
+    if avatar_url.is_none() && kind == InviteKind::DirectMessage {
+        avatar_url = inviter
+            .and_then(|inviter| inviter.avatar_url())
+            .map(|url| url.to_string());
+    }
+    InviteSummary {
+        room_id: room.room_id().to_string(),
+        name: room_name(room).await,
+        avatar_url,
+        kind,
+        inviter_id: details
+            .as_ref()
+            .map(|details| details.inviter_id.to_string()),
+        inviter_name: inviter
+            .and_then(|inviter| inviter.display_name())
+            .map(str::to_owned),
+    }
+}
+
+/// Left and banned rooms, by name.
+async fn left_rooms(client: &Client) -> Vec<LeftRoomSummary> {
+    let mut left = Vec::new();
+    for room in client.rooms() {
+        let banned = match room.state() {
+            Membership::Left => false,
+            Membership::Banned => true,
+            _ => continue,
+        };
+        left.push(LeftRoomSummary {
+            room_id: room.room_id().to_string(),
+            name: room_name(&room).await,
+            avatar_url: room.avatar_url().map(|url| url.to_string()),
+            banned,
+        });
+    }
+    left.sort_by_cached_key(|room| (room.name.to_lowercase(), room.room_id.clone()));
+    left
 }
 
 async fn room_name(room: &Room) -> String {
@@ -109,4 +253,72 @@ async fn dm_partner(room: &Room) -> (Option<String>, Option<String>) {
         _ => None,
     };
     (Some(user.to_string()), display_name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVER: ServerCounts = ServerCounts {
+        notifications: 5,
+        highlights: 1,
+    };
+
+    fn client(notifications: u64, mentions: u64) -> ClientCounts {
+        ClientCounts {
+            notifications,
+            mentions,
+        }
+    }
+
+    fn badge(notifications: u64, highlights: u64) -> BadgeCounts {
+        BadgeCounts {
+            notifications,
+            highlights,
+        }
+    }
+
+    #[test]
+    fn rooms_in_the_clear_keep_the_servers_counts() {
+        assert_eq!(select_counts(false, SERVER, client(0, 0)), badge(5, 1));
+        assert_eq!(select_counts(false, SERVER, client(9, 4)), badge(5, 1));
+    }
+
+    #[test]
+    fn encrypted_rooms_use_the_clients_counts() {
+        // The server flags every message and misses the mention.
+        let server = ServerCounts {
+            notifications: 7,
+            highlights: 0,
+        };
+        assert_eq!(select_counts(true, server, client(1, 1)), badge(1, 1));
+    }
+
+    #[test]
+    fn an_encrypted_room_that_notifies_nothing_shows_no_badge() {
+        // Muted, or on "Mentions and keywords" with no mention: the push rules
+        // gave no action, whatever the server counted.
+        assert_eq!(select_counts(true, SERVER, client(0, 0)), badge(0, 0));
+    }
+
+    #[test]
+    fn only_receipts_and_unread_markers_change_the_counts() {
+        use RoomInfoNotableUpdateReasons as Reasons;
+        assert!(counts_may_have_changed(Reasons::READ_RECEIPT));
+        assert!(counts_may_have_changed(
+            Reasons::UNREAD_MARKER | Reasons::DISPLAY_NAME
+        ));
+        assert!(!counts_may_have_changed(Reasons::DISPLAY_NAME));
+        assert!(!counts_may_have_changed(Reasons::empty()));
+    }
+
+    #[test]
+    fn a_mention_always_counts_as_a_notification() {
+        assert_eq!(select_counts(true, SERVER, client(0, 2)), badge(2, 2));
+        let server = ServerCounts {
+            notifications: 0,
+            highlights: 3,
+        };
+        assert_eq!(select_counts(false, server, client(0, 0)), badge(3, 3));
+    }
 }

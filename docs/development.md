@@ -54,7 +54,7 @@ in place.
 
 ## The `ci` profile
 
-CI runs clippy and tests with `--profile ci`
+CI runs clippy and tests and builds the app with `--profile ci`
 ([`Cargo.toml`](../Cargo.toml)):
 
 ```toml
@@ -76,9 +76,15 @@ checks. Match CI locally before pushing:
 
 ```sh
 cargo fmt --all
-cargo clippy --workspace --all-targets --profile ci -- -D warnings
-cargo test --workspace --profile ci
+cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+cargo build --workspace --all-targets --locked --profile ci
+cargo test --workspace --locked --profile ci
 ```
+
+The build step links the app itself, not only the test binaries. Those do not
+reach every native library the app needs (libwebrtc's screen capture needs GIO
+on Linux), so a missing library shows up only in the app. With `--all-targets`
+the features match the test build, so `cargo test` compiles nothing again.
 
 ## Running
 
@@ -86,7 +92,7 @@ Environment variables (all read once at start-up):
 
 | Variable | Effect |
 |---|---|
-| `DIDDY_LOG` | `tracing` env-filter, e.g. `DIDDY_LOG=debug,matrix_sdk=info`. Default: `info,matrix_sdk=warn,matrix_sdk_ui=warn`. |
+| `DIDDY_LOG` | `tracing` env-filter, e.g. `DIDDY_LOG=debug,matrix_sdk=info`. Default: `info,matrix_sdk=warn,matrix_sdk_ui=warn,matrix_sdk::http_client=info`, plus the expected-404 filter described in [architecture.md](architecture.md#log-filtering). Setting `DIDDY_LOG` replaces both: nothing is filtered but what your directives drop. |
 | `DIDDY_PROFILE_DIR` | Use this directory instead of the system data directory — run two accounts side by side, or test against a clean profile: `DIDDY_PROFILE_DIR=/tmp/diddy-test cargo run`. |
 | `DIDDY_NO_UPDATE_CHECK` | `1` disables the GitHub release check (see [auto-update.md](auto-update.md)). |
 

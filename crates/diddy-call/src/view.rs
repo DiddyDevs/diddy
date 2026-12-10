@@ -106,6 +106,9 @@ pub struct CallParticipant {
 pub enum CallStatus {
     /// Fetching credentials and connecting to the media server.
     Connecting,
+    /// A one-to-one call we started, still waiting for the other person to
+    /// pick up. Leaving cancels the ring.
+    Ringing,
     Connected,
     /// Signalling or media is down and being restored.
     Reconnecting,
@@ -154,6 +157,14 @@ pub struct ShareSource {
     pub is_window: bool,
 }
 
+/// One device in a room's call, seen without joining it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallMember {
+    pub user_id: String,
+    /// Not known for every membership, e.g. in unencrypted rooms.
+    pub device_id: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum CallEvent {
     /// Who is in a room's call right now (Matrix user IDs, one per device);
@@ -161,8 +172,6 @@ pub enum CallEvent {
     RoomCall {
         room_id: String,
         participants: Vec<String>,
-        /// A direct call with someone else in it and no device of ours joined.
-        incoming_dm: bool,
     },
     /// Our active call, or `None` once it is over.
     Session(Option<CallSessionView>),

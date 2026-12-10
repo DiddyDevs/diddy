@@ -1,0 +1,41 @@
+name: Linux build dependencies
+description: >-
+  The Ubuntu packages Diddy needs to build, plus clang 21 from apt.llvm.org for libwebrtc
+  (webrtc-sys compiles against libwebrtc's hermetic libc++, which needs clang >= 21). Sets
+  CC/CXX to clang 21 for the rest of the job. One `apt-get update` for both, and only the
+  compiler from apt.llvm.org (llvm.sh would add lldb, lld and clangd).
+
+inputs:
+  extra-packages:
+    description: Additional apt packages, space separated
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: System packages and clang 21
+      shell: bash
+      env:
+        EXTRA_PACKAGES: ${{ inputs.extra-packages }}
+      run: |
+        set -euo pipefail
+        codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 5 https://apt.llvm.org/llvm-snapshot.gpg.key \
+          | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+        echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-21 main" \
+          | sudo tee /etc/apt/sources.list.d/llvm-21.list > /dev/null
+        # Rebuilding the man-db index after every install is the slowest part of apt on the runners.
+        sudo rm -f /var/lib/man-db/auto-update
+        sudo apt-get update -qq
+        # shellcheck disable=SC2086 # EXTRA_PACKAGES is a space separated list.
+        sudo apt-get install -y -qq --no-install-recommends clang-21 cmake pkg-config \
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+          libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev \
+          libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev libglib2.0-dev \
+          $EXTRA_PACKAGES
+        {
+          echo "CC=clang-21"
+          echo "CXX=clang++-21"
+        } >> "$GITHUB_ENV"
+        clang-21 --version | head -n 1

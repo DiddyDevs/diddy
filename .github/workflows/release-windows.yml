@@ -62,13 +62,10 @@ jobs:
           name: windows-icon
           path: packaging/windows
 
+      # No Rust cache here, see release-linux.yml.
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Previews and manual runs from branches would fill the quota with their own caches.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Set the version
         if: inputs.version != ''
@@ -96,7 +93,13 @@ jobs:
         run: packaging/windows/sign.ps1 target/release/diddy.exe
 
       - name: Install Inno Setup
-        run: choco install innosetup --no-progress -y
+        shell: pwsh
+        # The runner images come with Inno Setup; install it only when an image does not.
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (Test-Path $iscc) { Write-Host "Inno Setup is installed: $iscc"; exit 0 }
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "choco failed with exit code $LASTEXITCODE" }
 
       - name: Build the installer
         shell: pwsh

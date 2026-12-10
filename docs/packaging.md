@@ -58,33 +58,45 @@ checksums, so the sums there were computed from the downloaded files).
 
 ## Flatpak
 
-Requires `flatpak` and `flatpak-builder`, plus the runtime and SDK:
+The manifest packs an already built release binary instead of compiling one
+inside flatpak-builder. The release pipeline builds that binary once on Ubuntu
+22.04 for the .deb, .rpm and AppImage, so its glibc is old enough for any
+runtime, and the freedesktop runtime has every library it links (GLib/GIO,
+ALSA, xcb, xkbcommon). Requires `flatpak` and `flatpak-builder` plus the
+runtime and SDK:
 
 ```sh
-flatpak install flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
-flatpak install flathub org.freedesktop.Sdk.Extension.rust-stable//24.08
+flatpak install flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
 ```
 
 Build and run:
 
 ```sh
+cargo build --release --locked -p diddy
 flatpak-builder --user --install --force-clean build-dir packaging/flatpak/app.diddy.Diddy.yml
 flatpak run app.diddy.Diddy
 ```
 
-`packaging/flatpak/cargo-sources.json` holds every crate and git dependency
-(the two `[patch.crates-io]` git dependencies included) plus the cargo config
-that points cargo at the vendored directory, so builds work offline. It is
-generated from `Cargo.lock` with the cargo generator from
-[flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools)
-(needs python3 with `tomlkit` and `aiohttp`); regenerate it whenever
-`Cargo.lock` changes:
+In CI the `Flatpak` job of `release-linux.yml` does the same with the binary of
+the `.deb, .rpm and AppImage` job, in the
+`ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08` container
+(which has the runtime and SDK installed).
 
-```sh
-python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
-```
+### Flathub
 
-(`flatpak-cargo-generator.py` lives in the `cargo/` folder of that repository.)
+Flathub only accepts builds from source, which this manifest is not. A Flathub
+manifest needs, on top of the files installed here:
+
+- the crates vendored for offline builds, generated from `Cargo.lock` with
+  `flatpak-cargo-generator.py` from
+  [flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools),
+  regenerated whenever `Cargo.lock` changes;
+- libwebrtc as a source (URL and sha256 of the
+  [LiveKit release](https://github.com/livekit/rust-sdks/releases) that
+  `webrtc-sys` downloads), with `LK_CUSTOM_WEBRTC` pointing at it: its build
+  script downloads it otherwise, and flatpak-builder has no network;
+- clang 21 or newer (`org.freedesktop.Sdk.Extension.llvm21` or later) with
+  `CC`/`CXX` pointing at it, and the `rust-stable` SDK extension.
 
 ## Nix
 

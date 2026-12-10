@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::incoming_call::is_notification_event;
 use crate::message_actions::{self, MessageRelations};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::StateEventContentChange;
@@ -401,15 +402,41 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
             EventContent::State(describe_other_state(state.content(), sender))
         }
         TimelineItemContent::FailedToParseMessageLike { event_type, .. } => {
-            EventContent::Placeholder(format!("[Unsupported event: {event_type}]"))
+            let event_type = event_type.to_string();
+            if is_notification_event(&event_type) {
+                // The SDK cannot parse the current invitation format (it lacks
+                // `notification_type`), so it arrives here as a failure.
+                EventContent::State(call_started(sender))
+            } else {
+                EventContent::Placeholder(format!("[Unsupported event: {event_type}]"))
+            }
         }
         TimelineItemContent::FailedToParseState { event_type, .. } => {
             EventContent::Placeholder(format!("[Unsupported event: {event_type}]"))
         }
         TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
-            EventContent::Placeholder("[Call]".into())
+            EventContent::State(call_started(sender))
         }
     }
+}
+
+/// Slot the call opens in (`org.matrix.msc4143.rtc.slot`) and the membership
+/// of each participant (`org.matrix.msc3401.call.member`, pre-2026 format).
+/// Both are call plumbing, so the timeline drops them; a call shows up through
+/// its invitation instead.
+const CALL_PLUMBING_EVENT_TYPES: [&str; 2] = [
+    "org.matrix.msc4143.rtc.slot",
+    "org.matrix.msc3401.call.member",
+];
+
+/// Whether the timeline leaves this event out altogether.
+pub(crate) fn is_call_plumbing_event(event_type: &str) -> bool {
+    CALL_PLUMBING_EVENT_TYPES.contains(&event_type)
+}
+
+/// The one line that stands in for a call invitation.
+pub(crate) fn call_started(sender: &str) -> String {
+    format!("{sender} started a call")
 }
 
 /// Text, notices and emotes keep their text, media becomes
@@ -646,6 +673,58 @@ mod tests {
         assert_eq!(
             describe_other_state(&content, "Alice"),
             "Alice changed the room name to Lounge"
+        );
+    }
+
+    #[test]
+    fn call_plumbing_is_hidden_and_conversation_is_not() {
+        assert!(is_call_plumbing_event("org.matrix.msc4143.rtc.slot"));
+        assert!(is_call_plumbing_event("org.matrix.msc3401.call.member"));
+        assert!(!is_call_plumbing_event("m.room.member"));
+        assert!(!is_call_plumbing_event("m.room.name"));
+        assert!(!is_call_plumbing_event(
+            "org.matrix.msc4075.rtc.notification"
+        ));
+        assert!(!is_call_plumbing_event("m.rtc.member"));
+    }
+
+    fn failed_to_parse(event_type: &str) -> TimelineItemContent {
+        TimelineItemContent::FailedToParseMessageLike {
+            event_type: event_type.into(),
+            error: Arc::new(serde_json::from_str::<u8>("\"x\"").unwrap_err()),
+        }
+    }
+
+    #[test]
+    fn current_format_call_invite_reads_as_a_call_start() {
+        // matrix-sdk cannot parse `m.rtc.invite` (no `notification_type`), so
+        // it reaches the timeline as a failed event under the MSC4075 type.
+        assert_eq!(
+            map_content(
+                &failed_to_parse("org.matrix.msc4075.rtc.notification"),
+                "Alice"
+            ),
+            EventContent::State("Alice started a call".into())
+        );
+        assert_eq!(
+            map_content(&failed_to_parse("m.rtc.notification"), "Alice"),
+            EventContent::State("Alice started a call".into())
+        );
+    }
+
+    #[test]
+    fn other_unparsable_events_stay_unsupported() {
+        assert_eq!(
+            map_content(&failed_to_parse("org.example.thing"), "Alice"),
+            EventContent::Placeholder("[Unsupported event: org.example.thing]".into())
+        );
+    }
+
+    #[test]
+    fn legacy_call_invite_reads_as_a_call_start() {
+        assert_eq!(
+            map_content(&TimelineItemContent::CallInvite, "Bob"),
+            EventContent::State("Bob started a call".into())
         );
     }
 

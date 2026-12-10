@@ -34,11 +34,14 @@ packaging/macos/build-app.sh          # writes dist/Diddy-<version>-macos-univer
 The script builds both architectures with `--locked`, joins them with `lipo`,
 generates `AppIcon.icns` from `assets/icons/diddy-pink-rounded.svg`, signs, builds
 the dmg and notarises when credentials are set. Set `DIDDY_DIST_DIR` to change the
-output directory.
+output directory. With `DIDDY_BINARY_ARM64` and `DIDDY_BINARY_X86_64` it skips the build
+and joins those two binaries instead; the release workflow builds them in two parallel
+jobs and passes the release version in `DIDDY_VERSION`.
 
 ### Windows
 
-Needs the Rust toolchain with MSVC and Inno Setup 6 (`choco install innosetup`).
+Needs the Rust toolchain with MSVC and Inno Setup 6 (`choco install innosetup`; the GitHub
+runner images have it already).
 The icon is generated on Linux, the rest on Windows:
 
 1. On Linux (or in WSL), with librsvg installed:

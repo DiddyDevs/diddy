@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use diddy_core::settings::{self as store, Settings};
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
-use crate::audio::{AppSound, Audio, AudioConfig};
+use crate::audio::{Audio, AudioConfig};
 use crate::state::GlobalAppState;
 use crate::theme;
 
@@ -59,11 +59,10 @@ pub fn init(path: PathBuf, cx: &mut App) {
 fn apply_audio(config: &AudioConfig, cx: &App) {
     if let Some(audio) = cx.try_global::<Audio>() {
         audio.player.set_config(config.clone());
-        if cx
-            .try_global::<GlobalAppState>()
-            .is_some_and(|state| state.0.read(cx).calls.is_ringing())
-        {
-            audio.player.play(AppSound::CallRinging);
+        // Configuring drops a ringtone that was just disabled; this restarts
+        // one that was just enabled again.
+        if let Some(state) = cx.try_global::<GlobalAppState>() {
+            state.0.read(cx).sync_ringing(cx);
         }
     }
 }

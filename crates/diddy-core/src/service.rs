@@ -2,6 +2,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
@@ -10,20 +11,24 @@ use matrix_sdk::ruma::{
     serde::Raw,
 };
 use matrix_sdk::{Client, SessionChange};
-use matrix_sdk_ui::sync_service::{self, SyncService};
+use matrix_sdk_ui::sync_service::SyncService;
 use tokio::runtime::Runtime;
-use tokio::sync::{Mutex, broadcast::error::RecvError};
+use tokio::sync::{
+    Mutex,
+    broadcast::error::{RecvError, TryRecvError},
+};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::encryption;
 use crate::encryption_service::EncryptionRuntime;
-use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState, UserPresence};
+use crate::events::{CoreEvent, RoomSummary, SessionState, UserPresence};
 use crate::notifications::Notifications;
 use crate::paths::AppPaths;
 use crate::presence::{Presence, PresenceSettings};
+use crate::room_notifications::NotificationRules;
 use crate::room_state;
-use crate::session::{self, StoredSession};
+use crate::session::{self, StoredAuth, StoredSession};
 use crate::update::{self, UpdateAsset, UpdateOutcome};
 
 mod register;
@@ -33,9 +38,21 @@ pub use register::{
     normalize_registration_username,
 };
 
+mod members;
+mod membership;
 mod message_actions;
+mod oauth;
+pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
+
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
+
+/// How long logging out of an OAuth session waits for a fresh access token.
+const REFRESH_BEFORE_LOGOUT: Duration = Duration::from_secs(10);
+
+/// How long the room list waits after new unread counts before it is rebuilt,
+/// so that the counts of one sync response are shown together.
+const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -56,6 +73,22 @@ pub struct Core {
     inner: Arc<Inner>,
 }
 
+/// A `Core` that does not keep it alive. Anything the matrix-sdk `Client`
+/// stores (event handlers, callbacks) must hold this rather than a `Core`:
+/// the client lives in the core, so a strong reference closes a cycle that
+/// keeps the runtime and the old client running after logout or shutdown.
+/// Such a zombie client goes on talking to the server, refreshes with a
+/// rotated-out token, and keeps its store open (Windows then cannot delete
+/// it).
+#[derive(Clone)]
+pub(crate) struct WeakCore(std::sync::Weak<Inner>);
+
+impl WeakCore {
+    pub(crate) fn upgrade(&self) -> Option<Core> {
+        self.0.upgrade().map(|inner| Core { inner })
+    }
+}
+
 struct Inner {
     /// `None` only while dropping.
     runtime: Option<Runtime>,
@@ -65,6 +98,11 @@ struct Inner {
     encryption: EncryptionRuntime,
     notifications: Arc<Notifications>,
     registration: Mutex<Option<register::PendingRegistration>>,
+    /// A browser login waiting for the redirect, see [`Core::oauth_begin`].
+    oauth: Mutex<Option<oauth::PendingOAuth>>,
+    /// Number of the latest browser login. Starting or cancelling one moves it
+    /// on, which ends whatever is still working on an older one.
+    oauth_attempt: tokio::sync::watch::Sender<u64>,
     presence: Mutex<PresenceSettings>,
     idle: AtomicBool,
     is_dnd: AtomicBool,
@@ -74,6 +112,8 @@ struct Inner {
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
     calls: crate::call::Calls,
+    members: members::MemberWatch,
+    notification_rules: NotificationRules,
 }
 
 impl Drop for Inner {
@@ -96,6 +136,10 @@ struct Active {
 pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
 impl Core {
+    pub(crate) fn downgrade(&self) -> WeakCore {
+        WeakCore(Arc::downgrade(&self.inner))
+    }
+
     /// The receiver must be drained by the UI for as long as the app runs.
     pub fn new(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
         crate::call::install_tls_provider();
@@ -115,6 +159,8 @@ impl Core {
                 encryption: EncryptionRuntime::default(),
                 notifications: Arc::new(Notifications::new()),
                 registration: Mutex::new(None),
+                oauth: Mutex::new(None),
+                oauth_attempt: tokio::sync::watch::Sender::new(0),
                 presence: Mutex::new(PresenceSettings::default()),
                 idle: AtomicBool::new(false),
                 is_dnd: AtomicBool::new(false),
@@ -123,6 +169,8 @@ impl Core {
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 calls: Default::default(),
+                members: Default::default(),
+                notification_rules: Default::default(),
             }),
         };
         Ok((core, receiver))
@@ -155,6 +203,12 @@ impl Core {
     /// Check again at presentation time in case the window or setting changed.
     pub fn notifications_allowed_in(&self, room_id: &str) -> bool {
         !self.is_dnd() && self.inner.notifications.allows_room(room_id)
+    }
+
+    /// Whether an incoming call may make noise. Unlike a message, it rings
+    /// even when its room is the one on screen.
+    pub fn call_alerts_allowed(&self) -> bool {
+        !self.is_dnd() && self.inner.notifications.enabled()
     }
 
     /// Resolves to `true` if a stored session was restored and sync started.
@@ -207,11 +261,12 @@ impl Core {
             };
             core.persist_presence(&settings).await?;
             *core.inner.presence.lock().await = settings.clone();
-            core.emit(CoreEvent::OwnPresence(settings.clone()));
             core.inner.idle.store(false, Ordering::Relaxed);
             core.inner
                 .is_dnd
                 .store(presence.is_dnd(), Ordering::Relaxed);
+            // After the flag: the UI re-reads it to start or stop ringing.
+            core.emit(CoreEvent::OwnPresence(settings.clone()));
             let client = core.client().await?;
             apply_presence(&client, &settings, presence, true).await?;
             publish_dnd_marker(&client, presence.is_dnd()).await?;
@@ -300,6 +355,10 @@ impl Core {
         &self.inner.calls
     }
 
+    pub(crate) fn notification_rules(&self) -> &NotificationRules {
+        &self.inner.notification_rules
+    }
+
     pub(crate) fn encryption_runtime(&self) -> &EncryptionRuntime {
         &self.inner.encryption
     }
@@ -323,7 +382,13 @@ impl Core {
             .with_encryption_settings(encryption::encryption_settings())
             .build()
             .await?;
-        client.restore_session(stored.session.clone()).await?;
+        // Before restoring: an expired access token is refreshed by the very
+        // first request.
+        self.persist_token_refreshes(&client, &stored);
+        // Matrix and OAuth sessions restore through the same call.
+        client
+            .restore_session(stored.session.auth_session())
+            .await?;
         self.activate(client, stored).await?;
         Ok(true)
     }
@@ -362,7 +427,7 @@ impl Core {
                 homeserver: client.homeserver().to_string(),
                 store_dir: store_dir.clone(),
                 store_passphrase: passphrase.clone(),
-                session,
+                session: StoredAuth::Matrix(session),
             };
             session::save(&self.inner.paths.session_file(), &stored)?;
             Ok((client, stored))
@@ -378,7 +443,33 @@ impl Core {
         }
     }
 
+    /// Writes rotated tokens to disk from inside the refresh itself, so that
+    /// none is lost to a refresh that happens before a listener is up. OAuth
+    /// issuers replace the refresh token every time; losing the new one means
+    /// being signed out on the next start.
+    fn persist_token_refreshes(&self, client: &Client, stored: &StoredSession) {
+        let path = self.inner.paths.session_file();
+        let stored = stored.clone();
+        // Only fails if the callbacks are already set, which restoring does
+        // before `activate` gets here.
+        let _ = client.set_session_callbacks(
+            // Reloading is for the cross-process refresh lock, which is off.
+            Box::new(|client| {
+                client
+                    .session_tokens()
+                    .ok_or_else(|| "not logged in".into())
+            }),
+            Box::new(move |client| {
+                if let Some(tokens) = client.session_tokens() {
+                    session::save_refreshed(&path, &stored, tokens)?;
+                }
+                Ok(())
+            }),
+        );
+    }
+
     async fn activate(&self, client: Client, stored: StoredSession) -> Result<()> {
+        self.persist_token_refreshes(&client, &stored);
         let settings = self.load_presence().await;
         *self.inner.presence.lock().await = settings.clone();
         self.inner.idle.store(false, Ordering::Relaxed);
@@ -425,20 +516,24 @@ impl Core {
             .notifications
             .register(&client, self.inner.events.clone())
             .await;
+        self.inner.notification_rules.attach(&client).await;
         let tasks = vec![
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(self.clone().watch_sync(sync.clone())),
-            self.spawn(self.clone().watch_session(client.clone(), stored.clone())),
+            self.spawn(self.clone().watch_session(client.clone())),
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
+            self.spawn(self.clone().watch_notification_rules(client.clone())),
         ];
-        // Before the first sync, so no incoming verification request is missed.
+        // Before the first sync, so no incoming verification request or call
+        // is missed.
         self.register_verification_handlers(&client);
+        self.register_incoming_call_handler(&client);
         sync.start().await;
 
         let logged_in = SessionState::LoggedIn {
-            user_id: stored.session.meta.user_id.to_string(),
-            device_id: stored.session.meta.device_id.to_string(),
+            user_id: stored.session.meta().user_id.to_string(),
+            device_id: stored.session.meta().device_id.to_string(),
         };
         *self.inner.active.lock().await = Some(Active {
             client,
@@ -454,47 +549,61 @@ impl Core {
 
     async fn watch_rooms(self, client: Client) {
         let mut updates = client.subscribe_to_all_room_updates();
+        // The SDK counts unread messages itself (see `room_state::select_counts`)
+        // once the event cache has processed a sync response, which is after
+        // the response went out as a room update.
+        let mut infos = client.room_info_notable_update_receiver();
         self.emit_room_state(&client).await;
-        while let Ok(_) | Err(RecvError::Lagged(_)) = updates.recv().await {
+        loop {
+            tokio::select! {
+                update = updates.recv() => match update {
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                },
+                info = infos.recv() => match info {
+                    Ok(info) if !room_state::counts_may_have_changed(info.reasons) => continue,
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        // A sync response changes the counts of many rooms in a
+                        // row; show them once.
+                        tokio::time::sleep(COUNT_UPDATE_DELAY).await;
+                        while !matches!(
+                            infos.try_recv(),
+                            Err(TryRecvError::Empty | TryRecvError::Closed)
+                        ) {}
+                    }
+                    Err(RecvError::Closed) => break,
+                },
+            }
             self.emit_room_state(&client).await;
         }
     }
 
     /// Spaces first, so the UI never sees rooms that point to unknown spaces.
-    async fn emit_room_state(&self, client: &Client) {
-        let state = room_state::load(client).await;
+    pub(crate) async fn emit_room_state(&self, client: &Client) {
+        let mut state = room_state::load(client).await;
+        self.apply_notification_levels(&mut state.rooms).await;
+        self.emit(CoreEvent::Invites(state.invites));
+        self.emit(CoreEvent::LeftRooms(state.left_rooms));
         self.emit(CoreEvent::Spaces(state.spaces));
         self.emit(CoreEvent::Rooms(state.rooms));
     }
 
     async fn watch_sync(self, sync: Arc<SyncService>) {
-        let mut states = sync.state();
-        while let Some(state) = states.next().await {
-            self.emit(CoreEvent::Sync(match state {
-                sync_service::State::Idle | sync_service::State::Terminated => SyncState::Idle,
-                sync_service::State::Running => SyncState::Running,
-                sync_service::State::Offline => SyncState::Offline,
-                sync_service::State::Error(err) => SyncState::Error(err.to_string()),
-            }));
-        }
+        // Subscribe first, then read: a change in between is still delivered.
+        let states = sync.state();
+        let current = states.get();
+        crate::sync_state::forward(current, states, |state| self.emit(CoreEvent::Sync(state)))
+            .await;
     }
 
-    /// Persists refreshed tokens and reports an expired session.
-    async fn watch_session(self, client: Client, mut stored: StoredSession) {
+    /// Reports an expired session. Refreshed tokens are saved by
+    /// [`Core::persist_token_refreshes`].
+    async fn watch_session(self, client: Client) {
         let mut changes = client.subscribe_to_session_changes();
         loop {
             match changes.recv().await {
-                Ok(SessionChange::TokensRefreshed) => {
-                    let Some(session) = client.matrix_auth().session() else {
-                        continue;
-                    };
-                    stored.session = session;
-                    if let Err(err) = session::save(&self.inner.paths.session_file(), &stored) {
-                        warn!("failed to persist refreshed tokens: {err:#}");
-                    }
-                }
                 Ok(SessionChange::UnknownToken(_)) => self.emit(CoreEvent::SessionExpired),
-                Err(RecvError::Lagged(_)) => {}
+                Ok(SessionChange::TokensRefreshed) | Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             }
         }
@@ -507,11 +616,24 @@ impl Core {
         };
         self.inner.timelines.clear();
         self.inner.threads.close();
+        self.inner.members.close();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();
         }
         self.reset_encryption();
+        self.clear_incoming_calls();
+        self.inner.notification_rules.detach();
+        if active.stored.session.is_oauth() {
+            // Logging out revokes the access token, and issuers ignore the
+            // revocation of an expired one. Any request refreshes it first.
+            match tokio::time::timeout(REFRESH_BEFORE_LOGOUT, active.client.whoami()).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => warn!("could not refresh the token before logging out: {err}"),
+                Err(_) => warn!("timed out refreshing the token before logging out"),
+            }
+        }
+        // For OAuth sessions this revokes the tokens at the issuer.
         if let Err(err) = active.client.logout().await {
             // Log out locally anyway; the device stays listed on the server.
             warn!("server-side logout failed: {err:#}");
@@ -521,6 +643,8 @@ impl Core {
         if let Err(err) = tokio::fs::remove_dir_all(&active.stored.store_dir).await {
             warn!("failed to delete the store: {err}");
         }
+        self.emit(CoreEvent::Invites(Vec::new()));
+        self.emit(CoreEvent::LeftRooms(Vec::new()));
         self.emit(CoreEvent::Rooms(Vec::new()));
         self.emit(CoreEvent::Session(SessionState::LoggedOut));
         self.inner.is_dnd.store(false, Ordering::Relaxed);
@@ -605,6 +729,7 @@ mod tests {
             dm_user_id: None,
             dm_display_name: None,
             avatar_url: None,
+            notification_level: Default::default(),
         }
     }
 

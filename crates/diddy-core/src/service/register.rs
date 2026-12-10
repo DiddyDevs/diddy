@@ -1,3 +1,4 @@
+use super::oauth::LoginStore;
 use anyhow::{Context, Result, bail};
 use matrix_sdk::{
     Client,
@@ -15,11 +16,10 @@ use matrix_sdk::{
     },
 };
 use serde::Deserialize;
-use tempfile::TempDir;
 use tracing::warn;
 
 use super::{Core, CoreFuture};
-use crate::session::{self, StoredSession};
+use crate::session::{self, StoredAuth, StoredSession};
 
 pub struct RegistrationRequest {
     pub homeserver: String,
@@ -50,6 +50,9 @@ pub enum RegistrationStep {
     },
     BrowserSignup {
         url: Option<String>,
+        /// The issuer can show its sign-up form from the OAuth login
+        /// (`prompt=create`), so Diddy can start the sign-up itself.
+        can_create: bool,
     },
     Done,
 }
@@ -150,7 +153,7 @@ impl Core {
                 homeserver: client.homeserver().to_string(),
                 store_dir: store.path().to_path_buf(),
                 store_passphrase: passphrase,
-                session,
+                session: StoredAuth::Matrix(session),
             };
             session::save(&self.inner.paths.session_file(), &stored)?;
             Ok(stored)
@@ -179,7 +182,7 @@ impl Core {
 pub(super) struct PendingRegistration {
     client: Client,
     // Clean up the unused store on cancellation or when the homeserver declines registration.
-    store: TempDir,
+    store: LoginStore,
     passphrase: String,
     request: register::v3::Request,
     flow: Flow,
@@ -199,8 +202,7 @@ impl PendingRegistration {
             bail!("Enter a homeserver and password.");
         }
         let username = normalize_registration_username(&username)?;
-        tokio::fs::create_dir_all(stores_dir).await?;
-        let store = tempfile::tempdir_in(stores_dir)?;
+        let store = LoginStore::create(stores_dir)?;
         let passphrase = session::random_string(32);
         let client = Client::builder()
             .server_name_or_homeserver_url(homeserver)
@@ -479,6 +481,9 @@ struct BrowserSignupMetadata {
     account_management_uri: Option<String>,
     #[serde(rename = "org.matrix.msc4191.account_management_uri")]
     unstable_account_management_uri: Option<String>,
+    #[serde(default)]
+    prompt_values_supported: Vec<String>,
+    registration_endpoint: Option<String>,
 }
 
 impl BrowserSignupMetadata {
@@ -492,7 +497,13 @@ impl BrowserSignupMetadata {
         .into_iter()
         .flatten()
         .find_map(web_url);
-        Some(RegistrationStep::BrowserSignup { url })
+        // The OAuth login needs a way to get a client id, as in `oauth::discover`.
+        let can_create = self.registration_endpoint.is_some()
+            && self
+                .prompt_values_supported
+                .iter()
+                .any(|prompt| prompt == "create");
+        Some(RegistrationStep::BrowserSignup { url, can_create })
     }
 }
 
@@ -501,7 +512,7 @@ async fn browser_signup(client: &Client) -> Option<RegistrationStep> {
         .send(get_authorization_server_metadata::v1::Request::new())
         .await
         .ok()?;
-    // This only needs discovery and a browser link. Full OAuth client metadata comes with OIDC login.
+    // Only a browser link and whether `prompt=create` is on offer; the OAuth login proper is in `oauth.rs`.
     response
         .metadata
         .deserialize_as_unchecked::<BrowserSignupMetadata>()
@@ -713,7 +724,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             metadata.step(),
-            Some(RegistrationStep::BrowserSignup { url: None })
+            Some(RegistrationStep::BrowserSignup {
+                url: None,
+                can_create: false,
+            })
         );
 
         let metadata: BrowserSignupMetadata = serde_json::from_value(json!({
@@ -726,7 +740,39 @@ mod tests {
             metadata.step(),
             Some(RegistrationStep::BrowserSignup {
                 url: Some("https://auth.example.org/account".into()),
+                can_create: false,
             })
         );
+    }
+
+    #[test]
+    fn browser_signup_can_create_when_the_issuer_supports_prompt_create() {
+        let metadata: BrowserSignupMetadata = serde_json::from_value(json!({
+            "issuer": "https://auth.example.org/",
+            "registration_endpoint": "https://auth.example.org/clients/register",
+            "prompt_values_supported": ["none", "login", "create"],
+        }))
+        .unwrap();
+        assert!(matches!(
+            metadata.step(),
+            Some(RegistrationStep::BrowserSignup {
+                can_create: true,
+                ..
+            })
+        ));
+
+        // Without a way to register the client the sign-up cannot start.
+        let metadata: BrowserSignupMetadata = serde_json::from_value(json!({
+            "issuer": "https://auth.example.org/",
+            "prompt_values_supported": ["create"],
+        }))
+        .unwrap();
+        assert!(matches!(
+            metadata.step(),
+            Some(RegistrationStep::BrowserSignup {
+                can_create: false,
+                ..
+            })
+        ));
     }
 }

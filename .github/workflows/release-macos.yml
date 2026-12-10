@@ -4,6 +4,9 @@ name: Release macOS
 # publishes it; run by hand it builds the commit as it is and keeps the .dmg as a workflow
 # artifact. Without signing secrets the .dmg is ad-hoc signed and not notarised (see
 # docs/packaging-macos-windows.md).
+#
+# The two architectures build in parallel (arm64 runner; x86_64 is cross-compiled), then one
+# job joins them, signs and packs. Building both one after the other took twice as long.
 on:
   workflow_call:
     inputs:
@@ -27,8 +30,12 @@ env:
   RUST_BACKTRACE: short
 
 jobs:
-  dmg:
-    name: Universal .dmg
+  # No Rust cache here, see release-linux.yml.
+  binary:
+    name: ${{ matrix.target }}
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -36,21 +43,45 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Previews and manual runs from branches would fill the quota with their own caches.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
+          targets: ${{ matrix.target }}
       - name: Set the version
         if: inputs.version != ''
         run: cargo run --quiet --profile ci --package xtask -- set-version "$VERSION"
         env:
           VERSION: ${{ inputs.version }}
+      - name: Build
+        run: cargo build --locked --release -p diddy --target "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Not a release asset (release.yml only collects `diddy-*`).
+          name: macos-binary-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/diddy
+          if-no-files-found: error
+          retention-days: 1
+
+  dmg:
+    name: Universal .dmg
+    needs: binary
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-binary-aarch64-apple-darwin
+          path: ${{ runner.temp }}/aarch64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-binary-x86_64-apple-darwin
+          path: ${{ runner.temp }}/x86_64
 
       - name: System packages
         run: brew install librsvg
@@ -87,8 +118,12 @@ jobs:
           echo "$APPLE_API_KEY_P8_BASE64" | base64 -d > "$key"
           echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
 
-      - name: Build, sign and notarise
+      - name: Bundle, sign and notarise
         env:
+          DIDDY_BINARY_ARM64: ${{ runner.temp }}/aarch64/diddy
+          DIDDY_BINARY_X86_64: ${{ runner.temp }}/x86_64/diddy
+          # Empty keeps the version in Cargo.toml (manual runs).
+          DIDDY_VERSION: ${{ inputs.version }}
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

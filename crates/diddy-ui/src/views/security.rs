@@ -20,7 +20,7 @@ const MONO_FONT: &str = "Menlo";
 #[cfg(target_os = "windows")]
 const MONO_FONT: &str = "Consolas";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const MONO_FONT: &str = "monospace";
+const MONO_FONT: &str = crate::assets::MONO_FONT;
 
 /// Edge of one QR module in pixels; 5 keeps a typical code near 300 px.
 const QR_MODULE: f32 = 5.;
@@ -61,6 +61,8 @@ pub struct SecurityCenter {
     flow_error: Option<SharedString>,
     /// Opened from the Security panel, so Cancel goes back to it.
     from_panel: bool,
+    /// The issuer's account page; only OAuth sessions have one.
+    account_url: Option<String>,
 }
 
 impl SecurityCenter {
@@ -102,11 +104,23 @@ impl SecurityCenter {
             banner_dismissed: false,
             flow_error: None,
             from_panel: false,
+            account_url: None,
         }
     }
 
     pub fn open_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.from_panel = true;
+        self.account_url = None;
+        let account_url = self.state.read(cx).core().account_management_url();
+        cx.spawn(async move |this, cx| {
+            let account_url = account_url.await.ok().flatten();
+            this.update(cx, |this, cx| {
+                this.account_url = account_url;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         self.open(Dialog::Panel, window, cx);
     }
 
@@ -498,6 +512,15 @@ impl SecurityCenter {
             );
         }
 
+        if let Some(url) = self.account_url.clone() {
+            // Devices, password and email live on the issuer's page.
+            actions.push(
+                Button::new("panel-account", "Manage account")
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .into_any_element(),
+            );
+        }
+
         Modal::new("security-panel", "Security")
             .width(px(480.))
             .child(
@@ -754,8 +777,8 @@ impl SecurityCenter {
         let core = self.state.read(cx).core().clone();
         let other = if flow.is_self_verification {
             match &flow.other_device {
-                Some(device) => format!("your session {device}"),
-                None => "another session of yours".to_owned(),
+                Some(device) => format!("Your session {device}"),
+                None => "Another session of yours".to_owned(),
             }
         } else {
             flow.other_user_id.clone()

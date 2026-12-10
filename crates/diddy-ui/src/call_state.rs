@@ -1,9 +1,10 @@
-//! What the UI knows about calls: which rooms have one running and our own
-//! session. Plain data, updated from [`CallEvent`]s.
+//! What the UI knows about calls: which rooms have one running, our own
+//! session and who is calling us. Plain data, updated from [`CallEvent`]s and
+//! the incoming-call events.
 
 use std::collections::{HashMap, HashSet};
 
-use diddy_core::{CallEvent, CallSessionView, CallStatus};
+use diddy_core::{CallEvent, CallSessionView, CallStatus, IncomingCall, IncomingCallKind};
 
 use crate::audio::{AppSound, AudioPlayer};
 
@@ -11,51 +12,36 @@ use crate::audio::{AppSound, AudioPlayer};
 pub struct CallUiState {
     /// Matrix IDs of the people in each room's call (rooms without one are absent).
     room_calls: HashMap<String, Vec<String>>,
-    ringing_rooms: HashSet<String>,
     /// Our call, including one that just ended with a message to show.
     pub session: Option<CallSessionView>,
     /// A join that failed, or another problem to tell the user about.
     pub error: Option<String>,
     /// A join request is in flight.
     pub joining: bool,
+    /// Calls on offer, oldest first, at most one per room.
+    incoming: Vec<IncomingCall>,
 }
 
-#[derive(Default)]
-pub(crate) struct CallSounds {
-    one_shots: Vec<AppSound>,
-    ringing: Option<bool>,
-}
+/// One-shot sounds a call change should play, in order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct CallSounds(Vec<AppSound>);
 
 impl CallSounds {
     pub(crate) fn play(self, player: &AudioPlayer) {
-        for sound in self.one_shots {
+        for sound in self.0 {
             player.play(sound);
-        }
-        match self.ringing {
-            Some(true) => player.play(AppSound::CallRinging),
-            Some(false) => player.stop(AppSound::CallRinging),
-            None => {}
         }
     }
 }
 
 impl CallUiState {
     pub(crate) fn apply(&mut self, event: CallEvent) -> CallSounds {
-        let was_ringing = self.is_ringing();
         let mut sounds = CallSounds::default();
         match event {
             CallEvent::RoomCall {
                 room_id,
                 participants,
-                incoming_dm,
             } => {
-                if !incoming_dm {
-                    self.ringing_rooms.remove(&room_id);
-                } else if !self.room_calls.contains_key(&room_id)
-                    && !live_session(self.session.as_ref()).is_some_and(|s| s.room_id == room_id)
-                {
-                    self.ringing_rooms.insert(room_id.clone());
-                }
                 if participants.is_empty() {
                     self.room_calls.remove(&room_id);
                 } else {
@@ -65,10 +51,7 @@ impl CallUiState {
             CallEvent::Session(session) => {
                 let prev = live_session(self.session.as_ref());
                 let next = live_session(session.as_ref());
-                sounds.one_shots = session_sounds(prev, next);
-                if let Some(joined) = next {
-                    self.ringing_rooms.remove(&joined.room_id);
-                }
+                sounds = CallSounds(session_sounds(prev, next));
                 if session.as_ref().is_some_and(|new| {
                     self.session
                         .as_ref()
@@ -77,15 +60,13 @@ impl CallUiState {
                     self.error = None;
                 }
                 self.session = session;
+                // Stops the ring without waiting for the core to say so.
+                if let Some(room_id) = self.active_room().map(str::to_owned) {
+                    self.end_incoming(&room_id);
+                }
             }
         }
-        let is_ringing = self.is_ringing();
-        sounds.ringing = (was_ringing != is_ringing).then_some(is_ringing);
         sounds
-    }
-
-    pub(crate) fn is_ringing(&self) -> bool {
-        !self.ringing_rooms.is_empty()
     }
 
     /// People currently in `room_id`'s call.
@@ -123,6 +104,78 @@ impl CallUiState {
     pub fn has_video(&self) -> bool {
         self.session.as_ref().is_some_and(|s| !s.video.is_empty())
     }
+
+    pub fn incoming(&self) -> &[IncomingCall] {
+        &self.incoming
+    }
+
+    /// Shows a call, replacing an earlier one from the same room.
+    pub fn add_incoming(&mut self, call: IncomingCall) {
+        self.end_incoming(&call.room_id);
+        self.incoming.push(call);
+    }
+
+    pub fn end_incoming(&mut self, room_id: &str) {
+        self.incoming.retain(|call| call.room_id != room_id);
+    }
+
+    /// Whether the ringtone should be playing. `alerts_allowed` is false under
+    /// Do Not Disturb or with notifications off.
+    pub fn should_ring(&self, alerts_allowed: bool) -> bool {
+        alerts_allowed
+            && self
+                .incoming
+                .iter()
+                .any(|call| call.kind == IncomingCallKind::Ring)
+    }
+}
+
+/// The line under the call panel's header while our call is running.
+pub fn status_text(session: &CallSessionView) -> String {
+    match &session.status {
+        CallStatus::Connecting => "Connecting…".to_owned(),
+        CallStatus::Ringing => "Calling…".to_owned(),
+        CallStatus::Connected => {
+            let n = session.participants.len();
+            format!("In call · {n} participant{}", if n == 1 { "" } else { "s" })
+        }
+        CallStatus::Reconnecting => "Connection lost, reconnecting…".to_owned(),
+        CallStatus::Ended(Some(reason)) => reason.clone(),
+        CallStatus::Ended(None) => "The call ended.".to_owned(),
+    }
+}
+
+/// The button that leaves the call. While a ring is out, leaving withdraws it,
+/// so it reads "Cancel".
+pub fn leave_label(status: &CallStatus) -> &'static str {
+    match status {
+        CallStatus::Ringing => "Cancel",
+        _ => "Leave",
+    }
+}
+
+/// What the banner says about an incoming call.
+pub fn incoming_headline(call: &IncomingCall) -> String {
+    match (call.kind, &call.room_name) {
+        (IncomingCallKind::Ring, _) => format!("{} is calling you", call.caller_name),
+        (IncomingCallKind::Notify, Some(room)) => {
+            format!("{} started a call in {room}", call.caller_name)
+        }
+        (IncomingCallKind::Notify, None) => format!("{} started a call", call.caller_name),
+    }
+}
+
+/// Title and body of the system notification, worded like message ones.
+pub fn incoming_notification(call: &IncomingCall) -> (String, String) {
+    let title = match &call.room_name {
+        Some(room) => format!("{} — {room}", call.caller_name),
+        None => call.caller_name.clone(),
+    };
+    let body = match call.kind {
+        IncomingCallKind::Ring => "Incoming call",
+        IncomingCallKind::Notify => "Started a call",
+    };
+    (title, body.to_owned())
 }
 
 fn live_session(session: Option<&CallSessionView>) -> Option<&CallSessionView> {
@@ -204,13 +257,11 @@ mod tests {
         state.apply(CallEvent::RoomCall {
             room_id: "!a:x".into(),
             participants: vec!["@u:x".into()],
-            incoming_dm: false,
         });
         assert_eq!(state.participants_in("!a:x"), ["@u:x"]);
         state.apply(CallEvent::RoomCall {
             room_id: "!a:x".into(),
             participants: Vec::new(),
-            incoming_dm: false,
         });
         assert!(state.participants_in("!a:x").is_empty());
     }
@@ -233,6 +284,88 @@ mod tests {
         assert!(state.session.is_none());
     }
 
+    fn incoming(room: &str, kind: IncomingCallKind) -> IncomingCall {
+        IncomingCall {
+            room_id: room.to_owned(),
+            kind,
+            caller_id: "@alice:x".to_owned(),
+            caller_name: "Alice".to_owned(),
+            caller_avatar_url: None,
+            room_name: (kind == IncomingCallKind::Notify).then(|| "Design".to_owned()),
+            expires_at: std::time::SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn it_rings_while_any_direct_call_is_waiting() {
+        let mut state = CallUiState::default();
+        state.add_incoming(incoming("!group:x", IncomingCallKind::Notify));
+        assert!(!state.should_ring(true), "group calls do not ring");
+        state.add_incoming(incoming("!dm:x", IncomingCallKind::Ring));
+        assert!(state.should_ring(true));
+        assert!(!state.should_ring(false), "Do Not Disturb");
+        assert_eq!(state.incoming().len(), 2, "still shown");
+        state.end_incoming("!dm:x");
+        assert!(!state.should_ring(true));
+    }
+
+    #[test]
+    fn a_room_has_one_incoming_call() {
+        let mut state = CallUiState::default();
+        state.add_incoming(incoming("!a:x", IncomingCallKind::Notify));
+        state.add_incoming(incoming("!a:x", IncomingCallKind::Ring));
+        assert_eq!(state.incoming().len(), 1);
+        assert_eq!(state.incoming()[0].kind, IncomingCallKind::Ring);
+    }
+
+    #[test]
+    fn joining_takes_the_call_off_offer() {
+        let mut state = CallUiState::default();
+        state.add_incoming(incoming("!a:x", IncomingCallKind::Ring));
+        state.add_incoming(incoming("!b:x", IncomingCallKind::Ring));
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        assert_eq!(state.incoming().len(), 1);
+        assert_eq!(state.incoming()[0].room_id, "!b:x");
+    }
+
+    #[test]
+    fn incoming_calls_are_worded_by_kind() {
+        let ring = incoming("!a:x", IncomingCallKind::Ring);
+        assert_eq!(incoming_headline(&ring), "Alice is calling you");
+        assert_eq!(
+            incoming_notification(&ring),
+            ("Alice".into(), "Incoming call".into())
+        );
+        let group = incoming("!b:x", IncomingCallKind::Notify);
+        assert_eq!(incoming_headline(&group), "Alice started a call in Design");
+        assert_eq!(
+            incoming_notification(&group),
+            ("Alice — Design".into(), "Started a call".into())
+        );
+    }
+
+    #[test]
+    fn a_ringing_call_reads_calling_and_cancels() {
+        let ringing = session("!a:x", CallStatus::Ringing);
+        assert_eq!(status_text(&ringing), "Calling…");
+        assert_eq!(leave_label(&ringing.status), "Cancel");
+        assert_eq!(leave_label(&CallStatus::Connected), "Leave");
+        let mut state = CallUiState::default();
+        state.apply(CallEvent::Session(Some(ringing)));
+        assert!(state.in_call("!a:x"), "a ring is a call we are in");
+    }
+
+    #[test]
+    fn ended_calls_show_their_reason_or_a_plain_ending() {
+        let mut call = session("!a:x", CallStatus::Ended(None));
+        assert_eq!(status_text(&call), "The call ended.");
+        call.status = CallStatus::Ended(Some("The call was declined.".into()));
+        assert_eq!(status_text(&call), "The call was declined.");
+    }
+
     #[test]
     fn a_new_session_clears_an_old_error() {
         let mut state = CallUiState {
@@ -247,31 +380,6 @@ mod tests {
     }
 
     #[test]
-    fn ringing_stops_when_each_incoming_call_is_joined_or_ends() {
-        let mut state = CallUiState::default();
-        for (room_id, ringing) in [("!a:x", Some(true)), ("!b:x", None)] {
-            let sounds = state.apply(CallEvent::RoomCall {
-                room_id: room_id.into(),
-                participants: vec!["@u:x".into()],
-                incoming_dm: true,
-            });
-            assert_eq!(sounds.ringing, ringing);
-        }
-        let joined = state.apply(CallEvent::Session(Some(session(
-            "!a:x",
-            CallStatus::Connected,
-        ))));
-        assert_eq!(joined.one_shots, [AppSound::CallJoin]);
-        assert!(state.is_ringing());
-        let ended = state.apply(CallEvent::RoomCall {
-            room_id: "!b:x".into(),
-            participants: Vec::new(),
-            incoming_dm: false,
-        });
-        assert_eq!(ended.ringing, Some(false));
-    }
-
-    #[test]
     fn toggle_sounds_follow_changes_in_call_state() {
         let mut state = CallUiState::default();
         let mut active = session("!a:x", CallStatus::Connected);
@@ -279,14 +387,9 @@ mod tests {
         active.muted = true;
         active.deafened = true;
         let sounds = state.apply(CallEvent::Session(Some(active.clone())));
-        assert_eq!(sounds.one_shots, [AppSound::Mute, AppSound::Deafen]);
-        assert!(
-            state
-                .apply(CallEvent::Session(Some(active)))
-                .one_shots
-                .is_empty()
-        );
+        assert_eq!(sounds, CallSounds(vec![AppSound::Mute, AppSound::Deafen]));
+        assert!(state.apply(CallEvent::Session(Some(active))).0.is_empty());
         let left = state.apply(CallEvent::Session(None));
-        assert_eq!(left.one_shots, [AppSound::CallLeave]);
+        assert_eq!(left, CallSounds(vec![AppSound::CallLeave]));
     }
 }
