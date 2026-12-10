@@ -2,6 +2,7 @@ use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{Entity, Window, div};
 
+use super::backdrop::BackdropView;
 use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
 use super::login::{CreateAccount, ResetPassword};
 use super::register::{BackToLogin, RegisterView};
@@ -26,6 +27,8 @@ pub struct DiddyRoot {
     connections: Option<Entity<ConnectionsView>>,
     /// [`AppState::core_generation`] the views below were made for.
     core_generation: u64,
+    /// The glows and shapes of the Diddy and occasion themes.
+    backdrop: Entity<BackdropView>,
 }
 
 impl DiddyRoot {
@@ -74,6 +77,7 @@ impl DiddyRoot {
             settings_open: false,
             connections: None,
             core_generation,
+            backdrop: cx.new(|cx| BackdropView::new(window, cx)),
         }
     }
 
@@ -228,8 +232,9 @@ impl Render for DiddyRoot {
                 .into_any_element(),
         };
         div()
+            .relative()
             .size_full()
-            .bg(theme.window)
+            .bg(theme.window_bg)
             .text_color(theme.foreground)
             .font_family(theme::ui_font())
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
@@ -243,6 +248,7 @@ impl Render for DiddyRoot {
             }))
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))
+            .child(self.backdrop.clone())
             .child(content)
             .when(self.settings_open, |el| el.child(self.settings.clone()))
             .when_some(self.connections.clone(), |el, connections| {

@@ -112,8 +112,15 @@ fn rgba_of(hex: u32, alpha: f32) -> Hsla {
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
-    /// Window background, visible around the card and behind the space rail.
+    /// Folds `Background`: settings and sign-in pages, and the window around
+    /// the card unless the theme has a backdrop.
     pub window: Hsla,
+    /// The colour behind the card and the space rail: the theme's backdrop
+    /// colour ([`crate::theme_data::backdrop`]: the Diddy and occasion themes
+    /// paint glows on it), otherwise [`Theme::window`].
+    pub window_bg: Hsla,
+    /// The id of the theme, to find its backdrop.
+    pub id: &'static str,
     /// Main area (timeline, dialogs): folds `Surface`.
     pub background: Hsla,
     pub foreground: Hsla,
@@ -254,9 +261,13 @@ impl Theme {
         };
         let window = def.tokens[BACKGROUND];
         let background = def.tokens[SURFACE];
+        let window_bg = crate::theme_data::backdrop(def.id)
+            .map_or_else(|| t(BACKGROUND), |backdrop| rgb(backdrop.window).into());
         Self {
             dark,
+            id: def.id,
             window: t(BACKGROUND),
+            window_bg,
             background: t(SURFACE),
             foreground: t(SURFACE + 4),
             muted_foreground: t(SURFACE + 4).opacity(0.6),
@@ -522,6 +533,20 @@ mod tests {
         assert_eq!(dark.material, Hsla::from(rgb(0x333333)).opacity(0.78));
         let light = Theme::light(None);
         assert_eq!(light.material, Hsla::from(rgb(0xffffff)).opacity(0.78));
+    }
+
+    #[test]
+    fn backdrop_themes_have_their_window_colour() {
+        assert_eq!(
+            Theme::from_def(def("diddy"), None).window_bg,
+            Hsla::from(rgb(0x140916))
+        );
+        assert_eq!(
+            Theme::from_def(def("christmas"), None).window_bg,
+            Hsla::from(rgb(0x12070a))
+        );
+        let dark = Theme::dark(None);
+        assert_eq!(dark.window_bg, dark.window);
     }
 
     #[test]
