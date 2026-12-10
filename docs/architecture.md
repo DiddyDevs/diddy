@@ -33,6 +33,15 @@ Dependency rules that keep this honest:
   [`video.rs`](../crates/diddy-call/src/video.rs)) are pure and build with and
   without the `livekit` feature.
 - `diddy-audio` depends on neither GPUI nor Matrix.
+- `diddy-core` stays platform-neutral, so mobile clients can reuse it later
+  (Rust core with native UIs over UniFFI, as Element X does). New code there
+  must not depend on the desktop: no tray, windows, desktop notifications,
+  file dialogs, opening URLs, global shortcuts or `cfg(target_os = ...)`
+  branches. That belongs in `diddy-ui` or the `diddy` binary; core exposes
+  plain data and commands for it. If core really needs something per
+  platform, put it behind a trait the binary implements, or a cargo feature.
+  The self-updater ([`update`](../crates/diddy-core/src/update.rs)) predates
+  this rule and is the one desktop-only module in core.
 
 ### Pinned git dependencies
 
