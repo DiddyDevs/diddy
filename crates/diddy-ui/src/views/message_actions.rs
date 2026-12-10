@@ -64,8 +64,10 @@ pub enum MessageIntent {
     OpenThread {
         root_event_id: String,
     },
-    /// A sender's name or avatar was clicked.
+    /// A sender's name or avatar, or a mention of a user, was clicked.
     OpenProfile(UserRef),
+    /// A mention of a room (its id or address) was clicked.
+    OpenRoom(String),
 }
 
 /// Something that stands for a sender (their avatar or name): clicking it

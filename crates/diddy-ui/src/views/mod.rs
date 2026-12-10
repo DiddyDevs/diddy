@@ -15,6 +15,7 @@ mod login;
 mod media_message;
 mod member_panel;
 mod message_actions;
+mod message_body;
 mod oauth;
 mod onboarding;
 mod poll_card;

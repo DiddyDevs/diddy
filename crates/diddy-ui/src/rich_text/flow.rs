@@ -94,7 +94,12 @@ pub struct Target {
 pub enum SlotContent {
     /// A custom emoji, drawn at text height.
     Emoticon(InlineImage),
+    /// A note such as " (edited)", drawn one size smaller than the text.
+    Note(String),
 }
+
+/// The size of notes such as " (edited)": one step below the message text.
+pub const NOTE_SIZE: f32 = 13.;
 
 /// Room in the text that an inline object is drawn into.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -455,8 +460,27 @@ impl Builder<'_> {
         count
     }
 
-    /// One run as a part, or a slot for an emoji.
+    /// One run as a part, or a slot for an emoji or a note.
     fn plain(&mut self, run: &InlineRun, group: &Group, in_chip: bool) {
+        if run.style.muted && !run.text.is_empty() {
+            // A note is smaller than the text around it, which one text cannot do:
+            // it gets room in the line and is drawn on top.
+            let content = SlotContent::Note(run.text.clone());
+            let spaces = (self.context.reserve)(&content);
+            let range = self.push(
+                &spaces,
+                Look {
+                    hidden: group.hidden,
+                    ..Look::default()
+                },
+            );
+            self.flow.slots.push(Slot {
+                range,
+                content,
+                alt: run.text.clone(),
+            });
+            return;
+        }
         if let Some(image) = run
             .image
             .as_ref()
@@ -672,6 +696,28 @@ mod tests {
         assert_eq!(slice(&flow, &chip.range), format!("{PAD}code{PAD}"));
         let code = flow.parts.iter().find(|part| part.look.code).expect("code");
         assert_eq!(slice(&flow, &code.range), "code");
+    }
+
+    #[test]
+    fn a_note_gets_a_slot_on_the_last_line() {
+        let mut runs = runs_of("<p>hello</p>");
+        runs.push(InlineRun {
+            text: " (edited)".into(),
+            style: crate::rich_text::RunStyle {
+                muted: true,
+                ..Default::default()
+            },
+            link: None,
+            image: None,
+        });
+        let flow = flow_with(&runs, &MentionContext::default(), &[]);
+        assert_eq!(flow.text, "hello\u{a0}\u{a0}\u{a0}");
+        let [slot] = flow.slots.as_slice() else {
+            panic!("expected one slot, got {:?}", flow.slots);
+        };
+        assert_eq!(slot.content, SlotContent::Note(" (edited)".into()));
+        assert_eq!(slice(&flow, &slot.range), "\u{a0}\u{a0}\u{a0}");
+        assert_partition(&flow);
     }
 
     #[test]

@@ -2,14 +2,12 @@
 //! visible rows, sticks to the bottom, loads history when scrolled to the top
 //! and keeps the room's read receipt up to date.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use diddy_core::{
-    CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, Outgoing, PAGINATION_BATCH,
-    RoomPermissions, SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate,
-    UserRef, is_pinned,
+    CoreEvent, EventContent, EventItem, ItemKind, Outgoing, PAGINATION_BATCH, RoomPermissions,
+    SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate, UserRef, is_pinned,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -25,15 +23,16 @@ use super::message_actions::{
 use super::poll_card::PollCard;
 use crate::media_model::IMAGE_MAX;
 use crate::message_model::{
-    Available, ComposerMode, index_of_event, last_editable, message_text, outgoing_text,
+    Available, ComposerMode, index_of_event, is_for_me, last_editable, message_text, outgoing_text,
 };
 
+use super::message_body::{Bodies, mention_context, message_body};
 use crate::components::{
     Avatar, Button, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, v_flex,
 };
 use crate::emoji;
 use crate::icons::Icon;
-use crate::rich_text::{EDITED_NOTE, RichText, rich_text_element, text_with_note};
+use crate::rich_text::{MentionContext, RichText};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
@@ -103,7 +102,7 @@ pub struct TimelineView {
     typing: Vec<String>,
     /// Parsed message bodies by item id, with the source they were parsed
     /// from so edits are re-parsed. Also keeps revealed spoilers across frames.
-    rich: HashMap<String, (String, Rc<RichText>)>,
+    rich: Bodies,
     /// What we may do in the open room; decides which message actions show.
     permissions: RoomPermissions,
     /// The room's pinned event ids, for "Pin" or "Unpin" in the message menu.
@@ -181,7 +180,7 @@ impl TimelineView {
             at_bottom: true,
             last_read_event: None,
             typing: Vec::new(),
-            rich: HashMap::new(),
+            rich: Bodies::default(),
             permissions: RoomPermissions::default(),
             pinned: Vec::new(),
             menu: None,
@@ -1091,31 +1090,7 @@ impl TimelineView {
     }
 
     fn rich_text_for(&mut self, id: String, event: &EventItem) -> Option<Rc<RichText>> {
-        let EventContent::Message {
-            style,
-            body,
-            formatted_html,
-            ..
-        } = &event.content
-        else {
-            return None;
-        };
-        // Emotes are rendered with the sender's name in front, as plain text.
-        if *style == MessageStyle::Emote {
-            return None;
-        }
-        let source = formatted_html.as_ref().unwrap_or(body);
-        if let Some((cached_source, rich)) = self.rich.get(&id)
-            && cached_source == source
-        {
-            return Some(rich.clone());
-        }
-        let rich = Rc::new(match formatted_html {
-            Some(html) => RichText::from_html(html),
-            None => RichText::from_plain(body),
-        });
-        self.rich.insert(id, (source.clone(), rich.clone()));
-        Some(rich)
+        self.rich.get(&id, event)
     }
 
     fn render_event(
@@ -1251,8 +1226,22 @@ impl TimelineView {
         });
         let group = SharedString::from(format!("message-{ix}"));
         let context_event = event.clone();
-        let hover_bg = theme.list_hover;
         let highlighted = event.event_id.is_some() && event.event_id == self.highlight;
+        let mentions = rich
+            .as_ref()
+            .map(|rich| mention_context(rich, &self.items, self.room_id.as_deref(), cx));
+        let pills_me = match (&rich, &mentions) {
+            (Some(rich), Some(mentions)) => rich.mentions().iter().any(|m| mentions.is_own(m)),
+            _ => false,
+        };
+        // Mentions of us and replies to us: the previous client's 8 % primary
+        // tint, 12 % under the pointer.
+        let for_me = is_for_me(event, self.state.read(cx).own_user_id(), pills_me);
+        let hover_bg = if for_me {
+            theme.primary.opacity(0.12)
+        } else {
+            theme.list_hover
+        };
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
             let event = event.clone();
@@ -1278,6 +1267,7 @@ impl TimelineView {
             .rounded(radius::ROW)
             .text_size(px(15.))
             .line_height(px(22.))
+            .when(for_me, |row| row.bg(theme.primary.opacity(0.08)))
             .hover(|style| style.bg(hover_bg))
             .when(highlighted, |row| row.bg(theme.primary_container))
             .when(sending, |row| row.opacity(0.6))
@@ -1309,7 +1299,7 @@ impl TimelineView {
                                 .is_some_and(|id| self.failed_votes.contains(id)),
                         }
                         .render(&theme, handler.clone()),
-                        (None, _) => render_content(event, rich, cx),
+                        (None, _) => render_content(event, rich.zip(mentions), cx),
                     })
                     .children(chips)
                     .children(thread)
@@ -1352,55 +1342,16 @@ fn latest_event_id(items: &[TimelineItem]) -> Option<&str> {
 
 fn render_content(
     event: &EventItem,
-    rich: Option<Rc<RichText>>,
+    text: Option<(Rc<RichText>, MentionContext)>,
     cx: &mut Context<TimelineView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let muted = theme.muted_foreground;
     match &event.content {
-        EventContent::Message {
-            style,
-            body,
-            edited,
-            ..
-        } => {
-            let content = match rich {
-                Some(rich) => {
-                    let emoji_only = rich.emoji_only();
-                    // Mentions only render as pills for now; clicking one
-                    // does not open the profile or room yet.
-                    div()
-                        .when(emoji_only, |el| el.text_size(px(32.)))
-                        .child(if *edited {
-                            rich_text_element(
-                                &(*rich).clone().with_note(EDITED_NOTE),
-                                &theme,
-                                |_| {},
-                            )
-                            .into_any_element()
-                        } else {
-                            rich_text_element(&rich, &theme, |_| {}).into_any_element()
-                        })
-                        .into_any_element()
-                }
-                None => {
-                    let text = match style {
-                        MessageStyle::Emote => format!("* {} {body}", event.sender.name),
-                        _ => body.clone(),
-                    };
-                    if *edited {
-                        text_with_note(&text, EDITED_NOTE, muted)
-                    } else {
-                        text.into_any_element()
-                    }
-                }
-            };
-            div()
-                .when(*style == MessageStyle::Notice, |el| el.text_color(muted))
-                .when(*style == MessageStyle::Emote, |el| el.italic())
-                .child(content)
-                .into_any_element()
-        }
+        EventContent::Message { body, .. } => match text {
+            Some((rich, mentions)) => message_body(event, &rich, mentions, &theme, cx),
+            None => body.clone().into_any_element(),
+        },
         EventContent::Media(media) => render_media(event, media, IMAGE_MAX.0, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         // Drawn by the row, which knows who may vote.

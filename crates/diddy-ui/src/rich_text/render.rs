@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    ElementId, FontWeight, HighlightStyle, Hsla, IntoElement, SharedString, StyledText, div,
+    ElementId, FontWeight, HighlightStyle, IntoElement, SharedString, StyledText, div,
     linear_color_stop, linear_gradient, px,
 };
 
@@ -15,7 +15,9 @@ use crate::theme::Theme;
 use super::code::{self, Token};
 use super::flow::{self, MentionContext};
 use super::inline::{Env, InlineFlow, Palette};
-use super::parse::{Block, Document, InlineRun, Mention, RunStyle, from_html, from_plain};
+use super::parse::{
+    Block, Document, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
+};
 
 /// The note after an edited message's text.
 pub const EDITED_NOTE: &str = " (edited)";
@@ -58,6 +60,53 @@ impl RichText {
         self.document.emoji_only
     }
 
+    /// The users and rooms the message mentions, each once, in order.
+    pub fn mentions(&self) -> Vec<Mention> {
+        fn runs_of(block: &Block, out: &mut Vec<Mention>) {
+            let mut take = |runs: &[InlineRun]| {
+                for run in runs {
+                    if let Some(LinkTarget::Mention(mention)) = &run.link
+                        && !out.contains(mention)
+                    {
+                        out.push(mention.clone());
+                    }
+                }
+            };
+            match block {
+                Block::Paragraph(runs) | Block::Heading { content: runs, .. } => take(runs),
+                Block::Table(rows) => rows.iter().flatten().for_each(|cell| take(cell)),
+                Block::BlockQuote(blocks) => blocks.iter().for_each(|b| runs_of(b, out)),
+                Block::List { items, .. } => items.iter().flatten().for_each(|b| runs_of(b, out)),
+                Block::CodeBlock { .. } | Block::HorizontalRule => {}
+            }
+        }
+        let mut out = Vec::new();
+        for block in &self.document.blocks {
+            runs_of(block, &mut out);
+        }
+        out
+    }
+
+    /// An emote ("/me waves"): the sender's name in bold before the text, so it
+    /// reads "**Ava** waves" with the formatting kept.
+    pub fn emote(mut self, name: &str) -> Self {
+        let run = InlineRun {
+            text: format!("{name} "),
+            style: RunStyle {
+                bold: true,
+                ..RunStyle::default()
+            },
+            link: None,
+            image: None,
+        };
+        match self.document.blocks.first_mut() {
+            Some(Block::Paragraph(runs)) => runs.insert(0, run),
+            _ => self.document.blocks.insert(0, Block::Paragraph(vec![run])),
+        }
+        self.document.emoji_only = false;
+        self
+    }
+
     /// Appends a muted `note` to the last paragraph, so it sits on the text's
     /// last line. Without a paragraph to end on, the note becomes one.
     pub fn with_note(mut self, note: &str) -> Self {
@@ -78,26 +127,11 @@ impl RichText {
     }
 }
 
-/// Plain `text` followed by a muted `note` in one text run, so the note sits on
-/// the text's last line.
-pub fn text_with_note(text: &str, note: &str, muted: Hsla) -> gpui::AnyElement {
-    let start = text.len();
-    StyledText::new(format!("{text}{note}"))
-        .with_highlights([(
-            start..start + note.len(),
-            gpui::HighlightStyle {
-                color: Some(muted),
-                ..Default::default()
-            },
-        )])
-        .into_any_element()
-}
-
 /// Build GPUI elements from a parsed message. Mention targets are passed to the caller.
 pub fn rich_text_element(
     rich_text: &RichText,
     theme: &Theme,
-    on_mention: impl Fn(Mention) + 'static,
+    on_mention: impl Fn(Mention, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     rich_text_element_in(rich_text, theme, MentionContext::default(), on_mention)
 }
@@ -108,7 +142,7 @@ pub fn rich_text_element_in(
     rich_text: &RichText,
     theme: &Theme,
     mentions: MentionContext,
-    on_mention: impl Fn(Mention) + 'static,
+    on_mention: impl Fn(Mention, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let ctx = Ctx {
         theme,
@@ -282,7 +316,11 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
         let key = key.clone();
         let copied_text = code_text.clone();
         let hover = theme.list_hover;
-        let color = if copied { theme.success } else { theme.foreground };
+        let color = if copied {
+            theme.success
+        } else {
+            theme.foreground
+        };
         div()
             .id(ElementId::Name(format!("copy-code-{key}").into()))
             .flex()
@@ -298,7 +336,10 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
             .child(if copied { "Copied" } else { "Copy" })
             .on_click(move |_, window, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied_text.clone()));
-                state.borrow_mut().copied.insert(key.clone(), Instant::now());
+                state
+                    .borrow_mut()
+                    .copied
+                    .insert(key.clone(), Instant::now());
                 window.refresh();
                 // Back to "Copy" once the time is up.
                 window
@@ -546,6 +587,34 @@ mod tests {
         assert!(note.style.muted);
         assert_eq!(runs[0].text, "see you");
         assert!(!runs[0].style.muted);
+    }
+
+    #[test]
+    fn mentions_are_listed_once_from_every_block() {
+        let rich = RichText::from_html(
+            "<p><a href=\"https://matrix.to/#/@a:x\">A</a> and <a href=\"https://matrix.to/#/@a:x\">A</a></p>\
+             <ul><li><a href=\"https://matrix.to/#/%23room:x\">room</a></li></ul>",
+        );
+        assert_eq!(
+            rich.mentions(),
+            vec![
+                Mention::User("@a:x".into()),
+                Mention::Room("#room:x".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn emotes_lead_with_the_name_in_bold() {
+        let rich = RichText::from_html("<em>waves</em> hi").emote("Ava");
+        let [Block::Paragraph(runs)] = rich.document.blocks.as_slice() else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(runs[0].text, "Ava ");
+        assert!(runs[0].style.bold);
+        assert_eq!(runs[1].text, "waves");
+        assert!(runs[1].style.italic);
+        assert!(!RichText::from_plain("😀").emote("Ava").emoji_only());
     }
 
     #[test]

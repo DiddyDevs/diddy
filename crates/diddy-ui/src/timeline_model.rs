@@ -398,6 +398,7 @@ mod tests {
                     edited: false,
                 },
                 category: Default::default(),
+                mentions_me: false,
                 relations: Default::default(),
             }),
         }

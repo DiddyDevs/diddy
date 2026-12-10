@@ -84,11 +84,14 @@ impl Palette {
     }
 }
 
+/// What clicking a mention does.
+pub type MentionHandler = Rc<dyn Fn(Mention, &mut Window, &mut App)>;
+
 /// How the app resolves what a paragraph points at.
 #[derive(Clone)]
 pub struct Env {
     pub mentions: MentionContext,
-    pub on_mention: Rc<dyn Fn(Mention)>,
+    pub on_mention: MentionHandler,
     /// The spoilers revealed so far, as `scope#ordinal`.
     pub revealed: Rc<RefCell<HashSet<String>>>,
 }
@@ -183,9 +186,25 @@ impl Element for InlineFlow {
 
         let revealed = flow::revealed_ordinals(&self.env.revealed.borrow(), &self.scope);
         let is_revealed = move |ordinal: usize| revealed.contains(&ordinal);
+        let notes: Vec<(String, f32)> = self
+            .runs
+            .iter()
+            .filter(|run| run.style.muted)
+            .map(|run| {
+                (
+                    run.text.clone(),
+                    measure_text(window, &run.text, flow::NOTE_SIZE),
+                )
+            })
+            .collect();
         let reserve = |content: &SlotContent| {
-            let SlotContent::Emoticon(image) = content;
-            let (width, _) = flow::emoticon_size(image, font_size);
+            let width = match content {
+                SlotContent::Emoticon(image) => flow::emoticon_size(image, font_size).0,
+                SlotContent::Note(text) => notes
+                    .iter()
+                    .find(|(note, _)| note == text)
+                    .map_or(0., |(_, width)| *width),
+            };
             flow::spacer_for(width, &[(flow::WIDE_SPACE, wide), (flow::PAD, narrow)])
         };
         let failed_images: HashSet<&str> = self
@@ -288,7 +307,17 @@ impl Element for InlineFlow {
         // Custom emoji go on top of the spaces reserved for them.
         let mut images = Vec::new();
         for slot in &flow.slots {
-            let SlotContent::Emoticon(image) = &slot.content;
+            let image = match &slot.content {
+                SlotContent::Emoticon(image) => image,
+                SlotContent::Note(text) => {
+                    if let Some(element) =
+                        note_element(&geometry, slot, text, font_size, &self.palette, window, cx)
+                    {
+                        images.push(element);
+                    }
+                    continue;
+                }
+            };
             let (source, format) = emoticon_source(image);
             let Some(picture) = media_cache::image(&source, format, cx) else {
                 continue;
@@ -412,7 +441,7 @@ impl Element for InlineFlow {
                 };
                 match actions.get(target) {
                     Some(Action::Url(url)) if flow::is_web_link(url) => cx.open_url(url),
-                    Some(Action::Mention(mention)) => on_mention(mention.clone()),
+                    Some(Action::Mention(mention)) => on_mention(mention.clone(), window, cx),
                     Some(Action::Reveal(ordinal)) => {
                         revealed
                             .borrow_mut()
@@ -459,6 +488,57 @@ fn measure(window: &mut Window, character: char) -> f32 {
             .shape_line(text, font_size, &[run], None)
             .width,
     )
+}
+
+/// The advance of `text` in the current font at `font_size` pixels.
+fn measure_text(window: &mut Window, text: &str, font_size: f32) -> f32 {
+    let style = window.text_style();
+    let text = SharedString::from(text.to_owned());
+    let run = style.to_run(text.len());
+    f32::from(
+        window
+            .text_system()
+            .shape_line(text, px(font_size), &[run], None)
+            .width,
+    )
+}
+
+/// A note drawn smaller on the room reserved for it, on the text's baseline.
+fn note_element(
+    geometry: &Geometry,
+    slot: &flow::Slot,
+    text: &str,
+    font_size: f32,
+    palette: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let segment = geometry.segments(&slot.range).into_iter().next()?;
+    let line = geometry.lines.get(segment.row)?;
+    let cell = geometry.bounds_of(&segment);
+    let scale = flow::NOTE_SIZE / font_size.max(1.);
+    let ascent = line.layout.ascent();
+    let height = (ascent + line.layout.descent()) * scale;
+    // The cell's top is where the line's ascent starts; both texts share the baseline.
+    let origin = point(cell.origin.x, cell.origin.y + ascent - ascent * scale);
+    let mut element = div()
+        .text_size(px(flow::NOTE_SIZE))
+        .line_height(height)
+        .font_weight(FontWeight::NORMAL)
+        .text_color(palette.muted)
+        .whitespace_nowrap()
+        .child(SharedString::from(text.to_owned()))
+        .into_any_element();
+    element.prepaint_as_root(
+        origin,
+        size(
+            gpui::AvailableSpace::Definite(cell.size.width + px(4.)),
+            gpui::AvailableSpace::Definite(height),
+        ),
+        window,
+        cx,
+    );
+    Some(element)
 }
 
 /// Where a custom emoji is fetched from: a small server-side scaled copy.

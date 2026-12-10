@@ -88,7 +88,11 @@ impl Token {
 
     /// The kind as a colour code, to carry it through syntect's highlighter.
     fn code(self) -> u8 {
-        Token::ALL.iter().position(|kind| *kind == self).unwrap_or(0) as u8 + 1
+        Token::ALL
+            .iter()
+            .position(|kind| *kind == self)
+            .unwrap_or(0) as u8
+            + 1
     }
 
     fn from_code(code: u8) -> Option<Token> {
@@ -207,7 +211,10 @@ mod tests {
         let at = std::time::Instant::now();
         assert!(!shows_copied(None, at));
         assert!(shows_copied(Some(at), at));
-        assert!(shows_copied(Some(at), at + std::time::Duration::from_millis(1900)));
+        assert!(shows_copied(
+            Some(at),
+            at + std::time::Duration::from_millis(1900)
+        ));
         assert!(!shows_copied(Some(at), at + COPIED_FOR));
     }
 
@@ -225,8 +232,16 @@ mod tests {
         let tokens = kinds_of("fn main() { let s = \"hi\"; } // done\n", "rust");
         assert!(tokens.contains(&("fn", Token::Keyword)), "{tokens:?}");
         assert!(tokens.contains(&("main", Token::Function)), "{tokens:?}");
-        assert!(tokens.iter().any(|(text, kind)| text.contains("hi") && *kind == Token::String));
-        assert!(tokens.iter().any(|(text, kind)| text.contains("done") && *kind == Token::Comment));
+        assert!(
+            tokens
+                .iter()
+                .any(|(text, kind)| text.contains("hi") && *kind == Token::String)
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|(text, kind)| text.contains("done") && *kind == Token::Comment)
+        );
     }
 
     #[test]

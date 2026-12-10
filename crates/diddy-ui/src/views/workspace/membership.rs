@@ -136,6 +136,25 @@ impl Workspace {
             .map(IntoElement::into_any_element)
     }
 
+    /// Opens a room someone mentioned: one we are in is shown, any other (or an
+    /// address) is offered in the join dialog.
+    pub(super) fn open_mentioned_room(
+        &mut self,
+        room: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.clone();
+        if state.read(cx).is_joined(room) {
+            let room = room.to_owned();
+            state.update(cx, |state, cx| state.reveal_room(room, cx));
+            return;
+        }
+        self.membership
+            .dialogs
+            .update(cx, |dialogs, cx| dialogs.open_join_at(room, window, cx));
+    }
+
     /// The open room dialog, to be near the end of the workspace.
     pub(super) fn room_dialogs(&self, cx: &Context<Self>) -> Option<Entity<RoomDialogs>> {
         self.membership
