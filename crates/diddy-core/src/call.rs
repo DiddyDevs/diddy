@@ -22,7 +22,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
-use diddy_call::{AudioDevices, CallEvent, MediaDevice, ShareSource};
+use diddy_call::{AudioDevices, CallAudio, CallEvent, ClipAudio, MediaDevice, ShareSource};
 use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
@@ -124,9 +124,12 @@ impl Core {
     /// the room is calling us, this answers. Progress arrives as
     /// [`CallEvent::Session`]; the future resolves once the call is up, or
     /// fails with a message fit for the user.
-    pub fn join_call(&self, room_id: String) -> CoreFuture<()> {
+    ///
+    /// `audio` is what is muted or deafened from the first moment; if we are
+    /// already in the call it changes nothing.
+    pub fn join_call(&self, room_id: String, audio: CallAudio) -> CoreFuture<()> {
         let core = self.clone();
-        self.run(async move { core.join_call_inner(room_id).await })
+        self.run(async move { core.join_call_inner(room_id, audio).await })
     }
 
     /// Leaves the current call, if any. Also call this when the app quits so
@@ -148,6 +151,14 @@ impl Core {
     pub fn set_call_deafened(&self, deafened: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.with_call(|call| call.set_deafened(deafened)) })
+    }
+
+    /// Plays a soundboard clip into the call we are in and to us. Fails with a
+    /// message fit for the user: one clip at a time, a second apart, and none
+    /// while deafened.
+    pub fn play_soundboard_clip(&self, clip: ClipAudio) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.play_clip_inner(clip).await })
     }
 
     /// Shares `source`, or the default screen (on Wayland the one chosen in
@@ -592,7 +603,7 @@ fn room_call_participants(room: &Room) -> Vec<String> {
 
 #[cfg(feature = "livekit")]
 impl Core {
-    async fn join_call_inner(&self, room_id: String) -> Result<()> {
+    async fn join_call_inner(&self, room_id: String, audio: CallAudio) -> Result<()> {
         let _lifecycle = self.calls().lifecycle.lock().await;
         if let Some(current) = self.calls().current() {
             if current.room_id() == room_id {
@@ -651,6 +662,7 @@ impl Core {
                         input_device: devices.microphone,
                         output_device: devices.speakers,
                         camera_device: devices.camera,
+                        audio,
                     },
                     call_events,
                 )
@@ -689,6 +701,11 @@ impl Core {
     fn with_call(&self, action: impl FnOnce(&CallHandle) -> Result<()>) -> Result<()> {
         let call = self.calls().current().context("You are not in a call.")?;
         action(&call)
+    }
+
+    async fn play_clip_inner(&self, clip: ClipAudio) -> Result<()> {
+        let call = self.calls().current().context("You are not in a call.")?;
+        call.play_clip(clip).await
     }
 
     async fn start_screen_share_inner(&self, source: Option<ShareSource>) -> Result<()> {
@@ -751,7 +768,7 @@ const UNSUPPORTED: &str = "This build of Diddy was made without call support.";
 
 #[cfg(not(feature = "livekit"))]
 impl Core {
-    async fn join_call_inner(&self, _room_id: String) -> Result<()> {
+    async fn join_call_inner(&self, _room_id: String, _audio: CallAudio) -> Result<()> {
         warn!("{UNSUPPORTED}");
         bail!(UNSUPPORTED)
     }
@@ -765,6 +782,10 @@ impl Core {
     }
 
     fn with_call(&self, _action: impl FnOnce(&CallHandle) -> Result<()>) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    async fn play_clip_inner(&self, _clip: ClipAudio) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 

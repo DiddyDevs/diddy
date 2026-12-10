@@ -51,6 +51,9 @@ livekit = { version = "0.9.7", features = ["rustls-tls-native-roots", "rustls-tl
 # target tables of build dependencies for the host, so this one is unconditional.
 [build-dependencies]
 pkg-config = "0.3"
+[dev-dependencies]
+# To fake a published track in the microphone tests.
+async-trait = "0.1"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.

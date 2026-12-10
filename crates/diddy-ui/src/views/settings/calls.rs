@@ -10,7 +10,7 @@ use diddy_core::planned::issue;
 
 use super::SettingsView;
 use super::kit::{
-    Tone, button, card, disabled_button, hint, not_applied, row, section, segmented, switch,
+    self, Tone, button, card, disabled_button, hint, not_applied, row, section, segmented, switch,
     switch_row,
 };
 use crate::components::{h_flex, icon};
@@ -328,12 +328,19 @@ impl SettingsView {
                     )],
                 )
             };
-        let sounds_note = hint(
-            cx,
-            format!(
-                "Only incoming calls, new messages and mentions play a sound so far (#{}).",
-                issue::APP_SOUNDS
-            ),
+        let soundboard = self.soundboard_section(cx);
+        let volume = section(
+            "Sounds",
+            vec![
+                card(cx, vec![volume_row(cx, prefs::current(cx).sound_volume)]),
+                hint(
+                    cx,
+                    format!(
+                        "The push to talk sounds play once push to talk works (#{}).",
+                        issue::PUSH_TO_TALK
+                    ),
+                ),
+            ],
         );
         let sounds_messages = sounds("Sounds: Messages", "sound-messages", &MESSAGES, cx);
         let sounds_calls = sounds("Sounds: Calls", "sound-calls", &CALLS, cx);
@@ -473,7 +480,8 @@ impl SettingsView {
         vec![
             calls,
             push_to_talk,
-            sounds_note,
+            soundboard,
+            volume,
             sounds_messages,
             sounds_calls,
             sounds_controls,
@@ -586,6 +594,40 @@ pub fn format_hotkey(key: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" + ")
+}
+
+/// How loud the app sounds and the soundboard are to us.
+fn volume_row(cx: &gpui::App, volume: u8) -> AnyElement {
+    let step = |key: &'static str, glyph: Icon, next: u8| {
+        kit::icon_square(cx, key, glyph)
+            .when(next == volume, |el| el.opacity(0.4))
+            .on_click(move |_, _, cx| prefs::edit(cx, |s| s.sound_volume = next))
+    };
+    let controls = h_flex()
+        .gap(px(6.))
+        .child(step(
+            "sound-quieter",
+            Icon::Minus,
+            volume.saturating_sub(10),
+        ))
+        .child(
+            div()
+                .w(px(40.))
+                .text_center()
+                .text_size(kit::fs(12.))
+                .child(format!("{volume}%")),
+        )
+        .child(step(
+            "sound-louder",
+            Icon::Plus,
+            volume.saturating_add(10).min(100),
+        ));
+    row(
+        cx,
+        "Sound volume",
+        Some("App sounds and the soundboard, as you hear them.".into()),
+        Some(controls.into_any_element()),
+    )
 }
 
 /// A row of one sound: play, a switch.

@@ -8,7 +8,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -28,12 +27,14 @@ use tracing::{debug, info, warn};
 
 use crate::audio::{self, Capture, Playback, PlaybackMix, Processing};
 use crate::camera;
+use crate::microphone::{self, MicCommand};
 use crate::model::{self, LocalFlags, SessionInputs};
 use crate::screen::{self, ScreenCapture};
+use crate::soundboard;
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
 use crate::view::{
-    AudioDevices, CallEvent, CallSessionView, FrameSlot, MediaDevice, ShareSource, VideoSource,
-    VideoStream,
+    AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
+    ShareSource, VideoSource, VideoStream,
 };
 
 mod camera_track;
@@ -64,6 +65,9 @@ pub struct JoinOptions {
     pub output_device: Option<String>,
     /// Persistent ID from [`list_camera_devices`]. Cameras start off.
     pub camera_device: Option<String>,
+    /// The switches the call starts with, set before the microphone is
+    /// published, so nothing is sent or played that should not be.
+    pub audio: CallAudio,
 }
 
 enum Command {
@@ -88,6 +92,11 @@ enum Command {
     },
     CameraDevice {
         id: Option<String>,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    PlayClip {
+        samples: Vec<f32>,
+        local_gain: f32,
         reply: oneshot::Sender<Result<()>>,
     },
     Leave(oneshot::Sender<()>),
@@ -153,6 +162,20 @@ impl CallHandle {
             .await
     }
 
+    /// Plays a soundboard clip into the call, mixed into the microphone,
+    /// and to us on the call's speakers.
+    pub async fn play_clip(&self, clip: ClipAudio) -> Result<()> {
+        let samples =
+            soundboard::prepare_clip(&clip.samples, clip.channels, clip.sample_rate, clip.volume);
+        let local_gain = f32::from(clip.local_volume.min(100)) / 100.0;
+        self.request(|reply| Command::PlayClip {
+            samples,
+            local_gain,
+            reply,
+        })
+        .await
+    }
+
     /// Leaves and waits until the membership is gone from the room.
     pub async fn leave(&self) {
         let (done, wait) = oneshot::channel();
@@ -209,7 +232,10 @@ pub async fn join(
     } else {
         MembershipFormat::Msc
     };
-    let _ = events.try_send(CallEvent::Session(Some(connecting_view(&room_id))));
+    let _ = events.try_send(CallEvent::Session(Some(connecting_view(
+        &room_id,
+        options.audio,
+    ))));
 
     ensure_slot(&room, format).await?;
     let call = LiveKitCall::join(
@@ -236,8 +262,11 @@ pub async fn join(
         .await
         .context("could not publish the microphone")?;
     let (frames_tx, frames_rx) = async_channel::bounded(50);
-    let muted = Arc::new(AtomicBool::new(false));
-    let mic_pump = spawn_mic_pump(mic.clone(), frames_rx, muted.clone());
+    if options.audio.muted
+        && let Err(err) = mic.set_muted(true)
+    {
+        debug!("muting the published microphone failed: {err}");
+    }
     let capture = match Capture::start(
         options.input_device.as_deref(),
         processing.clone(),
@@ -247,7 +276,10 @@ pub async fn join(
         Ok(capture) => Some(capture),
         Err(err) => {
             warn!("microphone unavailable: {err:#}");
-            notice = Some("No microphone available: you can listen but not speak.".to_owned());
+            notice = Some(
+                "No microphone available: you can listen and play sounds, but not speak."
+                    .to_owned(),
+            );
             None
         }
     };
@@ -260,6 +292,18 @@ pub async fn join(
             None
         }
     };
+    let (mic_commands, mic_pump) = microphone::spawn(
+        mic,
+        frames_rx,
+        playback.as_ref().map(Playback::mix),
+        options.audio,
+    );
+
+    if options.audio.deafened
+        && let Some(playback) = &playback
+    {
+        playback.set_deafened(true);
+    }
 
     let (commands_tx, commands_rx) = async_channel::unbounded();
     let actor = Actor {
@@ -267,15 +311,17 @@ pub async fn join(
         call: Some(call),
         events,
         local_member,
-        local: LocalFlags::default(),
+        local: LocalFlags {
+            muted: options.audio.muted,
+            deafened: options.audio.deafened,
+        },
         notice,
         speaking: HashSet::new(),
         processing,
         input_device: options.input_device,
         output_device: options.output_device,
         frames_tx,
-        muted,
-        mic,
+        mic_commands,
         mic_pump,
         capture,
         playback,
@@ -293,12 +339,12 @@ pub async fn join(
     })
 }
 
-fn connecting_view(room_id: &str) -> CallSessionView {
+fn connecting_view(room_id: &str, audio: CallAudio) -> CallSessionView {
     CallSessionView {
         room_id: room_id.to_owned(),
         status: crate::view::CallStatus::Connecting,
-        muted: false,
-        deafened: false,
+        muted: audio.muted,
+        deafened: audio.deafened,
         camera_on: false,
         screen_sharing: false,
         encrypted: true,
@@ -363,24 +409,6 @@ fn describe_join_error(error: LiveKitCallError) -> anyhow::Error {
     }
 }
 
-/// Sends captured frames to the SDK unless muted.
-fn spawn_mic_pump(
-    track: Arc<dyn LocalTrackHandle>,
-    frames: async_channel::Receiver<matrix_rtc_transport::AudioFrame>,
-    muted: Arc<AtomicBool>,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        while let Ok(frame) = frames.recv().await {
-            if muted.load(Ordering::Relaxed) {
-                continue;
-            }
-            if let Err(err) = track.capture_audio(frame).await {
-                debug!("microphone frame rejected: {err}");
-            }
-        }
-    })
-}
-
 struct RemoteVideo {
     user_id: String,
     slot: FrameSlot,
@@ -404,8 +432,7 @@ struct Actor {
     input_device: Option<String>,
     output_device: Option<String>,
     frames_tx: async_channel::Sender<matrix_rtc_transport::AudioFrame>,
-    muted: Arc<AtomicBool>,
-    mic: Arc<dyn LocalTrackHandle>,
+    mic_commands: async_channel::Sender<MicCommand>,
     mic_pump: JoinHandle<()>,
     capture: Option<Capture>,
     playback: Option<Playback>,
@@ -491,15 +518,12 @@ impl Actor {
         match command {
             Command::SetMuted(muted) => {
                 self.local.muted = muted;
-                self.muted.store(muted, Ordering::Relaxed);
-                // Tells the others too, so their tile shows the mute icon.
-                if let Err(err) = self.mic.set_muted(muted) {
-                    debug!("muting the published microphone failed: {err}");
-                }
+                let _ = self.mic_commands.try_send(MicCommand::Mute(muted));
                 self.publish();
             }
             Command::SetDeafened(deafened) => {
                 self.local.deafened = deafened;
+                let _ = self.mic_commands.try_send(MicCommand::Deafen(deafened));
                 if let Some(playback) = &self.playback {
                     playback.set_deafened(deafened);
                 }
@@ -533,6 +557,25 @@ impl Actor {
                 let result = self.switch_camera(id).await;
                 let _ = reply.send(result);
                 self.publish();
+            }
+            Command::PlayClip {
+                samples,
+                local_gain,
+                reply,
+            } => {
+                let connected = self.call.as_ref().is_some_and(|call| {
+                    model::status(&call.status()) == crate::view::CallStatus::Connected
+                });
+                if !connected {
+                    let _ = reply.send(Err(anyhow!("The call is not connected.")));
+                } else {
+                    // The microphone task answers.
+                    let _ = self.mic_commands.try_send(MicCommand::Play {
+                        samples,
+                        local_gain,
+                        reply,
+                    });
+                }
             }
             // Handled by the loop.
             Command::Leave(done) => {
@@ -598,6 +641,10 @@ impl Actor {
         if let Some(playback) = &self.playback {
             playback.set_deafened(self.local.deafened);
         }
+        // Soundboard clips follow the call to whichever device is open now.
+        let _ = self.mic_commands.try_send(MicCommand::Playback(
+            self.playback.as_ref().map(Playback::mix),
+        ));
         // Running receive tasks hold the old mix; restart them on the new one.
         let microphones: Vec<_> = self
             .remote
@@ -864,6 +911,9 @@ impl Actor {
         view.camera_on = self.camera.is_some();
         if let Some(local) = view.participants.iter_mut().find(|p| p.is_local) {
             local.camera_on = view.camera_on;
+            // The track is unmuted while a clip plays; our microphone is not.
+            local.mic_muted = view.muted;
+            local.speaking &= !view.muted;
         }
         view.notice = self
             .camera_notice
@@ -904,7 +954,7 @@ impl Actor {
         }
         let ended_by_server = leaving.is_none();
         let event = if ended_by_server {
-            let mut view = connecting_view(&self.room_id);
+            let mut view = connecting_view(&self.room_id, CallAudio::default());
             view.status = crate::view::CallStatus::Ended(Some(
                 reason.unwrap_or_else(|| "The call ended.".to_owned()),
             ));

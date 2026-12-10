@@ -58,6 +58,9 @@ pub struct AppState {
     /// Whether the rail should also move to where that room is listed.
     reveal_pending: bool,
     pub invites: Vec<InviteSummary>,
+    /// Whether the invitations of this session have arrived once; only later
+    /// ones are news.
+    invites_loaded: bool,
     pub left_rooms: Vec<LeftRoomSummary>,
     /// Whether the member panel is shown next to the room.
     pub show_members: bool,
@@ -82,6 +85,12 @@ pub struct AppState {
     pub switched_account: Option<ConnectionProfile>,
     /// The threads of the open room, with that room's id.
     threads: Option<(String, Rc<RoomThreads>)>,
+}
+
+/// Whether `now` has an invitation that `before` did not.
+fn has_new_invite(before: &[InviteSummary], now: &[InviteSummary]) -> bool {
+    now.iter()
+        .any(|invite| before.iter().all(|old| old.room_id != invite.room_id))
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -116,6 +125,7 @@ impl AppState {
             pending_room: None,
             reveal_pending: false,
             invites: Vec::new(),
+            invites_loaded: false,
             left_rooms: Vec::new(),
             show_members: false,
             page: None,
@@ -348,7 +358,8 @@ impl AppState {
     }
 
     /// Starts or stops the ringtone to match the incoming calls and the user's
-    /// settings. Cheap, so call it whenever either may have changed.
+    /// settings, and the ringback to match our own ringing. Cheap, so call it
+    /// whenever either may have changed.
     pub(crate) fn sync_ringing(&self, cx: &App) {
         let Some(audio) = cx.try_global::<Audio>() else {
             return;
@@ -359,6 +370,11 @@ impl AppState {
             audio.player.play(AppSound::CallRinging);
         } else {
             audio.player.stop(AppSound::CallRinging);
+        }
+        if self.calls.rings_out() {
+            audio.player.play(AppSound::CallRingback);
+        } else {
+            audio.player.stop(AppSound::CallRingback);
         }
     }
 
@@ -398,6 +414,7 @@ impl AppState {
                     self.collapsed_spaces.clear();
                     self.pending_room = None;
                     self.invites.clear();
+                    self.invites_loaded = false;
                     self.left_rooms.clear();
                     self.show_members = false;
                     self.page = None;
@@ -441,6 +458,15 @@ impl AppState {
                 if invites.is_empty() && self.rail == RailSelection::Invites {
                     self.rail = RailSelection::default();
                 }
+                if self.invites_loaded
+                    && has_new_invite(&self.invites, &invites)
+                    && !self.session_expired
+                    && self.core.call_alerts_allowed()
+                    && let Some(audio) = cx.try_global::<Audio>()
+                {
+                    audio.player.play(AppSound::Invitation);
+                }
+                self.invites_loaded = true;
                 self.invites = invites;
             }
             CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
@@ -490,7 +516,12 @@ impl AppState {
                 }
             }
             CoreEvent::Call(event) => {
-                self.calls.apply(event);
+                let sounds = self.calls.apply(event);
+                if let Some(audio) = cx.try_global::<Audio>() {
+                    for sound in sounds {
+                        audio.player.play(sound);
+                    }
+                }
                 self.sync_ringing(cx);
             }
             CoreEvent::IncomingCall(call) => {
@@ -566,5 +597,38 @@ impl AppState {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use diddy_core::InviteKind;
+
+    use super::*;
+
+    fn invite(room_id: &str) -> InviteSummary {
+        InviteSummary {
+            room_id: room_id.to_owned(),
+            name: "Room".to_owned(),
+            avatar_url: None,
+            kind: InviteKind::Room,
+            inviter_id: None,
+            inviter_name: None,
+        }
+    }
+
+    #[test]
+    fn only_an_invitation_not_seen_before_is_news() {
+        let (a, b) = (invite("!a:x"), invite("!b:x"));
+        assert!(has_new_invite(&[], std::slice::from_ref(&a)));
+        assert!(has_new_invite(
+            std::slice::from_ref(&a),
+            &[a.clone(), b.clone()]
+        ));
+        assert!(!has_new_invite(
+            &[a.clone(), b.clone()],
+            std::slice::from_ref(&a)
+        ));
+        assert!(!has_new_invite(&[a], &[]));
     }
 }
