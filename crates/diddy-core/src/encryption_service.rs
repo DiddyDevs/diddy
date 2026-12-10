@@ -11,6 +11,7 @@ use futures_util::StreamExt as _;
 use matrix_sdk::Client;
 use matrix_sdk::encryption::CrossSigningResetAuthType;
 use matrix_sdk::encryption::recovery::{RecoveryError, RecoveryState};
+use matrix_sdk::encryption::secret_storage::SecretStorageError;
 use matrix_sdk::encryption::verification::{
     QrVerificationState, SasState, SasVerification, Verification, VerificationRequest,
     VerificationRequestState,
@@ -583,8 +584,7 @@ impl Core {
                 .recovery()
                 .recover(&input)
                 .await
-                .map_err(recovery_error)
-                .context("That recovery key or passphrase did not work")?;
+                .map_err(recover_error)?;
             core.refresh_encryption();
             Ok(())
         })
@@ -768,6 +768,28 @@ fn uiaa_failure(err: impl Into<anyhow::Error>) -> anyhow::Error {
     }
 }
 
+/// The message for a recovery key or passphrase that does not unlock secret
+/// storage.
+const WRONG_RECOVERY_KEY: &str = "That recovery key doesn't look right.";
+
+/// Maps a failed recovery to what the user sees. A key or passphrase that does
+/// not decode or fails the MAC check gets a short message; the SDK detail goes
+/// to the log only.
+fn recover_error(err: RecoveryError) -> anyhow::Error {
+    if is_wrong_recovery_key(&err) {
+        warn!(error = %err, "recovery key or passphrase rejected");
+        return anyhow!(WRONG_RECOVERY_KEY);
+    }
+    recovery_error(err).context("That recovery key or passphrase did not work")
+}
+
+fn is_wrong_recovery_key(err: &RecoveryError) -> bool {
+    matches!(
+        err,
+        RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(_))
+    )
+}
+
 fn recovery_error(err: RecoveryError) -> anyhow::Error {
     match err {
         RecoveryError::BackupExistsOnServer => anyhow!(
@@ -775,5 +797,21 @@ fn recovery_error(err: RecoveryError) -> anyhow::Error {
              session with another session, enter the recovery key, or reset the identity."
         ),
         other => other.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_recovery_failures_keep_their_detail() {
+        let err = recover_error(RecoveryError::SecretStorage(
+            SecretStorageError::MissingKeyInfo { key_id: None },
+        ));
+        assert!(!is_wrong_recovery_key(&RecoveryError::SecretStorage(
+            SecretStorageError::MissingKeyInfo { key_id: None },
+        )));
+        assert!(format!("{err:#}").starts_with("That recovery key or passphrase did not work: "));
     }
 }
