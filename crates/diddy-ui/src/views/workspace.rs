@@ -796,16 +796,7 @@ impl Workspace {
     fn render_room(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(room) = self.state.read(cx).selected_room().cloned() else {
-            return v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Select a room."),
-                )
-                .into_any_element();
+            return super::welcome::welcome_page(cx);
         };
 
         let (call_view, chat) = {
