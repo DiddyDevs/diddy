@@ -11,7 +11,7 @@ use matrix_sdk::ruma::{
     serde::Raw,
 };
 use matrix_sdk::{Client, SessionChange};
-use matrix_sdk_ui::sync_service::{self, SyncService};
+use matrix_sdk_ui::sync_service::SyncService;
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex, broadcast::error::RecvError};
 use tokio::task::JoinHandle;
@@ -19,7 +19,7 @@ use tracing::{info, warn};
 
 use crate::encryption;
 use crate::encryption_service::EncryptionRuntime;
-use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState, UserPresence};
+use crate::events::{CoreEvent, RoomSummary, SessionState, UserPresence};
 use crate::notifications::Notifications;
 use crate::paths::AppPaths;
 use crate::presence::{Presence, PresenceSettings};
@@ -559,15 +559,11 @@ impl Core {
     }
 
     async fn watch_sync(self, sync: Arc<SyncService>) {
-        let mut states = sync.state();
-        while let Some(state) = states.next().await {
-            self.emit(CoreEvent::Sync(match state {
-                sync_service::State::Idle | sync_service::State::Terminated => SyncState::Idle,
-                sync_service::State::Running => SyncState::Running,
-                sync_service::State::Offline => SyncState::Offline,
-                sync_service::State::Error(err) => SyncState::Error(err.to_string()),
-            }));
-        }
+        // Subscribe first, then read: a change in between is still delivered.
+        let states = sync.state();
+        let current = states.get();
+        crate::sync_state::forward(current, states, |state| self.emit(CoreEvent::Sync(state)))
+            .await;
     }
 
     /// Reports an expired session. Refreshed tokens are saved by

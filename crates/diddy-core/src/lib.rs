@@ -26,6 +26,7 @@ mod service;
 mod session;
 pub mod settings;
 mod spaces;
+mod sync_state;
 pub mod timeline;
 mod update;
 
