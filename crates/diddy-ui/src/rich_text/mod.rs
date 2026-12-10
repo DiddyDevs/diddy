@@ -1,5 +1,6 @@
 //! Safe, structured rendering for Matrix-formatted message bodies.
 
+mod code;
 mod flow;
 mod inline;
 mod parse;

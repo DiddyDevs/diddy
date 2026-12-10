@@ -1,10 +1,18 @@
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::prelude::*;
-use gpui::{ElementId, FontWeight, Hsla, IntoElement, SharedString, StyledText, div, px};
+use gpui::{
+    ElementId, FontWeight, HighlightStyle, Hsla, IntoElement, SharedString, StyledText, div,
+    linear_color_stop, linear_gradient, px,
+};
 
+use crate::components::icon;
+use crate::icons::Icon;
 use crate::theme::Theme;
 
+use super::code::{self, Token};
 use super::flow::{self, MentionContext};
 use super::inline::{Env, InlineFlow, Palette};
 use super::parse::{Block, Document, InlineRun, Mention, RunStyle, from_html, from_plain};
@@ -17,6 +25,18 @@ pub const EDITED_NOTE: &str = " (edited)";
 pub struct RichText {
     document: Document,
     revealed_spoilers: Rc<RefCell<HashSet<String>>>,
+    code: Rc<RefCell<CodeState>>,
+}
+
+/// What code blocks remember between frames, by block scope.
+#[derive(Debug, Default)]
+struct CodeState {
+    /// When the block's Copy button was pressed.
+    copied: HashMap<String, Instant>,
+    /// Long blocks the reader expanded.
+    expanded: HashSet<String>,
+    /// Highlighting, computed once per block.
+    highlights: HashMap<String, Rc<code::Tokens>>,
 }
 
 impl RichText {
@@ -24,12 +44,14 @@ impl RichText {
         Self {
             document: from_html(html),
             revealed_spoilers: Rc::default(),
+            code: Rc::default(),
         }
     }
     pub fn from_plain(text: &str) -> Self {
         Self {
             document: from_plain(text),
             revealed_spoilers: Rc::default(),
+            code: Rc::default(),
         }
     }
     pub fn emoji_only(&self) -> bool {
@@ -96,6 +118,7 @@ pub fn rich_text_element_in(
             on_mention: Rc::new(on_mention),
             revealed: rich_text.revealed_spoilers.clone(),
         },
+        code: rich_text.code.clone(),
     };
     column(&rich_text.document.blocks, &ctx, &[])
 }
@@ -105,6 +128,7 @@ struct Ctx<'a> {
     theme: &'a Theme,
     palette: Palette,
     env: Env,
+    code: Rc<RefCell<CodeState>>,
 }
 
 /// The space the previous client puts above and below a block (`MarginSpaced`):
@@ -167,60 +191,7 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
                 .child(paragraph(content, ctx, path))
                 .into_any_element()
         }
-        Block::CodeBlock { language: _, text } => {
-            let copied = text.clone();
-            let hover = theme.list_hover;
-            let index = path.last().copied().unwrap_or_default();
-            div()
-                .flex()
-                .flex_col()
-                .max_w(px(640.))
-                .overflow_hidden()
-                .bg(theme.surface_variant)
-                .border_1()
-                .border_color(theme.surface_variant_line)
-                .rounded(px(8.))
-                // Header: "Code" and a copy button, like the previous client.
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .h(px(40.))
-                        .pl(px(12.))
-                        .pr(px(8.))
-                        .bg(theme.background)
-                        .border_b_1()
-                        .border_color(theme.surface_variant_line)
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Code")
-                        .child(
-                            div()
-                                .id(("copy-code", index))
-                                .px(px(8.))
-                                .h(px(28.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover))
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        copied.clone(),
-                                    ))
-                                })
-                                .child("Copy"),
-                        ),
-                )
-                .child(div().p(px(8.)).text_size(px(13.)).child(
-                    StyledText::new(text.trim_end().to_owned()).with_font_family_overrides(vec![(
-                        0..text.trim_end().len(),
-                        SharedString::from(crate::assets::MONO_FONT),
-                    )]),
-                ))
-                .into_any_element()
-        }
+        Block::CodeBlock { language, text } => code_block(language.as_deref(), text, ctx, path),
         Block::BlockQuote(blocks) => div()
             .border_l_4()
             .border_color(theme.surface_variant_line)
@@ -283,6 +254,196 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
             }
             table.into_any_element()
         }
+    }
+}
+
+/// A code block like the previous client's: a header with the language, Copy and
+/// (for long blocks) Expand, then the code, highlighted and scrolling sideways.
+fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
+    let theme = ctx.theme;
+    let key = scope(path);
+    let code_text = text.trim_end().to_owned();
+    let collapsible = code::is_collapsible(&code_text);
+    let (copied, expanded, tokens) = {
+        let mut state = ctx.code.borrow_mut();
+        let copied = code::shows_copied(state.copied.get(&key).copied(), Instant::now());
+        let expanded = state.expanded.contains(&key);
+        let tokens = state
+            .highlights
+            .entry(key.clone())
+            .or_insert_with(|| Rc::new(code::highlight(&code_text, language)))
+            .clone();
+        (copied, expanded, tokens)
+    };
+    let collapsed = collapsible && !expanded;
+
+    let copy = {
+        let state = ctx.code.clone();
+        let key = key.clone();
+        let copied_text = code_text.clone();
+        let hover = theme.list_hover;
+        let color = if copied { theme.success } else { theme.foreground };
+        div()
+            .id(ElementId::Name(format!("copy-code-{key}").into()))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(28.))
+            .px(px(10.))
+            .rounded_full()
+            .text_color(color)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .when(copied, |el| el.child(icon(Icon::Check, px(14.))))
+            .child(if copied { "Copied" } else { "Copy" })
+            .on_click(move |_, window, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied_text.clone()));
+                state.borrow_mut().copied.insert(key.clone(), Instant::now());
+                window.refresh();
+                // Back to "Copy" once the time is up.
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor().timer(code::COPIED_FOR).await;
+                        cx.update(|window, _| window.refresh()).ok();
+                    })
+                    .detach();
+            })
+    };
+    let toggle = collapsible.then(|| {
+        let state = ctx.code.clone();
+        let key = key.clone();
+        let hover = theme.list_hover;
+        div()
+            .id(ElementId::Name(format!("expand-code-{key}").into()))
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.surface_variant_line)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(icon(
+                if expanded {
+                    Icon::ChevronTop
+                } else {
+                    Icon::ChevronBottom
+                },
+                px(14.),
+            ))
+            .on_click(move |_, window, _| {
+                let mut state = state.borrow_mut();
+                if !state.expanded.remove(&key) {
+                    state.expanded.insert(key.clone());
+                }
+                window.refresh();
+            })
+    });
+
+    let len = code_text.len();
+    let highlights: Vec<_> = tokens
+        .iter()
+        .map(|(range, token)| (range.clone(), token_style(*token, theme)))
+        .collect();
+    let content = StyledText::new(code_text)
+        .with_font_family_overrides(vec![(0..len, SharedString::from(crate::assets::MONO_FONT))])
+        .with_highlights(highlights);
+
+    div()
+        .flex()
+        .flex_col()
+        .max_w(px(640.))
+        .overflow_hidden()
+        .bg(theme.surface_variant)
+        .border_1()
+        .border_color(theme.surface_variant_line)
+        .rounded(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .h(px(40.))
+                .pl(px(12.))
+                .pr(px(8.))
+                .bg(theme.background)
+                .border_b_1()
+                .border_color(theme.surface_variant_line)
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(code::label(language)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(copy)
+                        .children(toggle),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .when(collapsed, |el| {
+                    el.max_h(px(code::COLLAPSED_HEIGHT)).overflow_hidden()
+                })
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("code-{key}").into()))
+                        .overflow_x_scroll()
+                        .child(
+                            div()
+                                .p(px(8.))
+                                .text_size(px(13.))
+                                .whitespace_nowrap()
+                                .child(content),
+                        ),
+                )
+                .when(collapsed, |el| {
+                    let fill = theme.surface_variant;
+                    el.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(40.))
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(fill.opacity(0.), 0.),
+                                linear_color_stop(fill, 1.),
+                            )),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+/// The colour of a kind of token. Comments are also italic.
+fn token_style(token: Token, theme: &Theme) -> HighlightStyle {
+    let color = match token {
+        Token::Comment => theme.muted_foreground,
+        Token::Keyword => theme.primary,
+        Token::String => theme.success,
+        Token::Constant | Token::Attribute => theme.warning,
+        Token::Function => theme.link,
+        Token::Type => theme.danger,
+    };
+    HighlightStyle {
+        color: Some(color),
+        font_style: (token == Token::Comment).then_some(gpui::FontStyle::Italic),
+        ..HighlightStyle::default()
     }
 }
 
