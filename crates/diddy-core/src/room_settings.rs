@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
     OwnedRoomAliasId, RoomAliasId, RoomId, UInt, UserId,
+    api::client::state::get_state_event_for_key,
     events::{
         StateEventType,
         room::{
             avatar::ImageInfo,
             history_visibility::HistoryVisibility,
             join_rules::JoinRule,
-            power_levels::{RoomPowerLevels, UserPowerLevel},
+            power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, UserPowerLevel},
         },
     },
 };
@@ -20,6 +21,9 @@ use matrix_sdk::{Client, Room, RoomState};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
 
+use crate::call_permissions::{
+    apply_level_changes, call_level_changes, everybody_may_call, level_missing_for,
+};
 use crate::events::CoreEvent;
 use crate::media_message::{check_upload_size, guess_mime};
 use crate::service::{Core, CoreFuture};
@@ -34,10 +38,12 @@ pub enum RoomSetting {
     Encryption,
     JoinRule,
     HistoryVisibility,
+    /// Whether everybody may start and join calls, part of the power levels.
+    Calls,
 }
 
 impl RoomSetting {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Name,
         Self::Topic,
         Self::Avatar,
@@ -45,6 +51,7 @@ impl RoomSetting {
         Self::Encryption,
         Self::JoinRule,
         Self::HistoryVisibility,
+        Self::Calls,
     ];
 
     /// The state event a change sends, which is what power levels govern.
@@ -57,6 +64,7 @@ impl RoomSetting {
             Self::Encryption => StateEventType::RoomEncryption,
             Self::JoinRule => StateEventType::RoomJoinRules,
             Self::HistoryVisibility => StateEventType::RoomHistoryVisibility,
+            Self::Calls => StateEventType::RoomPowerLevels,
         }
     }
 
@@ -70,6 +78,7 @@ impl RoomSetting {
             Self::Encryption => "enable encryption",
             Self::JoinRule => "change who can join",
             Self::HistoryVisibility => "change who can read the history",
+            Self::Calls => "change who can call",
         }
     }
 }
@@ -90,12 +99,24 @@ impl SettingsAccess {
     }
 }
 
+/// The power level `user` lacks for `setting`, if they may not change it.
+fn missing_level(levels: &RoomPowerLevels, user: &UserId, setting: RoomSetting) -> Option<i64> {
+    if !levels.user_can_send_state(user, setting.state_event()) {
+        return Some(levels.for_state(setting.state_event()).into());
+    }
+    // Entries above our own level cannot be touched either.
+    if setting == RoomSetting::Calls {
+        let changes = call_level_changes(levels, !everybody_may_call(levels));
+        return level_missing_for(levels, user, &changes).map(i64::from);
+    }
+    None
+}
+
 fn settings_access(levels: &RoomPowerLevels, user: &UserId) -> SettingsAccess {
     let denied = RoomSetting::ALL
         .into_iter()
-        .filter(|setting| !levels.user_can_send_state(user, setting.state_event()))
-        .map(|setting| {
-            let required = i64::from(levels.for_state(setting.state_event()));
+        .filter_map(|setting| Some((setting, missing_level(levels, user, setting)?)))
+        .map(|(setting, required)| {
             let own = match levels.for_user(user) {
                 UserPowerLevel::Int(level) => format!("; yours is {}", i64::from(level)),
                 _ => String::new(),
@@ -201,6 +222,8 @@ pub struct RoomSettings {
     /// Whether the room's version supports asking to join.
     pub knock_supported: bool,
     pub history: HistorySetting,
+    /// Whether members without any special level can start and join calls.
+    pub everybody_may_call: bool,
     pub access: SettingsAccess,
 }
 
@@ -219,6 +242,8 @@ pub enum RoomChange {
     EnableEncryption,
     JoinRule(JoinRuleSetting),
     History(HistorySetting),
+    /// Let everybody call, or go back to the room's defaults.
+    EverybodyMayCall(bool),
 }
 
 impl RoomChange {
@@ -231,6 +256,7 @@ impl RoomChange {
             Self::EnableEncryption => RoomSetting::Encryption,
             Self::JoinRule(_) => RoomSetting::JoinRule,
             Self::History(_) => RoomSetting::HistoryVisibility,
+            Self::EverybodyMayCall(_) => RoomSetting::Calls,
         }
     }
 }
@@ -309,6 +335,7 @@ async fn load(room: &Room) -> RoomSettings {
             .authorization
             .knocking,
         history: HistorySetting::from_sdk(&room.history_visibility_or_default()),
+        everybody_may_call: everybody_may_call(&levels),
         access: settings_access(&levels, room.own_user_id()),
     }
 }
@@ -338,6 +365,42 @@ async fn set_canonical_alias(client: &Client, room: &Room, input: &str) -> Resul
     room.privacy_settings()
         .update_canonical_alias(alias, room.alt_aliases())
         .await?;
+    Ok(())
+}
+
+/// Writes the power levels that let everybody call, or not. Starts from the
+/// server's current content, so a change that has not synced yet is kept.
+async fn set_everybody_may_call(client: &Client, room: &Room, allow: bool) -> Result<()> {
+    let failed = "The change was not saved.";
+    let request = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomPowerLevels,
+        String::new(),
+    );
+    let raw = client.send(request).await.context(failed)?.into_content();
+    let mut content: serde_json::Value = serde_json::from_str(raw.json().get()).context(failed)?;
+    let current: RoomPowerLevelsEventContent =
+        serde_json::from_value(content.clone()).context(failed)?;
+
+    // Who the creators are comes from the room, the levels from the server.
+    let mut levels = room.power_levels_or_default().await;
+    levels.users = current.users;
+    levels.users_default = current.users_default;
+    levels.events = current.events;
+    levels.events_default = current.events_default;
+    levels.state_default = current.state_default;
+
+    let changes = call_level_changes(&levels, allow);
+    if changes.is_empty() {
+        return Ok(());
+    }
+    if let Some(required) = level_missing_for(&levels, room.own_user_id(), &changes) {
+        bail!("You need power level {required} to change who can call.");
+    }
+    apply_level_changes(&mut content, &changes);
+    room.send_state_event_raw("m.room.power_levels", "", content)
+        .await
+        .context(failed)?;
     Ok(())
 }
 
@@ -437,6 +500,9 @@ impl Core {
                         .await
                         .context(failed)?;
                 }
+                RoomChange::EverybodyMayCall(allow) => {
+                    set_everybody_may_call(&client, &room, allow).await?;
+                }
             }
             Ok(())
         })
@@ -499,6 +565,7 @@ mod tests {
                 RoomSetting::Avatar,
                 RoomSetting::CanonicalAlias,
                 RoomSetting::HistoryVisibility,
+                RoomSetting::Calls,
             ]
         );
         assert_eq!(
@@ -515,6 +582,24 @@ mod tests {
             levels.events.insert(open.state_event().into(), int!(0));
             assert_eq!(allowed(&settings_access(&levels, me)), [open]);
         }
+    }
+
+    #[test]
+    fn who_can_call_cannot_be_changed_past_ones_own_level() {
+        let me = user_id!("@me:example.org");
+        let mut levels = levels();
+        levels.users.insert(me.to_owned(), int!(50));
+        assert_eq!(
+            settings_access(&levels, me).denial(RoomSetting::Calls),
+            None
+        );
+        levels
+            .events
+            .insert("org.matrix.msc3401.call.member".into(), int!(100));
+        assert_eq!(
+            settings_access(&levels, me).denial(RoomSetting::Calls),
+            Some("You need power level 100 to change who can call; yours is 50.")
+        );
     }
 
     #[test]

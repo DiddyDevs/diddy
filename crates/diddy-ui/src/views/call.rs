@@ -17,7 +17,7 @@ use image::{Frame, RgbaImage};
 
 use super::call_devices::DevicePicker;
 use crate::call_state;
-use crate::components::{Avatar, Button, h_flex, v_flex};
+use crate::components::{Avatar, Button, Tooltip, h_flex, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
@@ -90,7 +90,9 @@ pub fn header_controls(state: &Entity<AppState>, room_id: &str, cx: &App) -> imp
     } else {
         "Start call"
     };
+    let blocked = calls.call_blocked_in(room_id);
     let button = Button::new("room-call", label)
+        .disabled(blocked.is_some())
         .loading(calls.joining && !in_this)
         .on_click({
             let state = state.clone();
@@ -119,7 +121,14 @@ pub fn header_controls(state: &Entity<AppState>, room_id: &str, cx: &App) -> imp
                     .child(format!("{present} in call")),
             )
         })
-        .child(button)
+        .child(
+            div()
+                .id("room-call-control")
+                .when_some(blocked, |el, reason| {
+                    el.tooltip(move |_, cx| Tooltip::text(reason.clone(), cx))
+                })
+                .child(button),
+        )
 }
 
 /// The panel below the room header while a call is running or just ended.

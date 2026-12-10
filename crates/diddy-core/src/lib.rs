@@ -5,6 +5,7 @@
 
 pub mod accounts;
 mod call;
+mod call_permissions;
 pub mod create_space;
 pub mod directory;
 pub mod encryption;

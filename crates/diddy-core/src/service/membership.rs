@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use matrix_sdk::ruma::api::client::room::create_room;
+use matrix_sdk::ruma::api::client::room::create_room::{self, RoomPowerLevelsContentOverride};
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::InitialStateEvent;
 use matrix_sdk::ruma::events::StateEventType;
@@ -16,11 +16,13 @@ use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
 use matrix_sdk::ruma::events::room::power_levels::UserPowerLevel;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::events::space::parent::SpaceParentEventContent;
-use matrix_sdk::ruma::{OwnedServerName, RoomId, RoomOrAliasId, UserId, assign};
+use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::ruma::{OwnedServerName, OwnedUserId, RoomId, RoomOrAliasId, UserId, assign};
 use matrix_sdk::{Client, Room, RoomMemberships, RoomState};
 use tracing::warn;
 
 use super::{Core, CoreFuture};
+use crate::call_permissions::new_room_event_levels;
 use crate::membership::{
     CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning, NewRoom,
     OtherMember, alias_local_part, leave_warning,
@@ -253,6 +255,9 @@ impl Core {
                 preset: Some(preset),
                 room_alias_name: alias,
                 initial_state: initial_state,
+                power_level_content_override: Some(
+                    call_power_levels(&client, new.public).await?,
+                ),
             });
             let room = match client.create_room(request).await {
                 Ok(room) => room,
@@ -297,6 +302,42 @@ impl Core {
             Ok(())
         })
     }
+}
+
+/// The power levels of a new room that let everybody in it call.
+async fn call_power_levels(
+    client: &Client,
+    public: bool,
+) -> Result<Raw<RoomPowerLevelsContentOverride>> {
+    // Not knowing the version only matters for who may upgrade the room.
+    let version = client
+        .homeserver_capabilities()
+        .room_versions()
+        .await
+        .inspect_err(|err| warn!("reading the default room version failed: {err}"))
+        .ok()
+        .map(|versions| versions.default);
+    let levels = assign!(RoomPowerLevelsContentOverride::new(), {
+        events: new_room_event_levels(public, version.as_ref()),
+    });
+    Ok(Raw::new(&levels)?)
+}
+
+/// A new direct chat with `user_id`: what [`Client::create_dm`] sends, plus
+/// the power levels for calls.
+pub(super) async fn create_dm(client: &Client, user_id: OwnedUserId) -> Result<Room> {
+    let encryption = InitialStateEvent::with_empty_state_key(
+        RoomEncryptionEventContent::with_recommended_defaults(),
+    )
+    .to_raw_any();
+    let request = assign!(create_room::v3::Request::new(), {
+        invite: vec![user_id],
+        is_direct: true,
+        preset: Some(create_room::v3::RoomPreset::TrustedPrivateChat),
+        initial_state: vec![encryption],
+        power_level_content_override: Some(call_power_levels(client, false).await?),
+    });
+    Ok(client.create_room(request).await?)
 }
 
 fn find_room(client: &Client, room_id: &str) -> Result<Room> {
