@@ -7,7 +7,6 @@ use gpui::{
     SharedString, Task, Window, div, px,
 };
 
-use super::connections::OpenConnections;
 use super::{auth, oauth};
 
 use crate::components::{Button, ContextMenu, InputEvent, TextInput, icon, v_flex};
@@ -400,13 +399,7 @@ impl Render for LoginView {
         let password_form = self.password_login_offered();
         let label = oauth::server_label(self.homeserver.read(cx).value());
 
-        let connections = Button::new("connections", "Connections")
-            .ghost()
-            .pill()
-            .before(icon(Icon::Link, px(16.)))
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(OpenConnections), cx);
-            });
+        let connections = auth::connections_button(cx);
 
         let browser: Option<AnyElement> = if waiting {
             Some(oauth::waiting("login-browser-cancel", muted).into_any_element())

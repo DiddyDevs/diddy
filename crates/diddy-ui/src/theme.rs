@@ -119,6 +119,9 @@ pub struct Theme {
     /// colour ([`crate::theme_data::backdrop`]: the Diddy and occasion themes
     /// paint glows on it), otherwise [`Theme::window`].
     pub window_bg: Hsla,
+    /// Folds `Background.ContainerActive`: the dots on [`Theme::window`]
+    /// behind the sign-in and loading pages.
+    pub window_dot: Hsla,
     /// The id of the theme, to find its backdrop.
     pub id: &'static str,
     /// Main area (timeline, dialogs): folds `Surface`.
@@ -268,6 +271,7 @@ impl Theme {
             id: def.id,
             window: t(BACKGROUND),
             window_bg,
+            window_dot: t(BACKGROUND + 2),
             background: t(SURFACE),
             foreground: t(SURFACE + 4),
             muted_foreground: t(SURFACE + 4).opacity(0.6),
