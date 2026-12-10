@@ -10,7 +10,8 @@ use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 
-use crate::views::welcome::{CINNY_URL, REPO_URL};
+use crate::views::auth::TAGLINE;
+use crate::views::welcome::{REPO_URL, releases_url};
 
 #[derive(Default)]
 pub struct AboutState {
@@ -55,8 +56,8 @@ impl SettingsView {
         let source = kit::pill_icon(cx, "source-code", Icon::Code, "Source Code", |_, _, cx| {
             cx.open_url(REPO_URL)
         });
-        let cinny = kit::pill_icon(cx, "cinny", Icon::Heart, "Cinny", |_, _, cx| {
-            cx.open_url(CINNY_URL)
+        let releases = kit::pill_icon(cx, "releases", Icon::Heart, "What's New", |_, _, cx| {
+            cx.open_url(&releases_url())
         });
         let header = v_flex()
             .items_center()
@@ -77,12 +78,8 @@ impl SettingsView {
                     .text_color(theme.muted_foreground)
                     .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
             )
-            .child(
-                div()
-                    .text_size(fs(14.))
-                    .child("A Matrix chat client based on Cinny."),
-            )
-            .child(h_flex().gap(px(8.)).child(source).child(cinny))
+            .child(div().text_size(fs(14.)).child(TAGLINE))
+            .child(h_flex().gap(px(8.)).child(source).child(releases))
             .into_any_element();
 
         let view = cx.weak_entity();

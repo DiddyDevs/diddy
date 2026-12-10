@@ -1,5 +1,5 @@
 //! The page shown while no room is open, as the previous client's
-//! `WelcomePage`: logo, title, a line with the upstream and version links,
+//! `WelcomePage`: logo, title, a line with the tagline and the version link,
 //! and two buttons.
 
 use gpui::prelude::*;
@@ -8,11 +8,10 @@ use gpui::{AnyElement, App, FontWeight, div, px};
 use crate::components::{Button, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::ActiveTheme as _;
+use crate::views::auth::TAGLINE;
 
 /// The project's repository; "Source Code" opens it.
 pub(crate) const REPO_URL: &str = "https://github.com/DiddyDevs/diddy";
-/// The client Diddy's look comes from.
-pub(crate) const CINNY_URL: &str = "https://github.com/cinnyapp/cinny";
 
 /// Where the version link of the welcome line points.
 pub(crate) fn releases_url() -> String {
@@ -52,9 +51,7 @@ pub(crate) fn welcome_page(cx: &App) -> AnyElement {
                 .flex()
                 .text_size(px(15.))
                 .text_color(theme.foreground)
-                .child(div().child("A Matrix chat client based on\u{a0}"))
-                .child(link("welcome-cinny", "Cinny".into(), CINNY_URL.into()))
-                .child(div().text_color(theme.foreground).child(".\u{a0}"))
+                .child(div().child(format!("{TAGLINE}\u{a0}")))
                 .child(link(
                     "welcome-version",
                     format!("v{}", env!("CARGO_PKG_VERSION")),
@@ -74,11 +71,11 @@ pub(crate) fn welcome_page(cx: &App) -> AnyElement {
                         .on_click(|_, _, cx| cx.open_url(REPO_URL)),
                 )
                 .child(
-                    Button::new("welcome-cinny-button", "Cinny (upstream)")
+                    Button::new("welcome-releases", "What's New")
                         .soft()
                         .tall()
                         .before(icon(Icon::Heart, px(16.)).color(theme.primary_on_container))
-                        .on_click(|_, _, cx| cx.open_url(CINNY_URL)),
+                        .on_click(|_, _, cx| cx.open_url(&releases_url())),
                 ),
         )
         .into_any_element()
