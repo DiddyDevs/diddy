@@ -160,7 +160,10 @@ mod tests {
 
     #[test]
     fn the_bar_says_what_the_event_says_or_the_standard_message() {
-        assert_eq!(tombstone(Some("We moved to a new room")).message(), "We moved to a new room");
+        assert_eq!(
+            tombstone(Some("We moved to a new room")).message(),
+            "We moved to a new room"
+        );
         assert_eq!(tombstone(None).message(), REPLACED_MESSAGE);
         assert_eq!(tombstone(Some("   ")).message(), REPLACED_MESSAGE);
         assert_eq!(

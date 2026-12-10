@@ -26,6 +26,7 @@ mod autocomplete;
 mod membership;
 mod pages;
 mod profiles;
+mod room_bars;
 mod send_later;
 mod threads;
 
@@ -75,6 +76,8 @@ pub struct Workspace {
     profile_card: Option<Entity<ProfileCard>>,
     /// The Send Later menu and dialog, and the bar of scheduled messages.
     send_later: send_later::SendLaterUi,
+    /// What stands in place of the composer in a replaced or read-only room.
+    room_bars: room_bars::RoomBars,
 }
 
 impl Workspace {
@@ -102,6 +105,7 @@ impl Workspace {
                 .update(cx, |voice, cx| voice.room_changed(selected.as_deref(), cx));
             this.sync_pages(window, cx);
             this.sync_send_later(cx);
+            this.sync_room_bars(cx);
             cx.notify()
         })
         .detach();
@@ -258,12 +262,15 @@ impl Workspace {
             mentions: Vec::new(),
             profile_card: None,
             send_later,
+            room_bars: Default::default(),
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
         this.sync_member_panel(window, cx);
         this.sync_pages(window, cx);
         this.init_send_later(window, cx);
+        this.sync_room_bars(cx);
+        this.init_room_bars(cx);
         this
     }
 
@@ -821,7 +828,10 @@ impl Workspace {
         let header = self.render_header(&room, cx).into_any_element();
         // The room's messages: the timeline and what is typed under it (the
         // composer holds the reply bar and the staged files).
-        let composer = self.render_composer(cx).into_any_element();
+        let composer = match self.render_room_bar(cx) {
+            Some(bar) => bar,
+            None => self.render_composer(cx).into_any_element(),
+        };
         let mut messages = Some(
             v_flex()
                 .flex_1()
