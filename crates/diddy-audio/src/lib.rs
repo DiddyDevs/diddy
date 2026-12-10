@@ -1,14 +1,18 @@
-//! App sounds and local soundboard playback, independent of the UI and Matrix.
+//! App sounds, local soundboard playback and voice message recording,
+//! independent of the UI and Matrix.
 
 mod decode;
 mod playback;
+mod recorder;
 mod soundboard;
 mod synthesis;
+mod voice_encode;
 
 use std::collections::HashSet;
 
 pub use decode::PcmClip;
 pub use playback::AudioPlayer;
+pub use recorder::{VoiceRecorder, VoiceRecording};
 pub use soundboard::{Clip, ClipId, Soundboard};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

@@ -19,7 +19,7 @@ diddy (binary) ──> diddy-ui ──> diddy-core ──> diddy-call
 | `diddy-core` | `crates/diddy-core` | All Matrix logic on [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk) (`matrix-sdk` + `matrix-sdk-ui`, pinned to a git rev — see below). Owns a Tokio runtime. Talks to the UI only through commands on [`Core`](../crates/diddy-core/src/service.rs) and plain-data [`CoreEvent`](../crates/diddy-core/src/events.rs)s. |
 | `diddy-ui` | `crates/diddy-ui` | The GPUI 0.3.0 front end (upstream Zed GPUI, not gpui-component/gpui-kit). Views read [`AppState`](../crates/diddy-ui/src/state.rs) and call `Core` commands; it has no matrix-sdk dependency at all. |
 | `diddy-call` | `crates/diddy-call` | A thin adapter between Element's MatrixRTC SDK (`matrix-rust-rtc`) and the UI: call roster as plain data, microphone/speaker I/O, screen capture, video conversion. The `livekit` feature (default) pulls in the media stack; without it every call command fails with a clear message. See [calls.md](calls.md). |
-| `diddy-audio` | `crates/diddy-audio` | App sounds (synthesised) and the local soundboard, independent of the UI and Matrix. Playback runs on its own thread via `rodio`. |
+| `diddy-audio` | `crates/diddy-audio` | App sounds (synthesised), the local soundboard and voice message recording, independent of the UI and Matrix. Playback runs on its own thread via `rodio`; recording on its own `cpal` thread. |
 | `xtask` | `crates/xtask` | Release tooling run by `release.yml` (`cargo xtask plan`, `cargo xtask set-version`). Not linked into the app; see [RELEASING.md](RELEASING.md). |
 
 Dependency rules that keep this honest:
@@ -560,6 +560,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/presence.rs`](../crates/diddy-core/src/presence.rs) — Presence presets ↔ Matrix states (DND as `unavailable` + account-data marker), persisted settings.
 - [`src/media.rs`](../crates/diddy-core/src/media.rs) — Authenticated media/thumbnail fetches with a 64 MiB process-wide LRU byte cache.
 - [`src/media_message.rs`](../crates/diddy-core/src/media_message.rs) — Images, stickers, video, audio and files: SDK→DTO conversion, preview choice, upload preparation (size limit, thumbnail, blurhash), `fetch_media_source` and `send_attachment`.
+- [`src/voice.rs`](../crates/diddy-core/src/voice.rs) — Voice messages: `VoiceClip`, waveform rules (levels → 0..1024, at most 256 values), file name, and `send_voice_message` (an `m.audio` with the MSC3245 voice flag and MSC1767 duration/waveform, built by matrix-sdk from `AttachmentInfo::Voice`).
 - [`src/encryption.rs`](../crates/diddy-core/src/encryption.rs) — Plain-data encryption model: status enums, verification stages, recovery-key helpers, QR image, cancel messages.
 - [`src/encryption_service.rs`](../crates/diddy-core/src/encryption_service.rs) — `impl Core`: status watcher, verification flows (SAS/QR), recovery commands, logout check.
 - [`src/call.rs`](../crates/diddy-core/src/call.rs) — `impl Core`: call commands (join/leave/mute/deafen/share/devices), room-call indicator, TLS provider installation; the join and media paths are `livekit`-gated.
@@ -624,6 +625,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/media_message.rs`](../crates/diddy-ui/src/views/media_message.rs) — Pictures and file cards in the room timeline and thread panel, with upload progress.
 - [`src/views/image_viewer.rs`](../crates/diddy-ui/src/views/image_viewer.rs) — Full-size picture overlay.
 - [`src/views/attachments.rs`](../crates/diddy-ui/src/views/attachments.rs) — Files waiting to be sent (picked, dropped or pasted), in a bar above the composer.
+- [`src/views/voice_recorder.rs`](../crates/diddy-ui/src/views/voice_recorder.rs) — The composer's microphone button: records with `diddy-audio`, shows timer/discard/send while recording, hands the clip to the workspace.
 - [`src/views/security.rs`](../crates/diddy-ui/src/views/security.rs) — Security center: verify banner, verification dialogs (emoji/QR), recovery key and backup dialogs, logout warning.
 - [`src/views/notification_settings.rs`](../crates/diddy-ui/src/views/notification_settings.rs) — The account's notification rules in Settings → Notifications: defaults for direct and group rooms, `@room`, keywords.
 - [`src/views/settings.rs`](../crates/diddy-ui/src/views/settings.rs) — Settings modal: appearance (theme, accent, text size), privacy, notifications, about.
@@ -647,12 +649,14 @@ One line per file. Paths are relative to the repository root.
 - [`src/camera.rs`](../crates/diddy-call/src/camera.rs) — Camera capture via `camera-rs` (V4L2, AVFoundation, Media Foundation), device listing, JPEG/RGB decoding and I420 conversion.
 - [`src/camera_unsupported.rs`](../crates/diddy-call/src/camera_unsupported.rs) — Stub camera backend for other targets: no devices, capture fails with a clear error.
 
-### `crates/diddy-audio` (app sounds)
+### `crates/diddy-audio` (app sounds, voice recording)
 
 - [`src/lib.rs`](../crates/diddy-audio/src/lib.rs) — `AppSound` enum, `AudioConfig` (master volume, per-sound switches), re-exports.
 - [`src/playback.rs`](../crates/diddy-audio/src/playback.rs) — `AudioPlayer`: a cloneable command handle over a dedicated `rodio` thread; plays synthesised sounds and clips.
 - [`src/decode.rs`](../crates/diddy-audio/src/decode.rs) — Symphonia decoding of clips to interleaved PCM (≤ 5 s).
 - [`src/soundboard.rs`](../crates/diddy-audio/src/soundboard.rs) — The clip library in `<data dir>/soundboard`: metadata JSON, import/rename/emoji/volume/delete, lock file.
+- [`src/recorder.rs`](../crates/diddy-audio/src/recorder.rs) — `VoiceRecorder`: microphone capture for voice messages on its own `cpal` thread (the call microphone setting, no call processing), with elapsed time and loudness levels.
+- [`src/voice_encode.rs`](../crates/diddy-audio/src/voice_encode.rs) — Resampling to 48 kHz, the loudness meter and streaming Ogg/Opus encoding (24 kb/s, pure-Rust `opus-pure`), gapless at the end.
 - [`src/synthesis.rs`](../crates/diddy-audio/src/synthesis.rs) — Synthesised app sounds (sine/triangle waveforms) as rodio sources.
 
 ### `crates/xtask` (release tooling)

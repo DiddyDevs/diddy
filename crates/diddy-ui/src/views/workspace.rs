@@ -11,6 +11,7 @@ use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
+use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
 use super::{CallPanel, SecurityCenter, Sidebar, SpaceRail, call};
 use crate::components::{Avatar, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex};
 use crate::emoji::{self, EmojiPicker, EmojiPickerEvent};
@@ -49,6 +50,8 @@ pub struct Workspace {
     notice: Option<SharedString>,
     /// The formatting toolbar above the composer is open.
     toolbar_open: bool,
+    /// The composer's microphone button and the recording it runs.
+    voice: Entity<VoiceRecorderButton>,
 }
 
 impl Workspace {
@@ -58,6 +61,9 @@ impl Workspace {
             this.stop_typing_outside_selected_room(cx);
             this.sync_message_room(window, cx);
             this.sync_member_panel(window, cx);
+            let selected = this.state.read(cx).selected_room.clone();
+            this.voice
+                .update(cx, |voice, cx| voice.room_changed(selected.as_deref(), cx));
             cx.notify()
         })
         .detach();
@@ -108,6 +114,12 @@ impl Workspace {
         )
         .detach();
 
+        let voice = cx.new(VoiceRecorderButton::new);
+        cx.subscribe(&voice, |this, _, event: &VoiceEvent, cx| {
+            this.on_voice_event(event, cx)
+        })
+        .detach();
+
         let attachments = cx.new(Attachments::new);
         cx.subscribe_in(
             &attachments,
@@ -156,6 +168,7 @@ impl Workspace {
             room_menu,
             notice: None,
             toolbar_open: false,
+            voice,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -451,8 +464,8 @@ impl Workspace {
     }
 
     /// The composer card of the previous client: add, input, voice, formatting,
-    /// sticker, emoji and send. Voice messages, formatting toolbar and stickers
-    /// are not in the core yet and report so.
+    /// sticker, emoji and send. The formatting toolbar and stickers are not
+    /// in the core yet and report so.
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let hover = theme.list_hover;
@@ -538,22 +551,7 @@ impl Workspace {
                         )),
                     )
                     .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                    .child(
-                        button("voice", Icon::Mic, "Voice message").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let Some(room_id) = this.state.read(cx).selected_room.clone()
-                                else {
-                                    return;
-                                };
-                                let request = this.state.read(cx).core().send_voice_message(
-                                    room_id,
-                                    Default::default(),
-                                    None,
-                                );
-                                this.show_notice_on_error(request, cx);
-                            },
-                        )),
-                    )
+                    .child(self.voice.clone())
                     .child(
                         button("format", Icon::Alphabet, "Formatting").on_click(cx.listener(
                             |this, _, _, cx| {
@@ -768,6 +766,32 @@ impl Workspace {
             self.composer
                 .update(cx, |input, cx| input.insert(&text, window, cx));
         }
+    }
+
+    /// Sends a finished voice recording, as a reply if one is being written
+    /// in its room, or shows why recording failed.
+    fn on_voice_event(&mut self, event: &VoiceEvent, cx: &mut Context<Self>) {
+        match event {
+            VoiceEvent::Recorded { room_id, clip } => {
+                let current = self.state.read(cx).selected_room.as_deref() == Some(room_id);
+                let reply_to = if current {
+                    self.take_reply_target()
+                } else {
+                    None
+                };
+                self.notice = None;
+                let request = self.state.read(cx).core().send_voice_message(
+                    room_id.clone(),
+                    clip.clone(),
+                    reply_to,
+                );
+                self.show_notice_on_error(request, cx);
+                self.timeline
+                    .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+            }
+            VoiceEvent::Failed(message) => self.notice = Some(message.clone().into()),
+        }
+        cx.notify();
     }
 
     fn open_viewer(

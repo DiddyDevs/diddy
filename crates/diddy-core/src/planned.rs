@@ -12,7 +12,6 @@ use crate::service::{Core, CoreFuture};
 /// Issue numbers of the open backends.
 pub mod issue {
     pub const EXPLORE_ROOMS: u32 = 47;
-    pub const VOICE_MESSAGES: u32 = 54;
     pub const STICKERS: u32 = 55;
     pub const PASSWORD_RESET: u32 = 57;
     pub const CONNECTIONS: u32 = 58;
@@ -53,16 +52,6 @@ pub struct PublicRooms {
     pub next_batch: Option<String>,
 }
 
-/// A recorded voice message, ready to upload.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct VoiceClip {
-    pub bytes: Vec<u8>,
-    pub mime_type: String,
-    pub duration_ms: u64,
-    /// Amplitude samples (0..=1024) for the waveform.
-    pub waveform: Vec<u16>,
-}
-
 /// A sticker pack: the user's own, a room's or a global one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StickerPack {
@@ -98,16 +87,6 @@ impl Core {
     /// Lists the saved connection profiles (#58).
     pub fn connection_profiles(&self) -> CoreFuture<Vec<ConnectionProfile>> {
         planned("Connections", issue::CONNECTIONS)
-    }
-
-    /// Uploads a recorded clip and sends it as a voice message (#54).
-    pub fn send_voice_message(
-        &self,
-        _room_id: String,
-        _clip: VoiceClip,
-        _reply_to: Option<String>,
-    ) -> CoreFuture<()> {
-        planned("Voice messages", issue::VOICE_MESSAGES)
     }
 
     /// Sticker packs usable in a room (#55).
