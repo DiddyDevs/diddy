@@ -4,7 +4,8 @@ name: Release
 #
 #   nightly  automatic: whenever CI passed on main and on a schedule (the catch-up, GitHub
 #            delivers scheduled runs best effort and may drop them). Publishes when main moved
-#            since the last nightly and that one is at least 6 h old. GitHub prerelease.
+#            since the last nightly (more than documentation) and that one is at least 6 h
+#            old. GitHub prerelease.
 #   preview  manual (`channel=preview`, any branch): the whole pipeline for a commit nobody
 #            should install. Draft release.
 #   stable   manual (`channel=stable` on main): promotes the commit of the latest nightly, the
@@ -27,9 +28,10 @@ on:
     types: [completed]
     branches: [main]
   schedule:
-    # Catch-up for a main that moved while the last nightly was younger than 6 h. Avoids
-    # minute 0, GitHub's busiest. Best effort: GitHub delays or drops scheduled runs.
-    - cron: '8,38 * * * *'
+    # Catch-up for a main that moved while the last nightly was younger than 6 h: hourly is
+    # plenty against a 6 h gap. Avoids minute 0, GitHub's busiest. Best effort: GitHub delays
+    # or drops scheduled runs.
+    - cron: '38 * * * *'
   workflow_dispatch:
     inputs:
       channel:
@@ -95,6 +97,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      # Plan runs many times a day; a small cache of the xtask build (shared with `finalize`)
+      # saves fetching the git dependencies and compiling it every time.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: xtask
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - id: plan
         run: cargo run --quiet --profile ci --package xtask -- plan
@@ -182,11 +190,33 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # A release without one of its installers is worse than none: the updater and the release
+      # notes promise all of them.
+      - name: Check the installers
+        working-directory: dist
+        run: |
+          missing=0
+          for pattern in '*_amd64.deb' '*.x86_64.rpm' '*-x86_64.AppImage' '*-x86_64.flatpak' \
+            '*-macos-universal.dmg' '*-windows-x64-setup.exe'; do
+            if ! compgen -G "$pattern" > /dev/null; then
+              echo "::error::No $pattern among the build artifacts."
+              missing=1
+            fi
+          done
+          ls -la
+          exit "$missing"
+
       # `SHA256SUMS` is what the in-app updater verifies downloads against (crates/diddy-core/src/update.rs).
       - name: Checksums
         working-directory: dist
         run: |
           rm -f -- *.sha256
+          # GitHub stores "~" in asset names as "." (the .deb and .rpm of nightlies and previews:
+          # diddy_0.2.1~nightly.… becomes diddy_0.2.1.nightly.…). Rename first, so SHA256SUMS
+          # names the files as they are downloaded and `sha256sum -c` finds them.
+          for file in *~*; do
+            if [ -e "$file" ]; then mv -- "$file" "${file//\~/.}"; fi
+          done
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
@@ -258,6 +288,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: xtask
+          save-if: false
 
       - name: Commit and push
         id: bump

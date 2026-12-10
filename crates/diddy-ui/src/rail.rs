@@ -14,6 +14,8 @@ pub enum RailSelection {
     Home,
     DirectMessages,
     Space(String),
+    /// Rooms the user is invited to. Only offered while there are any.
+    Invites,
 }
 
 /// Unread counters, summed over several rooms.
@@ -24,9 +26,24 @@ pub struct Unread {
 }
 
 impl Unread {
+    /// What one room contributes to badges. A muted room only counts its
+    /// mentions.
+    pub fn of(room: &RoomSummary) -> Self {
+        let notifications = if room.is_muted() {
+            room.unread_highlights
+        } else {
+            room.unread_notifications
+        };
+        Self {
+            notifications,
+            highlights: room.unread_highlights,
+        }
+    }
+
     fn add(&mut self, room: &RoomSummary) {
-        self.notifications += room.unread_notifications;
-        self.highlights += room.unread_highlights;
+        let room = Self::of(room);
+        self.notifications += room.notifications;
+        self.highlights += room.highlights;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -109,6 +126,8 @@ pub fn room_list<'a>(
             .filter(|room| room.is_direct)
             .map(|room| ListEntry::Room { room, depth: 0 })
             .collect(),
+        // Invites are not joined rooms; the sidebar lists them itself.
+        RailSelection::Invites => Vec::new(),
         RailSelection::Space(id) => {
             let spaces_by_id: HashMap<&str, &SpaceSummary> =
                 spaces.iter().map(|s| (s.id.as_str(), s)).collect();
@@ -223,8 +242,47 @@ pub fn unread_for(
                 unread = aggregate(space, &rooms_by_id, &spaces_by_id);
             }
         }
+        RailSelection::Invites => {}
     }
     unread
+}
+
+/// Every invite counts like a mention, on its own rail entry only. As in
+/// Cinny, invites are not part of the unread total in the title and tray.
+pub fn invite_badge(invites: usize) -> Unread {
+    Unread {
+        notifications: invites as u64,
+        highlights: invites as u64,
+    }
+}
+
+/// The rail entry whose list has `room`, staying on the current one if it does.
+pub fn selection_showing(
+    room: &RoomSummary,
+    current: &RailSelection,
+    spaces: &[SpaceSummary],
+) -> RailSelection {
+    let shows = |selection: &RailSelection| {
+        room_list(
+            selection,
+            std::slice::from_ref(room),
+            spaces,
+            &HashSet::new(),
+        )
+        .iter()
+        .any(|entry| matches!(entry, ListEntry::Room { .. }))
+    };
+    if shows(current) {
+        return current.clone();
+    }
+    if room.is_direct {
+        return RailSelection::DirectMessages;
+    }
+    top_level_spaces(spaces)
+        .into_iter()
+        .map(|space| RailSelection::Space(space.id.clone()))
+        .find(shows)
+        .unwrap_or(RailSelection::Home)
 }
 
 /// Name of the selected entry for the sidebar title.
@@ -232,6 +290,7 @@ pub fn title<'a>(selection: &RailSelection, spaces: &'a [SpaceSummary]) -> &'a s
     match selection {
         RailSelection::Home => "Home",
         RailSelection::DirectMessages => "Direct messages",
+        RailSelection::Invites => "Invites",
         RailSelection::Space(id) => spaces
             .iter()
             .find(|space| &space.id == id)
@@ -256,6 +315,7 @@ pub fn looks_like_user_id(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diddy_core::NotificationLevel;
 
     fn room(id: &str, parents: &[&str], direct: bool, unread: (u64, u64)) -> RoomSummary {
         RoomSummary {
@@ -444,6 +504,41 @@ mod tests {
     }
 
     #[test]
+    fn muted_rooms_only_count_mentions() {
+        let muted = |id, unread| RoomSummary {
+            notification_level: NotificationLevel::Mute,
+            ..room(id, &[], false, unread)
+        };
+        let rooms = vec![
+            muted("!quiet", (5, 0)),
+            muted("!mentioned", (4, 1)),
+            room("!loud", &[], false, (2, 0)),
+        ];
+        assert!(Unread::of(&rooms[0]).is_empty());
+        assert_eq!(
+            unread_for(&RailSelection::Home, &rooms, &[]),
+            Unread {
+                notifications: 3,
+                highlights: 1
+            }
+        );
+    }
+
+    #[test]
+    fn other_levels_keep_the_full_count() {
+        for level in NotificationLevel::ALL {
+            if level == NotificationLevel::Mute {
+                continue;
+            }
+            let room = RoomSummary {
+                notification_level: level,
+                ..room("!r", &[], false, (3, 1))
+            };
+            assert_eq!(Unread::of(&room).notifications, 3, "{level:?}");
+        }
+    }
+
+    #[test]
     fn room_in_two_sub_spaces_counts_once() {
         let rooms = vec![room("!r", &["!a", "!b"], false, (2, 1))];
         let spaces = vec![
@@ -453,6 +548,40 @@ mod tests {
         ];
         let unread = unread_for(&RailSelection::Space("!top".into()), &rooms, &spaces);
         assert_eq!(unread.notifications, 2);
+    }
+
+    #[test]
+    fn invites_list_no_rooms_and_count_as_mentions() {
+        let (rooms, spaces) = fixture();
+        let list = room_list(&RailSelection::Invites, &rooms, &spaces, &HashSet::new());
+        assert!(list.is_empty());
+        assert!(unread_for(&RailSelection::Invites, &rooms, &spaces).is_empty());
+        assert_eq!(
+            invite_badge(2),
+            Unread {
+                notifications: 2,
+                highlights: 2
+            }
+        );
+        assert!(invite_badge(0).is_empty());
+    }
+
+    #[test]
+    fn opening_a_room_picks_the_list_that_has_it() {
+        let (rooms, spaces) = fixture();
+        let find = |id: &str| rooms.iter().find(|room| room.id == id).unwrap();
+        let showing = |id, current| selection_showing(find(id), &current, &spaces);
+        let top = RailSelection::Space("!top".into());
+        assert_eq!(showing("!loose", top.clone()), RailSelection::Home);
+        // Nested in a sub-space: the top-level space shows it.
+        assert_eq!(showing("!c", RailSelection::Home), top);
+        // Already visible in the sub-space that is selected.
+        let sub = RailSelection::Space("!sub".into());
+        assert_eq!(showing("!c", sub.clone()), sub);
+        assert_eq!(
+            showing("!dm", RailSelection::Invites),
+            RailSelection::DirectMessages
+        );
     }
 
     #[test]

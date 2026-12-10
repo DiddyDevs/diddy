@@ -1,6 +1,7 @@
 use diddy_core::{RoomSummary, SessionState};
 use gpui::{App, SystemNotification, SystemNotificationAction};
 
+use crate::rail::Unread;
 use crate::{APP_ID, AppState, show_main_window};
 
 pub(crate) fn init(cx: &mut App) {
@@ -48,7 +49,7 @@ pub(crate) fn show_notification(room_id: String, title: String, body: String, cx
 pub(crate) fn unread_total(rooms: &[RoomSummary]) -> u64 {
     rooms.iter().fold(0u64, |total, room| {
         // Highlights already belong to the notification count.
-        total.saturating_add(room.unread_notifications)
+        total.saturating_add(Unread::of(room).notifications)
     })
 }
 
@@ -81,6 +82,15 @@ mod tests {
         assert_eq!(unread_total(&[]), 0);
         assert_eq!(unread_total(&[room(2, 1), room(4, 2)]), 6);
         assert_eq!(unread_total(&[room(u64::MAX, 1), room(1, 0)]), u64::MAX);
+    }
+
+    #[test]
+    fn muted_rooms_add_only_their_mentions_to_the_total() {
+        let muted = |notifications, highlights| RoomSummary {
+            notification_level: diddy_core::NotificationLevel::Mute,
+            ..room(notifications, highlights)
+        };
+        assert_eq!(unread_total(&[muted(7, 0), muted(5, 2), room(1, 0)]), 3);
     }
 
     #[test]

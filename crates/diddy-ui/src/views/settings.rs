@@ -12,6 +12,7 @@ use gpui::{
 
 use super::call_devices::DevicePicker;
 use super::plugins_settings::PluginsSettings;
+use super::notification_settings::NotificationPrefs;
 use crate::components::{Button, SegmentedControl, Toggle, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _};
@@ -28,15 +29,18 @@ pub enum SettingsEvent {
 pub struct SettingsView {
     devices: Entity<DevicePicker>,
     plugins: Entity<PluginsSettings>,
+    /// The account's notification rules.
+    notification_rules: Entity<NotificationPrefs>,
 }
 
 impl SettingsView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
         Self {
             devices: cx.new(DevicePicker::new),
             plugins: cx.new(PluginsSettings::new),
+            notification_rules: cx.new(|cx| NotificationPrefs::new(window, cx)),
         }
     }
 
@@ -57,7 +61,11 @@ impl Render for SettingsView {
             .p_5()
             .child(appearance_section(&settings, cx))
             .child(privacy_section(&settings, cx))
-            .child(notifications_section(&settings, cx))
+            .child(notifications_section(
+                &settings,
+                &self.notification_rules,
+                cx,
+            ))
             .child(section(
                 &theme,
                 "Voice & video",
@@ -245,18 +253,25 @@ fn privacy_section(settings: &Settings, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-fn notifications_section(settings: &Settings, cx: &App) -> AnyElement {
+fn notifications_section(
+    settings: &Settings,
+    rules: &Entity<NotificationPrefs>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme().clone();
     section(
         &theme,
         "Notifications",
-        vec![row(
-            &theme,
-            "Show notifications",
-            Some("Desktop notifications and sounds for messages that match your push rules."),
-            Toggle::new("notifications", settings.show_notifications)
-                .on_change(|value, _, cx| prefs::edit(cx, |s| s.show_notifications = value)),
-        )],
+        vec![
+            row(
+                &theme,
+                "Show notifications",
+                Some("Desktop notifications and sounds on this device."),
+                Toggle::new("notifications", settings.show_notifications)
+                    .on_change(|value, _, cx| prefs::edit(cx, |s| s.show_notifications = value)),
+            ),
+            rules.clone().into_any_element(),
+        ],
     )
     .into_any_element()
 }
@@ -309,7 +324,7 @@ pub(super) fn section(
 }
 
 /// A label and optional description on the left, its control on the right.
-fn row(
+pub(super) fn row(
     theme: &theme::Theme,
     label: &str,
     description: Option<&str>,

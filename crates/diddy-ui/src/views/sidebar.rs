@@ -1,11 +1,20 @@
 //! Space rail, room list and the account footer.
 
-use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
-use gpui::prelude::*;
-use gpui::{ElementId, Entity, FontWeight, SharedString, Window, div, px, svg};
+mod membership;
 
+use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
+use gpui::Action as _;
+use gpui::prelude::*;
+use gpui::{
+    ElementId, Entity, FocusHandle, FontWeight, MouseButton, SharedString, Window, div, px, svg,
+};
+
+use self::membership::{Menu, SidebarMembership};
 use super::SecurityCenter;
-use crate::assets::LOGO_MARK;
+use super::room_dialogs::RoomDialogs;
+use super::room_menu::RoomMenu;
+use super::settings::OpenSettings;
+use crate::assets::{BELL_OFF, LOGO_MARK};
 use crate::components::{
     Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex, v_flex,
 };
@@ -29,11 +38,20 @@ pub struct Sidebar {
     status_menu: Option<Entity<StatusMenu>>,
     /// Typed but not yet sent; applied when the menu closes or a state is picked.
     pending_status: Option<String>,
+    /// Invites, left rooms and the room menus.
+    membership: SidebarMembership,
+    /// Provides the notification and settings entries of a room's menu.
+    room_menu: Entity<RoomMenu>,
+    /// An anchor for actions dispatched from here: with nothing focused they
+    /// would never reach the handlers on the window's root view.
+    focus_handle: FocusHandle,
 }
 
 impl Sidebar {
     pub fn new(
         security: Entity<SecurityCenter>,
+        dialogs: Entity<RoomDialogs>,
+        room_menu: Entity<RoomMenu>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -61,6 +79,9 @@ impl Sidebar {
             dm_error: None,
             status_menu: None,
             pending_status: None,
+            membership: SidebarMembership::new(dialogs),
+            room_menu,
+            focus_handle: cx.focus_handle(),
         }
     }
 
@@ -74,15 +95,28 @@ impl Sidebar {
         self.pending_status = None;
         let menu =
             cx.new(|cx| StatusMenu::new(window, cx, own.presence, own.status_message.as_deref()));
-        cx.subscribe(&menu, |this, _, event: &StatusMenuEvent, cx| match event {
-            StatusMenuEvent::PresenceSelected(presence) => this.apply_status(Some(*presence), cx),
-            // Sending on every keystroke would spam the server.
-            StatusMenuEvent::StatusMessageChanged(text) => this.pending_status = Some(text.clone()),
-            StatusMenuEvent::ClearStatus => {
-                this.pending_status = Some(String::new());
-                this.apply_status(None, cx);
-            }
-        })
+        cx.subscribe_in(
+            &menu,
+            window,
+            |this, _, event: &StatusMenuEvent, window, cx| match event {
+                StatusMenuEvent::PresenceSelected(presence) => {
+                    this.apply_status(Some(*presence), cx)
+                }
+                // Sending on every keystroke would spam the server.
+                StatusMenuEvent::StatusMessageChanged(text) => {
+                    this.pending_status = Some(text.clone())
+                }
+                StatusMenuEvent::ClearStatus => {
+                    this.pending_status = Some(String::new());
+                    this.apply_status(None, cx);
+                }
+                StatusMenuEvent::OpenSettings => {
+                    this.status_menu = None;
+                    window.dispatch_action(OpenSettings.boxed_clone(), cx);
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         self.status_menu = Some(menu);
         cx.notify();
@@ -165,6 +199,7 @@ impl Sidebar {
         let selection = state.rail.clone();
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
+        let invite_count = state.invites.len();
 
         let home = self.rail_tile(
             "rail-home".into(),
@@ -192,6 +227,18 @@ impl Sidebar {
             &theme,
             cx,
         );
+        let invites = (invite_count > 0).then(|| {
+            self.rail_tile(
+                "rail-invites".into(),
+                "Invites".into(),
+                selection == RailSelection::Invites,
+                rail::invite_badge(invite_count),
+                div().text_lg().child("✉"),
+                RailSelection::Invites,
+                &theme,
+                cx,
+            )
+        });
         let tiles: Vec<_> = rail::top_level_spaces(&spaces)
             .into_iter()
             .map(|space| {
@@ -221,6 +268,7 @@ impl Sidebar {
             .border_color(theme.sidebar_border)
             .child(home)
             .child(dms)
+            .children(invites)
             .child(div().mx_4().my_1().h(px(1.)).bg(theme.sidebar_border))
             .child(
                 v_flex()
@@ -306,7 +354,8 @@ impl Sidebar {
         let sync = state.sync.clone();
 
         let entries = rail::room_list(&selection, &rooms, &spaces, &collapsed);
-        let empty = entries.is_empty().then(|| {
+        let in_invites = selection == RailSelection::Invites;
+        let empty = (entries.is_empty() && !in_invites).then(|| {
             div()
                 .p_2()
                 .text_sm()
@@ -316,6 +365,11 @@ impl Sidebar {
                     _ => "No rooms here.",
                 })
         });
+        let membership_rows = match selection {
+            RailSelection::Invites => self.render_invites(cx),
+            RailSelection::Home => self.render_left_rooms(cx),
+            _ => Vec::new(),
+        };
         let rows: Vec<_> = entries
             .iter()
             .map(|entry| match entry {
@@ -359,6 +413,13 @@ impl Sidebar {
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_dm_form(cx))),
                         )
                     })
+                    .when(!in_dms && !in_invites, |el| {
+                        el.child(Button::new("add-room", "+").ghost().on_click(cx.listener(
+                            |this, event: &gpui::ClickEvent, _, cx| {
+                                this.open_menu(event.position(), Menu::Add, cx)
+                            },
+                        )))
+                    })
                     .child(sync_badge(&sync, &theme)),
             )
             .when(in_dms && self.dm_form_open, |el| {
@@ -372,7 +433,8 @@ impl Sidebar {
                     .px_2()
                     .gap_0p5()
                     .children(empty)
-                    .children(rows),
+                    .children(rows)
+                    .children(membership_rows),
             )
     }
 
@@ -459,11 +521,13 @@ impl Sidebar {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let room_id = room.id.clone();
-        let unread = Unread {
-            notifications: room.unread_notifications,
-            highlights: room.unread_highlights,
-        };
+        let unread = Unread::of(room);
+        let muted = room.is_muted();
         let title = room.title().to_owned();
+        let menu = Menu::Room {
+            room_id: room.id.clone(),
+            name: title.clone(),
+        };
 
         h_flex()
             .id(ElementId::Name(SharedString::from(room.id.clone())))
@@ -481,12 +545,25 @@ impl Sidebar {
                     .size(px(28.)),
             )
             .child(div().flex_1().min_w_0().truncate().child(title))
+            .children(muted.then(|| {
+                svg()
+                    .path(BELL_OFF)
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+            }))
             .children((unread.notifications > 0).then(|| unread_badge(unread, &theme)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
                 this.state
                     .update(cx, |state, cx| state.select_room(room_id, cx));
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.open_menu(event.position, menu.clone(), cx)
+                }),
+            )
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -554,6 +631,7 @@ impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         v_flex()
+            .track_focus(&self.focus_handle)
             .relative()
             .h_full()
             .flex_none()
@@ -575,6 +653,7 @@ impl Render for Sidebar {
                     .clone()
                     .map(|menu| div().absolute().bottom(px(60.)).left(px(8.)).child(menu)),
             )
+            .children(self.render_menu(cx))
     }
 }
 

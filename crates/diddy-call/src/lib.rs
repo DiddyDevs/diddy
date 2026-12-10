@@ -10,7 +10,8 @@
 //!   mixing of call audio;
 //! * [`session`] (feature `livekit`, on by default): joins a call, runs the
 //!   microphone and speakers ([`audio`]) and screen capture ([`screen`]), and
-//!   reports changes as [`CallEvent`]s.
+//!   reports changes as [`CallEvent`]s;
+//! * [`observe`] (`livekit`): who is in a call we have not joined.
 //!
 //! No GPUI and no `matrix-sdk` types in the public data types.
 
@@ -28,6 +29,8 @@ pub mod audio;
 )]
 mod camera;
 #[cfg(feature = "livekit")]
+pub mod observe;
+#[cfg(feature = "livekit")]
 pub mod screen;
 #[cfg(feature = "livekit")]
 pub mod session;
@@ -43,6 +46,6 @@ pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
 ));
 
 pub use view::{
-    AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
-    MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
+    AudioDevice, AudioDevices, CallEvent, CallMember, CallParticipant, CallSessionView, CallStatus,
+    FrameSlot, MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
 };

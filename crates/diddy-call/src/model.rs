@@ -7,9 +7,11 @@
 
 use std::collections::HashSet;
 
-use matrix_rtc_call::{CallEnd, CallStatus as RtcStatus, ConnectionLossReason, MediaPhase};
+use matrix_rtc_call::{
+    CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, RingConfig,
+};
 use matrix_rtc_call_sdk::Participant;
-use matrix_rtc_transport::{ConnectionState, MediaStreamKind};
+use matrix_rtc_transport::{ConnectionState, MediaConstraints, MediaStreamKind, VideoDetail};
 
 use crate::view::{CallParticipant, CallSessionView, CallStatus, VideoStream};
 
@@ -20,19 +22,40 @@ pub struct LocalFlags {
     pub deafened: bool,
 }
 
+/// What we ask of every remote video stream. The SDK starts each one paused
+/// and only the host's constraints start it, so without this a screen share or
+/// camera stays at its first, blank frame.
+pub fn remote_video_constraints() -> MediaConstraints {
+    MediaConstraints {
+        enabled: true,
+        visible: true,
+        detail: VideoDetail::Auto,
+    }
+}
+
+/// What a join asks the SDK to tell the room: starting a call rings the other
+/// person in a one-to-one chat and notifies everybody elsewhere, both with the
+/// SDK's default lifetime. Joining a call says nothing.
+pub fn call_kind(direct: bool, announce: bool) -> CallKind {
+    if direct {
+        CallKind::Direct {
+            ring: announce.then(RingConfig::default),
+        }
+    } else {
+        CallKind::Group {
+            notify: announce.then(GroupNotify::default),
+        }
+    }
+}
+
 /// Maps the SDK's call status to the phases the UI shows.
 pub fn status(status: &RtcStatus) -> CallStatus {
     match status {
-        RtcStatus::Connecting
-        | RtcStatus::Calling {
-            media: MediaPhase::Connecting,
-            ..
-        } => CallStatus::Connecting,
-        RtcStatus::Calling {
-            media: MediaPhase::Connected { degraded },
-            ..
-        }
-        | RtcStatus::Connected { degraded, .. } => {
+        RtcStatus::Connecting => CallStatus::Connecting,
+        // Our media may already be up, but until the callee picks up the call
+        // is only ringing; the SDK says so whatever our own media is doing.
+        RtcStatus::Calling { .. } => CallStatus::Ringing,
+        RtcStatus::Connected { degraded, .. } => {
             if *degraded {
                 CallStatus::Reconnecting
             } else {
@@ -139,9 +162,41 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
 
 #[cfg(test)]
 mod tests {
+    use matrix_rtc_call::{MediaPhase, RingPhase};
     use matrix_rtc_call_sdk::StreamState;
 
     use super::*;
+    use matrix_rtc_transport::StreamDemand;
+
+    #[test]
+    fn remote_video_is_asked_for() {
+        for kind in [MediaStreamKind::Camera, MediaStreamKind::ScreenShare] {
+            assert_eq!(
+                remote_video_constraints().resolve(kind).demand,
+                StreamDemand::Active
+            );
+        }
+    }
+
+    #[test]
+    fn only_starting_a_call_rings_or_notifies() {
+        assert!(matches!(
+            call_kind(true, true),
+            CallKind::Direct { ring: Some(ring) } if ring.lifetime_ms.is_none()
+        ));
+        assert!(matches!(
+            call_kind(true, false),
+            CallKind::Direct { ring: None }
+        ));
+        assert!(matches!(
+            call_kind(false, true),
+            CallKind::Group { notify: Some(notify) } if notify.mentions.room
+        ));
+        assert!(matches!(
+            call_kind(false, false),
+            CallKind::Group { notify: None }
+        ));
+    }
 
     fn member(
         id: &str,
@@ -234,6 +289,32 @@ mod tests {
             }),
             CallStatus::Reconnecting
         );
+    }
+
+    #[test]
+    fn a_dm_call_waiting_for_the_callee_is_ringing_whatever_our_media_does() {
+        let ringing = |media| RtcStatus::Calling {
+            callee: "@bob:x".to_owned(),
+            ring: RingPhase::Ringing {
+                sent_at_ms: 1,
+                lifetime_ms: 90_000,
+            },
+            media,
+        };
+        assert_eq!(
+            status(&ringing(MediaPhase::Connecting)),
+            CallStatus::Ringing
+        );
+        assert_eq!(
+            status(&ringing(MediaPhase::Connected { degraded: false })),
+            CallStatus::Ringing
+        );
+        let sending = RtcStatus::Calling {
+            callee: "@bob:x".to_owned(),
+            ring: RingPhase::Sending,
+            media: MediaPhase::Connecting,
+        };
+        assert_eq!(status(&sending), CallStatus::Ringing);
     }
 
     #[test]

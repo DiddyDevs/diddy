@@ -9,12 +9,13 @@ promotes a nightly that people already ran, previews test the pipeline itself.
 
 | File | Trigger | What |
 |---|---|---|
-| `.github/workflows/ci.yml` | pull requests, pushes to `main` | calls `checks.yml` |
-| `.github/workflows/checks.yml` | called by `ci.yml` and `release.yml` | `cargo fmt --check`; clippy and tests on Linux, macOS and Windows |
+| `.github/workflows/ci.yml` | pull requests, pushes to `main` (not for documentation-only changes) | calls `checks.yml`; `actionlint` on the workflows |
+| `.github/workflows/checks.yml` | called by `ci.yml` and `release.yml` | `cargo fmt --check`; clippy, tests and a build of the app on Linux, macOS and Windows |
 | `.github/workflows/release.yml` | green CI on `main`, schedule, manual dispatch, `v*` tag | plan → checks (only if CI has no passed run) + the three platform builds → GitHub release → (stable) version bump on `main` |
-| `.github/workflows/release-linux.yml` | called by `release.yml`, or run by hand | `.deb`, `.rpm`, AppImage, Flatpak |
-| `.github/workflows/release-macos.yml` | same | universal `.dmg`, signed and notarised when the secrets are set |
+| `.github/workflows/release-linux.yml` | called by `release.yml`, or run by hand | release binary → `.deb`, `.rpm`, AppImage; the Flatpak packs the same binary |
+| `.github/workflows/release-macos.yml` | same | arm64 and x86_64 binaries in parallel → universal `.dmg`, signed and notarised when the secrets are set |
 | `.github/workflows/release-windows.yml` | same | Inno Setup installer, signed when the secrets are set |
+| `.github/actions/linux-deps` | used by `checks.yml` and `release-linux.yml` | the Ubuntu build packages and clang 21 (apt.llvm.org) in one apt run |
 | `crates/xtask` | used by the workflows | `cargo xtask plan` (channel, commit, version, tag) and `cargo xtask set-version`, with unit tests |
 
 The platform workflows only build: run by hand (`gh workflow run release-linux.yml`) they keep
@@ -23,13 +24,14 @@ with the version of the release and attaches everything to one GitHub release to
 `SHA256SUMS` file.
 
 Nothing is published unless **every** job passed: the checks and the three platform builds.
+The publish job also refuses a release that lacks one of the six installers.
 
 **Checks are not repeated for a commit that already passed them** (`plan` outputs `verified`,
 logic in `checks_decision`, `crates/xtask/src/gate.rs`):
 
 | Release | Checks |
 |---|---|
-| nightly (automatic) | reuses the passed `ci.yml` push run of the commit. CI still running: no release, CI's completion starts the next check. CI failed: no nightly. No CI run: runs the checks. |
+| nightly (automatic) | reuses a passed `ci.yml` run of the commit (a push to `main`, or the run `release.yml` dispatches for a version bump; pull request runs check a merge commit and do not count). CI still running: no release, CI's completion starts the next check. CI failed: no nightly. No CI run: runs the checks. |
 | nightly (dispatch) | reuses a passed CI run; CI failed: the run fails (fix `main`, or re-run CI after a flake); running or none: runs the checks itself. |
 | stable (dispatch) | skipped: the promoted nightly only shipped after every check passed for that commit. |
 | stable (tag) | reuses a passed CI run of the tagged commit, otherwise runs the checks. |
@@ -39,7 +41,7 @@ logic in `checks_decision`, `crates/xtask/src/gate.rs`):
 
 | Channel | How it starts | Version | GitHub release |
 |---|---|---|---|
-| nightly | automatic (see below) when `main` moved since the last nightly **and** that one is at least 6 h old; or dispatch `channel=nightly` on `main` | `0.2.1-nightly.20261119.42` | prerelease, never "latest" |
+| nightly | automatic (see below) when `main` moved since the last nightly by more than documentation **and** that one is at least 6 h old; or dispatch `channel=nightly` on `main` | `0.2.1-nightly.20261119.42` | prerelease, never "latest" |
 | preview | dispatch `channel=preview` on **any branch** | `0.2.1-preview.20261119.43` | **draft** (no git tag), warning text |
 | stable | dispatch `channel=stable` on `main`, or push a tag `vX.Y.Z` | `0.2.1` | release, marked "latest" |
 
@@ -72,14 +74,16 @@ latest commit of `main`:
 
 - **CI passed on `main`** (`workflow_run` of `ci.yml`, push runs only, conclusion `success`).
   The main trigger: a merge after a quiet stretch ships as soon as CI is green.
-- **Schedule** `8,38 * * * *`: the catch-up for a merge that landed while the last nightly was
-  younger than 6 h. GitHub delivers scheduled runs **best effort**: they start minutes to hours
-  late, some are dropped, and new schedules may get no runs at all for a while. Check with
-  `gh run list -w release.yml -e schedule`.
+- **Schedule** `38 * * * *` (hourly): the catch-up for a merge that landed while the last
+  nightly was younger than 6 h. GitHub delivers scheduled runs **best effort**: they start
+  minutes to hours late, some are dropped, and new schedules may get no runs at all for a while.
+  Check with `gh run list -w release.yml -e schedule`.
 
-Each check is cheap (one short job) when nothing is due. Runs queue in the `prerelease`
-concurrency group, and the gate is evaluated when a run starts, so overlapping checks never
-publish twice.
+A nightly is due when the last one is at least 6 h old and `main` has commits since it that
+touch more than documentation (`is_documentation`: `*.md`, `docs/`, `LICENSE`, the same list
+`ci.yml` skips). Each check is cheap (one short job, xtask comes from a small cache) when
+nothing is due. Runs queue in the `prerelease` concurrency group, and the gate is evaluated
+when a run starts, so overlapping checks never publish twice.
 
 ## Everyday use
 
@@ -102,7 +106,38 @@ Pause the automatic nightly checks (CI-triggered and schedule) with the reposito
 still work. Delete preview drafts on the releases page when you no longer need them.
 
 To try the version tooling locally: `cargo xtask set-version 0.2.0` (and `git checkout Cargo.toml Cargo.lock`
-afterwards). The checks of the workflows themselves: `actionlint` (config in `.github/actionlint.yaml`).
+afterwards). The checks of the workflows themselves: `actionlint` (config in `.github/actionlint.yaml`),
+which CI runs on every pull request.
+
+## Build times and caches
+
+A repository gets 10 GB of Actions cache, and GitHub evicts the least recently used entries
+beyond that. One Rust cache per CI platform (Linux ≈ 1.3 GB, macOS ≈ 1.5 GB, Windows ≈ 2.5 GB)
+already takes half of it, so:
+
+- CI caches are saved from `main` only; pull requests restore them.
+- Release builds keep **no** Rust cache. A release build cache is as large as a CI one (the
+  macOS one held two targets, 2.2 GB, and a new one was saved for every lockfile change), and
+  three of them had pushed the CI caches out. Release builds compile from scratch instead:
+  about 15 min for the Linux binary, 27 to 31 min per macOS architecture and 31 min on Windows,
+  so a whole release takes about 33 min. A warm cache would save 10 to 15 min per platform,
+  which matters less for a nightly than fast pull request checks.
+- `[profile.release]` keeps `codegen-units = 1`. 16 units (measured 2026-12-10) made the cold
+  builds about 7 min faster but not the final ThinLTO step, and the `.dmg` grew from 87 to
+  104 MB.
+- Small, stable caches only: the xtask build for `plan` and `finalize` (`shared-key: xtask`) and
+  the pinned `cargo-deb`/`cargo-generate-rpm` binaries of the Linux release build.
+- macOS builds arm64 and x86_64 in two parallel jobs and joins them in a third
+  (`packaging/macos/build-app.sh` with `DIDDY_BINARY_ARM64`/`DIDDY_BINARY_X86_64`).
+- The Flatpak packs the Linux release binary instead of compiling it a second time. It runs
+  `flatpak-builder` in the `freedesktop-26.08` container without `--install-deps-from`: the
+  container has the runtime and SDK, and updating them there fails.
+
+`gh cache list` shows what is stored; `gh api repos/DiddyDevs/diddy/actions/cache/usage` the total.
+
+CI skips pull requests and pushes that only change documentation (`paths-ignore` in `ci.yml`).
+No branch rule requires the CI checks; a rule that does would leave such pull requests waiting
+for checks that never start.
 
 ## Installers
 
@@ -115,6 +150,11 @@ How each one is built locally is in [packaging.md](packaging.md) (Linux) and
 | macOS (arm64 + x86_64) | `Diddy-<version>-macos-universal.dmg` |
 | Windows x86_64 | `Diddy-<version>-windows-x64-setup.exe` |
 | all | `SHA256SUMS` |
+
+Nightlies and previews: the package version inside the `.deb` and `.rpm` is
+`0.2.1~nightly.…` (sorts before `0.2.1`), and GitHub stores the `~` in asset names as `.`, so
+the files are called `diddy_0.2.1.nightly.…`. The publish job renames them before writing
+`SHA256SUMS`, so the checksum file matches the downloads.
 
 The updater built into the app (docs/auto-update.md) recognises the AppImage, the `.dmg` and the
 `-setup.exe` by their suffixes and verifies them against `SHA256SUMS`, so keep those names.
@@ -131,6 +171,8 @@ ad-hoc, see the release notes).
   their own feed (a long-lived `update-feed` release holding a `nightly.json`) once the app has a
   setting for the track.
 - Nix: the flake exists, but no binary cache and no release channel branch.
+- Flathub: the Flatpak in the release packs the prebuilt binary; Flathub needs a build from
+  source (see [packaging.md](packaging.md#flathub)).
 
 ## Secrets and permissions
 

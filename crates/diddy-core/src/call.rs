@@ -1,5 +1,6 @@
 //! Group calls (MatrixRTC over LiveKit): the commands the UI uses and the
-//! indicator of which rooms have a call running.
+//! indicator of which rooms have a call running. Calls others invite us to are
+//! in `incoming_call_service.rs`.
 //!
 //! The protocol and media work is in `diddy-call` on top of Element's
 //! MatrixRTC SDK; this module only connects it to the logged-in client and the
@@ -21,6 +22,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, warn};
 
 use crate::events::CoreEvent;
+use crate::incoming_call_service::IncomingCalls;
 use crate::service::{Core, CoreFuture};
 use crate::settings::{CallDeviceKind, CallDevicePreferences};
 
@@ -37,6 +39,7 @@ pub(crate) struct Calls {
     #[cfg(feature = "livekit")]
     current: StdMutex<Option<CallHandle>>,
     devices: StdMutex<CallDevicePreferences>,
+    pub(crate) incoming: IncomingCalls,
 }
 
 /// Installs the process-wide rustls provider. The tree contains both `ring`
@@ -75,10 +78,27 @@ impl Calls {
 }
 
 impl Core {
+    /// Leaves the call if it is the one in `room_id`, e.g. before leaving
+    /// that room.
+    pub(crate) async fn leave_call_in(&self, room_id: &str) {
+        #[cfg(feature = "livekit")]
+        if self
+            .calls()
+            .current()
+            .is_some_and(|call| call.room_id() == room_id)
+        {
+            self.leave_call_inner().await;
+        }
+        // Without call support there is never a call to leave.
+        #[cfg(not(feature = "livekit"))]
+        let _ = room_id;
+    }
+
     /// Joins the call in `room_id`, starting it if nobody is in it and leaving
-    /// the current call first. Progress arrives as [`CallEvent::Session`];
-    /// the future resolves once the call is up, or fails with a message fit
-    /// for the user.
+    /// the current call first. Starting one rings or notifies the others; if
+    /// the room is calling us, this answers. Progress arrives as
+    /// [`CallEvent::Session`]; the future resolves once the call is up, or
+    /// fails with a message fit for the user.
     pub fn join_call(&self, room_id: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.join_call_inner(room_id).await })
@@ -187,6 +207,10 @@ impl Core {
         loop {
             match updates.recv().await {
                 Ok(update) => {
+                    // A room we left cannot be calling us any more.
+                    for room_id in update.left.keys() {
+                        self.dismiss_incoming_call(room_id.as_str());
+                    }
                     for room_id in update.joined.keys() {
                         if let Some(room) = client.get_room(room_id) {
                             self.refresh_room_call(&room, &mut known);
@@ -214,7 +238,20 @@ impl Core {
             room_id: room.room_id().to_string(),
             participants,
         }));
+        self.follow_legacy_call_members(room);
     }
+}
+
+/// A chat marked as direct with nobody else in it. Calls there ring.
+pub(crate) fn is_one_to_one(is_direct: bool, active_members: u64) -> bool {
+    is_direct && active_members <= 2
+}
+
+/// Whether joining a call with these `participants` starts it. Our own user's
+/// entries do not count: they may be left over from a session that crashed.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+fn starts_call(participants: &[String], own_user_id: &str) -> bool {
+    participants.iter().all(|user| user == own_user_id)
 }
 
 /// Matrix IDs of everyone in the room's call, sorted, from the SDK's own
@@ -257,28 +294,49 @@ impl Core {
         });
 
         let devices = self.calls().devices();
-        match session::join(
+        let direct = is_one_to_one(
+            room.is_direct().await.unwrap_or(false),
+            room.active_members_count(),
+        );
+        let answering = self.begin_joining_call(room.room_id().as_str());
+        // matrix-sdk only lists calls in the legacy format; the MatrixRTC SDK
+        // notices the others itself and then announces nothing.
+        let legacy_call = !starts_call(&room_call_participants(&room), room.own_user_id().as_str());
+        let announce = answering.is_none() && !legacy_call;
+        // Join in the format the others are in, or they would not see us.
+        let legacy_format = answering.map_or(legacy_call, |invite| invite.legacy_format);
+        let joined = session::join(
             room,
             JoinOptions {
-                legacy_format: false,
+                legacy_format,
+                direct,
+                announce,
                 input_device: devices.microphone,
                 output_device: devices.speakers,
                 camera_device: devices.camera,
             },
             call_events,
         )
-        .await
-        {
+        .await;
+        match joined {
             Ok(handle) => {
                 self.calls().set_current(Some(handle));
+                self.finish_joining_call();
                 Ok(())
             }
             Err(err) => {
+                self.finish_joining_call();
                 // Clears the "connecting" panel.
                 self.emit(CoreEvent::Call(CallEvent::Session(None)));
                 Err(err)
             }
         }
+    }
+
+    pub(crate) fn is_in_call(&self, room_id: &str) -> bool {
+        self.calls()
+            .current()
+            .is_some_and(|call| call.room_id() == room_id)
     }
 
     pub(crate) async fn leave_call_inner(&self) {
@@ -363,6 +421,10 @@ impl Core {
         debug!("no call to leave in a build without call support");
     }
 
+    pub(crate) fn is_in_call(&self, _room_id: &str) -> bool {
+        false
+    }
+
     fn with_call(&self, _action: impl FnOnce(&CallHandle) -> Result<()>) -> Result<()> {
         bail!(UNSUPPORTED)
     }
@@ -388,4 +450,24 @@ async fn blocking_audio_devices() -> Result<AudioDevices> {
 #[cfg(not(feature = "livekit"))]
 async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_direct_chat_of_two_is_one_to_one() {
+        assert!(is_one_to_one(true, 2));
+        assert!(!is_one_to_one(true, 3));
+        assert!(!is_one_to_one(false, 2));
+    }
+
+    #[test]
+    fn a_call_is_started_when_nobody_else_is_in_it() {
+        let me = "@me:example.org";
+        assert!(starts_call(&[], me));
+        assert!(starts_call(&[me.into()], me));
+        assert!(!starts_call(&[me.into(), "@bob:example.org".into()], me));
+    }
 }

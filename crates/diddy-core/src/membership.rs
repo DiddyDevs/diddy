@@ -1,0 +1,534 @@
+//! Plain data and rules for invites, joining, leaving, creating rooms and
+//! member lists. The commands that use them are in `service/membership.rs`.
+
+use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::room::{JoinRule, JoinRuleSummary};
+
+/// Power level from which a member counts as an administrator.
+pub const ADMIN_POWER: i64 = 100;
+/// Power level from which a member counts as a moderator.
+pub const MODERATOR_POWER: i64 = 50;
+/// Stands for the unlimited power of a room creator (room version 12 on).
+pub const CREATOR_POWER: i64 = i64::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteKind {
+    DirectMessage,
+    Room,
+    Space,
+}
+
+/// A room or space the user is invited to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteSummary {
+    pub room_id: String,
+    /// For direct chats, usually the inviter's name.
+    pub name: String,
+    /// MXC URI of the room's avatar, or of the inviter's for a direct chat.
+    pub avatar_url: Option<String>,
+    pub kind: InviteKind,
+    pub inviter_id: Option<String>,
+    /// Their profile name, if the invite came with it.
+    pub inviter_name: Option<String>,
+}
+
+/// A room the user left or was removed from, until they forget it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftRoomSummary {
+    pub room_id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub banned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MemberRole {
+    Member,
+    Moderator,
+    Admin,
+}
+
+impl MemberRole {
+    pub fn from_power_level(level: i64) -> Self {
+        if level >= ADMIN_POWER {
+            Self::Admin
+        } else if level >= MODERATOR_POWER {
+            Self::Moderator
+        } else {
+            Self::Member
+        }
+    }
+
+    /// The badge in the member list; ordinary members have none.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Admin => Some("Admin"),
+            Self::Moderator => Some("Moderator"),
+            Self::Member => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberSummary {
+    pub user_id: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+    /// [`CREATOR_POWER`] for room creators with unlimited power.
+    pub power_level: i64,
+    /// Invited but not joined yet.
+    pub invited: bool,
+}
+
+impl MemberSummary {
+    /// The profile name, or the local part of the ID without one.
+    pub fn name(&self) -> &str {
+        match self.display_name.as_deref() {
+            Some(name) if !name.trim().is_empty() => name,
+            _ => self
+                .user_id
+                .trim_start_matches('@')
+                .split(':')
+                .next()
+                .unwrap_or(&self.user_id),
+        }
+    }
+
+    pub fn role(&self) -> MemberRole {
+        MemberRole::from_power_level(self.power_level)
+    }
+}
+
+/// The joined and invited members of a room, in no particular order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoomMembers {
+    pub members: Vec<MemberSummary>,
+    /// Whether the user may invite others.
+    pub can_invite: bool,
+    /// The server could not be asked, so only the locally known members are
+    /// listed.
+    pub incomplete: bool,
+}
+
+/// How somebody who is not in a room can get in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinAccess {
+    Public,
+    /// Members of certain spaces may join without an invite.
+    Restricted,
+    /// People may ask to be invited.
+    Knock,
+    InviteOnly,
+}
+
+impl JoinAccess {
+    pub(crate) fn from_join_rule(rule: Option<&JoinRule>) -> Self {
+        match rule {
+            Some(JoinRule::Public) => Self::Public,
+            Some(JoinRule::Restricted(_)) => Self::Restricted,
+            Some(JoinRule::Knock | JoinRule::KnockRestricted(_)) => Self::Knock,
+            // Also for a missing or unknown rule: warning once too often is
+            // the harmless mistake.
+            _ => Self::InviteOnly,
+        }
+    }
+
+    pub(crate) fn from_summary(rule: &JoinRuleSummary) -> Self {
+        match rule {
+            JoinRuleSummary::Public => Self::Public,
+            JoinRuleSummary::Restricted(_) => Self::Restricted,
+            JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_) => Self::Knock,
+            _ => Self::InviteOnly,
+        }
+    }
+}
+
+/// Someone else who is in the room, or invited to it.
+#[derive(Clone, Copy, Debug)]
+pub struct OtherMember {
+    pub power_level: i64,
+    pub invited: bool,
+}
+
+/// What decides whether leaving a room can be undone.
+#[derive(Clone, Debug)]
+pub struct LeaveFacts {
+    pub access: JoinAccess,
+    pub own_power_level: i64,
+    /// Power level needed to invite people.
+    pub invite_level: i64,
+    pub others: Vec<OtherMember>,
+}
+
+/// What the user should know before leaving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaveWarning {
+    /// Nobody else has joined, so the room is lost.
+    LastMember,
+    /// Nobody who stays is allowed to invite, so nobody can get in again.
+    NobodyCanInvite,
+    /// The only admin of a room that needs an invite.
+    LastAdminInviteOnly,
+    /// The only admin of a room one can come back to.
+    LastAdmin,
+    /// Coming back takes a new invite.
+    InviteOnly,
+}
+
+impl LeaveWarning {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::LastMember => {
+                "You are the last person here. Once you leave, nobody may be able to join this \
+                 room again, including you."
+            }
+            Self::NobodyCanInvite => {
+                "Nobody who stays is allowed to invite people, so you will not be able to come \
+                 back."
+            }
+            Self::LastAdminInviteOnly => {
+                "You are the only admin of this invite-only room. Nobody will be able to manage \
+                 it, and you need a new invite to come back."
+            }
+            Self::LastAdmin => {
+                "You are the only admin. Nobody will be able to manage this room after you leave."
+            }
+            Self::InviteOnly => "This room is invite-only. You need a new invite to come back.",
+        }
+    }
+
+    /// Whether leaving is likely irreversible.
+    pub fn is_severe(self) -> bool {
+        !matches!(self, Self::InviteOnly)
+    }
+}
+
+pub fn leave_warning(facts: &LeaveFacts) -> Option<LeaveWarning> {
+    let joined = || facts.others.iter().filter(|member| !member.invited);
+    if joined().next().is_none() {
+        return Some(LeaveWarning::LastMember);
+    }
+    let last_admin = facts.own_power_level >= ADMIN_POWER
+        && !joined().any(|member| member.power_level >= ADMIN_POWER);
+    let needs_invite = matches!(facts.access, JoinAccess::InviteOnly | JoinAccess::Knock);
+    // Restricted rooms also need somebody inside who may invite, to vouch for
+    // a join.
+    if facts.access != JoinAccess::Public
+        && !joined().any(|member| member.power_level >= facts.invite_level)
+    {
+        return Some(LeaveWarning::NobodyCanInvite);
+    }
+    match (last_admin, needs_invite) {
+        (true, true) => Some(LeaveWarning::LastAdminInviteOnly),
+        (true, false) => Some(LeaveWarning::LastAdmin),
+        (false, true) => Some(LeaveWarning::InviteOnly),
+        (false, false) => None,
+    }
+}
+
+/// Why the server did not let us join.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum JoinRefusal {
+    NotFound,
+    Forbidden,
+    /// The server knows nobody who could let us in.
+    NoKnownServers,
+    RateLimited,
+    UnsupportedVersion,
+    /// A restricted room whose condition we do not meet.
+    NotInAllowedSpace,
+    Other(String),
+}
+
+impl JoinRefusal {
+    pub(crate) fn classify(kind: Option<&ErrorKind>, description: &str) -> Self {
+        // Synapse reports this as `M_UNKNOWN` or `M_NOT_FOUND`.
+        if description
+            .to_ascii_lowercase()
+            .contains("no known servers")
+        {
+            return Self::NoKnownServers;
+        }
+        match kind {
+            Some(ErrorKind::NotFound) => Self::NotFound,
+            Some(ErrorKind::Forbidden) => Self::Forbidden,
+            Some(ErrorKind::LimitExceeded(_)) => Self::RateLimited,
+            Some(ErrorKind::IncompatibleRoomVersion(_) | ErrorKind::UnsupportedRoomVersion) => {
+                Self::UnsupportedVersion
+            }
+            Some(ErrorKind::UnableToAuthorizeJoin | ErrorKind::UnableToGrantJoin) => {
+                Self::NotInAllowedSpace
+            }
+            _ => Self::Other(description.to_owned()),
+        }
+    }
+
+    /// `access` is the room's join rule, when the server would tell.
+    pub(crate) fn message(&self, access: Option<JoinAccess>) -> String {
+        match self {
+            Self::NotFound => "No room was found at that address.".into(),
+            Self::Forbidden => match access {
+                Some(JoinAccess::InviteOnly) => {
+                    "This room is invite-only. Ask a member to invite you.".into()
+                }
+                Some(JoinAccess::Knock) => "This room is invite-only. Asking to join it is not \
+                     supported yet, so ask a member to invite you."
+                    .into(),
+                Some(JoinAccess::Restricted) => Self::NotInAllowedSpace.message(access),
+                Some(JoinAccess::Public) => "You are not allowed to join this room. You may \
+                     have been banned from it."
+                    .into(),
+                None => "You are not allowed to join this room. It may be invite-only, or you \
+                     may have been banned."
+                    .into(),
+            },
+            Self::NoKnownServers => "No server could be found that knows this room. Use a \
+                 matrix.to link that includes `via` servers."
+                .into(),
+            Self::RateLimited => "The server asks you to slow down. Try again in a moment.".into(),
+            Self::UnsupportedVersion => {
+                "Your homeserver does not support this room's version.".into()
+            }
+            Self::NotInAllowedSpace => "Only members of certain spaces can join this room. Join \
+                 the space first, or ask for an invite."
+                .into(),
+            Self::Other(description) => format!("Could not join the room: {description}"),
+        }
+    }
+}
+
+/// What the "create room" dialog collects.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewRoom {
+    pub name: String,
+    /// Empty for none.
+    pub topic: String,
+    /// Anyone can join through the address. Otherwise invite-only.
+    pub public: bool,
+    /// The wanted address of a public room, as typed.
+    pub alias: String,
+    /// End-to-end encryption; only for private rooms.
+    pub encrypted: bool,
+    /// The space to list the room in.
+    pub space_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedRoom {
+    pub room_id: String,
+    /// The room exists but could not be added to the space.
+    pub space_error: Option<String>,
+}
+
+/// The local part of a new room's address. Accepts `name`, `#name` and
+/// `#name:server` with the user's own server, because a server only hands out
+/// its own addresses.
+pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String> {
+    let input = input.trim();
+    let input = input.strip_prefix('#').unwrap_or(input);
+    let local = match input.split_once(':') {
+        Some((local, server)) if server == own_server => local,
+        Some(_) => return Err(format!("The address has to be on {own_server}.")),
+        None => input,
+    };
+    if local.is_empty() {
+        return Err("A public room needs an address.".into());
+    }
+    if local
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '#')
+    {
+        return Err("The address cannot contain spaces or #.".into());
+    }
+    // The whole alias, with `#` and `:`, is limited to 255 bytes.
+    if local.len() + own_server.len() + 2 > 255 {
+        return Err("The address is too long.".into());
+    }
+    Ok(local.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_and_labels() {
+        for (level, label) in [
+            (CREATOR_POWER, Some("Admin")),
+            (150, Some("Admin")),
+            (100, Some("Admin")),
+            (99, Some("Moderator")),
+            (50, Some("Moderator")),
+            (49, None),
+            (0, None),
+            (-1, None),
+        ] {
+            assert_eq!(
+                MemberRole::from_power_level(level).label(),
+                label,
+                "{level}"
+            );
+        }
+    }
+
+    #[test]
+    fn member_name_falls_back_to_the_local_part() {
+        let mut member = MemberSummary {
+            user_id: "@alice:example.org".into(),
+            display_name: Some("Alice A.".into()),
+            avatar_url: None,
+            power_level: 0,
+            invited: false,
+        };
+        assert_eq!(member.name(), "Alice A.");
+        member.display_name = Some("  ".into());
+        assert_eq!(member.name(), "alice");
+        member.display_name = None;
+        assert_eq!(member.name(), "alice");
+    }
+
+    fn facts(access: JoinAccess, own: i64, others: &[(i64, bool)]) -> LeaveFacts {
+        LeaveFacts {
+            access,
+            own_power_level: own,
+            invite_level: 50,
+            others: others
+                .iter()
+                .map(|&(power_level, invited)| OtherMember {
+                    power_level,
+                    invited,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn last_member_is_warned_whatever_the_rules() {
+        for access in [JoinAccess::Public, JoinAccess::InviteOnly] {
+            assert_eq!(
+                leave_warning(&facts(access, 0, &[])),
+                Some(LeaveWarning::LastMember)
+            );
+            // Somebody who has not accepted yet does not keep the room alive.
+            assert_eq!(
+                leave_warning(&facts(access, 100, &[(100, true)])),
+                Some(LeaveWarning::LastMember)
+            );
+        }
+    }
+
+    #[test]
+    fn last_admin_of_an_invite_only_room() {
+        use JoinAccess::*;
+        assert_eq!(
+            leave_warning(&facts(InviteOnly, 100, &[(50, false), (0, false)])),
+            Some(LeaveWarning::LastAdminInviteOnly)
+        );
+        assert_eq!(
+            leave_warning(&facts(Knock, CREATOR_POWER, &[(50, false)])),
+            Some(LeaveWarning::LastAdminInviteOnly)
+        );
+        // Another admin, but only an invited one.
+        assert_eq!(
+            leave_warning(&facts(InviteOnly, 100, &[(50, false), (100, true)])),
+            Some(LeaveWarning::LastAdminInviteOnly)
+        );
+    }
+
+    #[test]
+    fn nobody_left_who_may_invite() {
+        for access in [JoinAccess::InviteOnly, JoinAccess::Restricted] {
+            assert_eq!(
+                leave_warning(&facts(access, 100, &[(0, false), (49, false)])),
+                Some(LeaveWarning::NobodyCanInvite)
+            );
+        }
+        // Anyone can walk into a public room.
+        assert_eq!(
+            leave_warning(&facts(JoinAccess::Public, 100, &[(0, false)])),
+            Some(LeaveWarning::LastAdmin)
+        );
+    }
+
+    #[test]
+    fn ordinary_leave() {
+        use JoinAccess::*;
+        let others = [(100, false), (0, false)];
+        assert_eq!(leave_warning(&facts(Public, 0, &others)), None);
+        assert_eq!(leave_warning(&facts(Restricted, 0, &others)), None);
+        assert_eq!(leave_warning(&facts(Public, 100, &others)), None);
+        assert_eq!(
+            leave_warning(&facts(InviteOnly, 100, &others)),
+            Some(LeaveWarning::InviteOnly)
+        );
+        assert!(!LeaveWarning::InviteOnly.is_severe());
+        assert!(LeaveWarning::LastAdminInviteOnly.is_severe());
+    }
+
+    #[test]
+    fn join_refusals_are_classified() {
+        use JoinRefusal::*;
+        let classify = |kind: ErrorKind| JoinRefusal::classify(Some(&kind), "boom");
+        assert_eq!(classify(ErrorKind::NotFound), NotFound);
+        assert_eq!(classify(ErrorKind::Forbidden), Forbidden);
+        assert_eq!(
+            classify(ErrorKind::UnableToAuthorizeJoin),
+            NotInAllowedSpace
+        );
+        assert_eq!(
+            classify(ErrorKind::UnsupportedRoomVersion),
+            UnsupportedVersion
+        );
+        assert_eq!(
+            JoinRefusal::classify(Some(&ErrorKind::Unknown), "No known servers"),
+            NoKnownServers
+        );
+        assert_eq!(
+            JoinRefusal::classify(None, "timed out"),
+            Other("timed out".into())
+        );
+    }
+
+    #[test]
+    fn join_messages_name_the_reason() {
+        let forbidden = JoinRefusal::Forbidden;
+        assert_eq!(
+            forbidden.message(Some(JoinAccess::InviteOnly)),
+            "This room is invite-only. Ask a member to invite you."
+        );
+        assert!(forbidden.message(None).contains("invite-only"));
+        assert!(
+            forbidden
+                .message(Some(JoinAccess::Public))
+                .contains("banned")
+        );
+        assert!(
+            forbidden
+                .message(Some(JoinAccess::Restricted))
+                .contains("space")
+        );
+        assert_eq!(
+            JoinRefusal::NotFound.message(None),
+            "No room was found at that address."
+        );
+        assert!(
+            JoinRefusal::Other("timed out".into())
+                .message(None)
+                .ends_with("timed out")
+        );
+    }
+
+    #[test]
+    fn new_room_addresses() {
+        let local = |input| alias_local_part(input, "example.org");
+        assert_eq!(local("rust"), Ok("rust".into()));
+        assert_eq!(local(" #rust "), Ok("rust".into()));
+        assert_eq!(local("#rust:example.org"), Ok("rust".into()));
+        assert!(local("#rust:other.org").is_err());
+        assert!(local("").is_err());
+        assert!(local("#").is_err());
+        assert!(local("two words").is_err());
+        assert!(local("a#b").is_err());
+        assert!(local(&"a".repeat(250)).is_err());
+    }
+}

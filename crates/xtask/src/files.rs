@@ -59,21 +59,52 @@ pub fn with_lock_version(lock: &str, version: &str) -> String {
 pub fn set_version(root: &Path, version: &str, only_if_newer: bool) -> Result<bool> {
     let manifest_path = root.join("Cargo.toml");
     let lock_path = root.join("Cargo.lock");
-    let manifest = fs::read_to_string(&manifest_path).context("Cannot read Cargo.toml")?;
-    let lock = fs::read_to_string(&lock_path).context("Cannot read Cargo.lock")?;
+    let manifest = TextFile::read(&manifest_path).context("Cannot read Cargo.toml")?;
+    let lock = TextFile::read(&lock_path).context("Cannot read Cargo.lock")?;
     if only_if_newer
-        && crate::version::parse(version)? <= crate::version::parse(&workspace_version(&manifest)?)?
+        && crate::version::parse(version)?
+            <= crate::version::parse(&workspace_version(&manifest.text)?)?
     {
         return Ok(false);
     }
-    let new_manifest = with_workspace_version(&manifest, version)?;
-    let new_lock = with_lock_version(&lock, version);
-    if new_manifest == manifest && new_lock == lock {
+    let new_manifest = with_workspace_version(&manifest.text, version)?;
+    let new_lock = with_lock_version(&lock.text, version);
+    if new_manifest == manifest.text && new_lock == lock.text {
         return Ok(false);
     }
-    fs::write(&manifest_path, new_manifest)?;
-    fs::write(&lock_path, new_lock)?;
+    manifest.write(&manifest_path, new_manifest)?;
+    lock.write(&lock_path, new_lock)?;
     Ok(true)
+}
+
+/// A text file with `\n` line endings, remembering whether it had `\r\n` on disk. Git for
+/// Windows checks files out with CRLF (`core.autocrlf`) unless `.gitattributes` says otherwise,
+/// and a `[[package]]\r` line is no `[[package]]` line: the lockfile would keep the old version
+/// and the next `cargo build --locked` would refuse it.
+struct TextFile {
+    text: String,
+    crlf: bool,
+}
+
+impl TextFile {
+    fn read(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)?;
+        let crlf = raw.contains("\r\n");
+        Ok(Self {
+            text: if crlf { raw.replace("\r\n", "\n") } else { raw },
+            crlf,
+        })
+    }
+
+    /// Writes `text` with the line endings the file had.
+    fn write(&self, path: &Path, text: String) -> Result<()> {
+        let text = if self.crlf {
+            text.replace('\n', "\r\n")
+        } else {
+            text
+        };
+        Ok(fs::write(path, text)?)
+    }
 }
 
 fn find_workspace_version(manifest: &str) -> Result<(usize, &str)> {
@@ -177,6 +208,26 @@ version = "0.1.0"
         assert!(!set_version(&dir, "0.2.0-rc.1", true).unwrap());
         assert!(set_version(&dir, "0.3.0", true).unwrap());
         assert!(lock().contains("version = \"0.3.0\""));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn set_version_handles_windows_line_endings() {
+        let dir = std::env::temp_dir().join(format!("diddy-xtask-crlf-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Cargo.toml"), MANIFEST.replace('\n', "\r\n")).unwrap();
+        fs::write(dir.join("Cargo.lock"), LOCK.replace('\n', "\r\n")).unwrap();
+        assert!(set_version(&dir, "0.2.0-nightly.20261210.7", false).unwrap());
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+        let expected_lock = with_lock_version(LOCK, "0.2.0-nightly.20261210.7");
+        // Every workspace package is bumped, and the file keeps its CRLF line endings.
+        assert_eq!(read("Cargo.lock"), expected_lock.replace('\n', "\r\n"));
+        assert_eq!(
+            read("Cargo.toml"),
+            with_workspace_version(MANIFEST, "0.2.0-nightly.20261210.7")
+                .unwrap()
+                .replace('\n', "\r\n")
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

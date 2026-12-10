@@ -10,6 +10,7 @@ pub mod emoji;
 mod images;
 mod media_cache;
 pub mod media_model;
+pub mod membership_model;
 pub mod message_model;
 mod plugins;
 pub mod rail;
@@ -41,6 +42,7 @@ pub fn init(
     settings_file: PathBuf,
     cx: &mut App,
 ) {
+    assets::register_fonts(cx);
     settings::init(settings_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
@@ -49,6 +51,10 @@ pub fn init(
     let settings_core = core.clone();
     cx.observe(&settings::store(cx), move |store, cx| {
         apply_settings_to_core(&settings_core, store.read(cx).settings());
+        // Turning notifications off silences a call that is ringing.
+        if let Some(state) = cx.try_global::<state::GlobalAppState>() {
+            state.0.read(cx).sync_ringing(cx);
+        }
     })
     .detach();
     let plugin_dir = core.data_dir().join("plugins");

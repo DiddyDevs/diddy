@@ -1,13 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
-    Core, CoreEvent, EncryptionStatus, PresenceSettings, RoomSummary, SessionState, SpaceSummary,
-    SyncState, UserPresence, VerificationFlow, VerificationStage,
+    Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind, InviteSummary,
+    LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary, SessionState,
+    SpaceSummary, SyncState, UserPresence, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
 
-use crate::call_state::CallUiState;
+use crate::audio::{AppSound, Audio};
+use crate::call_state::{self, CallUiState};
 use crate::desktop;
 use crate::rail::{self, RailSelection};
 use crate::views::update_banner::Updates;
@@ -34,6 +36,12 @@ pub struct AppState {
     pub collapsed_spaces: HashSet<String>,
     /// A room we created and want to select as soon as it shows up in `rooms`.
     pending_room: Option<String>,
+    /// Whether the rail should also move to where that room is listed.
+    reveal_pending: bool,
+    pub invites: Vec<InviteSummary>,
+    pub left_rooms: Vec<LeftRoomSummary>,
+    /// Whether the member panel is shown next to the room.
+    pub show_members: bool,
     pub encryption: EncryptionStatus,
     /// Verification flows in the order they started, finished ones included
     /// until the user closes their dialog.
@@ -43,10 +51,13 @@ pub struct AppState {
     window_focused: bool,
     pub(crate) updates: Updates,
     pub calls: CallUiState,
+    /// The account's notification rules; `None` until the core reports them.
+    pub notification_defaults: Option<NotificationDefaults>,
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
 /// can update its list incrementally instead of re-reading all of the state.
+/// Member lists go straight to the member panel.
 impl EventEmitter<CoreEvent> for AppState {}
 
 impl AppState {
@@ -85,12 +96,17 @@ impl AppState {
             rail: RailSelection::default(),
             collapsed_spaces: HashSet::new(),
             pending_room: None,
+            reveal_pending: false,
+            invites: Vec::new(),
+            left_rooms: Vec::new(),
+            show_members: false,
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
             window_focused: false,
             updates: Updates::default(),
             calls: CallUiState::default(),
+            notification_defaults: None,
         }
     }
 
@@ -127,11 +143,40 @@ impl AppState {
 
     /// Selects `room_id`, or as soon as the core reports it if it is new.
     pub fn select_room_when_available(&mut self, room_id: String, cx: &mut Context<Self>) {
+        self.reveal_pending = false;
         if self.rooms.iter().any(|room| room.id == room_id) {
             self.pending_room = None;
             self.select_room(room_id, cx);
         } else {
             self.pending_room = Some(room_id);
+        }
+    }
+
+    /// Opens a room or space that was just joined: moves the rail to where it
+    /// is listed and selects it, now or once the core reports it.
+    pub fn reveal_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+        if self.spaces.iter().any(|space| space.id == room_id) {
+            self.pending_room = None;
+            self.select_rail(RailSelection::Space(room_id), cx);
+            return;
+        }
+        match self.rooms.iter().find(|room| room.id == room_id) {
+            Some(room) => {
+                self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+                self.pending_room = None;
+                self.select_room(room_id, cx);
+            }
+            None => {
+                self.pending_room = Some(room_id);
+                self.reveal_pending = true;
+            }
+        }
+    }
+
+    pub fn set_show_members(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_members != show {
+            self.show_members = show;
+            cx.notify();
         }
     }
 
@@ -150,6 +195,35 @@ impl AppState {
     pub(crate) fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
         self.update_focused_room();
+    }
+
+    /// Starts or stops the ringtone to match the incoming calls and the user's
+    /// settings. Cheap, so call it whenever either may have changed.
+    pub(crate) fn sync_ringing(&self, cx: &App) {
+        let Some(audio) = cx.try_global::<Audio>() else {
+            return;
+        };
+        let allowed = !self.session_expired && self.core.call_alerts_allowed();
+        if self.calls.should_ring(allowed) {
+            // Ignored while it is already ringing.
+            audio.player.play(AppSound::CallRinging);
+        } else {
+            audio.player.stop(AppSound::CallRinging);
+        }
+    }
+
+    fn announce_incoming_call(&self, call: &IncomingCall, cx: &App) {
+        if self.session_expired || !self.core.notifications_allowed_in(&call.room_id) {
+            return;
+        }
+        let (title, body) = call_state::incoming_notification(call);
+        desktop::show_notification(call.room_id.clone(), title, body, cx);
+        // A ring has its own sound, played by `sync_ringing`.
+        if call.kind == IncomingCallKind::Notify
+            && let Some(audio) = cx.try_global::<Audio>()
+        {
+            audio.player.play(AppSound::Notification);
+        }
     }
 
     fn update_focused_room(&self) {
@@ -171,6 +245,9 @@ impl AppState {
                     self.rail = RailSelection::default();
                     self.collapsed_spaces.clear();
                     self.pending_room = None;
+                    self.invites.clear();
+                    self.left_rooms.clear();
+                    self.show_members = false;
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
@@ -178,6 +255,8 @@ impl AppState {
                     self.own_presence = PresenceSettings::default();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
+                    self.notification_defaults = None;
+                    self.sync_ringing(cx);
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {
                     self.session_expired = false;
@@ -201,13 +280,34 @@ impl AppState {
                     self.rail = RailSelection::default();
                 }
                 self.spaces = spaces;
+                if self.reveal_pending
+                    && let Some(id) = self
+                        .pending_room
+                        .take_if(|id| self.spaces.iter().any(|space| &space.id == id))
+                {
+                    self.rail = RailSelection::Space(id);
+                }
             }
+            CoreEvent::Invites(invites) => {
+                // The entry disappears with the last invite.
+                if invites.is_empty() && self.rail == RailSelection::Invites {
+                    self.rail = RailSelection::default();
+                }
+                self.invites = invites;
+            }
+            CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
             CoreEvent::Rooms(rooms) => {
                 if let Some(id) = self
                     .pending_room
                     .take_if(|id| rooms.iter().any(|r| &r.id == id))
                 {
+                    if self.reveal_pending
+                        && let Some(room) = rooms.iter().find(|room| room.id == id)
+                    {
+                        self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+                    }
                     self.selected_room = Some(id);
+                    self.update_focused_room();
                 }
                 if let Some(id) = &self.selected_room
                     && !rooms.iter().any(|room| &room.id == id)
@@ -217,7 +317,10 @@ impl AppState {
                 }
                 self.rooms = rooms;
             }
-            CoreEvent::SessionExpired => self.session_expired = true,
+            CoreEvent::SessionExpired => {
+                self.session_expired = true;
+                self.sync_ringing(cx);
+            }
             CoreEvent::Encryption(status) => self.encryption = status,
             CoreEvent::Verification(flow) => {
                 if self.dismissed_verifications.contains(&flow.flow_id) {
@@ -237,7 +340,19 @@ impl AppState {
                     None => self.verifications.push(flow),
                 }
             }
-            CoreEvent::Call(event) => self.calls.apply(event),
+            CoreEvent::Call(event) => {
+                self.calls.apply(event);
+                self.sync_ringing(cx);
+            }
+            CoreEvent::IncomingCall(call) => {
+                self.announce_incoming_call(&call, cx);
+                self.calls.add_incoming(call);
+                self.sync_ringing(cx);
+            }
+            CoreEvent::IncomingCallEnded { room_id } => {
+                self.calls.end_incoming(&room_id);
+                self.sync_ringing(cx);
+            }
             CoreEvent::Notification {
                 room_id,
                 title,
@@ -247,11 +362,11 @@ impl AppState {
             } => {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
                     desktop::show_notification(room_id, title, body, cx);
-                    if let Some(audio) = cx.try_global::<crate::audio::Audio>() {
+                    if let Some(audio) = cx.try_global::<Audio>() {
                         audio.player.play(if is_highlight {
-                            crate::audio::AppSound::Mention
+                            AppSound::Mention
                         } else {
-                            crate::audio::AppSound::Message
+                            AppSound::Message
                         });
                     }
                 }
@@ -264,11 +379,22 @@ impl AppState {
             } => {
                 self.updates.announce(version, notes_url, asset);
             }
-            CoreEvent::OwnPresence(settings) => self.own_presence = settings,
+            CoreEvent::OwnPresence(settings) => {
+                self.own_presence = settings;
+                // Do Not Disturb silences a call that is ringing.
+                self.sync_ringing(cx);
+            }
+            CoreEvent::NotificationDefaults(defaults) => {
+                self.notification_defaults = Some(defaults);
+            }
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }
-            CoreEvent::Timeline { .. } | CoreEvent::Typing { .. } | CoreEvent::Thread { .. } => {
+            CoreEvent::Timeline { .. }
+            | CoreEvent::Typing { .. }
+            | CoreEvent::Thread { .. }
+            | CoreEvent::Members { .. }
+            | CoreEvent::RoomSettings(_) => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;

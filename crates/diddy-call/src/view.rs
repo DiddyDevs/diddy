@@ -106,6 +106,9 @@ pub struct CallParticipant {
 pub enum CallStatus {
     /// Fetching credentials and connecting to the media server.
     Connecting,
+    /// A one-to-one call we started, still waiting for the other person to
+    /// pick up. Leaving cancels the ring.
+    Ringing,
     Connected,
     /// Signalling or media is down and being restored.
     Reconnecting,
@@ -152,6 +155,14 @@ pub struct ShareSource {
     pub title: String,
     /// A single window rather than a whole screen.
     pub is_window: bool,
+}
+
+/// One device in a room's call, seen without joining it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallMember {
+    pub user_id: String,
+    /// Not known for every membership, e.g. in unencrypted rooms.
+    pub device_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]

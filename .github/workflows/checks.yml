@@ -1,7 +1,8 @@
 name: Checks
 
-# Formatting, lints and tests on Linux, macOS and Windows. Called by ci.yml (pull requests and
-# pushes to main) and by release.yml for commits that have no passed CI run yet.
+# Formatting, lints, tests and a build of the app on Linux, macOS and Windows. Called by ci.yml
+# (pull requests and pushes to main) and by release.yml for commits that have no passed CI run
+# yet.
 
 on:
   workflow_call:
@@ -22,6 +23,7 @@ env:
 
 jobs:
   fmt:
+    name: fmt
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -54,22 +56,18 @@ jobs:
           components: clippy
       - name: System packages (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake clang pkg-config \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
-            libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev \
-            libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev libglib2.0-dev
-      - name: Clang 21 for libwebrtc (Linux)
-        if: runner.os == 'Linux'
-        # webrtc-sys compiles against libwebrtc's hermetic libc++, which needs clang >= 21.
-        run: |
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21
-          echo "CC=clang-21" >> "$GITHUB_ENV"
-          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+        uses: ./.github/actions/linux-deps
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # PR builds reuse the cache from main but don't fill the quota with their own.
+          # Only main saves (PRs restore main's cache): the repository has 10 GB of cache, and
+          # one set of these three caches already takes about half of it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --all-targets --profile ci -- -D warnings
-      - run: cargo test --workspace --profile ci
+      # --locked: a pull request that changes the dependencies must commit the Cargo.lock that goes
+      # with them, or the release builds (which are --locked) fail later.
+      - run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+      # Builds the tests and the app itself: test binaries never reach every native library the
+      # app links (libwebrtc's screen capture needs GIO on Linux, for one). With --all-targets the
+      # features match `cargo test`, so the test run below compiles nothing again; a separate
+      # `cargo build -p diddy` resolved other features and took 2 to 3 minutes more.
+      - run: cargo build --workspace --all-targets --locked --profile ci
+      - run: cargo test --workspace --locked --profile ci
