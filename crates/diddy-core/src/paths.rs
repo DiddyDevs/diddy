@@ -75,6 +75,11 @@ impl AppPaths {
         self.data.join("session.json")
     }
 
+    /// What the welcome guide remembers, see [`crate::onboarding`].
+    pub fn onboarding_file(&self) -> PathBuf {
+        self.data.join("onboarding.json")
+    }
+
     /// The user's selected presence and optional status message.
     pub fn presence_file(&self) -> PathBuf {
         self.data.join("presence.json")
