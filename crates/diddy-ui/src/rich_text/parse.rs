@@ -135,20 +135,43 @@ fn tag(node: &Handle) -> Option<String> {
     }
 }
 
+/// Elements that start a block of their own; everything else is inline.
+fn is_block_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "p" | "pre" | "blockquote" | "ul" | "ol" | "hr" | "table" | "div" | "html" | "body"
+    ) || (tag.len() == 2 && tag.starts_with('h') && tag.as_bytes()[1].is_ascii_digit())
+}
+
+/// Ends the paragraph made of the inline nodes seen so far.
+fn flush_inlines(inline: &mut Vec<InlineRun>, out: &mut Vec<Block>) {
+    let runs = std::mem::take(inline);
+    if runs.iter().any(|run| !run.text.trim().is_empty()) {
+        out.push(Block::Paragraph(runs));
+    }
+}
+
 fn parse_block_children(parent: &Handle, out: &mut Vec<Block>) {
+    // Consecutive inline nodes (text, `<strong>`, `<a>`, …) outside any block
+    // are one paragraph. That is what a Markdown message without `<p>` looks
+    // like, e.g. `<strong>bold</strong> <em>italic</em>`.
+    let mut inline = Vec::new();
     for child in parent.children.borrow().iter() {
-        if tag(child).as_deref() == Some("mx-reply") {
-            continue;
+        let name = tag(child);
+        match name.as_deref() {
+            Some("script" | "style" | "iframe" | "object" | "svg" | "math" | "mx-reply") => {
+                continue;
+            }
+            Some(name) if is_block_tag(name) => {}
+            _ => {
+                parse_inline_node(child, Inherited::default(), None, None, &mut inline);
+                continue;
+            }
         }
-        match tag(child).as_deref() {
-            Some("script" | "style" | "iframe" | "object" | "svg" | "math") => continue,
+        flush_inlines(&mut inline, out);
+        match name.as_deref() {
             Some("p") => out.push(Block::Paragraph(parse_inlines(child, Inherited::default()))),
-            Some(h)
-                if h.len() == 2
-                    && h.starts_with('h')
-                    && h.as_bytes()[1].is_ascii_digit()
-                    && h != "hr" =>
-            {
+            Some(h) if h.len() == 2 && h.starts_with('h') && h.as_bytes()[1].is_ascii_digit() => {
                 out.push(Block::Heading {
                     level: h[1..].parse().unwrap_or(1),
                     content: parse_inlines(child, Inherited::default()),
@@ -173,28 +196,10 @@ fn parse_block_children(parent: &Handle, out: &mut Vec<Block>) {
             Some("hr") => out.push(Block::HorizontalRule),
             Some("table") => out.push(parse_table(child)),
             Some("div" | "html" | "body") => parse_block_children(child, out),
-            Some("img") => {
-                let runs = parse_inlines(child, Inherited::default());
-                if !runs.is_empty() {
-                    out.push(Block::Paragraph(runs));
-                }
-            }
-            Some(_) => {
-                let runs = parse_inlines(child, Inherited::default());
-                if !runs.is_empty() {
-                    out.push(Block::Paragraph(runs));
-                }
-            }
-            None => {
-                if let NodeData::Text { contents } = &child.data {
-                    let text = contents.borrow().to_string();
-                    if !text.trim().is_empty() {
-                        out.push(Block::Paragraph(linkify(&text, Inherited::default())));
-                    }
-                }
-            }
+            _ => {}
         }
     }
+    flush_inlines(&mut inline, out);
 }
 
 fn parse_list(node: &Handle) -> Block {
@@ -610,6 +615,39 @@ fn emoji_only(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn inline_markup_without_a_paragraph_is_one_paragraph() {
+        // What Diddy sends for "**bold** _italic_ `code` and a [link](…)":
+        // Markdown output without `<p>` around a single line.
+        let document = from_html(
+            "<strong>bold</strong> <em>italic</em> <code>code</code> and a <a href=\"https://example.org\">link</a>",
+        );
+        let [Block::Paragraph(runs)] = document.blocks.as_slice() else {
+            panic!("expected one paragraph, got {:?}", document.blocks);
+        };
+        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(text, "bold italic code and a link");
+        assert!(runs[0].style.bold && runs[2].style.italic && runs[4].style.code);
+        assert!(runs.last().is_some_and(|run| run.link.is_some()));
+    }
+
+    #[test]
+    fn inline_runs_end_at_the_next_block() {
+        let document = from_html("before <em>mid</em><ul><li>one</li></ul>after");
+        assert!(matches!(
+            document.blocks.as_slice(),
+            [Block::Paragraph(first), Block::List { .. }, Block::Paragraph(last)]
+                if first.iter().map(|r| r.text.as_str()).collect::<String>() == "before mid"
+                    && last[0].text == "after"
+        ));
+    }
+
+    #[test]
+    fn a_horizontal_rule_is_not_a_heading() {
+        let document = from_html("<p>a</p><hr><p>b</p>");
+        assert!(matches!(document.blocks[1], Block::HorizontalRule));
+    }
     use super::*;
     fn text(doc: &Document) -> String {
         blocks_text(&doc.blocks)
