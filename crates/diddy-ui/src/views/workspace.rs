@@ -14,7 +14,7 @@ use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
 use super::{CallPanel, SecurityCenter, Sidebar, SpaceRail, call};
 use crate::components::{Avatar, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex};
-use crate::emoji::{self, EmojiPicker, EmojiPickerEvent, StickerPicker, StickerPickerEvent};
+use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -35,8 +35,8 @@ pub struct Workspace {
     typing: TypingNotifier,
     /// Bumped on every edit; an idle timer only fires if it is still current.
     typing_generation: u64,
-    /// Open while the user picks an emoji for the composer.
-    emoji_picker: Option<Entity<EmojiPicker>>,
+    /// Open while the user picks an emoji or sticker for the composer.
+    board: Option<Entity<EmojiBoard>>,
     call_panel: Entity<CallPanel>,
     /// Reply/edit mode, the thread panel and the delete dialog.
     message_ui: actions::MessageUi,
@@ -54,8 +54,6 @@ pub struct Workspace {
     toolbar_open: bool,
     /// The composer's microphone button and the recording it runs.
     voice: Entity<VoiceRecorderButton>,
-    /// Open while the user picks a sticker for the selected room.
-    sticker_picker: Option<Entity<StickerPicker>>,
     /// The pages shown in place of the room.
     pages: pages::Pages,
     /// The `@`, `#`, `:` and `/` menu above the composer.
@@ -198,7 +196,7 @@ impl Workspace {
             timeline,
             typing: TypingNotifier::default(),
             typing_generation: 0,
-            emoji_picker: None,
+            board: None,
             call_panel,
             message_ui: Default::default(),
             attachments,
@@ -208,7 +206,6 @@ impl Workspace {
             notice: None,
             toolbar_open: false,
             voice,
-            sticker_picker: None,
             pages: Default::default(),
             autocomplete: None,
             members: None,
@@ -247,98 +244,74 @@ impl Workspace {
         .detach();
     }
 
-    fn toggle_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sticker_picker = None;
-        if self.emoji_picker.take().is_some() {
-            cx.notify();
-            return;
-        }
-        let recents = self
-            .state
-            .read(cx)
-            .core()
-            .data_dir()
-            .join("emoji-recents.json");
-        let picker = cx.new(|cx| EmojiPicker::new(recents, window, cx));
-        cx.subscribe_in(
-            &picker,
-            window,
-            |this, _, event: &EmojiPickerEvent, window, cx| {
-                if let EmojiPickerEvent::Picked(emoji) = event {
-                    this.composer
-                        .update(cx, |input, cx| input.insert(emoji, window, cx));
-                }
-                this.emoji_picker = None;
-                this.composer.focus_handle(cx).focus(window, cx);
-                cx.notify();
-            },
-        )
-        .detach();
-        self.emoji_picker = Some(picker);
-        cx.notify();
-    }
-
-    /// Loads the packs of the selected room and opens the sticker board; a
-    /// click on a sticker sends it. Failures show under the composer.
-    fn toggle_sticker_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.emoji_picker = None;
-        if self.sticker_picker.take().is_some() {
+    /// Opens the emoji board on `tab`, or closes it if it is open. An emoji goes
+    /// into the text, a click on a sticker sends it; failures show under the
+    /// composer.
+    fn toggle_board(&mut self, tab: BoardTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.board.take().is_some() {
             cx.notify();
             return;
         }
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
-        let request = self
+        let recents = self
             .state
             .read(cx)
             .core()
-            .sticker_packs(Some(room_id.clone()));
-        cx.spawn_in(window, async move |this, cx| {
-            let packs = request.await;
-            this.update_in(cx, |this, window, cx| {
-                // The user may have switched rooms while the packs loaded.
-                if this.state.read(cx).selected_room.as_deref() != Some(room_id.as_str()) {
-                    return;
-                }
-                match packs {
-                    Ok(packs) => this.open_sticker_picker(packs, window, cx),
-                    Err(err) => this.notice = Some(format!("{err:#}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn open_sticker_picker(
-        &mut self,
-        packs: Vec<diddy_core::StickerPack>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let picker = cx.new(|_| StickerPicker::new(packs));
+            .data_dir()
+            .join("emoji-recents.json");
+        let board = cx.new(|cx| EmojiBoard::new(tab, recents, window, cx));
         cx.subscribe_in(
-            &picker,
+            &board,
             window,
-            |this, _, event: &StickerPickerEvent, window, cx| {
-                let StickerPickerEvent::Picked(sticker) = event;
-                this.sticker_picker = None;
-                if let Some(room_id) = this.state.read(cx).selected_room.clone() {
-                    let request = this
-                        .state
-                        .read(cx)
-                        .core()
-                        .send_sticker(room_id, sticker.clone());
-                    this.show_notice_on_error(request, cx);
+            |this, _, event: &EmojiBoardEvent, window, cx| {
+                match event {
+                    EmojiBoardEvent::Emoji(emoji) => {
+                        this.composer
+                            .update(cx, |input, cx| input.insert(emoji, window, cx));
+                    }
+                    EmojiBoardEvent::Sticker(sticker) => {
+                        if let Some(room_id) = this.state.read(cx).selected_room.clone() {
+                            let request = this
+                                .state
+                                .read(cx)
+                                .core()
+                                .send_sticker(room_id, sticker.clone());
+                            this.show_notice_on_error(request, cx);
+                        }
+                    }
+                    EmojiBoardEvent::Dismissed => {}
                 }
+                this.board = None;
                 this.composer.focus_handle(cx).focus(window, cx);
                 cx.notify();
             },
         )
         .detach();
-        self.sticker_picker = Some(picker);
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .sticker_packs(Some(room_id.clone()));
+        let weak = board.downgrade();
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(packs) => {
+                weak.update(cx, |board, cx| board.set_packs(packs, cx)).ok();
+            }
+            Err(err) => {
+                weak.update(cx, |board, cx| board.set_packs(Vec::new(), cx))
+                    .ok();
+                this.update(cx, |this, cx| {
+                    this.notice = Some(format!("{err:#}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        self.board = Some(board);
+        cx.notify();
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
@@ -685,11 +658,13 @@ impl Workspace {
                             ))
                             .child(button("sticker", Icon::Sticker, "Sticker").on_click(
                                 cx.listener(|this, _, window, cx| {
-                                    this.toggle_sticker_picker(window, cx)
+                                    this.toggle_board(BoardTab::Sticker, window, cx)
                                 }),
                             ))
                             .child(button("emoji", Icon::Smile, "Emoji").on_click(cx.listener(
-                                |this, _, window, cx| this.toggle_emoji_picker(window, cx),
+                                |this, _, window, cx| {
+                                    this.toggle_board(BoardTab::Emoji, window, cx)
+                                },
                             )))
                             .child(
                                 div()
@@ -719,20 +694,11 @@ impl Workspace {
                                     ),
                             ),
                     )
-                    .children(self.sticker_picker.clone().map(|picker| {
-                        div()
-                            .absolute()
-                            .bottom(px(56.))
-                            .right(px(12.))
-                            .child(picker)
-                    }))
-                    .children(self.emoji_picker.clone().map(|picker| {
-                        div()
-                            .absolute()
-                            .bottom(px(56.))
-                            .right(px(12.))
-                            .child(picker)
-                    })),
+                    .children(
+                        self.board.clone().map(|board| {
+                            div().absolute().bottom(px(56.)).right(px(12.)).child(board)
+                        }),
+                    ),
             )
             .children(self.notice.clone().map(|notice| {
                 div()

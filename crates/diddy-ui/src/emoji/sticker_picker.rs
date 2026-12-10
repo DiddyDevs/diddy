@@ -26,6 +26,10 @@ pub struct StickerPicker {
     packs: Vec<StickerPack>,
     selected: usize,
     scroll: ScrollHandle,
+    /// The packs are still being fetched.
+    loading: bool,
+    /// Draws its own border and background; off inside the emoji board.
+    framed: bool,
 }
 
 impl EventEmitter<StickerPickerEvent> for StickerPicker {}
@@ -45,7 +49,30 @@ impl StickerPicker {
             packs: sticker_board_packs(packs),
             selected: 0,
             scroll: ScrollHandle::new(),
+            loading: false,
+            framed: true,
         }
+    }
+
+    /// A board whose packs arrive later, see [`StickerPicker::set_packs`].
+    pub fn loading() -> Self {
+        Self {
+            loading: true,
+            ..Self::new(Vec::new())
+        }
+    }
+
+    /// Leaves the border and background to the owner, like the emoji board.
+    pub fn unframed(mut self) -> Self {
+        self.framed = false;
+        self
+    }
+
+    pub fn set_packs(&mut self, packs: Vec<StickerPack>, cx: &mut Context<Self>) {
+        self.packs = sticker_board_packs(packs);
+        self.selected = 0;
+        self.loading = false;
+        cx.notify();
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -76,10 +103,24 @@ impl Render for StickerPicker {
             .w(px(CELL * COLUMNS as f32 + 24.))
             .p_3()
             .gap_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover);
+            .when(self.framed, |el| {
+                el.rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+            });
+        if self.loading {
+            return frame
+                .child(
+                    div()
+                        .h(px(CELL * 2.5))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::components::Spinner::new()),
+                )
+                .into_any_element();
+        }
         if self.packs.is_empty() {
             return frame.child(self.render_empty(cx)).into_any_element();
         }
