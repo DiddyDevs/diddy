@@ -125,7 +125,7 @@ impl CallView {
         tiles
     }
 
-    fn tile(&self, tile: Tile, small: bool, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn tile(&self, tile: Tile, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let key = tile.key.clone();
         let bg = if tile.share {
@@ -268,7 +268,6 @@ impl CallView {
                 };
                 cx.notify();
             }))
-            .when(focused, |el| el)
             .into_any_element()
     }
 
@@ -353,12 +352,11 @@ impl CallView {
             v_flex()
                 .size_full()
                 .gap(px(12.))
-                .children(focused.into_iter().map(|tile| {
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(self.tile(tile, false, true, cx))
-                }))
+                .children(
+                    focused
+                        .into_iter()
+                        .map(|tile| div().flex_1().min_h_0().child(self.tile(tile, false, cx))),
+                )
                 .when(!others.is_empty(), |el| {
                     el.child(
                         h_flex()
@@ -368,11 +366,7 @@ impl CallView {
                             .justify_center()
                             .gap(px(10.))
                             .overflow_x_scroll()
-                            .children(
-                                others
-                                    .into_iter()
-                                    .map(|tile| self.tile(tile, true, false, cx)),
-                            ),
+                            .children(others.into_iter().map(|tile| self.tile(tile, true, cx))),
                     )
                 })
                 .into_any_element()
@@ -386,11 +380,7 @@ impl CallView {
                 .grid_rows(rows)
                 .gap(px(10.))
                 .when(columns == 1, |el| el.max_w(px(1100.)).mx_auto())
-                .children(
-                    tiles
-                        .into_iter()
-                        .map(|tile| self.tile(tile, false, false, cx)),
-                )
+                .children(tiles.into_iter().map(|tile| self.tile(tile, false, cx)))
                 .into_any_element()
         };
         v_flex()

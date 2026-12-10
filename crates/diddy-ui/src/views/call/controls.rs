@@ -257,7 +257,6 @@ impl CallView {
             share_button.into_any_element()
         };
 
-        let more_open = self.menu.is_some_and(|(open, _)| open == BarMenu::More);
         let more = control_button(
             "bar-more",
             Icon::HorizontalDots,
@@ -277,7 +276,6 @@ impl CallView {
             this.device_menu = None;
             cx.notify();
         }));
-        let _ = more_open;
 
         let leave = h_flex()
             .id("bar-leave")

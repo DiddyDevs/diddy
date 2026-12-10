@@ -842,7 +842,14 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .items_stretch()
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                // Where dropped files wait to be sent has to be on screen.
+                if call_view {
+                    this.state.update(cx, |state, cx| {
+                        state.calls.chat_open = true;
+                        cx.notify();
+                    });
+                }
                 this.attachments.update(cx, |attachments, cx| {
                     attachments.stage_paths(paths.paths(), cx)
                 });
