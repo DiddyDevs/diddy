@@ -247,7 +247,7 @@ impl TextInput {
         self
     }
 
-    /// Draws only the text, for use inside a row that provides the fill.
+    /// Draws only the text, for use inside a composer or a row that provides the fill.
     pub fn bare(mut self, bare: bool) -> Self {
         self.bare = bare;
         self
