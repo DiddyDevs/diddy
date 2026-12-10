@@ -1,21 +1,21 @@
-# Flatpak manifest for Diddy.
+# Flatpak manifest for Diddy. It packs an already built release binary instead of compiling
+# one: the release pipeline builds the binary once on Ubuntu 22.04 for the .deb, .rpm and
+# AppImage, and the runtime below has every library it links (GLib/GIO, ALSA, xcb,
+# xkbcommon; Vulkan and Wayland are loaded at run time).
 #
 # Build and run locally (from the repository root):
+#   cargo build --release --locked -p diddy
 #   flatpak-builder --user --install --force-clean build-dir packaging/flatpak/app.diddy.Diddy.yml
 #   flatpak run app.diddy.Diddy
 #
-# cargo-sources.json is generated from Cargo.lock with the cargo generator
-# from flatpak-builder-tools (needs python3 with tomlkit and aiohttp):
-#   python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
-# (flatpak-cargo-generator.py lives in the cargo/ folder of
-# https://github.com/flatpak/flatpak-builder-tools). Regenerate it whenever
-# Cargo.lock changes; it is committed so that builds work offline.
+# Flathub only accepts builds from source. That needs a different module: the crates vendored
+# with flatpak-cargo-generator, libwebrtc as a source (its build script downloads it, and
+# flatpak-builder has no network) and clang 21 from the llvm21 SDK extension. See
+# docs/packaging.md.
 app-id: app.diddy.Diddy
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
-sdk-extensions:
-  - org.freedesktop.Sdk.Extension.rust-stable
 command: diddy
 finish-args:
   # Display servers and GPU access.
@@ -33,29 +33,21 @@ modules:
   - name: diddy
     buildsystem: simple
     build-options:
-      # The rust-stable extension ships cargo outside the default PATH.
-      append-path: /usr/lib/sdk/rust-stable/bin
-      env:
-        # The generated cargo config (source replacement for the vendored
-        # crates and git dependencies) is installed here by cargo-sources.json.
-        CARGO_HOME: /run/build/diddy/cargo
-        CARGO_NET_OFFLINE: 'true'
+      # The binary is stripped by the release profile; there is nothing to split off.
+      no-debuginfo: true
+      strip: false
     build-commands:
-      - cargo build --release --locked --manifest-path crates/diddy/Cargo.toml
-      - install -Dm755 target/release/diddy /app/bin/diddy
-      - install -Dm644 packaging/linux/app.diddy.Diddy.desktop /app/share/applications/app.diddy.Diddy.desktop
-      - install -Dm644 packaging/linux/app.diddy.Diddy.metainfo.xml /app/share/metainfo/app.diddy.Diddy.metainfo.xml
-      - install -Dm644 assets/icons/diddy-pink-rounded.svg /app/share/icons/hicolor/scalable/apps/app.diddy.Diddy.svg
+      - install -Dm755 diddy /app/bin/diddy
+      - install -Dm644 app.diddy.Diddy.desktop /app/share/applications/app.diddy.Diddy.desktop
+      - install -Dm644 app.diddy.Diddy.metainfo.xml /app/share/metainfo/app.diddy.Diddy.metainfo.xml
+      - install -Dm644 diddy-pink-rounded.svg /app/share/icons/hicolor/scalable/apps/app.diddy.Diddy.svg
     sources:
-      # The project itself; flatpak-builder resolves this relative to this
-      # manifest's directory (packaging/flatpak), so ../.. is the repo root.
-      # target/ and .git are skipped so a local build does not copy the whole
-      # build tree and git objects into the build directory.
-      - type: dir
-        path: ../..
-        skip:
-          - target
-          - .git
-      # All crate and git dependencies, plus the cargo config that points
-      # cargo at the vendored directory. Generated, see the note above.
-      - cargo-sources.json
+      # Paths are relative to this manifest's directory (packaging/flatpak).
+      - type: file
+        path: ../../target/release/diddy
+      - type: file
+        path: ../linux/app.diddy.Diddy.desktop
+      - type: file
+        path: ../linux/app.diddy.Diddy.metainfo.xml
+      - type: file
+        path: ../../assets/icons/diddy-pink-rounded.svg

@@ -22,20 +22,37 @@ pub struct LastNightly {
     pub published_at: i64,
 }
 
+/// What changed between the last nightly and the candidate commit (GitHub's compare API).
+pub struct Comparison {
+    /// `ahead`, `identical`, `behind` or `diverged`.
+    pub status: String,
+    /// The changed files. GitHub lists at most [`COMPARE_FILE_LIMIT`].
+    pub files: Vec<String>,
+}
+
+/// GitHub's compare API stops listing files here; a list this long may be cut short.
+pub const COMPARE_FILE_LIMIT: usize = 300;
+
+/// Files that change nothing in the app or the installers. ci.yml skips the checks for them
+/// (`paths-ignore`, keep both lists in step), and a nightly needs more than these.
+pub fn is_documentation(path: &str) -> bool {
+    path.ends_with(".md") || path.starts_with("docs/") || path == "LICENSE"
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Gate {
     pub release: bool,
     pub reason: String,
 }
 
-/// Whether an automatic run publishes a nightly: only when `main` moved since the last one and
-/// that one is at least six hours old. `status` is the GitHub compare status of the candidate
-/// commit against the last nightly's tag (`ahead`, `identical`, `behind` or `diverged`); it is
-/// only asked for when the age allows a release.
+/// Whether an automatic run publishes a nightly: only when `main` moved since the last one by
+/// more than documentation, and that one is at least six hours old. `compare` compares the
+/// last nightly's tag with the candidate commit; it is only asked for when the age allows a
+/// release.
 pub fn nightly_gate(
     last: Option<&LastNightly>,
     now: i64,
-    status: impl FnOnce() -> Result<String>,
+    compare: impl FnOnce() -> Result<Comparison>,
 ) -> Result<Gate> {
     let Some(last) = last else {
         return Ok(Gate {
@@ -51,16 +68,24 @@ pub fn nightly_gate(
             reason: format!("{} is only {hours:.1} h old (gap: 6 h).", last.tag),
         });
     }
-    let status = status()?;
-    Ok(if status == "ahead" {
-        Gate {
-            release: true,
-            reason: format!("New commits since {}, and it is older than 6 h.", last.tag),
-        }
-    } else {
+    let Comparison { status, files } = compare()?;
+    Ok(if status != "ahead" {
         Gate {
             release: false,
             reason: format!("No new commits since {} ({status}).", last.tag),
+        }
+    } else if !files.is_empty()
+        && files.len() < COMPARE_FILE_LIMIT
+        && files.iter().all(|file| is_documentation(file))
+    {
+        Gate {
+            release: false,
+            reason: format!("Only documentation changed since {}.", last.tag),
+        }
+    } else {
+        Gate {
+            release: true,
+            reason: format!("New commits since {}, and it is older than 6 h.", last.tag),
         }
     })
 }
@@ -70,6 +95,23 @@ pub fn nightly_gate(
 pub struct CiRun {
     pub status: String,
     pub conclusion: Option<String>,
+    /// The event that started the run (`push`, `workflow_dispatch`, `pull_request`, …).
+    pub event: String,
+}
+
+impl CiRun {
+    /// Whether the run checked exactly its head commit. Pull request runs check the merge of
+    /// the head into the base branch instead, so they verify nothing about the commit itself.
+    fn checks_its_commit(&self) -> bool {
+        matches!(
+            self.event.as_str(),
+            "push" | "workflow_dispatch" | "merge_group"
+        )
+    }
+
+    fn conclusion(&self) -> &str {
+        self.conclusion.as_deref().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,24 +122,24 @@ pub enum CiState {
     None,
 }
 
-/// State of the push CI runs of one commit. Any successful run counts (a re-run after a flake
-/// fixes a red commit); cancelled and skipped runs count as no run.
+/// State of the CI runs of one commit: pushes to main and dispatches (release.yml dispatches CI
+/// for the version bump it pushes). Any successful run counts (a re-run after a flake fixes a
+/// red commit); cancelled and skipped runs count as no run.
 pub fn ci_state(runs: &[CiRun]) -> CiState {
-    let completed = |run: &&CiRun| run.status == "completed";
+    let runs = runs.iter().filter(|run| run.checks_its_commit());
     if runs
-        .iter()
-        .filter(completed)
-        .any(|run| run.conclusion.as_deref() == Some("success"))
+        .clone()
+        .any(|run| run.status == "completed" && run.conclusion() == "success")
     {
         return CiState::Passed;
     }
-    if runs.iter().any(|run| run.status != "completed") {
+    if runs.clone().any(|run| run.status != "completed") {
         return CiState::Running;
     }
     let failed = ["failure", "timed_out", "startup_failure", "action_required"];
     if runs
-        .iter()
-        .any(|run| failed.contains(&run.conclusion.as_deref().unwrap_or_default()))
+        .into_iter()
+        .any(|run| failed.contains(&run.conclusion()))
     {
         return CiState::Failed;
     }
@@ -174,8 +216,19 @@ mod tests {
         }
     }
 
+    fn comparison(status: &str, files: &[&str]) -> Comparison {
+        Comparison {
+            status: status.to_owned(),
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+        }
+    }
+
     fn gate(last: Option<&LastNightly>, status: &str) -> Gate {
-        nightly_gate(last, 1_000_000, || Ok(status.to_owned())).unwrap()
+        gate_with_files(last, status, &["crates/diddy/src/main.rs"])
+    }
+
+    fn gate_with_files(last: Option<&LastNightly>, status: &str, files: &[&str]) -> Gate {
+        nightly_gate(last, 1_000_000, || Ok(comparison(status, files))).unwrap()
     }
 
     #[test]
@@ -197,10 +250,45 @@ mod tests {
         assert!(!gate(Some(&last(7)), "behind").release);
     }
 
+    #[test]
+    fn documentation_alone_makes_no_nightly() {
+        let old = last(7);
+        let docs = [
+            "README.md",
+            "docs/RELEASING.md",
+            "crates/diddy-ui/NOTES.md",
+            "LICENSE",
+        ];
+        assert!(!gate_with_files(Some(&old), "ahead", &docs).release);
+        let mixed = ["docs/RELEASING.md", "Cargo.lock"];
+        assert!(gate_with_files(Some(&old), "ahead", &mixed).release);
+        // No file list, or one GitHub may have cut short: assume code changed.
+        assert!(gate_with_files(Some(&old), "ahead", &[]).release);
+        let many = vec!["docs/page.md"; COMPARE_FILE_LIMIT];
+        assert!(gate_with_files(Some(&old), "ahead", &many).release);
+    }
+
+    #[test]
+    fn documentation_means_markdown_docs_and_the_license() {
+        assert!(is_documentation("docs/architecture.md"));
+        assert!(is_documentation("docs/images/diagram.svg"));
+        assert!(is_documentation("AGENTS.md"));
+        assert!(!is_documentation(
+            "packaging/linux/app.diddy.Diddy.metainfo.xml"
+        ));
+        assert!(!is_documentation(".github/workflows/ci.yml"));
+        assert!(!is_documentation("crates/docs/src/lib.rs"));
+    }
+
     fn run(status: &str, conclusion: Option<&str>) -> CiRun {
+        run_from("push", status, conclusion)
+    }
+
+    fn run_from(event: &str, status: &str, conclusion: Option<&str>) -> CiRun {
         CiRun {
             status: status.into(),
             conclusion: conclusion.map(str::to_owned),
+            event: event.into(),
         }
     }
 
@@ -225,6 +313,21 @@ mod tests {
         assert_eq!(
             ci_state(&[run("completed", Some("cancelled"))]),
             CiState::None
+        );
+    }
+
+    #[test]
+    fn only_runs_that_checked_the_commit_itself_count() {
+        // The dispatched run release.yml starts for its version bump verifies the commit.
+        let dispatched = run_from("workflow_dispatch", "completed", Some("success"));
+        assert_eq!(ci_state(&[dispatched]), CiState::Passed);
+        // A pull request run checked a merge commit, not this one.
+        let pull_request = run_from("pull_request", "completed", Some("success"));
+        assert_eq!(ci_state(&[pull_request]), CiState::None);
+        let pending_pr = run_from("pull_request", "in_progress", None);
+        assert_eq!(
+            ci_state(&[pending_pr, run("completed", Some("failure"))]),
+            CiState::Failed
         );
     }
 

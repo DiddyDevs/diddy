@@ -11,9 +11,15 @@
 #     APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD       (app-specific password)
 #     APPLE_API_KEY_PATH, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID   (App Store Connect key)
 #   DIDDY_DIST_DIR          output directory, default <repo>/dist
+#   DIDDY_BINARY_ARM64, DIDDY_BINARY_X86_64
+#                           already built `diddy` binaries for the two architectures
+#                           (both or neither). The release pipeline builds them in
+#                           parallel jobs; without them this script builds both.
+#   DIDDY_VERSION           version for the bundle and the file name, default the one in
+#                           Cargo.toml (see packaging/version.sh)
 #
-# Requires macOS with Xcode command line tools, rustup, and rsvg-convert
-# (`brew install librsvg`).
+# Requires macOS with Xcode command line tools, rsvg-convert (`brew install librsvg`)
+# and, unless the binaries are given, rustup.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -32,29 +38,42 @@ require() {
 		exit 1
 	fi
 }
-for tool in cargo lipo rsvg-convert iconutil codesign hdiutil python3; do
+for tool in lipo rsvg-convert iconutil codesign hdiutil python3; do
 	require "$tool"
 done
 
-# 1. Build both architectures with the locked dependency set.
-if command -v rustup >/dev/null 2>&1; then
-	rustup target add aarch64-apple-darwin x86_64-apple-darwin
+# 1. Build both architectures with the locked dependency set, unless they are given.
+arm64_binary=${DIDDY_BINARY_ARM64:-}
+x86_64_binary=${DIDDY_BINARY_X86_64:-}
+if [[ -n "$arm64_binary" || -n "$x86_64_binary" ]]; then
+	if [[ -z "$arm64_binary" || -z "$x86_64_binary" ]]; then
+		echo "error: set both DIDDY_BINARY_ARM64 and DIDDY_BINARY_X86_64, or neither" >&2
+		exit 1
+	fi
+else
+	require cargo
+	if command -v rustup >/dev/null 2>&1; then
+		rustup target add aarch64-apple-darwin x86_64-apple-darwin
+	fi
+	for target in aarch64-apple-darwin x86_64-apple-darwin; do
+		cargo build --locked --release -p diddy --target "$target"
+	done
+	arm64_binary="$root/target/aarch64-apple-darwin/release/diddy"
+	x86_64_binary="$root/target/x86_64-apple-darwin/release/diddy"
 fi
-for target in aarch64-apple-darwin x86_64-apple-darwin; do
-	cargo build --locked --release -p diddy --target "$target"
-done
 
 # 2. Join the two binaries into one universal executable.
-lipo -create -output "$work/diddy" \
-	"$root/target/aarch64-apple-darwin/release/diddy" \
-	"$root/target/x86_64-apple-darwin/release/diddy"
+lipo -create -output "$work/diddy" "$arm64_binary" "$x86_64_binary"
 lipo -info "$work/diddy"
+lipo "$work/diddy" -verify_arch arm64 x86_64
 
 # 3. Assemble the bundle.
 app="$work/Diddy.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$work/diddy" "$contents/MacOS/diddy"
+# Binaries handed over as workflow artifacts lose their executable bit.
+chmod 755 "$contents/MacOS/diddy"
 sed "s/__VERSION__/$bundle_version/g" "$packaging/macos/Info.plist" > "$contents/Info.plist"
 printf 'APPL????' > "$contents/PkgInfo"
 

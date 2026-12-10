@@ -1838,6 +1838,7 @@ dependencies = [
  "matrix-rtc-core",
  "matrix-rtc-transport",
  "matrix-sdk",
+ "pkg-config",
  "rodio",
  "tokio",
  "tracing",
