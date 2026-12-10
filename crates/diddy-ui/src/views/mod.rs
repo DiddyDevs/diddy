@@ -41,6 +41,6 @@ pub use connections::{OpenConnections, row_hint as connection_hint};
 pub use login::LoginView;
 pub use root::DiddyRoot;
 pub use security::SecurityCenter;
-pub use settings::{OpenProfileSettings, OpenSettings};
+pub use settings::{OpenDevicesSettings, OpenProfileSettings, OpenSettings};
 pub use sidebar::{Sidebar, SpaceRail};
 pub use workspace::Workspace;
