@@ -9,6 +9,7 @@ use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
 mod desktop;
 mod logging;
+mod single_instance;
 
 actions!(diddy, [Quit]);
 
@@ -20,6 +21,20 @@ fn main() -> Result<()> {
         Some(dir) => AppPaths::in_dir(dir),
         None => AppPaths::from_system()?,
     };
+    // A second start on the same profile shows the running Diddy instead.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let instance = match single_instance::claim(root.root_dir(), &args) {
+        Ok(single_instance::Start::Handed) => {
+            tracing::info!("Diddy already runs on this profile, showing its window");
+            return Ok(());
+        }
+        Ok(single_instance::Start::First(listener, token)) => Some((listener, token)),
+        Err(err) => {
+            tracing::warn!(%err, "could not check for a running Diddy");
+            None
+        }
+    };
+
     // The account that was open last; see `diddy_core::accounts`.
     let paths = diddy_core::accounts::startup_paths(&root);
     tracing::info!(
@@ -40,11 +55,29 @@ fn main() -> Result<()> {
         cx.set_global(audio);
         diddy_ui::init(core, events, settings_file, cx);
         install_actions(cx);
+        if let Some((listener, token)) = instance {
+            show_on_second_start(listener, token, cx);
+        }
         diddy_ui::open_main_window(cx);
         desktop::init(cx);
         cx.activate(true);
     });
     Ok(())
+}
+
+/// Shows the window when Diddy is started again. The arguments of that
+/// start are not used yet (#83 will).
+fn show_on_second_start(listener: std::net::TcpListener, token: String, cx: &mut App) {
+    let (starts, received) = async_channel::unbounded();
+    single_instance::serve(listener, token, move |args| {
+        let _ = starts.send_blocking(args);
+    });
+    cx.spawn(async move |cx| {
+        while let Ok(_args) = received.recv().await {
+            cx.update(diddy_ui::show_main_window);
+        }
+    })
+    .detach();
 }
 
 fn install_actions(cx: &mut App) {
