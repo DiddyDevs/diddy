@@ -79,6 +79,8 @@ pub enum ReplyState {
     Unavailable,
     Ready {
         sender: String,
+        /// Matrix ID of the sender, for their colour.
+        sender_id: String,
         /// Short plain text, see [`quote_snippet`].
         snippet: String,
     },
@@ -234,6 +236,7 @@ fn map_reply(details: &InReplyToDetails, name_of: &dyn Fn(&UserId) -> String) ->
     let state = match &details.event {
         TimelineDetails::Ready(event) => ReplyState::Ready {
             sender: embedded_sender(event, name_of),
+            sender_id: event.sender.to_string(),
             snippet: embedded_snippet(event),
         },
         TimelineDetails::Unavailable | TimelineDetails::Pending => ReplyState::Loading,

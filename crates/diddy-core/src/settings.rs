@@ -116,6 +116,8 @@ pub struct Settings {
     pub send_typing_notifications: bool,
     /// Off: rooms are marked read with a private receipt.
     pub send_read_receipts: bool,
+    /// Times on a 24-hour clock instead of `9:05 AM`.
+    pub hour24_clock: bool,
     /// Desktop notifications and their sounds.
     pub show_notifications: bool,
     pub call_devices: CallDevicePreferences,
@@ -130,6 +132,7 @@ impl Default for Settings {
             compact_layout: false,
             send_typing_notifications: true,
             send_read_receipts: true,
+            hour24_clock: false,
             show_notifications: true,
             call_devices: CallDevicePreferences::default(),
         }
@@ -209,6 +212,7 @@ mod tests {
             compact_layout: true,
             send_typing_notifications: false,
             send_read_receipts: false,
+            hour24_clock: true,
             show_notifications: false,
             call_devices: CallDevicePreferences {
                 microphone: Some("USB Microphone".into()),

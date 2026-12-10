@@ -132,6 +132,8 @@ pub struct Theme {
     pub list_active: Hsla,
     /// Raised panels and chips: folds `SurfaceVariant`.
     pub surface_variant: Hsla,
+    /// Its line colour (`ContainerLine`): borders of code, chips.
+    pub surface_variant_line: Hsla,
     /// Secondary buttons (`Secondary.Container` and its states).
     pub secondary: Hsla,
     pub secondary_hover: Hsla,
@@ -139,7 +141,7 @@ pub struct Theme {
     pub secondary_line: Hsla,
     /// Card and header hairlines (`Surface.ContainerLine`).
     pub card_line: Hsla,
-    /// Links in text (`Link.Main`).
+    /// Links in text and messages (`Link.Main`, `--tc-link`).
     pub link: Hsla,
     pub primary: Hsla,
     pub primary_hover: Hsla,
@@ -185,6 +187,7 @@ impl Theme {
             list_hover: rgba_of(0x000000, 0.045),
             list_active: rgba_of(0x000000, 0.06),
             surface_variant: rgb(0xf2f2f2).into(),
+            surface_variant_line: rgb(0xcccccc).into(),
             secondary: rgb(0xd9d9d9).into(),
             secondary_hover: rgb(0xcccccc).into(),
             secondary_active: rgb(0xbfbfbf).into(),
@@ -235,6 +238,7 @@ impl Theme {
             list_hover: rgba_of(0xffffff, 0.06),
             list_active: rgba_of(0xf2f2f2, 0.10),
             surface_variant: rgb(0x333333).into(),
+            surface_variant_line: rgb(0x595959).into(),
             secondary: rgb(0x404040).into(),
             secondary_hover: rgb(0x4d4d4d).into(),
             secondary_active: rgb(0x595959).into(),

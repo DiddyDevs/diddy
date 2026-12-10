@@ -162,12 +162,31 @@ pub fn typing_text(names: &[String]) -> Option<String> {
     }
 }
 
-/// Local time of day, e.g. `14:05`.
+/// Whether times are shown on a 24-hour clock (the setting; the previous
+/// client defaults to 12 hours). Set from the settings by [`set_24_hour_clock`].
+static HOUR24: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_24_hour_clock(on: bool) {
+    HOUR24.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Local time of day: `9:05 AM`, or `09:05` on a 24-hour clock.
 pub fn clock_label<Tz: TimeZone>(time: &DateTime<Tz>) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    time.format("%H:%M").to_string()
+    clock_label_with(time, HOUR24.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn clock_label_with<Tz: TimeZone>(time: &DateTime<Tz>, hour24: bool) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    if hour24 {
+        time.format("%H:%M").to_string()
+    } else {
+        time.format("%-I:%M %p").to_string()
+    }
 }
 
 /// Label of a date divider relative to `today`.
@@ -508,7 +527,8 @@ mod tests {
     #[test]
     fn time_and_day_labels() {
         let time = Utc.with_ymd_and_hms(2026, 12, 3, 14, 5, 9).unwrap();
-        assert_eq!(clock_label(&time), "14:05");
+        assert_eq!(clock_label_with(&time, true), "14:05");
+        assert_eq!(clock_label_with(&time, false), "2:05 PM");
 
         let day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
         assert_eq!(day_label(day, day), "Today");
