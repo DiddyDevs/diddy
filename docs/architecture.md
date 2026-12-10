@@ -175,7 +175,12 @@ a vanished UI receiver can never block the core.
    calls `activate`. A failed login deletes the fresh store. Registration
    ([`service/register.rs`](../crates/diddy-core/src/service/register.rs))
    walks the server's UIAA flow (dummy, registration token, terms, captcha or
-   e-mail fallback, browser signup) and finishes the same way.
+   e-mail fallback, browser signup) and finishes the same way. "Forget
+   Password?" resets the password by email without signing in
+   ([`service/password_reset.rs`](../crates/diddy-core/src/service/password_reset.rs)):
+   `requestToken` mails a link, and once it is opened `POST /account/password`
+   with the `m.login.email.identity` stage sets the new one. OAuth servers
+   (MSC3861) get their account page instead.
 
    Browser login (OAuth 2.0, MSC3861;
    [`service/oauth.rs`](../crates/diddy-core/src/service/oauth.rs), shared UI
@@ -522,6 +527,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/service/members.rs`](../crates/diddy-core/src/service/members.rs) — Watches the member list of the open member panel (`CoreEvent::Members`).
 - [`src/service/register.rs`](../crates/diddy-core/src/service/register.rs) — Registration: UIAA flow handling (token, terms, captcha/e-mail fallback), browser-signup fallback, username normalisation.
 - [`src/service/oauth.rs`](../crates/diddy-core/src/service/oauth.rs) — Browser login as `Core` commands: login options, begin/complete/cancel, account management link.
+- [`src/service/password_reset.rs`](../crates/diddy-core/src/service/password_reset.rs) — Password reset by email ("Forget Password?") as `Core` commands: request the mail (or name the account page of OAuth servers), set the new password once the link was opened, cancel.
 - [`src/service/oauth/tests.rs`](../crates/diddy-core/src/service/oauth/tests.rs) — Browser login, restore, token rotation and logout against a mock homeserver and issuer.
 - [`src/service/timelines.rs`](../crates/diddy-core/src/service/timelines.rs) — Room timelines: build/cache (LRU 3), open/close, back-pagination, read receipts (debounced), typing, send/retry/abort.
 - [`src/service/message_actions.rs`](../crates/diddy-core/src/service/message_actions.rs) — Replies, edits, deletions, reactions and threads as `Core` commands; open/close/paginate the thread timeline (`CoreEvent::Thread`), room permissions.
@@ -529,6 +535,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/paths.rs`](../crates/diddy-core/src/paths.rs) — `AppPaths`: data directory and the locations of every persisted file.
 - [`src/session.rs`](../crates/diddy-core/src/session.rs) — `StoredSession` (Matrix or OAuth tokens), `session.json` load/save/remove with keychain integration and atomic writes.
 - [`src/oauth.rs`](../crates/diddy-core/src/oauth.rs) — OAuth building blocks: client metadata, server discovery (`LoginOptions`), the loopback redirect listener, the per-issuer client id store.
+- [`src/password_reset.rs`](../crates/diddy-core/src/password_reset.rs) — Password reset rules: email and new-password checks, the `m.login.email.identity` stage, reading the server's answers and their wording.
 - [`src/keychain.rs`](../crates/diddy-core/src/keychain.rs) — `Keychain` trait (testable) and `OsKeychain` over the `keyring` crate.
 - [`src/settings.rs`](../crates/diddy-core/src/settings.rs) — `Settings` struct, forward-compatible load/save, font-scale clamping.
 - [`src/room_state.rs`](../crates/diddy-core/src/room_state.rs) — One pass over the known rooms into `RoomState` (names, counts, DM partners, space children, invites, left rooms).
@@ -592,6 +599,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/login.rs`](../crates/diddy-ui/src/views/login.rs) — Login form: password and/or "Continue with <server>", depending on what the homeserver offers.
 - [`src/views/register.rs`](../crates/diddy-ui/src/views/register.rs) — Registration wizard UI driven by `RegistrationStep`s, or just the browser sign-up where the server requires it.
 - [`src/views/oauth.rs`](../crates/diddy-ui/src/views/oauth.rs) — Shared by login and register: server lookup while typing, opening the browser, the waiting/cancel state.
+- [`src/views/reset_password.rs`](../crates/diddy-ui/src/views/reset_password.rs) — The reset-password page behind "Forget Password?": email and new password, "Verification Request Sent" with Continue, or the account website on OAuth servers.
 - [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, security, sign out).
 - [`src/views/sidebar/membership.rs`](../crates/diddy-ui/src/views/sidebar/membership.rs) — The invite list, the left rooms and the sidebar's create/join/leave menus.
 - [`src/views/room_dialogs.rs`](../crates/diddy-ui/src/views/room_dialogs.rs) — Dialogs to join, create, leave and forget rooms and to invite someone.
