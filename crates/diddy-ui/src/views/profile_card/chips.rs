@@ -1,0 +1,511 @@
+//! The chips below the profile (Share, server, power, mutual rooms and
+//! options) and the menus they open.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, Point, SharedString,
+    Stateful, anchored, deferred, div, point, px,
+};
+
+use super::{CardMenu, Copied, Mutual, ProfileCard, ProfileCardEvent};
+use crate::components::{Avatar, Glyph, Spinner, Tooltip, h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::profile_card_model::{
+    group_mutual_rooms, invite_candidates, mutual_rooms_label, server_of, server_url, user_link,
+};
+use crate::profile_model::parse_color;
+use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+
+const CHIP_HEIGHT: f32 = 26.;
+const MENU_WIDTH: f32 = 200.;
+/// Where a chip's menu opens relative to the click on the chip.
+const MENU_OFFSET: Point<Pixels> = point(px(-16.), px(16.));
+
+/// A pill-shaped chip; `tone` colours it (foreign server, copied).
+fn chip(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful<Div> {
+    let (bg, border, fg) = match tone {
+        Some(tone) => (tone.opacity(0.12), tone.opacity(0.4), tone),
+        None => (
+            theme.surface_variant,
+            theme.surface_variant_line,
+            theme.foreground,
+        ),
+    };
+    let hover = match tone {
+        Some(tone) => tone.opacity(0.2),
+        None => theme.secondary_hover,
+    };
+    h_flex()
+        .id(id)
+        .flex_none()
+        .max_w(px(220.))
+        .h(px(CHIP_HEIGHT))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded_full()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(font_size::CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(move |el| el.bg(hover))
+}
+
+/// The small round dot in a power tag's colour.
+fn color_dot(color: Option<&str>, theme: &Theme) -> Div {
+    let color = color
+        .and_then(parse_color)
+        .unwrap_or(theme.muted_foreground);
+    div().flex_none().size(px(10.)).rounded_full().bg(color)
+}
+
+/// The icon at the start of a chip: a chevron while its menu is open.
+fn lead(open: bool, glyph: Icon) -> Glyph {
+    icon(if open { Icon::ChevronBottom } else { glyph }, px(14.))
+}
+
+/// A menu below a chip, closed by a click outside it.
+fn menu_popover(
+    id: &'static str,
+    position: Point<Pixels>,
+    on_dismiss: impl Fn(&mut gpui::Window, &mut App) + 'static,
+    body: impl IntoElement,
+    theme: &Theme,
+) -> AnyElement {
+    deferred(
+        anchored()
+            .position(position + MENU_OFFSET)
+            .snap_to_window_with_margin(px(8.))
+            .child(
+                v_flex()
+                    .id(id)
+                    .occlude()
+                    .min_w(px(160.))
+                    .max_w(px(MENU_WIDTH + 80.))
+                    .max_h(px(420.))
+                    .overflow_y_scroll()
+                    .p_1()
+                    .rounded(radius::CONTROL)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .text_color(theme.foreground)
+                    .text_size(px(font_size::BODY))
+                    .shadow_lg()
+                    .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
+                    .child(body),
+            ),
+    )
+    .with_priority(2)
+    .into_any_element()
+}
+
+/// A row of a chip menu with just a label.
+fn menu_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    critical: bool,
+    disabled: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    menu_row(id, critical, disabled, theme).child(div().flex_1().truncate().child(label.into()))
+}
+
+/// An empty row of a chip menu, for rows with more than a label.
+fn menu_row(
+    id: impl Into<ElementId>,
+    critical: bool,
+    disabled: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let color = if critical {
+        theme.danger
+    } else {
+        theme.foreground
+    };
+    h_flex()
+        .id(id)
+        .h(px(32.))
+        .px_2()
+        .gap_2()
+        .rounded_md()
+        .text_color(color)
+        .when(disabled, |el| el.opacity(0.5))
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(|el| el.bg(theme.list_hover))
+                .active(|el| el.bg(theme.list_active))
+        })
+}
+
+fn separator(theme: &Theme) -> Div {
+    div().my_1().h(px(1.)).bg(theme.border)
+}
+
+fn heading(text: &'static str, theme: &Theme) -> Div {
+    div()
+        .px_2()
+        .pt_1()
+        .text_size(px(font_size::CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.muted_foreground)
+        .child(text)
+}
+
+impl ProfileCard {
+    fn toggle_menu(&mut self, menu: CardMenu, event: &ClickEvent, cx: &mut Context<Self>) {
+        self.menu = match self.menu {
+            Some((open, _)) if open == menu => None,
+            _ => Some((menu, event.position())),
+        };
+        cx.notify();
+    }
+
+    fn menu_open(&self, menu: CardMenu) -> bool {
+        self.menu.is_some_and(|(open, _)| open == menu)
+    }
+
+    /// The chips row of the card.
+    pub(super) fn chips(&self, own: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let state = self.state.read(cx);
+        let own_server = state.own_user_id().and_then(server_of).map(str::to_owned);
+        let user_id = self.user.id.clone();
+
+        let share = chip(
+            "profile-chip-share",
+            (self.copied == Some(Copied::Share)).then_some(theme.success),
+            &theme,
+        )
+        .child(if self.copied == Some(Copied::Share) {
+            icon(Icon::Check, px(14.))
+        } else {
+            lead(self.menu_open(CardMenu::Share), Icon::Link)
+        })
+        .child("Share")
+        .on_click(cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Share, event, cx)));
+
+        let server = server_of(&user_id).map(|server| {
+            let foreign = own_server.as_deref() != Some(server);
+            let tone = if self.copied == Some(Copied::Server) {
+                Some(theme.success)
+            } else if foreign {
+                Some(theme.warning)
+            } else {
+                None
+            };
+            chip("profile-chip-server", tone, &theme)
+                .child(if self.copied == Some(Copied::Server) {
+                    icon(Icon::Check, px(14.))
+                } else {
+                    lead(self.menu_open(CardMenu::Server), Icon::Server)
+                })
+                .child(div().truncate().child(server.to_owned()))
+                .on_click(
+                    cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Server, event, cx)),
+                )
+        });
+
+        let power = self.moderation.as_ref().map(|moderation| {
+            let tag = moderation.target_tag();
+            let creator = moderation.target_creator;
+            let busy = self.power_busy;
+            chip(
+                "profile-chip-power",
+                creator.then_some(theme.success),
+                &theme,
+            )
+            .map(|el| {
+                if busy {
+                    el.child(Spinner::new().size(px(12.)))
+                } else if self.menu_open(CardMenu::Power) {
+                    el.child(icon(Icon::ChevronBottom, px(14.)))
+                } else {
+                    el.child(color_dot(tag.color.as_deref(), &theme))
+                }
+            })
+            .child(div().truncate().child(tag.name))
+            .when(!creator, |el| {
+                el.on_click(
+                    cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Power, event, cx)),
+                )
+            })
+        });
+
+        let mutual = (!own).then(|| match &self.mutual {
+            Mutual::Failed => None,
+            Mutual::Loading => Some(
+                chip("profile-chip-mutual", None, &theme)
+                    .cursor_default()
+                    .child(Spinner::new().size(px(12.)))
+                    .child(mutual_rooms_label(None)),
+            ),
+            Mutual::Loaded(rooms) => {
+                let count = rooms.len();
+                Some(
+                    chip("profile-chip-mutual", None, &theme)
+                        .child(mutual_rooms_label(Some(count)))
+                        .map(|el| {
+                            if count == 0 {
+                                el.cursor_default().opacity(0.6)
+                            } else {
+                                el.on_click(cx.listener(|this, event, _, cx| {
+                                    this.toggle_menu(CardMenu::Mutual, event, cx)
+                                }))
+                            }
+                        }),
+                )
+            }
+        });
+
+        let options =
+            (!own).then(|| {
+                chip("profile-chip-options", None, &theme)
+                    .px(px(8.))
+                    .map(|el| {
+                        if self.blocking {
+                            el.child(Spinner::new().size(px(12.)))
+                        } else {
+                            el.child(icon(Icon::HorizontalDots, px(14.)))
+                        }
+                    })
+                    .tooltip(|_, cx| Tooltip::text("More options", cx))
+                    .on_click(cx.listener(|this, event, _, cx| {
+                        this.toggle_menu(CardMenu::Options, event, cx)
+                    }))
+            });
+
+        h_flex()
+            .pt_1()
+            .flex_wrap()
+            .gap_1p5()
+            .child(share)
+            .children(server)
+            .children(power)
+            .children(mutual.flatten())
+            .children(options)
+            .into_any_element()
+    }
+
+    /// The open chip menu, if any.
+    pub(super) fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (menu, position) = self.menu?;
+        let theme = cx.theme().clone();
+        let dismiss = {
+            let view = cx.weak_entity();
+            move |_: &mut gpui::Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.close_menu(cx)).ok();
+            }
+        };
+        let body = match menu {
+            CardMenu::Share => self.share_menu(&theme, cx),
+            CardMenu::Server => self.server_menu(&theme, cx)?,
+            CardMenu::Power => self.power_menu(&theme, cx)?,
+            CardMenu::Mutual => self.mutual_menu(&theme, cx)?,
+            CardMenu::Options => self.options_menu(&theme, cx),
+        };
+        Some(menu_popover(
+            "profile-card-menu",
+            position,
+            dismiss,
+            body,
+            &theme,
+        ))
+    }
+
+    fn share_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.user.id.clone();
+        let link = user_link(&id);
+        v_flex()
+            .child(
+                menu_item("share-copy-id", "Copy User ID", false, false, theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.copy(id.clone(), Copied::Share, cx);
+                    }),
+                ),
+            )
+            .child(
+                menu_item("share-copy-link", "Copy User Link", false, false, theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.copy(link.clone(), Copied::Share, cx);
+                    }),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn server_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let server = server_of(&self.user.id)?.to_owned();
+        let own_server = self
+            .state
+            .read(cx)
+            .own_user_id()
+            .and_then(server_of)
+            .map(str::to_owned);
+        let foreign = own_server.as_deref() != Some(server.as_str());
+        let (copy, explore, open) = (server.clone(), server.clone(), server_url(&server));
+        Some(
+            v_flex()
+                .child(
+                    menu_item("server-copy", "Copy Server", false, false, theme).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.copy(copy.clone(), Copied::Server, cx);
+                        }),
+                    ),
+                )
+                .child(
+                    menu_item("server-explore", "Explore Community", false, false, theme).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            cx.emit(ProfileCardEvent::ExploreServer(explore.clone()));
+                        }),
+                    ),
+                )
+                .child(separator(theme))
+                .child(
+                    menu_item("server-open", "Open in Browser", foreign, false, theme).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.close_menu(cx);
+                            cx.open_url(&open);
+                        }),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn power_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let moderation = self.moderation.as_ref()?;
+        let current = moderation.target_power;
+        let rows = moderation.tags.powers().into_iter().map(|power| {
+            let tag = moderation.tags.tag(power);
+            let allowed = moderation.may_assign(power) && !self.power_busy;
+            let selected = power == current;
+            menu_row(
+                SharedString::from(format!("power-level-{power}")),
+                false,
+                !allowed && !selected,
+                theme,
+            )
+            .child(color_dot(tag.color.as_deref(), theme))
+            .child(div().flex_1().truncate().child(tag.name.clone()))
+            .when(selected, |el| {
+                el.text_color(theme.primary)
+                    .child(icon(Icon::Check, px(14.)))
+            })
+            .when(allowed && !selected, |el| {
+                el.on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.pick_power(power, window, cx);
+                }))
+            })
+        });
+        Some(v_flex().children(rows).into_any_element())
+    }
+
+    fn mutual_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Mutual::Loaded(ids) = &self.mutual else {
+            return None;
+        };
+        let state = self.state.read(cx);
+        let groups = group_mutual_rooms(ids, &state.rooms, &state.spaces);
+        let mut body = v_flex().w(px(MENU_WIDTH)).gap_1();
+        for (title, entries) in groups.sections() {
+            body = body.child(heading(title, theme));
+            for entry in entries {
+                let room_id = entry.id.clone();
+                body = body.child(
+                    menu_row(
+                        SharedString::from(format!("mutual-{}", entry.id)),
+                        false,
+                        false,
+                        theme,
+                    )
+                    .child(
+                        Avatar::new(entry.name.clone())
+                            .seed(entry.id.clone())
+                            .image(entry.avatar_url.clone())
+                            .radius(px(6.))
+                            .size(px(20.)),
+                    )
+                    .child(div().flex_1().truncate().child(entry.name.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        let room_id = room_id.clone();
+                        this.state
+                            .update(cx, |state, cx| state.reveal_room(room_id, cx));
+                        cx.emit(ProfileCardEvent::Close);
+                    })),
+                );
+            }
+        }
+        Some(body.into_any_element())
+    }
+
+    fn options_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let blocked = self.ignored == Some(true);
+        let state = self.state.read(cx);
+        let mutual: &[String] = match &self.mutual {
+            Mutual::Loaded(ids) => ids,
+            _ => &[],
+        };
+        let can_invite =
+            !invite_candidates(&state.rooms, &state.spaces, mutual, self.room_id.as_deref())
+                .is_empty();
+        let moderation = self
+            .moderation
+            .as_ref()
+            .map(|m| m.menu_actions())
+            .unwrap_or_default();
+        v_flex()
+            .child(
+                menu_item(
+                    "options-block",
+                    if blocked {
+                        "Unblock User"
+                    } else {
+                        "Block User"
+                    },
+                    true,
+                    self.blocking,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.toggle_block(cx);
+                })),
+            )
+            .when(can_invite || !moderation.is_empty(), |el| {
+                el.child(separator(theme))
+            })
+            .when(can_invite, |el| {
+                el.child(
+                    menu_item("options-invite", "Invite to Room", false, false, theme).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.menu = None;
+                            this.open_invite(window, cx);
+                        }),
+                    ),
+                )
+            })
+            .children(moderation.into_iter().map(|action| {
+                menu_item(
+                    SharedString::from(format!("options-{action:?}")),
+                    action.menu_label(),
+                    true,
+                    false,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.open_moderation(action, window, cx);
+                }))
+            }))
+            .into_any_element()
+    }
+}
