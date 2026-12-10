@@ -150,11 +150,6 @@ pub fn can_edit_message(is_own: bool, has_event_id: bool, kind: Editable) -> boo
     is_own && has_event_id && kind == Editable::Text
 }
 
-/// Removes the legacy reply fallback (`> <@alice:example.org> quoted`, then a
-/// blank line) that older clients put in front of a reply's body. The
-/// timeline already strips it for the message itself; this covers quoted
-/// events, edit prefills and copied text. A body that merely starts with a
-/// Markdown quote is left alone, because the fallback always names the user.
 /// The reason sent with a report: the user's text, or the previous client's
 /// fallback when it is blank.
 pub fn report_reason(reason: &str) -> String {
@@ -166,6 +161,27 @@ pub fn report_reason(reason: &str) -> String {
     }
 }
 
+/// One event as "View Source" shows it: the JSON the client works with
+/// (decrypted, for an encrypted event) and, for an encrypted event, the event
+/// as the server sent it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventSource {
+    pub decrypted: String,
+    pub original: Option<String>,
+}
+
+/// A message and its edits, oldest edit first, for "View Source".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageSource {
+    pub main: EventSource,
+    pub edits: Vec<EventSource>,
+}
+
+/// Removes the legacy reply fallback (`> <@alice:example.org> quoted`, then a
+/// blank line) that older clients put in front of a reply's body. The
+/// timeline already strips it for the message itself; this covers quoted
+/// events, edit prefills and copied text. A body that merely starts with a
+/// Markdown quote is left alone, because the fallback always names the user.
 pub fn strip_reply_fallback(body: &str) -> &str {
     let is_fallback_start = |line: &str| {
         line.starts_with("> <@")

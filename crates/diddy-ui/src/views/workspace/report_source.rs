@@ -3,17 +3,24 @@
 //! dialog next to them.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Entity, Focusable, FontWeight, Window, div, px};
+use gpui::{AnyElement, Entity, Focusable, FontWeight, Window, div, hsla, px};
 
 use super::Workspace;
 use crate::assets::MONO_FONT;
-use crate::components::{Button, InputEvent, Modal, TextInput, v_flex};
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::components::{Button, InputEvent, Modal, TextInput, h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::theme::ActiveTheme as _;
 use crate::views::message_actions::copy_text;
 use crate::views::message_dialogs::{
-    COPY_LABEL, REPORT_FAILED, REPORT_TITLE, REPORT_WARNING, REPORTED, SOURCE_TITLE, pretty_source,
-    report_button_label,
+    COPY_LABEL, REPORT_FAILED, REPORT_TITLE, REPORT_WARNING, REPORTED, SOURCE_TITLE,
+    report_button_label, source_text,
 };
+
+/// The previous client's text viewer is a folds `Modal` of size 500.
+const SOURCE_MAX_WIDTH: f32 = 802.;
+const SOURCE_MAX_HEIGHT: f32 = 684.;
+/// folds `T400`, the size of the viewer's `<pre>`.
+const SOURCE_TEXT_SIZE: f32 = 15.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum ReportStatus {
@@ -31,9 +38,11 @@ pub(super) struct PendingReport {
     status: ReportStatus,
 }
 
-/// The event JSON of a message, shown in the view-source dialog.
+/// The event JSON of a message, shown in the view-source dialog: a read-only
+/// field, so that parts of it can be selected and copied.
 pub(super) struct SourceView {
     text: String,
+    field: Entity<TextInput>,
 }
 
 impl Workspace {
@@ -115,11 +124,12 @@ impl Workspace {
     }
 
     /// Opens the event JSON of a message of the open room (or of its open
-    /// thread), fetched from the timeline.
+    /// thread), fetched from the timeline, with its edits.
     pub(super) fn open_source(
         &mut self,
         event_id: String,
         thread_root: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(room_id) = self.message_ui.room.clone() else {
@@ -130,17 +140,35 @@ impl Workspace {
             .read(cx)
             .core()
             .message_source(room_id, thread_root, event_id);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let source = match request.await {
-                Ok(Some(raw)) => pretty_source(&raw),
+                Ok(Some(source)) => source_text(&source),
                 Ok(None) => "This event is not in the timeline (yet).".to_owned(),
                 Err(err) => {
                     tracing::warn!("reading the event source failed: {err:#}");
                     "The event source could not be read.".to_owned()
                 }
             };
-            this.update(cx, |this, cx| {
-                this.message_ui.source = Some(SourceView { text: source });
+            this.update_in(cx, |this, window, cx| {
+                let field = cx.new(|cx| {
+                    TextInput::new(window, cx)
+                        .multiline(true)
+                        .read_only(true)
+                        .bare(true)
+                        .text_size(SOURCE_TEXT_SIZE)
+                        .default_value(source.clone())
+                });
+                cx.subscribe_in(&field, window, |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEscape) {
+                        this.close_source(cx);
+                    }
+                })
+                .detach();
+                field.focus_handle(cx).focus(window, cx);
+                this.message_ui.source = Some(SourceView {
+                    text: source,
+                    field,
+                });
                 cx.notify();
             })
             .ok();
@@ -197,36 +225,96 @@ impl Workspace {
         )
     }
 
-    /// The view-source dialog, to be the last child of the workspace.
+    /// The view-source dialog, to be the last child of the workspace: the
+    /// previous client's text viewer, with a back arrow, "Source Code" and a
+    /// "Copy All" chip above the JSON.
     pub(super) fn render_source_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let source = self.message_ui.source.as_ref()?;
         let theme = cx.theme().clone();
         let text = source.text.clone();
-        let copy = Button::new("source-copy", COPY_LABEL)
-            .ghost()
-            .on_click(cx.listener(move |_, _, _, cx| copy_text(text.clone(), cx)));
-        let close = Button::new("source-close", "Close")
-            .primary()
+        let back = div()
+            .id("source-close")
+            .flex_none()
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|el| el.bg(theme.ghost_hover))
+            .active(|el| el.bg(theme.ghost_active))
+            .child(icon(Icon::ArrowLeft, px(16.)))
             .on_click(cx.listener(|this, _, _, cx| this.close_source(cx)));
+        let copy = div()
+            .id("source-copy")
+            .flex_none()
+            .h(px(32.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .bg(theme.primary)
+            .text_color(theme.primary_foreground)
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|el| el.bg(theme.primary_hover))
+            .active(|el| el.bg(theme.primary_active))
+            .child(COPY_LABEL)
+            .on_click(cx.listener(move |_, _, _, cx| copy_text(text.clone(), cx)));
+        let header = h_flex()
+            .flex_none()
+            .h(px(48.))
+            .px(px(8.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(back)
+                    .child(div().truncate().text_size(px(14.)).child(SOURCE_TITLE)),
+            )
+            .child(copy);
+        let body = div()
+            .id("message-source-text")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(24.))
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .font_family(MONO_FONT)
+            .child(source.field.clone());
         Some(
-            Modal::new("message-source", SOURCE_TITLE)
-                .width(px(640.))
+            div()
+                .id("message-source")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(16.))
+                .bg(hsla(0., 0., 0., if theme.dark { 0.6 } else { 0.4 }))
+                .occlude()
                 .child(
-                    div()
-                        .id("message-source-text")
-                        .max_h(px(420.))
-                        .overflow_y_scroll()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.list_hover)
-                        .font_family(MONO_FONT)
-                        .text_size(px(font_size::BODY))
-                        .child(source.text.clone()),
+                    v_flex()
+                        .w_full()
+                        .max_w(px(SOURCE_MAX_WIDTH))
+                        .h(px(SOURCE_MAX_HEIGHT))
+                        .max_h_full()
+                        .overflow_hidden()
+                        .rounded(px(8.))
+                        .bg(theme.popover)
+                        .text_color(theme.foreground)
+                        .shadow_lg()
+                        .child(header)
+                        .child(body),
                 )
-                .footer(copy)
-                .footer(close)
                 .into_any_element(),
         )
     }

@@ -12,15 +12,19 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
 use matrix_sdk::Room;
 use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::room::{IncludeRelations, RelationsOptions};
+use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
+use matrix_sdk::ruma::api::client::room::get_room_event;
+use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
-use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::message_actions::RoomPermissions;
+use crate::message_actions::{EventSource, MessageSource, RoomPermissions};
 use crate::outgoing::{Outgoing, text_content};
 use crate::timeline::{NameCache, TimelineUpdate};
 
@@ -224,25 +228,47 @@ impl Core {
         })
     }
 
-    /// The event as JSON, for the developer's "View Source". Encrypted events
-    /// come back decrypted, as the timeline holds them. Resolves to `None` if
-    /// the event is not in the timeline (yet).
+    /// The event as JSON, for the developer's "View Source", with its edits
+    /// as the previous client shows them. Encrypted events come decrypted, as
+    /// the timeline holds them, and as the server sent them (fetched on
+    /// demand; left out if that fails). Resolves to `None` if the event is
+    /// not in the timeline (yet).
     pub fn message_source(
         &self,
         room_id: String,
         thread_root: Option<String>,
         event_id: String,
-    ) -> CoreFuture<Option<String>> {
+    ) -> CoreFuture<Option<MessageSource>> {
         let core = self.clone();
         self.run(async move {
             let timeline = core
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
             let id = EventId::parse(&event_id)?;
-            Ok(timeline
-                .item_by_event_id(&id)
-                .await
-                .and_then(|item| item.original_json().map(|raw| raw.json().get().to_owned())))
+            let Some(item) = timeline.item_by_event_id(&id).await else {
+                return Ok(None);
+            };
+            let Some(decrypted) = item.original_json().map(|raw| raw.json().get().to_owned())
+            else {
+                return Ok(None);
+            };
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
+            let original = if item.encryption_info().is_some() {
+                server_json(&room, &id).await
+            } else {
+                None
+            };
+            let edits = edit_sources(&room, &id).await;
+            Ok(Some(MessageSource {
+                main: EventSource {
+                    decrypted,
+                    original,
+                },
+                edits,
+            }))
         })
     }
 
@@ -436,6 +462,48 @@ impl Core {
             });
         }
     }
+}
+
+/// The event as the server holds it: still encrypted for an encrypted event.
+async fn server_json(room: &Room, event_id: &EventId) -> Option<String> {
+    let request = get_room_event::v3::Request::new(room.room_id().to_owned(), event_id.to_owned());
+    match room.client().send(request).await {
+        Ok(response) => Some(response.event.json().get().to_owned()),
+        Err(err) => {
+            warn!("fetching the original of {event_id} failed: {err}");
+            None
+        }
+    }
+}
+
+/// The edits of a message, oldest first, for "View Source". Errors leave the
+/// list empty: the message itself is still worth showing.
+async fn edit_sources(room: &Room, event_id: &EventId) -> Vec<EventSource> {
+    let options = RelationsOptions {
+        dir: Direction::Forward,
+        limit: Some(UInt::from(50u32)),
+        include_relations: IncludeRelations::RelationsOfType(RelationType::Replacement),
+        ..Default::default()
+    };
+    let relations = match room.relations(event_id.to_owned(), options).await {
+        Ok(relations) => relations,
+        Err(err) => {
+            warn!("fetching the edits of {event_id} failed: {err}");
+            return Vec::new();
+        }
+    };
+    let mut edits = Vec::with_capacity(relations.chunk.len());
+    for edit in relations.chunk {
+        let original = match (edit.encryption_info(), edit.event_id()) {
+            (Some(_), Some(id)) => server_json(room, id).await,
+            _ => None,
+        };
+        edits.push(EventSource {
+            decrypted: edit.raw().json().get().to_owned(),
+            original,
+        });
+    }
+    edits
 }
 
 #[cfg(test)]

@@ -313,10 +313,11 @@ pub fn reaction_chips(
         let key = group.key.clone();
         let tip: SharedString = reaction_tooltip(group).into();
         // Quiet grey chips; ours in the primary container (previous client).
-        let (fill, fill_hover, border, text) = if group.own {
+        let (fill, fill_hover, fill_active, border, text) = if group.own {
             (
                 theme.primary_container,
                 theme.primary_container.opacity(0.85),
+                theme.primary_container.opacity(0.75),
                 theme.primary.opacity(0.45),
                 theme.primary_on_container,
             )
@@ -324,6 +325,7 @@ pub fn reaction_chips(
             (
                 theme.foreground.opacity(0.06),
                 theme.foreground.opacity(0.11),
+                theme.foreground.opacity(0.15),
                 theme.foreground.opacity(0.10),
                 theme.foreground,
             )
@@ -348,6 +350,9 @@ pub fn reaction_chips(
             .when(interactive, |el| {
                 el.cursor_pointer()
                     .hover(move |style| style.bg(fill_hover))
+                    // The previous client also shrinks the chip to 96 % while
+                    // pressed; GPUI elements have no scale transform.
+                    .active(move |style| style.bg(fill_active))
                     .on_click(move |_, window, cx| {
                         handler(MessageAction::React(key.clone()), window, cx)
                     })
