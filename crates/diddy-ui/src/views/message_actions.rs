@@ -1,23 +1,26 @@
 //! Building blocks shared by the room timeline and the thread panel for
-//! working with a message: the hover bar, the context menu, reaction chips,
-//! the quote of a replied-to message, the thread summary and the emoji picker
-//! for reactions.
+//! working with a message: the sender link, the hover bar, the context menu,
+//! reaction chips, the quote of a replied-to message, the thread summary and
+//! the emoji picker for reactions.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use diddy_core::{EventItem, ReactionGroup, ReplyPreview, ReplyState, ThreadSummary};
+use diddy_core::{EventItem, ReactionGroup, ReplyPreview, ReplyState, ThreadSummary, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, Hsla, Pixels, Point,
-    SharedString, Subscription, Window, anchored, deferred, div, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
+    FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Subscription, Window, anchored,
+    deferred, div, px,
 };
 
 use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::message_model::{Available, reaction_tooltip, thread_reply_label};
-use crate::theme::{Theme, font_size};
+use crate::profile_model::name_color;
+use crate::state::AppState;
+use crate::theme::{ActiveTheme as _, Theme, font_size};
 
 /// What the user asked for on one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +55,42 @@ pub enum MessageIntent {
     OpenThread {
         root_event_id: String,
     },
+    /// A sender's name or avatar was clicked.
+    OpenProfile(UserRef),
+}
+
+/// Something that stands for a sender (their avatar or name): clicking it
+/// opens their profile card.
+pub fn sender_link<V: EventEmitter<MessageIntent>>(
+    id: ElementId,
+    sender: &UserRef,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let sender = sender.clone();
+    div()
+        .id(id)
+        .cursor_pointer()
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(MessageIntent::OpenProfile(sender.clone()));
+        }))
+}
+
+/// The sender's name above their messages, in the colour of their profile.
+pub fn sender_name<V: EventEmitter<MessageIntent>>(
+    id: ElementId,
+    sender: &UserRef,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let state = AppState::global(cx);
+    state.update(cx, |state, cx| state.ensure_profile(&sender.id, cx));
+    let color = name_color(&sender.id, state.read(cx).profile(&sender.id), cx.theme());
+    sender_link(id, sender, cx)
+        .min_w_0()
+        .truncate()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .hover(|style| style.underline())
+        .child(sender.name.clone())
 }
 
 pub fn copy_text(text: String, cx: &mut App) {
@@ -302,6 +341,7 @@ pub fn reply_quote(
     reply: &ReplyPreview,
     handler: &ActionHandler,
     theme: &Theme,
+    cx: &App,
 ) -> AnyElement {
     let (who, who_id, text) = match &reply.state {
         ReplyState::Ready {
@@ -318,7 +358,8 @@ pub fn reply_quote(
     };
     let event_id = reply.event_id.clone();
     let handler = handler.clone();
-    let color = theme.user_color(&who_id);
+    let profile = AppState::global(cx).read(cx).profile(&who_id);
+    let color = name_color(&who_id, profile, theme);
     h_flex()
         .id(ElementId::NamedInteger("reply-quote".into(), row as u64))
         .relative()

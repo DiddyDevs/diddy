@@ -18,9 +18,17 @@ enum Entry {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Variant {
+    /// Cropped to a square of this many logical pixels.
+    Square(u32),
+    /// Scaled down with its own aspect ratio, for profile banners.
+    Banner,
+}
+
 #[derive(Default)]
 struct ImageCache {
-    entries: HashMap<(String, u32), Entry>,
+    entries: HashMap<(String, Variant), Entry>,
 }
 
 impl Global for ImageCache {}
@@ -28,7 +36,16 @@ impl Global for ImageCache {}
 /// The thumbnail of `mxc_uri` at `size` logical pixels, or `None` while it
 /// loads or if it failed. Asks for twice the size so HiDPI screens stay sharp.
 pub fn thumbnail(mxc_uri: &str, size: u32, cx: &mut App) -> Option<Arc<Image>> {
-    let key = (mxc_uri.to_owned(), size);
+    load(mxc_uri, Variant::Square(size), cx)
+}
+
+/// The profile banner at `mxc_uri`, or `None` while it loads or if it failed.
+pub fn banner(mxc_uri: &str, cx: &mut App) -> Option<Arc<Image>> {
+    load(mxc_uri, Variant::Banner, cx)
+}
+
+fn load(mxc_uri: &str, variant: Variant, cx: &mut App) -> Option<Arc<Image>> {
+    let key = (mxc_uri.to_owned(), variant);
     let cache = cx.default_global::<ImageCache>();
     match cache.entries.get(&key) {
         Some(Entry::Ready(image)) => return Some(image.clone()),
@@ -37,12 +54,15 @@ pub fn thumbnail(mxc_uri: &str, size: u32, cx: &mut App) -> Option<Arc<Image>> {
     }
     cache.entries.insert(key.clone(), Entry::Loading);
 
-    let pixels = size.saturating_mul(2);
-    let request =
-        AppState::global(cx)
-            .read(cx)
-            .core()
-            .fetch_thumbnail(key.0.clone(), pixels, pixels);
+    let state = AppState::global(cx);
+    let core = state.read(cx).core();
+    let request = match variant {
+        Variant::Square(size) => {
+            let pixels = size.saturating_mul(2);
+            core.fetch_thumbnail(key.0.clone(), pixels, pixels)
+        }
+        Variant::Banner => core.fetch_scaled_thumbnail(key.0.clone(), 800, 600),
+    };
     cx.spawn(async move |cx| {
         let entry = match request.await {
             Ok(bytes) => match sniff_format(&bytes) {

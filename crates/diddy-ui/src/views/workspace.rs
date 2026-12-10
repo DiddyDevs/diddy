@@ -9,6 +9,7 @@ use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
+use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
@@ -24,6 +25,7 @@ mod actions;
 mod autocomplete;
 mod membership;
 mod pages;
+mod profiles;
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -66,6 +68,8 @@ pub struct Workspace {
     members_room: Option<String>,
     /// People and rooms inserted from the menu into the text being written.
     mentions: Vec<diddy_core::Mention>,
+    /// The profile card of the user whose name was clicked.
+    profile_card: Option<Entity<ProfileCard>>,
 }
 
 impl Workspace {
@@ -243,6 +247,7 @@ impl Workspace {
             members: None,
             members_room: None,
             mentions: Vec::new(),
+            profile_card: None,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -850,6 +855,7 @@ impl Render for Workspace {
             .child(self.room_menu.clone())
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
+            .children(self.profile_card.clone())
             .children(self.viewer.clone())
     }
 }

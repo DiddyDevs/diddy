@@ -869,6 +869,10 @@ impl Sidebar {
         };
         let own = state.own_presence.clone();
         let own_avatar = state.own_avatar_url.clone();
+        let own_name = state.profile(&user_id).map_or_else(
+            || state_display_name(&user_id),
+            |profile| profile.name().to_owned(),
+        );
         let status = own.status_message.clone().unwrap_or_else(|| {
             match own.presence {
                 Presence::Online => "Online",
@@ -933,7 +937,7 @@ impl Sidebar {
                                         .text_size(px(font_size::BODY))
                                         .line_height(px(18.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(state_display_name(&user_id)),
+                                        .child(own_name),
                                 )
                                 .child(
                                     div()
@@ -961,7 +965,7 @@ impl Sidebar {
 }
 
 /// The part before the colon of a Matrix ID, without the `@`, as the name
-/// until profile names reach the sidebar.
+/// until the own profile is loaded.
 fn state_display_name(user_id: &str) -> String {
     user_id
         .strip_prefix('@')

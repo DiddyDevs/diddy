@@ -128,14 +128,13 @@ pub const INDEX: [Entry; 11] = [
     },
     Entry {
         page: Page::Profile,
-        keywords: "avatar name banner badge card status",
+        keywords: "avatar picture name colour color banner badge card bio links pronouns",
         titles: &[
             "Preview",
             "Display name",
             "Card",
             "Avatar",
-            "Status",
-            "Layout",
+            "About",
             "Share your profile with others",
         ],
     },

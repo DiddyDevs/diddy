@@ -14,6 +14,7 @@ mod media_cache;
 pub mod media_model;
 pub mod membership_model;
 pub mod message_model;
+pub mod profile_model;
 pub mod rail;
 pub mod rich_text;
 pub mod settings;
@@ -123,6 +124,7 @@ pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::setting
         settings.send_read_receipts,
     );
     core.set_update_checks(settings.check_updates_at_start);
+    core.set_show_options_rooms(settings.developer_tools);
 }
 
 fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {
