@@ -174,6 +174,25 @@ impl TimelineView {
         }
     }
 
+    /// Scrolls to the message another view opened ([`AppState::open_event`])
+    /// once it is among the loaded ones. One further back than the loaded
+    /// history stays unshown until the timeline can load around any event
+    /// (#198); opening another room forgets it.
+    fn show_pending_event(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(room_id) = self.room_id.as_deref() else {
+            return;
+        };
+        let Some(event_id) = state.pending_event(room_id).map(str::to_owned) else {
+            return;
+        };
+        if index_of_event(&self.items, &event_id).is_some() {
+            self.scroll_to_event(&event_id, cx);
+            self.state
+                .update(cx, |state, _| state.clear_pending_event());
+        }
+    }
+
     fn on_message_action(
         &mut self,
         event: &EventItem,
@@ -256,6 +275,7 @@ impl TimelineView {
     fn sync_room(&mut self, cx: &mut Context<Self>) {
         let selected = self.state.read(cx).selected_room.clone();
         if selected == self.room_id {
+            self.show_pending_event(cx);
             return;
         }
         let core = self.state.read(cx).core().clone();
@@ -328,6 +348,7 @@ impl TimelineView {
         if self.loaded && self.event_count() < MIN_EVENTS_ON_OPEN {
             self.paginate(cx);
         }
+        self.show_pending_event(cx);
         cx.notify();
     }
 

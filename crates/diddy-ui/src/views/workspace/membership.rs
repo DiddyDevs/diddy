@@ -115,6 +115,7 @@ impl Workspace {
             })
             .ok();
         });
+        let menu = search_item(menu, &room_id);
         let menu = room_menu::notification_items(menu, &self.room_menu, &room_id, cx).separator();
         Some(
             room_menu::settings_item(menu, &self.room_menu, &room_id)
@@ -142,4 +143,14 @@ impl Workspace {
             .is_open()
             .then(|| self.membership.dialogs.clone())
     }
+}
+
+/// "Search Messages": message search limited to the room, as the first entry
+/// of the previous client's room menu.
+fn search_item(menu: ContextMenu, room_id: &str) -> ContextMenu {
+    let scope = crate::search_model::SearchScope::Room(room_id.to_owned());
+    menu.item("Search Messages", None, false, move |_, _, cx| {
+        let page = crate::state::Page::MessageSearch(scope.clone());
+        crate::state::AppState::global(cx).update(cx, |state, cx| state.open_page(page, cx));
+    })
 }

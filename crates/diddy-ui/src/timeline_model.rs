@@ -214,6 +214,32 @@ pub fn local_day_label(timestamp_ms: u64) -> String {
     })
 }
 
+/// When a message outside the timeline was sent, as the previous client's
+/// `Time` shows it: `9:05 AM` today, `Yesterday 9:05 AM`, else
+/// `3 Dec 2026 9:05 AM`.
+pub fn stamp_label<Tz: TimeZone>(time: &DateTime<Tz>, today: NaiveDate, hour24: bool) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let clock = clock_label_with(time, hour24);
+    match today.signed_duration_since(time.date_naive()).num_days() {
+        0 => clock,
+        1 => format!("Yesterday {clock}"),
+        _ => format!("{} {clock}", time.format("%-d %b %Y")),
+    }
+}
+
+/// [`stamp_label`] for a timestamp in milliseconds, in local time.
+pub fn local_stamp_label(timestamp_ms: u64) -> String {
+    local_time(timestamp_ms).map_or_else(String::new, |time| {
+        stamp_label(
+            &time,
+            Local::now().date_naive(),
+            HOUR24.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    })
+}
+
 /// How often "typing" is renewed while the user keeps typing. Shorter than the
 /// 4 s the server keeps a notice alive.
 pub const TYPING_RENEW: Duration = Duration::from_secs(3);
@@ -536,6 +562,21 @@ mod tests {
         assert_eq!(
             day_label(day, NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
             "Thursday, 3 December 2026"
+        );
+    }
+
+    #[test]
+    fn stamps_name_the_day_unless_it_is_today() {
+        let time = Utc.with_ymd_and_hms(2026, 12, 3, 14, 5, 9).unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        assert_eq!(stamp_label(&time, day, false), "2:05 PM");
+        assert_eq!(
+            stamp_label(&time, day.succ_opt().unwrap(), true),
+            "Yesterday 14:05"
+        );
+        assert_eq!(
+            stamp_label(&time, NaiveDate::from_ymd_opt(2027, 1, 9).unwrap(), false),
+            "3 Dec 2026 2:05 PM"
         );
     }
 

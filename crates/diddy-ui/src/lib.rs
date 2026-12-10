@@ -19,6 +19,7 @@ pub mod message_model;
 pub mod profile_model;
 pub mod rail;
 pub mod rich_text;
+pub mod search_model;
 pub mod settings;
 pub mod space_model;
 pub mod state;
@@ -53,6 +54,12 @@ pub fn init(
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
     components::init(cx);
+    // Anywhere in the app, like the previous client's Mod+K.
+    cx.bind_keys([gpui::KeyBinding::new(
+        "secondary-k",
+        views::ToggleQuickSearch,
+        None,
+    )]);
     apply_settings_to_core(&core, &settings::current(cx));
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);

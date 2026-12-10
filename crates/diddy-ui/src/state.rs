@@ -19,6 +19,7 @@ use crate::components::IdleTracker;
 use crate::desktop;
 use crate::idle;
 use crate::rail::{self, RailSelection};
+use crate::search_model::SearchScope;
 use crate::views::update_banner::Updates;
 
 /// A page shown in place of the selected room.
@@ -28,6 +29,8 @@ pub enum Page {
     Explore,
     /// Everything a space lists, joined or not (its ID).
     Lobby(String),
+    /// Message search, over the rooms the scope stands for.
+    MessageSearch(SearchScope),
 }
 
 pub struct GlobalAppState(pub Entity<AppState>);
@@ -87,6 +90,8 @@ pub struct AppState {
     pub switched_account: Option<ConnectionProfile>,
     /// The threads of the open room, with that room's id.
     threads: Option<(String, Rc<RoomThreads>)>,
+    /// A message to show once its room is open: room and event id.
+    pending_event: Option<(String, String)>,
 }
 
 /// Whether `now` has an invitation that `before` did not.
@@ -142,6 +147,7 @@ impl AppState {
             core_generation: 0,
             switched_account: None,
             threads: None,
+            pending_event: None,
         }
     }
 
@@ -266,10 +272,32 @@ impl AppState {
     }
 
     pub fn select_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+        // A message waiting to be shown elsewhere is no longer wanted.
+        self.pending_event.take_if(|(room, _)| *room != room_id);
         self.selected_room = Some(room_id);
         self.page = None;
         self.update_focused_room();
         cx.notify();
+    }
+
+    /// Opens a message from outside its room (search results, the inbox):
+    /// moves to its room and asks the timeline to show it.
+    pub fn open_event(&mut self, room_id: String, event_id: String, cx: &mut Context<Self>) {
+        self.pending_event = Some((room_id.clone(), event_id));
+        self.reveal_room(room_id, cx);
+    }
+
+    /// The message [`Self::open_event`] asked for, if it is in `room_id`.
+    pub fn pending_event(&self, room_id: &str) -> Option<&str> {
+        self.pending_event
+            .as_ref()
+            .filter(|(room, _)| room == room_id)
+            .map(|(_, event)| event.as_str())
+    }
+
+    /// The timeline showed the message, or gave up on it.
+    pub fn clear_pending_event(&mut self) {
+        self.pending_event = None;
     }
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
@@ -470,6 +498,7 @@ impl AppState {
                     self.calls = CallUiState::default();
                     self.notification_defaults = None;
                     self.threads = None;
+                    self.pending_event = None;
                     self.sync_ringing(cx);
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {

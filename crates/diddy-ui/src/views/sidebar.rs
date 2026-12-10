@@ -22,6 +22,7 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
+use crate::search_model::SearchScope;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
@@ -201,24 +202,6 @@ impl Sidebar {
                 }
                 cx.notify();
             })
-        })
-        .detach();
-    }
-
-    /// Reports a planned feature whose backend is still open (`diddy_core::planned`).
-    fn show_not_implemented(
-        &mut self,
-        request: diddy_core::CoreFuture<impl Send + 'static>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = request.await {
-                this.update(cx, |this, cx| {
-                    this.notice = Some(format!("{err:#}").into());
-                    cx.notify();
-                })
-                .ok();
-            }
         })
         .detach();
     }
@@ -598,12 +581,8 @@ impl Sidebar {
                     "Message Search",
                     &theme,
                     cx.listener(|this, _, _, cx| {
-                        let request =
-                            this.state
-                                .read(cx)
-                                .core()
-                                .search_messages(String::new(), None, None);
-                        this.show_not_implemented(request, cx);
+                        let page = Page::MessageSearch(SearchScope::Home);
+                        this.state.update(cx, |state, cx| state.open_page(page, cx));
                     }),
                 ))
                 .child(div().h(px(12.)).flex_none())
