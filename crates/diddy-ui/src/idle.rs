@@ -1,9 +1,8 @@
 //! Feeds keyboard and mouse activity into [`AppState`] and polls for
 //! inactivity, which publishes the user as idle until they return.
 //!
-//! The user is idle after [`IDLE_AFTER`] without input to Diddy *and* without
-//! input anywhere else on the computer. GPUI only sees its own windows, so the
-//! system-wide part comes from [`diddy_idle`]: Windows, macOS, Linux/X11 and
+//! The user is idle after [`IDLE_AFTER`] without input anywhere on the computer.
+//! GPUI only sees its own windows, so that comes from [`diddy_idle`]: Windows, macOS, Linux/X11 and
 //! Linux/Wayland compositors with `ext-idle-notify-v1`. Where there is no such
 //! source (GNOME on Wayland) only Diddy's own input counts, and working in
 //! another application for [`IDLE_AFTER`] also reads as idle.
@@ -61,10 +60,12 @@ pub(crate) fn init(cx: &mut App) {
 
     let system = SystemIdle::new(idle_after());
     cx.spawn(async move |cx| {
+        // The first poll comes at once: a user who is away when Diddy starts
+        // is idle from the first moment they are signed in.
         loop {
-            cx.background_executor().timer(POLL_EVERY).await;
             let system_idle = system.as_ref().and_then(SystemIdle::is_idle);
             state.update(cx, |state, cx| state.poll_idle(system_idle, cx));
+            cx.background_executor().timer(POLL_EVERY).await;
         }
     })
     .detach();

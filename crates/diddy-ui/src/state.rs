@@ -298,11 +298,14 @@ impl AppState {
     /// can say.
     pub(crate) fn poll_idle(&mut self, system_idle: Option<bool>, cx: &mut Context<Self>) {
         let now = Instant::now();
-        self.idle.set_system_idle(system_idle);
         // Someone talking in a call is present without touching the app.
-        if self.calls.active_room().is_some() {
+        let in_call = self.calls.active_room().is_some();
+        tracing::debug!(?system_idle, in_call, "idle poll");
+        if in_call {
             self.idle.record_input(now);
         }
+        self.idle
+            .set_system_idle(system_idle.map(|idle| idle && !in_call));
         self.report_idle(now, cx);
     }
 
@@ -310,6 +313,7 @@ impl AppState {
         let signed_in =
             matches!(self.session, SessionState::LoggedIn { .. }) && !self.session_expired;
         if let Some(idle) = self.idle.report(now, signed_in) {
+            tracing::info!("automatic idle: {}", if idle { "away" } else { "back" });
             let request = self.core.set_idle(idle);
             cx.background_spawn(async move {
                 if let Err(err) = request.await {

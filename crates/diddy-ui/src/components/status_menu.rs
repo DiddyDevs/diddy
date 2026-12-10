@@ -148,9 +148,10 @@ impl Render for StatusMenu {
 /// says about input anywhere, then [`report`](Self::report) after input and on
 /// a timer; it returns a value only when `Core::set_idle` needs to be called.
 ///
-/// The user is idle when Diddy got no input for the timeout *and* the system
-/// has not seen any either. Without a system source only Diddy's own input
-/// counts.
+/// With a system source, the system decides: it has seen every input Diddy
+/// has, and more. Only input to Diddy after the last system answer overrides
+/// it, so the return to online is immediate. Without a source, Diddy's own
+/// input and the timeout decide.
 #[derive(Clone, Debug)]
 pub struct IdleTracker {
     timeout: Duration,
@@ -162,6 +163,9 @@ pub struct IdleTracker {
     /// computer has been without input for the timeout. `None` when it cannot
     /// say.
     system_idle: Option<bool>,
+    /// Whether Diddy got input after `system_idle` was read, which makes that
+    /// answer out of date.
+    input_since_system: bool,
 }
 
 impl IdleTracker {
@@ -171,16 +175,19 @@ impl IdleTracker {
             last_input: now,
             reported: false,
             system_idle: None,
+            input_since_system: false,
         }
     }
 
     /// Records the answer of the system-wide idle source.
     pub fn set_system_idle(&mut self, idle: Option<bool>) {
         self.system_idle = idle;
+        self.input_since_system = false;
     }
 
     pub fn record_input(&mut self, now: Instant) {
         self.last_input = now;
+        self.input_since_system = true;
     }
 
     /// The new idle state, if it differs from what was last reported. Nothing
@@ -191,8 +198,10 @@ impl IdleTracker {
             self.reported = false;
             return None;
         }
-        let idle = now.saturating_duration_since(self.last_input) >= self.timeout
-            && self.system_idle.unwrap_or(true);
+        let idle = match self.system_idle {
+            Some(system_idle) => system_idle && !self.input_since_system,
+            None => now.saturating_duration_since(self.last_input) >= self.timeout,
+        };
         (idle != self.reported).then(|| {
             self.reported = idle;
             idle
@@ -258,6 +267,22 @@ mod tests {
         let mut tracker = IdleTracker::new(TIMEOUT, start);
         tracker.set_system_idle(None);
         assert_eq!(tracker.report(at(start, 5), true), Some(true));
+    }
+
+    #[test]
+    fn a_user_who_is_away_when_the_app_starts_is_idle_at_once() {
+        let start = Instant::now();
+        let mut tracker = IdleTracker::new(TIMEOUT, start);
+        // Starting the app is not input: the system knows nobody was there.
+        tracker.set_system_idle(Some(true));
+        assert_eq!(tracker.report(start, true), Some(true));
+        // Input brings them back; the next system answer agrees.
+        tracker.record_input(at(start, 1));
+        assert_eq!(tracker.report(at(start, 1), true), Some(false));
+        tracker.set_system_idle(Some(false));
+        assert_eq!(tracker.report(at(start, 2), true), None);
+        tracker.set_system_idle(Some(true));
+        assert_eq!(tracker.report(at(start, 3), true), Some(true));
     }
 
     #[test]
