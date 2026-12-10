@@ -9,11 +9,11 @@ use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
-use super::{CallPanel, SecurityCenter, Sidebar, call};
+use super::{CallPanel, SecurityCenter, Sidebar, SpaceRail, call};
 use crate::components::{Avatar, Button, InputEvent, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPicker, EmojiPickerEvent};
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, radius};
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
@@ -23,6 +23,7 @@ pub struct Workspace {
     state: Entity<AppState>,
     composer: Entity<TextInput>,
     sidebar: Entity<Sidebar>,
+    rail: Entity<SpaceRail>,
     security: Entity<SecurityCenter>,
     timeline: Entity<TimelineView>,
     typing: TypingNotifier,
@@ -89,6 +90,7 @@ impl Workspace {
             )
         });
 
+        let rail = cx.new(|cx| SpaceRail::new(sidebar.clone(), cx));
         let call_panel = cx.new(CallPanel::new);
         cx.subscribe_in(
             &timeline,
@@ -131,6 +133,7 @@ impl Workspace {
             state,
             composer,
             sidebar,
+            rail,
             security,
             timeline,
             typing: TypingNotifier::default(),
@@ -360,10 +363,36 @@ impl Render for Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.sidebar.clone())
-                    .child(self.render_room(cx))
-                    .children(self.thread_panel())
-                    .children(self.member_panel()),
+                    .items_stretch()
+                    .child(self.rail.clone())
+                    // The card of the previous client: list, room and side
+                    // panels on one raised surface, with the window colour
+                    // showing around it.
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_stretch()
+                            .mt(px(8.))
+                            .mb(px(8.))
+                            .mr(px(8.))
+                            .overflow_hidden()
+                            .rounded(radius::CARD)
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            .shadow(vec![gpui::BoxShadow {
+                                color: theme.shadow,
+                                offset: gpui::point(px(0.), px(4.)),
+                                blur_radius: px(12.),
+                                spread_radius: px(0.),
+                                inset: false,
+                            }])
+                            .child(self.sidebar.clone())
+                            .child(self.render_room(cx))
+                            .children(self.thread_panel())
+                            .children(self.member_panel()),
+                    ),
             )
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))

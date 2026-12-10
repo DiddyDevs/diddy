@@ -150,7 +150,7 @@ fn appearance_section(settings: &Settings, cx: &App) -> AnyElement {
             .size(px(22.))
             .rounded_full()
             .cursor_pointer()
-            .bg(theme::accent_color(accent))
+            .bg(theme::swatch_color(accent, theme.dark))
             .border_2()
             .border_color(if selected {
                 theme.foreground
