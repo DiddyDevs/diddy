@@ -11,6 +11,7 @@ use gpui::{
 
 use self::membership::{Menu, SidebarMembership};
 use super::SecurityCenter;
+use super::connections::OpenConnections;
 use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
 use super::settings::OpenSettings;
@@ -124,6 +125,11 @@ impl Sidebar {
                 StatusMenuEvent::OpenSettings => {
                     this.status_menu = None;
                     window.dispatch_action(OpenSettings.boxed_clone(), cx);
+                    cx.notify();
+                }
+                StatusMenuEvent::OpenConnections => {
+                    this.status_menu = None;
+                    window.dispatch_action(OpenConnections.boxed_clone(), cx);
                     cx.notify();
                 }
             },

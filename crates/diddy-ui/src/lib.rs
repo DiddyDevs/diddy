@@ -29,7 +29,7 @@ use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 pub use assets::DiddyAssets;
 pub use state::AppState;
-pub use views::OpenSettings;
+pub use views::{OpenConnections, OpenSettings};
 
 /// Wayland `app_id`, desktop file name and bundle identifier.
 pub const APP_ID: &str = "app.diddy.Diddy";
@@ -48,12 +48,13 @@ pub fn init(
     theme::init(cx);
     components::init(cx);
     apply_settings_to_core(&core, &settings::current(cx));
-    let settings_core = core.clone();
     cx.observe(&settings::store(cx), move |store, cx| {
-        apply_settings_to_core(&settings_core, store.read(cx).settings());
-        // Turning notifications off silences a call that is ringing.
+        // The core of the account on screen, which changes on switching.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {
-            state.0.read(cx).sync_ringing(cx);
+            let state = state.0.read(cx);
+            apply_settings_to_core(state.core(), store.read(cx).settings());
+            // Turning notifications off silences a call that is ringing.
+            state.sync_ringing(cx);
         }
     })
     .detach();
@@ -106,8 +107,9 @@ pub fn show_main_window(cx: &mut App) {
     cx.activate(true);
 }
 
-/// Settings the core enforces itself, pushed again after every change.
-fn apply_settings_to_core(core: &Core, settings: &diddy_core::settings::Settings) {
+/// Settings the core enforces itself, pushed again after every change and to
+/// the core of every account switched to.
+pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::settings::Settings) {
     core.set_notifications_enabled(settings.show_notifications);
     core.set_privacy(
         settings.send_typing_notifications,
