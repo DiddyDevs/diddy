@@ -107,7 +107,7 @@
               # One per git repository in Cargo.lock; see the note above.
               outputHashes = {
                 # zed-industries/calloop and khronos-egl ([patch.crates-io])
-                "calloop-0.14.3" = nixpkgs.lib.fakeHash;
+                "calloop-0.14.3" = "sha256-5lWGGm6Wehf3RNFnhll0hMlUCXeVFHeoyHN4pbMS9zQ=";
                 "khronos-egl-6.0.0" = "sha256-VeDtEMFI7C9b5INaIIVI3AO9akPxXiE11TiM3Gw/knU=";
                 # matrix-org/matrix-rust-sdk (all matrix-sdk* crates)
                 "matrix-sdk-0.19.1" = "sha256-24bOX2XhFLRqNzRhGhIykAeX8Vfjif8EzZGXRqSnlCc=";
