@@ -1,5 +1,5 @@
 //! "Open-source licenses" in the settings: finds the third-party notices that the package
-//! installed (docs/licenses.md) and opens them.
+//! installed (`cargo xtask notices` writes them) and opens them.
 
 use std::path::{Path, PathBuf};
 
@@ -8,10 +8,9 @@ use gpui::App;
 use crate::APP_ID;
 
 const NOTICES_FILE: &str = "THIRD_PARTY_NOTICES.md";
-/// The same file on Windows, where `.md` usually has no application to open it.
-const WINDOWS_NOTICES_FILE: &str = "THIRD_PARTY_NOTICES.txt";
-const RELEASES_URL: &str = "https://github.com/DiddyDevs/diddy/releases/download";
-const DOCS_URL: &str = "https://github.com/DiddyDevs/diddy/blob/main/docs/licenses.md";
+/// The same file on Windows and macOS, where `.md` may have no application that opens it.
+const TEXT_NOTICES_FILE: &str = "THIRD_PARTY_NOTICES.txt";
+const RELEASES_URL: &str = "https://github.com/DiddyDevs/diddy/releases";
 
 #[derive(Clone, Copy)]
 enum Platform {
@@ -95,21 +94,21 @@ fn installed_paths(platform: Platform, exe: &Path) -> Vec<PathBuf> {
         Platform::Macos => directory
             .parent()
             .filter(|_| directory.ends_with("Contents/MacOS"))
-            .map(|contents| contents.join("Resources").join(NOTICES_FILE))
+            .map(|contents| contents.join("Resources").join(TEXT_NOTICES_FILE))
             .into_iter()
             .collect(),
-        Platform::Windows => vec![directory.join(WINDOWS_NOTICES_FILE)],
+        Platform::Windows => vec![directory.join(TEXT_NOTICES_FILE)],
     }
 }
 
 /// For a build that came without the file: the notices attached to its release. Development
 /// builds have no release and those of previews are drafts nobody else can see, so both get
-/// the page about the notices.
+/// the list of releases.
 fn web_url(version: &str, development_build: bool) -> String {
     if development_build || version.contains("-preview.") {
-        DOCS_URL.to_owned()
+        RELEASES_URL.to_owned()
     } else {
-        format!("{RELEASES_URL}/v{version}/{NOTICES_FILE}")
+        format!("{RELEASES_URL}/download/v{version}/{NOTICES_FILE}")
     }
 }
 
@@ -152,7 +151,7 @@ mod tests {
             (
                 Platform::Macos,
                 "/Applications/Diddy.app/Contents/MacOS/diddy",
-                "/Applications/Diddy.app/Contents/Resources/THIRD_PARTY_NOTICES.md",
+                "/Applications/Diddy.app/Contents/Resources/THIRD_PARTY_NOTICES.txt",
             ),
             (
                 Platform::Windows,
@@ -190,8 +189,8 @@ mod tests {
         assert_eq!(missing("1.2.3", false), release("1.2.3"));
         let nightly = "1.2.4-nightly.20261119.42";
         assert_eq!(missing(nightly, false), release(nightly));
-        let docs = Notices::Web(DOCS_URL.to_owned());
-        assert_eq!(missing("1.2.4-preview.20261119.43", false), docs);
-        assert_eq!(missing("1.2.3", true), docs);
+        let releases = Notices::Web(RELEASES_URL.to_owned());
+        assert_eq!(missing("1.2.4-preview.20261119.43", false), releases);
+        assert_eq!(missing("1.2.3", true), releases);
     }
 }
