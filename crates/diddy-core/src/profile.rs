@@ -87,7 +87,10 @@ const MAX_FUTURE_MS: u64 = 24 * 60 * 60 * 1000;
 /// At most this many badges are shown next to the name.
 pub const MAX_SHOWN_BADGES: usize = 4;
 const MAX_INTERESTS: usize = 12;
-const MAX_LINKS: usize = 8;
+pub const MAX_LINKS: usize = 8;
+/// Longest bio and pronouns the format keeps.
+pub const MAX_BIO_CHARS: usize = 160;
+pub const MAX_PRONOUNS_CHARS: usize = 40;
 /// Keys of the old format this client does not edit. They are carried over
 /// unchanged when the own profile is written back, so editing the name colour
 /// here never wipes a nameplate, effect or frame made in the old client.
@@ -356,6 +359,25 @@ pub struct Link {
     pub url: String,
 }
 
+impl Link {
+    /// A link the user typed; the kind follows from the host. A missing
+    /// `https://` is added, other schemes are refused.
+    pub fn from_url(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        let url = if raw.contains("://") {
+            raw.to_owned()
+        } else {
+            format!("https://{raw}")
+        };
+        LINK_KINDS.iter().find_map(|kind| {
+            Some(Self {
+                kind: (*kind).to_owned(),
+                url: safe_link_url(kind, &url)?,
+            })
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Activity {
     /// `music game working learning custom`.
@@ -460,7 +482,7 @@ impl DiddyProfile {
                 .map(str::to_owned)
                 .collect();
         }
-        out.bio = raw.get("bio").and_then(|v| safe_text(v, 160));
+        out.bio = raw.get("bio").and_then(|v| safe_text(v, MAX_BIO_CHARS));
         out.about = raw.get("about").and_then(parse_about);
         if let Some(items) = raw.get("interests").and_then(Value::as_array) {
             for item in items.iter().take(MAX_INTERESTS * 2) {
@@ -604,7 +626,16 @@ impl DiddyProfile {
 
     /// Sets (or clears) the bio; over-long text is cut to 160 characters.
     pub fn set_bio(&mut self, bio: &str) {
-        self.bio = safe_text(&Value::from(bio), 160);
+        self.bio = safe_text(&Value::from(bio), MAX_BIO_CHARS);
+    }
+
+    /// Sets (or clears) the pronouns, keeping the other facts.
+    pub fn set_pronouns(&mut self, pronouns: &str) {
+        let about = self.about.get_or_insert_with(About::default);
+        about.pronouns = clean_text(&Value::from(pronouns), MAX_PRONOUNS_CHARS);
+        if *about == About::default() {
+            self.about = None;
+        }
     }
 
     /// Stamps the version of this client, like every Diddy client does.
@@ -688,7 +719,7 @@ fn parse_about(raw: &Value) -> Option<About> {
     let raw = raw.as_object()?;
     let field = |key: &str, max| raw.get(key).and_then(|v| clean_text(v, max));
     let out = About {
-        pronouns: field("pronouns", 40),
+        pronouns: field("pronouns", MAX_PRONOUNS_CHARS),
         location: field("location", 40),
         age: field("age", 8),
         education: field("education", 40),
@@ -789,6 +820,14 @@ pub struct Badge {
     pub given_by: Option<String>,
 }
 
+/// The Matrix profile of the signed-in user, without the Diddy extras.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnProfile {
+    pub display_name: Option<String>,
+    /// MXC URI of the profile picture.
+    pub avatar_url: Option<String>,
+}
+
 /// Everything known about one user, as plain data for the UI.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UserProfile {
@@ -797,6 +836,9 @@ pub struct UserProfile {
     pub display_name: Option<String>,
     /// Matrix profile avatar (`mxc://`).
     pub avatar_url: Option<String>,
+    /// The server answered for the Matrix profile, so a missing name or
+    /// avatar means "not set" rather than "unknown".
+    pub matrix_loaded: bool,
     /// The Diddy extras; `None` when the user has none (or is not on Diddy).
     pub diddy: Option<DiddyProfile>,
     /// Badges the user holds, shown ones first.
@@ -867,13 +909,35 @@ impl ImageUpload {
             data,
         })
     }
+
+    /// Reads a picture the user picked; `Err` is a message for them.
+    /// Blocking: call it off the UI thread.
+    pub fn read(path: &std::path::Path) -> Result<Self, String> {
+        let failed = |err: std::io::Error| format!("Could not read the file: {err}");
+        // Checked first so that picking a video does not load it into memory.
+        if std::fs::metadata(path).map_err(failed)?.len() > MAX_IMAGE_BYTES as u64 {
+            return Err(format!(
+                "This file is too large; the limit is {} MB.",
+                MAX_IMAGE_BYTES / (1024 * 1024)
+            ));
+        }
+        Self::from_bytes(std::fs::read(path).map_err(failed)?)
+    }
+}
+
+/// A change of the profile picture.
+#[derive(Clone, Debug)]
+pub enum AvatarUpdate {
+    Set(ImageUpload),
+    Remove,
 }
 
 /// What the edit view saves. `None` leaves a part as it is.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileUpdate {
+    /// An empty name removes the display name.
     pub display_name: Option<String>,
-    pub avatar: Option<ImageUpload>,
+    pub avatar: Option<AvatarUpdate>,
     pub banner: Option<ImageUpload>,
     /// The complete new Diddy profile (the edit view starts from the stored
     /// one, so parts it does not edit are preserved).
@@ -1369,9 +1433,37 @@ impl ProfileCache {
 // Options rooms
 // ---------------------------------------------------------------------------
 
+/// Power level needed to write badge state in an options room: badge state
+/// keys are badge ids, which anyone could overwrite (`badgePower.ts`).
+const BADGE_STATE_LEVEL: u32 = 100;
+
+/// Topic of a new options room; the tag is how clients find it.
+pub fn options_room_topic() -> String {
+    format!(
+        "Used by Diddy clients to share profiles and badges. Please do not rename or delete. \
+         {TOPIC_TAG}"
+    )
+}
+
+/// The `events` part of the power levels of a new options room: every member
+/// may write their own profile as state, only admins write badge state and the
+/// marker (`optionsRoom.ts:createRoomPowerLevels`). The creator keeps the
+/// level the server gives them.
+pub fn options_room_power_levels() -> Value {
+    serde_json::json!({
+        "events": {
+            PROFILE_EVENT: 0,
+            BADGE_DEF_EVENT: BADGE_STATE_LEVEL,
+            BADGE_AWARD_EVENT: BADGE_STATE_LEVEL,
+            OPTIONS_MARKER_EVENT: 100,
+            "m.room.name": 100,
+        }
+    })
+}
+
 /// `connectMarkedRooms`: a room is a Diddy options room when it is named like
 /// one or its topic carries the tag. (The marker state event also makes one,
-/// but sliding sync does not deliver it; see `docs/profiles.md`.)
+/// but sliding sync does not deliver it; see the module docs.)
 pub fn is_options_room(name: Option<&str>, topic: Option<&str>) -> bool {
     name.is_some_and(|n| n.trim().eq_ignore_ascii_case(OPTIONS_ROOM_NAME))
         || topic.is_some_and(|t| t.contains(TOPIC_TAG))
@@ -1387,7 +1479,7 @@ mod tests {
     const BOB: &str = "@bob:example.org";
     const MALLORY: &str = "@mallory:example.org";
 
-    /// A profile as the old client's editor writes it (see `docs/profiles.md`).
+    /// A profile as the old client's editor writes it (see the module docs).
     fn old_client_sample() -> Value {
         json!({
             "v": 1,
@@ -1885,6 +1977,70 @@ mod tests {
         }
         assert!(global_badge("g.star").is_some());
         assert!(global_badge("g.nope").is_none());
+    }
+
+    #[test]
+    fn typed_links_get_their_kind_from_the_host() {
+        let link = Link::from_url(" github.com/octocat ").unwrap();
+        assert_eq!(
+            (link.kind.as_str(), link.url.as_str()),
+            ("github", "https://github.com/octocat")
+        );
+        assert_eq!(
+            Link::from_url("https://youtu.be/x").unwrap().kind,
+            "youtube"
+        );
+        assert_eq!(Link::from_url("https://example.org").unwrap().kind, "web");
+        // Not a lookalike of a known host.
+        assert_eq!(Link::from_url("https://notgithub.com").unwrap().kind, "web");
+        for bad in [
+            "http://example.org",
+            "javascript://a.b",
+            "https://a@b.org",
+            "nonsense",
+            "",
+        ] {
+            assert_eq!(Link::from_url(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn pronouns_are_set_and_cleared_without_touching_other_facts() {
+        let mut profile = DiddyProfile::default();
+        profile.set_pronouns(" they/them ");
+        assert_eq!(
+            profile.about.as_ref().and_then(|a| a.pronouns.as_deref()),
+            Some("they/them")
+        );
+        profile.set_pronouns("  ");
+        assert!(profile.about.is_none());
+        profile.about = Some(About {
+            work: Some("Diddy".into()),
+            pronouns: Some("x".into()),
+            ..About::default()
+        });
+        profile.set_pronouns("");
+        assert_eq!(profile.about.unwrap().work.as_deref(), Some("Diddy"));
+    }
+
+    #[test]
+    fn picked_files_must_be_small_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = dir.path().join("a.gif");
+        std::fs::write(&picture, b"GIF89a....").unwrap();
+        assert_eq!(ImageUpload::read(&picture).unwrap().mime, "image/gif");
+
+        let text = dir.path().join("a.png");
+        std::fs::write(&text, b"not a picture").unwrap();
+        assert!(ImageUpload::read(&text).is_err());
+
+        let large = dir.path().join("large.gif");
+        let file = std::fs::File::create(&large).unwrap();
+        file.set_len(MAX_IMAGE_BYTES as u64 + 1).unwrap();
+        let error = ImageUpload::read(&large).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+
+        assert!(ImageUpload::read(&dir.path().join("missing")).is_err());
     }
 
     // --- options rooms and cache -------------------------------------------

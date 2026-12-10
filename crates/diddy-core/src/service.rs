@@ -121,6 +121,8 @@ struct Inner {
     public_receipts: AtomicBool,
     /// Read by the update watcher before every check.
     update_checks: Arc<AtomicBool>,
+    /// See [`Core::set_show_options_rooms`].
+    show_options_rooms: AtomicBool,
     calls: crate::call::Calls,
     members: members::MemberWatch,
     /// Pages of `/hierarchy` the space browser has opened; see
@@ -186,6 +188,7 @@ impl Core {
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 update_checks,
+                show_options_rooms: AtomicBool::new(false),
                 calls: Default::default(),
                 members: Default::default(),
                 space_listings: Default::default(),
@@ -211,6 +214,19 @@ impl Core {
         self.inner
             .public_receipts
             .store(send_read_receipts, Ordering::Relaxed);
+    }
+
+    /// The rooms that carry Diddy profile cards stay out of the room list,
+    /// as in the previous client, unless this is on (developer tools).
+    pub fn set_show_options_rooms(&self, show: bool) {
+        if self.inner.show_options_rooms.swap(show, Ordering::Relaxed) != show {
+            let core = self.clone();
+            self.spawn(async move {
+                if let Ok(client) = core.client().await {
+                    core.emit_room_state(&client).await;
+                }
+            });
+        }
     }
 
     /// Where per-profile files such as emoji recents belong.
@@ -614,7 +630,8 @@ impl Core {
 
     /// Spaces first, so the UI never sees rooms that point to unknown spaces.
     pub(crate) async fn emit_room_state(&self, client: &Client) {
-        let mut state = room_state::load(client).await;
+        let show_options_rooms = self.inner.show_options_rooms.load(Ordering::Relaxed);
+        let mut state = room_state::load(client, show_options_rooms).await;
         self.apply_notification_levels(&mut state.rooms).await;
         self.emit(CoreEvent::Invites(state.invites));
         self.emit(CoreEvent::LeftRooms(state.left_rooms));

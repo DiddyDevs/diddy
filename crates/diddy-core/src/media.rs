@@ -4,8 +4,7 @@ use anyhow::{Result, bail};
 use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     ruma::{
-        OwnedMxcUri, UInt,
-        api::client::{media::get_content_thumbnail::v3::Method, profile::get_profile},
+        OwnedMxcUri, UInt, api::client::media::get_content_thumbnail::v3::Method,
         events::room::MediaSource,
     },
 };
@@ -108,20 +107,6 @@ impl Core {
     }
     pub fn fetch_media(&self, mxc_uri: String) -> CoreFuture<Arc<Vec<u8>>> {
         self.fetch_cached(mxc_uri, "file".into(), MediaFormat::File)
-    }
-    pub fn user_avatar_url(&self, user_id: String) -> CoreFuture<Option<String>> {
-        let core = self.clone();
-        self.run(async move {
-            let user = matrix_sdk::ruma::UserId::parse(&user_id)?;
-            let client = core.client().await?;
-            Ok(client
-                .send(get_profile::v3::Request::new(user))
-                .await?
-                .data
-                .get("avatar_url")
-                .and_then(|value| value.as_str())
-                .map(str::to_owned))
-        })
     }
     fn fetch_cached(
         &self,

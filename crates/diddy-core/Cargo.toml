@@ -42,11 +42,11 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 semver = "1"
 sha2 = "0.11"
 hex = "0.4"
-mime = "0.3"
 tempfile = "3"
 # Attachments: image size/thumbnail/blurhash on upload, MIME types by extension.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 blurhash = "0.2"
+mime = "0.3"
 mime_guess = "2"
 
 [dev-dependencies]

@@ -1,5 +1,5 @@
-//! Reads and writes profiles over Matrix. The format and the trust rules are
-//! in [`crate::profile`]; `docs/profiles.md` explains where the data lives.
+//! Reads and writes profiles over Matrix. The format, the trust rules and
+//! where the data lives are in [`crate::profile`].
 //!
 //! Custom state events do not arrive through sliding sync, so nothing here
 //! relies on the local store. A user's profile is found with one filtered
@@ -7,6 +7,7 @@
 //! events, message mode and, through the SDK's decryption, encrypted rooms.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,11 +16,14 @@ use matrix_sdk::room::{Messages, MessagesOptions};
 use matrix_sdk::ruma::{
     OwnedUserId, UInt, UserId,
     api::client::{
-        filter::RoomEventFilter, presence::get_presence, profile::get_profile,
+        filter::RoomEventFilter,
+        presence::get_presence,
+        profile::get_profile,
+        room::{Visibility, create_room},
         state::get_state_event_for_key,
     },
     api::error::ErrorKind,
-    events::{AnyGlobalAccountDataEventContent, StateEventType},
+    events::{AnyGlobalAccountDataEventContent, AnyInitialStateEvent, StateEventType},
     serde::Raw,
 };
 use matrix_sdk::{Client, Room};
@@ -31,9 +35,10 @@ use super::{Core, CoreFuture};
 use crate::events::{CoreEvent, UserPresence};
 use crate::presence::Presence;
 use crate::profile::{
-    self, BADGE_AWARD_EVENT, BADGE_DEF_EVENT, Candidate, DiddyProfile, KEY_FIELD,
-    MAX_CONTENT_CHARS, OPTIONS_MARKER_EVENT, OWN_PROFILE_EVENT, PROFILE_EVENT, PROFILE_TTL,
-    ProfileCache, ProfileStatus, ProfileUpdate, RoomBadges, SaveOutcome, UserProfile,
+    self, AvatarUpdate, BADGE_AWARD_EVENT, BADGE_DEF_EVENT, Candidate, DiddyProfile, ImageUpload,
+    KEY_FIELD, MAX_CONTENT_CHARS, OPTIONS_MARKER_EVENT, OPTIONS_ROOM_NAME, OWN_PROFILE_EVENT,
+    OwnProfile, PROFILE_EVENT, PROFILE_TTL, ProfileCache, ProfileStatus, ProfileUpdate, RoomBadges,
+    SaveOutcome, UserProfile,
 };
 
 /// Badge data of an options room changes rarely and takes several requests.
@@ -200,19 +205,12 @@ impl Core {
                 user_id: own.to_string(),
                 ..UserProfile::default()
             };
-            match client
-                .send(get_profile::v3::Request::new(own.clone()))
+            let matrix = matrix_profile(&client, &own)
                 .await
-            {
-                Ok(response) => {
-                    profile.display_name = profile_field(&response, "displayname");
-                    profile.avatar_url = profile_field(&response, "avatar_url");
-                }
-                Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => {}
-                Err(err) => {
-                    return Err(anyhow::Error::new(err).context("Could not load your profile."));
-                }
-            }
+                .context("Could not load your profile.")?;
+            profile.display_name = matrix.display_name;
+            profile.avatar_url = matrix.avatar_url;
+            profile.matrix_loaded = true;
             profile.diddy = core
                 .read_own_diddy(&client, own.as_str())
                 .await
@@ -221,8 +219,100 @@ impl Core {
         })
     }
 
+    /// The signed-in user's display name and profile picture.
+    pub fn own_profile(&self) -> CoreFuture<OwnProfile> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let own = client.user_id().context("not logged in")?.to_owned();
+            matrix_profile(&client, &own)
+                .await
+                .context("Could not load your profile.")
+        })
+    }
+
+    /// An empty name removes the display name.
+    pub fn set_display_name(&self, name: String) -> CoreFuture<()> {
+        self.change_profile(ProfileUpdate {
+            display_name: Some(name),
+            ..ProfileUpdate::default()
+        })
+    }
+
+    /// Uploads the picture at `path` as the profile picture.
+    pub fn set_avatar(&self, path: PathBuf) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let image = tokio::task::spawn_blocking(move || ImageUpload::read(&path))
+                .await?
+                .map_err(anyhow::Error::msg)?;
+            core.change_profile(ProfileUpdate {
+                avatar: Some(AvatarUpdate::Set(image)),
+                ..ProfileUpdate::default()
+            })
+            .await
+        })
+    }
+
+    pub fn remove_avatar(&self) -> CoreFuture<()> {
+        self.change_profile(ProfileUpdate {
+            avatar: Some(AvatarUpdate::Remove),
+            ..ProfileUpdate::default()
+        })
+    }
+
+    fn change_profile(&self, update: ProfileUpdate) -> CoreFuture<()> {
+        let saved = self.update_own_profile(update);
+        Box::pin(async move { saved.await.map(|_| ()) })
+    }
+
+    /// The name of the room that carries profile cards, badges and name
+    /// styles to other people; `None` while the user is in none.
+    pub fn profile_data_room(&self) -> CoreFuture<Option<String>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            Ok(options_rooms(&client)
+                .first()
+                .map(|room| room.name().unwrap_or_else(|| room.room_id().to_string())))
+        })
+    }
+
+    /// Creates the hidden room that carries profile cards and writes the
+    /// saved profile into it. Does nothing if there is such a room already.
+    /// Returns the room's id.
+    pub fn create_profile_data_room(&self, name: String) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let own = client.user_id().context("not logged in")?.to_string();
+            let _writing = core.inner.profiles.writing.lock().await;
+            if let Some(room) = options_rooms(&client).first() {
+                return Ok(room.room_id().to_string());
+            }
+            // Read before the room exists: it holds nothing to read yet.
+            let stored = core.read_own_diddy(&client, &own).await;
+            let room = client
+                .create_room(options_room_request(&name)?)
+                .await
+                .context("Could not create the room.")?;
+            match stored {
+                Ok(Some(profile)) => {
+                    if let Err(err) = write_to_room(&client, &room, &own, &profile.to_json()).await
+                    {
+                        warn!("writing the profile into the new room failed: {err:#}");
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => warn!("reading the saved profile failed: {err:#}"),
+            }
+            core.inner.profiles.invalidate(&own);
+            Ok(room.room_id().to_string())
+        })
+    }
+
     /// Saves the own profile: display name, avatar, banner and the Diddy
-    /// extras. See `docs/profiles.md` for where each part goes.
+    /// extras. See [`crate::profile`] for where each part goes.
     pub fn update_own_profile(&self, update: ProfileUpdate) -> CoreFuture<SaveOutcome> {
         let core = self.clone();
         self.run(async move {
@@ -235,7 +325,10 @@ impl Core {
             // Whatever happened, the next read must see the server's state.
             core.inner.profiles.invalidate(&own);
             let outcome = outcome?;
-            core.request_profile(own, true).await?;
+            // The change is saved; failing to read it back is not a failure.
+            if let Err(err) = core.request_profile(own, true).await {
+                warn!("reloading the own profile failed: {err:#}");
+            }
             Ok(outcome)
         })
     }
@@ -285,15 +378,13 @@ impl Core {
             ..UserProfile::default()
         };
         // The plain Matrix profile. Servers may hide it from strangers.
-        match client
-            .send(get_profile::v3::Request::new(user.clone()))
-            .await
-        {
-            Ok(response) => {
-                profile.display_name = profile_field(&response, "displayname");
-                profile.avatar_url = profile_field(&response, "avatar_url");
+        match matrix_profile(&client, &user).await {
+            Ok(matrix) => {
+                profile.display_name = matrix.display_name;
+                profile.avatar_url = matrix.avatar_url;
+                profile.matrix_loaded = true;
             }
-            Err(err) => debug!("no Matrix profile for {user_id}: {err}"),
+            Err(err) => debug!("no Matrix profile for {user_id}: {err:#}"),
         }
 
         let rooms = options_rooms(&client);
@@ -389,12 +480,19 @@ impl Core {
                 .await
                 .context("Could not change the display name.")?;
         }
-        if let Some(avatar) = update.avatar {
-            let mime = parse_mime(&avatar.mime)?;
-            account
-                .upload_avatar(&mime, avatar.data)
+        match update.avatar {
+            Some(AvatarUpdate::Set(avatar)) => {
+                let mime = parse_mime(&avatar.mime)?;
+                account
+                    .upload_avatar(&mime, avatar.data)
+                    .await
+                    .context("Could not upload the profile picture.")?;
+            }
+            Some(AvatarUpdate::Remove) => account
+                .set_avatar_url(None)
                 .await
-                .context("Could not upload the profile picture.")?;
+                .context("Could not remove the profile picture.")?,
+            None => {}
         }
         let mut diddy = update.diddy;
         // A banner alone must not replace the rest of the stored profile.
@@ -458,6 +556,45 @@ impl Core {
         }
         Ok(SaveOutcome { shared_rooms })
     }
+}
+
+/// The plain Matrix profile of `user`; unset fields are `None`. Fails when the
+/// server cannot or will not say.
+async fn matrix_profile(client: &Client, user: &UserId) -> Result<OwnProfile> {
+    match client
+        .send(get_profile::v3::Request::new(user.to_owned()))
+        .await
+    {
+        Ok(response) => Ok(OwnProfile {
+            display_name: profile_field(&response, "displayname"),
+            avatar_url: profile_field(&response, "avatar_url"),
+        }),
+        Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => {
+            Ok(OwnProfile::default())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// The request for a new options room (`optionsRoom.ts:createOptionsRoom`).
+fn options_room_request(name: &str) -> Result<create_room::v3::Request> {
+    let name = name.trim();
+    let marker = Raw::<AnyInitialStateEvent>::from_json_string(
+        json!({ "type": OPTIONS_MARKER_EVENT, "state_key": "", "content": { "v": 1 } }).to_string(),
+    )?;
+    let power_levels = Raw::from_json_string(profile::options_room_power_levels().to_string())?;
+    let mut request = create_room::v3::Request::new();
+    request.name = Some(if name.is_empty() {
+        OPTIONS_ROOM_NAME.to_owned()
+    } else {
+        name.to_owned()
+    });
+    request.topic = Some(profile::options_room_topic());
+    request.visibility = Visibility::Private;
+    request.preset = Some(create_room::v3::RoomPreset::PrivateChat);
+    request.initial_state = vec![marker];
+    request.power_level_content_override = Some(power_levels);
+    Ok(request)
 }
 
 fn profile_field(response: &get_profile::v3::Response, key: &str) -> Option<String> {
@@ -633,3 +770,6 @@ async fn has_marker(client: &Client, room: &Room) -> bool {
     );
     client.send(request).await.is_ok()
 }
+
+#[cfg(test)]
+mod tests;
