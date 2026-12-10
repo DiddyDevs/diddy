@@ -161,6 +161,14 @@ pub struct Theme {
     pub danger_foreground: Hsla,
     pub success: Hsla,
     pub warning: Hsla,
+    /// Soft fills of the call controls: folds `Critical.Container` / `OnContainer`.
+    pub critical_container: Hsla,
+    pub critical_on_container: Hsla,
+    /// Folds `Success.Container` / `OnContainer`.
+    pub success_container: Hsla,
+    pub success_on_container: Hsla,
+    /// Floating material (call bar, call cards): `Surface` at 78 %.
+    pub material: Hsla,
     /// Shadow of the main card and menus (`--diddy-shadow-2`).
     pub shadow: Hsla,
 }
@@ -269,6 +277,11 @@ impl Theme {
             danger_foreground: t(CRITICAL + 4),
             success: t(SUCCESS),
             warning: t(WARNING),
+            critical_container: t(CRITICAL + 5),
+            critical_on_container: t(CRITICAL + 9),
+            success_container: t(SUCCESS + 5),
+            success_on_container: t(SUCCESS + 9),
+            material: t(SURFACE).opacity(0.78),
             shadow,
         }
     }

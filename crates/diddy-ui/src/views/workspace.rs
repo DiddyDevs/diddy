@@ -13,7 +13,7 @@ use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
-use super::{CallPanel, SecurityCenter, Sidebar, SpaceRail, call};
+use super::{CallHeaderButton, CallView, SecurityCenter, Sidebar, SpaceRail};
 use crate::components::{Avatar, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex};
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
@@ -42,7 +42,8 @@ pub struct Workspace {
     typing_generation: u64,
     /// Open while the user picks an emoji or sticker for the composer.
     board: Option<Entity<EmojiBoard>>,
-    call_panel: Entity<CallPanel>,
+    call_view: Entity<CallView>,
+    call_button: Entity<CallHeaderButton>,
     /// Reply/edit mode, the thread panel and the delete dialog.
     message_ui: actions::MessageUi,
     /// Files waiting to be sent, shown above the composer.
@@ -168,7 +169,8 @@ impl Workspace {
         });
 
         let rail = cx.new(|cx| SpaceRail::new(sidebar.clone(), cx));
-        let call_panel = cx.new(CallPanel::new);
+        let call_view = cx.new(CallView::new);
+        let call_button = cx.new(CallHeaderButton::new);
         cx.subscribe_in(
             &timeline,
             window,
@@ -233,7 +235,8 @@ impl Workspace {
             typing: TypingNotifier::default(),
             typing_generation: 0,
             board: None,
-            call_panel,
+            call_view,
+            call_button,
             message_ui: Default::default(),
             attachments,
             viewer: None,
@@ -444,6 +447,21 @@ impl Workspace {
                 .into_any_element()
         };
         let members = room.member_count;
+        let in_call_view = self.state.read(cx).calls.shows_call_view(&room.id);
+        let participants = {
+            let calls = &self.state.read(cx).calls;
+            let mut ids: Vec<&str> = calls
+                .participants_in(&room.id)
+                .iter()
+                .map(String::as_str)
+                .collect();
+            if let Some(session) = calls.session.as_ref().filter(|s| s.room_id == room.id) {
+                ids.extend(session.participants.iter().map(|p| p.user_id.as_str()));
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            ids.len()
+        };
         let icon_button = |id: &'static str, glyph: Icon, tip: &'static str| {
             div()
                 .id(id)
@@ -482,7 +500,19 @@ impl Workspace {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(room.title().to_owned()),
                             )
-                            .when(members > 0, |el| {
+                            .when(in_call_view && participants > 0, |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(font_size::CAPTION))
+                                        .text_color(theme.foreground.opacity(0.75))
+                                        .child(format!(
+                                            "· {participants} participant{}",
+                                            if participants == 1 { "" } else { "s" }
+                                        )),
+                                )
+                            })
+                            .when(!(in_call_view && participants > 0) && members > 0, |el| {
                                 el.child(
                                     div()
                                         .flex_none()
@@ -505,7 +535,7 @@ impl Workspace {
                     })),
             )
             .child(div().flex_1())
-            .child(call::header_controls(&self.state, &room.id, cx))
+            .child(self.call_button.clone())
             .child(
                 h_flex()
                     .gap(px(4.))
@@ -768,22 +798,107 @@ impl Workspace {
                 .into_any_element();
         };
 
-        v_flex()
+        let (call_view, chat) = {
+            let calls = &self.state.read(cx).calls;
+            let shown = calls.shows_call_view(&room.id);
+            (shown, shown && calls.chat_open)
+        };
+        let header = self.render_header(&room, cx).into_any_element();
+        // The room's messages: the timeline and what is typed under it (the
+        // composer holds the reply bar and the staged files).
+        let composer = self.render_composer(cx).into_any_element();
+        let mut messages = Some(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(self.timeline.clone())
+                .child(composer),
+        );
+        let column = if call_view {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(header)
+                .child(self.call_view.clone())
+                .into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(header)
+                .children(messages.take())
+                .into_any_element()
+        };
+        let chat_column = chat.then(|| {
+            v_flex()
+                .w(px(456.))
+                .flex_none()
+                .h_full()
+                .border_l_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .h(px(54.))
+                        .flex_none()
+                        .pl(px(16.))
+                        .pr(px(8.))
+                        .gap(px(8.))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(font_size::HEADLINE - 2.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Chat"),
+                        )
+                        .child(
+                            div()
+                                .id("call-chat-close")
+                                .size(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(radius::CONTROL)
+                                .cursor_pointer()
+                                .hover(move |el| el.bg(theme.list_hover))
+                                .tooltip(|_, cx| Tooltip::text("Close", cx))
+                                .child(icon_20(Icon::Cross))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |state, cx| {
+                                        state.calls.chat_open = false;
+                                        cx.notify();
+                                    });
+                                })),
+                        ),
+                )
+                .children(messages.take())
+        });
+        h_flex()
             .flex_1()
-            // Without this the column grows to the widest line in it (a long
+            // Without this the row grows to the widest line in it (a long
             // error message, say) and pushes the header and panels off screen.
             .min_w_0()
             .h_full()
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            .items_stretch()
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                // Where dropped files wait to be sent has to be on screen.
+                if call_view {
+                    this.state.update(cx, |state, cx| {
+                        state.calls.chat_open = true;
+                        cx.notify();
+                    });
+                }
                 this.attachments.update(cx, |attachments, cx| {
                     attachments.stage_paths(paths.paths(), cx)
                 });
             }))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().list_hover))
-            .child(self.render_header(&room, cx))
-            .child(self.call_panel.clone())
-            .child(self.timeline.clone())
-            .child(self.render_composer(cx))
+            .child(column)
+            .children(chat_column)
             .into_any_element()
     }
 }
@@ -808,7 +923,6 @@ impl Render for Workspace {
             .size_full()
             .relative()
             .children(notices)
-            .children(super::incoming_call::render(&self.state, cx))
             .children(verify_banner)
             .child(
                 h_flex()
@@ -849,6 +963,7 @@ impl Render for Workspace {
                             }),
                     ),
             )
+            .children(super::incoming_call::render(&self.state, cx))
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))
             .children(self.room_dialogs(cx))

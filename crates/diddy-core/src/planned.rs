@@ -36,8 +36,11 @@ pub mod issue {
     pub const PUSH_TO_TALK: u32 = 84;
     pub const SETTINGS_SYNC: u32 = 85;
     pub const CLEAR_CACHE: u32 = 86;
+    pub const CALL_REACTIONS: u32 = 87;
     pub const CALL_VOLUMES: u32 = 88;
     pub const WATCH_TOGETHER: u32 = 89;
+    pub const CALL_COMPANION: u32 = 90;
+    /// The soundboard and the other app sounds.
     pub const APP_SOUNDS: u32 = 109;
     /// Settings that are stored but not applied yet.
     pub const STORED_SETTINGS: u32 = 112;
@@ -256,6 +259,51 @@ pub struct PluginInfo {
     pub enabled: bool,
     /// Ships with the app.
     pub built_in: bool,
+}
+
+impl Core {
+    /// Sends an emoji reaction in the call (#87).
+    pub fn send_call_reaction(&self, _emoji: String) -> CoreFuture<()> {
+        planned("Call reactions", issue::CALL_REACTIONS)
+    }
+
+    /// Raises or lowers our hand in the call (#87).
+    pub fn set_call_hand_raised(&self, _raised: bool) -> CoreFuture<()> {
+        planned("Raising a hand", issue::CALL_REACTIONS)
+    }
+
+    /// Sets, for us only, how loud a participant's voice (`screen_share`
+    /// false) or screen share is, from 0.0 to 1.0 (#88).
+    pub fn set_call_participant_volume(
+        &self,
+        _member_id: String,
+        _screen_share: bool,
+        _volume: f32,
+    ) -> CoreFuture<()> {
+        planned("Per-person volume", issue::CALL_VOLUMES)
+    }
+
+    /// Starts watching a video together with the call (#89).
+    pub fn start_watch_together(&self, _url: String) -> CoreFuture<()> {
+        planned("Watch together", issue::WATCH_TOGETHER)
+    }
+
+    pub fn stop_watch_together(&self) -> CoreFuture<()> {
+        planned("Watch together", issue::WATCH_TOGETHER)
+    }
+
+    /// Plays a soundboard clip into the call (#109).
+    pub fn play_soundboard_clip(&self, _clip_id: String) -> CoreFuture<()> {
+        planned("The soundboard", issue::APP_SOUNDS)
+    }
+
+    /// Connects a phone as camera and microphone of the call (#90).
+    pub fn start_call_companion(&self) -> CoreFuture<()> {
+        planned(
+            "Using the phone as camera and microphone",
+            issue::CALL_COMPANION,
+        )
+    }
 }
 
 #[cfg(test)]

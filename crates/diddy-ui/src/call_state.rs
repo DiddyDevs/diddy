@@ -4,10 +4,57 @@
 
 use std::collections::HashMap;
 
-use diddy_core::{CallEvent, CallSessionView, CallStatus, IncomingCall, IncomingCallKind};
+use diddy_core::{
+    CallAudio, CallEvent, CallSessionView, CallStatus, IncomingCall, IncomingCallKind,
+};
+
+/// What the prescreen switches mean for the next join, as the previous
+/// client's call preferences: microphone, camera and sound start on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallPrefs {
+    pub microphone: bool,
+    pub video: bool,
+    pub sound: bool,
+}
+
+impl Default for CallPrefs {
+    fn default() -> Self {
+        Self {
+            microphone: true,
+            video: false,
+            sound: true,
+        }
+    }
+}
+
+impl CallPrefs {
+    /// What answering an incoming call starts with: microphone and sound on,
+    /// camera off, whatever the last prescreen or call button chose.
+    pub const ANSWER: Self = Self {
+        microphone: true,
+        video: false,
+        sound: true,
+    };
+
+    /// As the previous client couples them: turning the microphone on turns
+    /// the sound on, and turning the sound off turns the microphone off.
+    pub fn toggle_microphone(&mut self) {
+        self.microphone = !self.microphone;
+        self.sound |= self.microphone;
+    }
+
+    pub fn toggle_sound(&mut self) {
+        self.sound = !self.sound;
+        self.microphone &= self.sound;
+    }
+}
 
 #[derive(Default)]
 pub struct CallUiState {
+    /// Switches of the prescreen and the header's "Start call" menu.
+    pub prefs: CallPrefs,
+    /// The chat column next to the call view is open.
+    pub chat_open: bool,
     /// Matrix IDs of the people in each room's call (rooms without one are absent).
     room_calls: HashMap<String, Vec<String>>,
     /// Why we may not start or join a room's call (rooms where we may are
@@ -16,14 +63,102 @@ pub struct CallUiState {
     /// Our call, including one that just ended with a message to show.
     pub session: Option<CallSessionView>,
     /// A join that failed, or another problem to tell the user about.
-    pub error: Option<String>,
-    /// A join request is in flight.
-    pub joining: bool,
+    error: Option<CallError>,
+    /// The room of the join request in flight.
+    joining: Option<String>,
+    /// The microphone was on when we deafened, so undeafening restores it.
+    mic_before_deafen: bool,
     /// Calls on offer, oldest first, at most one per room.
     incoming: Vec<IncomingCall>,
 }
 
+/// A problem with the call of one room, shown in that room's call view.
+struct CallError {
+    room_id: String,
+    message: String,
+}
+
 impl CallUiState {
+    /// A join of `room_id` was asked for.
+    pub fn start_join(&mut self, room_id: &str) {
+        self.joining = Some(room_id.to_owned());
+        self.mic_before_deafen = false;
+        self.clear_error();
+    }
+
+    /// The join of `room_id` ended, with a message if it failed.
+    pub fn join_finished(&mut self, room_id: &str, error: Option<String>) {
+        // A later join of another room may be in flight by now.
+        if self.joining.as_deref() == Some(room_id) {
+            self.joining = None;
+        }
+        if let Some(message) = error {
+            self.fail(room_id, message);
+        }
+    }
+
+    pub fn joining(&self, room_id: &str) -> bool {
+        self.joining.as_deref() == Some(room_id)
+    }
+
+    pub fn fail(&mut self, room_id: &str, message: String) {
+        self.error = Some(CallError {
+            room_id: room_id.to_owned(),
+            message,
+        });
+    }
+
+    pub fn error_in(&self, room_id: &str) -> Option<&str> {
+        self.error
+            .as_ref()
+            .filter(|error| error.room_id == room_id)
+            .map(|error| error.message.as_str())
+    }
+
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    /// The switches of the call we are in, once it is up: while it is still
+    /// connecting there is nothing to switch yet.
+    pub fn live_audio(&self) -> Option<CallAudio> {
+        self.session
+            .as_ref()
+            .filter(|s| !matches!(s.status, CallStatus::Connecting | CallStatus::Ended(_)))
+            .map(|s| CallAudio {
+                muted: s.muted,
+                deafened: s.deafened,
+            })
+    }
+
+    /// The switches after the microphone button in a call: unmuting while
+    /// deafened lifts the deafen too.
+    pub fn press_microphone(&mut self, now: CallAudio) -> CallAudio {
+        self.mic_before_deafen = false;
+        CallAudio {
+            muted: !now.muted,
+            deafened: now.deafened && !now.muted,
+        }
+    }
+
+    /// The switches after the sound button in a call: deafening mutes the
+    /// microphone, and undeafening turns it back on if it was.
+    pub fn press_sound(&mut self, now: CallAudio) -> CallAudio {
+        if now.deafened {
+            let restore = std::mem::take(&mut self.mic_before_deafen);
+            CallAudio {
+                muted: now.muted && !restore,
+                deafened: false,
+            }
+        } else {
+            self.mic_before_deafen = !now.muted;
+            CallAudio {
+                muted: true,
+                deafened: true,
+            }
+        }
+    }
+
     pub fn apply(&mut self, event: CallEvent) {
         match event {
             CallEvent::RoomCall {
@@ -50,7 +185,7 @@ impl CallUiState {
                         .as_ref()
                         .is_none_or(|old| old.room_id != new.room_id)
                 }) {
-                    self.error = None;
+                    self.clear_error();
                 }
                 self.session = session;
                 // Stops the ring without waiting for the core to say so.
@@ -86,6 +221,16 @@ impl CallUiState {
             .is_some_and(|s| s.room_id == room_id && !matches!(s.status, CallStatus::Ended(_)))
     }
 
+    /// Whether `room_id` shows its call (prescreen, stage) instead of the
+    /// timeline: somebody is in it, we are or are getting in, our call there
+    /// just ended, or joining it failed.
+    pub fn shows_call_view(&self, room_id: &str) -> bool {
+        !self.participants_in(room_id).is_empty()
+            || self.session.as_ref().is_some_and(|s| s.room_id == room_id)
+            || self.joining(room_id)
+            || self.error_in(room_id).is_some()
+    }
+
     /// We are in any call.
     pub fn active_room(&self) -> Option<&str> {
         self.session
@@ -94,13 +239,15 @@ impl CallUiState {
             .map(|s| s.room_id.as_str())
     }
 
-    /// Closes the "call ended" notice.
-    pub fn dismiss(&mut self) {
-        self.error = None;
+    /// Closes the error or "call ended" notice of `room_id`.
+    pub fn dismiss(&mut self, room_id: &str) {
+        if self.error_in(room_id).is_some() {
+            self.clear_error();
+        }
         if self
             .session
             .as_ref()
-            .is_some_and(|s| matches!(s.status, CallStatus::Ended(_)))
+            .is_some_and(|s| s.room_id == room_id && matches!(s.status, CallStatus::Ended(_)))
         {
             self.session = None;
         }
@@ -135,21 +282,6 @@ impl CallUiState {
     }
 }
 
-/// The line under the call panel's header while our call is running.
-pub fn status_text(session: &CallSessionView) -> String {
-    match &session.status {
-        CallStatus::Connecting => "Connecting…".to_owned(),
-        CallStatus::Ringing => "Calling…".to_owned(),
-        CallStatus::Connected => {
-            let n = session.participants.len();
-            format!("In call · {n} participant{}", if n == 1 { "" } else { "s" })
-        }
-        CallStatus::Reconnecting => "Connection lost, reconnecting…".to_owned(),
-        CallStatus::Ended(Some(reason)) => reason.clone(),
-        CallStatus::Ended(None) => "The call ended.".to_owned(),
-    }
-}
-
 /// The button that leaves the call. While a ring is out, leaving withdraws it,
 /// so it reads "Cancel".
 pub fn leave_label(status: &CallStatus) -> &'static str {
@@ -159,14 +291,15 @@ pub fn leave_label(status: &CallStatus) -> &'static str {
     }
 }
 
-/// What the banner says about an incoming call.
-pub fn incoming_headline(call: &IncomingCall) -> String {
-    match (call.kind, &call.room_name) {
-        (IncomingCallKind::Ring, _) => format!("{} is calling you", call.caller_name),
-        (IncomingCallKind::Notify, Some(room)) => {
-            format!("{} started a call in {room}", call.caller_name)
+/// Title and subtitle of the incoming call banner. In a one-to-one chat the
+/// caller is the title and the subtitle only names the kind; in a group the
+/// room is the title and the subtitle names who is calling.
+pub fn incoming_text(call: &IncomingCall) -> (String, String) {
+    match (call.kind, call.room_name.as_deref().map(str::trim)) {
+        (IncomingCallKind::Notify, Some(room)) if !room.is_empty() && room != call.caller_name => {
+            (room.to_owned(), format!("{} is calling", call.caller_name))
         }
-        (IncomingCallKind::Notify, None) => format!("{} started a call", call.caller_name),
+        _ => (call.caller_name.clone(), "Incoming call".to_owned()),
     }
 }
 
@@ -225,6 +358,54 @@ mod tests {
     }
 
     #[test]
+    fn the_prescreen_couples_microphone_and_sound() {
+        let mut prefs = CallPrefs::default();
+        prefs.toggle_sound();
+        assert!(!prefs.sound && !prefs.microphone);
+        prefs.toggle_sound();
+        assert!(prefs.sound && !prefs.microphone);
+        prefs.toggle_sound();
+        prefs.toggle_microphone();
+        assert!(prefs.sound && prefs.microphone);
+    }
+
+    #[test]
+    fn deafening_in_a_call_mutes_until_undeafened() {
+        let audio = |muted, deafened| CallAudio { muted, deafened };
+        let mut state = CallUiState::default();
+        assert_eq!(state.press_sound(audio(false, false)), audio(true, true));
+        assert_eq!(state.press_sound(audio(true, true)), audio(false, false));
+        // A microphone that was off stays off.
+        assert_eq!(state.press_sound(audio(true, false)), audio(true, true));
+        assert_eq!(state.press_sound(audio(true, true)), audio(true, false));
+        // Unmuting lifts the deafen.
+        assert_eq!(
+            state.press_microphone(audio(true, true)),
+            audio(false, false)
+        );
+        assert_eq!(
+            state.press_microphone(audio(false, false)),
+            audio(true, false)
+        );
+    }
+
+    #[test]
+    fn there_are_switches_only_while_the_call_is_up() {
+        let mut state = CallUiState::default();
+        assert_eq!(state.live_audio(), None);
+        for (status, up) in [
+            (CallStatus::Connecting, false),
+            (CallStatus::Ringing, true),
+            (CallStatus::Connected, true),
+            (CallStatus::Reconnecting, true),
+            (CallStatus::Ended(None), false),
+        ] {
+            state.apply(CallEvent::Session(Some(session("!a:x", status))));
+            assert_eq!(state.live_audio().is_some(), up);
+        }
+    }
+
+    #[test]
     fn room_calls_come_and_go() {
         let mut state = CallUiState::default();
         state.apply(CallEvent::RoomCall {
@@ -253,8 +434,40 @@ mod tests {
         ))));
         assert!(!state.in_call("!a:x") && state.active_room().is_none());
         assert!(state.session.is_some(), "the notice stays visible");
-        state.dismiss();
+        state.dismiss("!other:x");
+        assert!(state.session.is_some());
+        state.dismiss("!a:x");
         assert!(state.session.is_none());
+        assert!(!state.shows_call_view("!a:x"), "back to the timeline");
+    }
+
+    #[test]
+    fn a_failed_join_stays_visible_in_its_room() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        assert!(state.joining("!a:x") && state.shows_call_view("!a:x"));
+        assert!(!state.joining("!b:x") && !state.shows_call_view("!b:x"));
+        // The core takes its "connecting" session back before it answers.
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        state.apply(CallEvent::Session(None));
+        state.join_finished("!a:x", Some("no call service".into()));
+        assert!(!state.joining("!a:x") && state.shows_call_view("!a:x"));
+        assert_eq!(state.error_in("!a:x"), Some("no call service"));
+        assert_eq!(state.error_in("!b:x"), None);
+        state.dismiss("!a:x");
+        assert!(!state.shows_call_view("!a:x"));
+    }
+
+    #[test]
+    fn an_older_join_does_not_end_a_newer_one() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        state.start_join("!b:x");
+        state.join_finished("!a:x", None);
+        assert!(state.joining("!b:x"));
     }
 
     fn incoming(room: &str, kind: IncomingCallKind) -> IncomingCall {
@@ -307,13 +520,11 @@ mod tests {
     #[test]
     fn incoming_calls_are_worded_by_kind() {
         let ring = incoming("!a:x", IncomingCallKind::Ring);
-        assert_eq!(incoming_headline(&ring), "Alice is calling you");
         assert_eq!(
             incoming_notification(&ring),
             ("Alice".into(), "Incoming call".into())
         );
         let group = incoming("!b:x", IncomingCallKind::Notify);
-        assert_eq!(incoming_headline(&group), "Alice started a call in Design");
         assert_eq!(
             incoming_notification(&group),
             ("Alice — Design".into(), "Started a call".into())
@@ -321,9 +532,34 @@ mod tests {
     }
 
     #[test]
+    fn the_banner_names_the_caller_in_a_dm_and_the_room_in_a_group() {
+        let ring = incoming("!a:x", IncomingCallKind::Ring);
+        assert_eq!(
+            incoming_text(&ring),
+            ("Alice".into(), "Incoming call".into())
+        );
+        let group = incoming("!b:x", IncomingCallKind::Notify);
+        assert_eq!(
+            incoming_text(&group),
+            ("Design".into(), "Alice is calling".into())
+        );
+    }
+
+    #[test]
+    fn a_call_view_shows_while_somebody_is_in_the_call() {
+        let mut state = CallUiState::default();
+        assert!(!state.shows_call_view("!a:x"));
+        state.apply(CallEvent::RoomCall {
+            room_id: "!a:x".into(),
+            participants: vec!["@u:x".into()],
+        });
+        assert!(state.shows_call_view("!a:x"));
+        assert!(!state.shows_call_view("!b:x"));
+    }
+
+    #[test]
     fn a_ringing_call_reads_calling_and_cancels() {
         let ringing = session("!a:x", CallStatus::Ringing);
-        assert_eq!(status_text(&ringing), "Calling…");
         assert_eq!(leave_label(&ringing.status), "Cancel");
         assert_eq!(leave_label(&CallStatus::Connected), "Leave");
         let mut state = CallUiState::default();
@@ -332,23 +568,13 @@ mod tests {
     }
 
     #[test]
-    fn ended_calls_show_their_reason_or_a_plain_ending() {
-        let mut call = session("!a:x", CallStatus::Ended(None));
-        assert_eq!(status_text(&call), "The call ended.");
-        call.status = CallStatus::Ended(Some("The call was declined.".into()));
-        assert_eq!(status_text(&call), "The call was declined.");
-    }
-
-    #[test]
     fn a_new_session_clears_an_old_error() {
-        let mut state = CallUiState {
-            error: Some("failed".into()),
-            ..Default::default()
-        };
+        let mut state = CallUiState::default();
+        state.fail("!a:x", "failed".into());
         state.apply(CallEvent::Session(Some(session(
             "!a:x",
             CallStatus::Connecting,
         ))));
-        assert!(state.error.is_none());
+        assert_eq!(state.error_in("!a:x"), None);
     }
 }

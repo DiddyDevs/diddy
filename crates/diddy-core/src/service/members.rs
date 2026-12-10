@@ -55,7 +55,8 @@ impl Core {
         *current = Some((room_id, task));
     }
 
-    /// The joined and invited members once, for autocomplete. Unlike
+    /// The joined and invited members once, for autocomplete and for labelling
+    /// people in the call view. Unlike
     /// [`Core::open_members`] it does not watch and does not disturb the
     /// member panel.
     pub fn room_members(&self, room_id: String) -> super::CoreFuture<RoomMembers> {

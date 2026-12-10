@@ -32,8 +32,8 @@ use crate::model::{self, LocalFlags, SessionInputs};
 use crate::screen::{self, ScreenCapture};
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
 use crate::view::{
-    AudioDevices, CallEvent, CallSessionView, FrameSlot, MediaDevice, ShareSource, VideoSource,
-    VideoStream,
+    AudioDevices, CallAudio, CallEvent, CallSessionView, FrameSlot, MediaDevice, ShareSource,
+    VideoSource, VideoStream,
 };
 
 mod camera_track;
@@ -64,6 +64,9 @@ pub struct JoinOptions {
     pub output_device: Option<String>,
     /// Persistent ID from [`list_camera_devices`]. Cameras start off.
     pub camera_device: Option<String>,
+    /// The switches the call starts with, set before the microphone is
+    /// published, so nothing is sent or played that should not be.
+    pub audio: CallAudio,
 }
 
 enum Command {
@@ -209,7 +212,10 @@ pub async fn join(
     } else {
         MembershipFormat::Msc
     };
-    let _ = events.try_send(CallEvent::Session(Some(connecting_view(&room_id))));
+    let _ = events.try_send(CallEvent::Session(Some(connecting_view(
+        &room_id,
+        options.audio,
+    ))));
 
     ensure_slot(&room, format).await?;
     let call = LiveKitCall::join(
@@ -236,7 +242,12 @@ pub async fn join(
         .await
         .context("could not publish the microphone")?;
     let (frames_tx, frames_rx) = async_channel::bounded(50);
-    let muted = Arc::new(AtomicBool::new(false));
+    if options.audio.muted
+        && let Err(err) = mic.set_muted(true)
+    {
+        debug!("muting the published microphone failed: {err}");
+    }
+    let muted = Arc::new(AtomicBool::new(options.audio.muted));
     let mic_pump = spawn_mic_pump(mic.clone(), frames_rx, muted.clone());
     let capture = match Capture::start(
         options.input_device.as_deref(),
@@ -261,13 +272,22 @@ pub async fn join(
         }
     };
 
+    if options.audio.deafened
+        && let Some(playback) = &playback
+    {
+        playback.set_deafened(true);
+    }
+
     let (commands_tx, commands_rx) = async_channel::unbounded();
     let actor = Actor {
         room_id: room_id.clone(),
         call: Some(call),
         events,
         local_member,
-        local: LocalFlags::default(),
+        local: LocalFlags {
+            muted: options.audio.muted,
+            deafened: options.audio.deafened,
+        },
         notice,
         speaking: HashSet::new(),
         processing,
@@ -293,12 +313,12 @@ pub async fn join(
     })
 }
 
-fn connecting_view(room_id: &str) -> CallSessionView {
+fn connecting_view(room_id: &str, audio: CallAudio) -> CallSessionView {
     CallSessionView {
         room_id: room_id.to_owned(),
         status: crate::view::CallStatus::Connecting,
-        muted: false,
-        deafened: false,
+        muted: audio.muted,
+        deafened: audio.deafened,
         camera_on: false,
         screen_sharing: false,
         encrypted: true,
@@ -904,7 +924,7 @@ impl Actor {
         }
         let ended_by_server = leaving.is_none();
         let event = if ended_by_server {
-            let mut view = connecting_view(&self.room_id);
+            let mut view = connecting_view(&self.room_id, CallAudio::default());
             view.status = crate::view::CallStatus::Ended(Some(
                 reason.unwrap_or_else(|| "The call ended.".to_owned()),
             ));

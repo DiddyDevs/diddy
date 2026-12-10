@@ -896,69 +896,114 @@ impl Sidebar {
                 .hover(move |el| el.bg(hover))
                 .child(icon(glyph, px(16.)))
         };
+        let call_panel = super::call_panel(&self.state, cx);
+        let audio = state.calls.live_audio();
+        // Mute and deafen act on the call we are in; they are shown dimmed
+        // outside one.
+        let audio_button =
+            |id: &'static str,
+             on: Icon,
+             off: Icon,
+             switched_off: Option<bool>,
+             tips: [&'static str; 2],
+             press: fn(&Entity<AppState>, &mut gpui::App)| {
+                let Some(is_off) = switched_off else {
+                    return control(id, on, dim);
+                };
+                let color = if is_off {
+                    theme.danger
+                } else {
+                    theme.foreground
+                };
+                let state = self.state.clone();
+                control(id, if is_off { off } else { on }, color)
+                    .cursor_pointer()
+                    .tooltip(move |_, cx| Tooltip::text(tips[usize::from(is_off)], cx))
+                    .on_click(move |_, _, cx| press(&state, cx))
+            };
+        let mic = audio_button(
+            "footer-mic",
+            Icon::Mic,
+            Icon::MicMute,
+            audio.map(|audio| audio.muted),
+            ["Turn off microphone", "Turn on microphone"],
+            super::call::press_microphone,
+        );
+        let sound = audio_button(
+            "footer-deafen",
+            Icon::Headphone,
+            Icon::HeadphoneMute,
+            audio.map(|audio| audio.deafened),
+            ["Turn Off Sound", "Turn On Sound"],
+            super::call::press_sound,
+        );
         div().flex_none().p(px(8.)).child(
-            h_flex()
+            v_flex()
                 .w_full()
-                .h(px(56.))
-                .px(px(8.))
-                .py(px(6.))
-                .gap(px(4.))
                 .rounded(radius::ROW)
                 .bg(theme.foreground.opacity(0.05))
+                .overflow_hidden()
+                .children(call_panel)
                 .child(
                     h_flex()
-                        .id("own-status")
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(44.))
-                        .pl(px(4.))
-                        .pr(px(6.))
-                        .gap(px(8.))
-                        .rounded(radius::CONTROL)
-                        .cursor_pointer()
-                        .hover(move |el| el.bg(hover))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_status_menu(window, cx)),
-                        )
+                        .w_full()
+                        .h(px(56.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .gap(px(4.))
                         .child(
-                            Avatar::new(user_id.clone())
-                                .seed(user_id.clone())
-                                .image(own_avatar)
-                                .size(px(36.))
-                                .presence(own.presence),
-                        )
-                        .child(
-                            v_flex()
+                            h_flex()
+                                .id("own-status")
+                                .flex_1()
                                 .min_w_0()
-                                .gap(px(1.))
+                                .h(px(44.))
+                                .pl(px(4.))
+                                .pr(px(6.))
+                                .gap(px(8.))
+                                .rounded(radius::CONTROL)
+                                .cursor_pointer()
+                                .hover(move |el| el.bg(hover))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_status_menu(window, cx)
+                                }))
                                 .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(font_size::BODY))
-                                        .line_height(px(18.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(own_name),
+                                    Avatar::new(user_id.clone())
+                                        .seed(user_id.clone())
+                                        .image(own_avatar)
+                                        .size(px(36.))
+                                        .presence(own.presence),
                                 )
                                 .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(font_size::CAPTION))
-                                        .line_height(px(16.))
-                                        .child(status),
+                                    v_flex()
+                                        .min_w_0()
+                                        .gap(px(1.))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(font_size::BODY))
+                                                .line_height(px(18.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(own_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(font_size::CAPTION))
+                                                .line_height(px(16.))
+                                                .child(status),
+                                        ),
                                 ),
+                        )
+                        .child(mic)
+                        .child(sound)
+                        .child(
+                            control("footer-settings", Icon::Setting, theme.foreground)
+                                .cursor_pointer()
+                                .tooltip(|_, cx| Tooltip::text("Settings", cx))
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(OpenSettings.boxed_clone(), cx);
+                                })),
                         ),
-                )
-                // Mute and deafen only act inside a call; they are shown
-                // dimmed until then.
-                .child(control("footer-mic", Icon::Mic, dim))
-                .child(control("footer-deafen", Icon::Headphone, dim))
-                .child(
-                    control("footer-settings", Icon::Setting, theme.foreground)
-                        .cursor_pointer()
-                        .tooltip(|_, cx| Tooltip::text("Settings", cx))
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(OpenSettings.boxed_clone(), cx);
-                        })),
                 ),
         )
     }
