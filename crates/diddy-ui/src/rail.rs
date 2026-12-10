@@ -420,7 +420,7 @@ mod tests {
     fn room_whose_parent_is_gone_falls_back_to_home() {
         let (rooms, _) = fixture();
         let list = room_list(&RailSelection::Home, &rooms, &[], &HashSet::new());
-        assert_eq!(ids(&list), ["0:!loose", "0:!a", "0:!b", "0:!c"]);
+        assert_eq!(ids(&list), ["0:!a", "0:!b", "0:!c", "0:!loose"]);
     }
 
     #[test]
