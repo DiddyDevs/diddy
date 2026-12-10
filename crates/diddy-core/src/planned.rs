@@ -16,7 +16,6 @@ pub mod issue {
     pub const CREATE_SPACE: u32 = 48;
     pub const NOTIFICATIONS_INBOX: u32 = 49;
     pub const PASSWORD_RESET: u32 = 57;
-    pub const CONNECTIONS: u32 = 58;
 }
 
 /// The error every planned command returns. The text is shown to the user.
@@ -60,14 +59,6 @@ pub struct PublicRoom {
     pub is_space: bool,
 }
 
-/// One saved connection profile of [`Core::connection_profiles`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConnectionProfile {
-    pub id: String,
-    pub name: String,
-    pub server: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublicRooms {
     pub rooms: Vec<PublicRoom>,
@@ -107,11 +98,6 @@ impl Core {
     /// Asks the homeserver to reset the password of `identifier` (#57).
     pub fn request_password_reset(&self, _identifier: String) -> CoreFuture<()> {
         planned("Password reset", issue::PASSWORD_RESET)
-    }
-
-    /// Lists the saved connection profiles (#58).
-    pub fn connection_profiles(&self) -> CoreFuture<Vec<ConnectionProfile>> {
-        planned("Connections", issue::CONNECTIONS)
     }
 
     /// Creates a space and returns its room id (#48).

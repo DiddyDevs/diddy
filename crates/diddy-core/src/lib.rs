@@ -3,6 +3,7 @@
 //! The UI talks to [`Core`] through commands (futures) and receives
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
+pub mod accounts;
 mod call;
 pub mod encryption;
 mod encryption_service;
@@ -31,6 +32,7 @@ mod sync_state;
 pub mod timeline;
 mod update;
 
+pub use accounts::ConnectionProfile;
 pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
@@ -74,7 +76,7 @@ pub use room_settings::{
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
-    RegistrationRequest, RegistrationStep, RegistrationVerification,
+    RegistrationRequest, RegistrationStep, RegistrationVerification, SwitchedAccount,
     normalize_registration_username,
 };
 pub use timeline::{
