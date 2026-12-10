@@ -11,9 +11,8 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment,
-    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
-    div, list, px,
+    AnyElement, ElementId, Entity, EventEmitter, FollowMode, ListAlignment, ListScrollEvent,
+    ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window, div, list, px,
 };
 
 use super::media_message::render_media;
@@ -748,8 +747,8 @@ fn render_content(
             let content = match rich {
                 Some(rich) => {
                     let emoji_only = rich.emoji_only();
-                    // Mentions only render as pills for now; opening profiles
-                    // and rooms from them comes with the profile card.
+                    // Mentions only render as pills for now; clicking one
+                    // does not open the profile or room yet.
                     div()
                         .when(emoji_only, |el| el.text_size(px(32.)))
                         .child(if *edited {

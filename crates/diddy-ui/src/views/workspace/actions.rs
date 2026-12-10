@@ -87,6 +87,7 @@ impl Workspace {
             MessageIntent::OpenThread { root_event_id } => {
                 self.open_thread(root_event_id.clone(), window, cx)
             }
+            MessageIntent::OpenProfile(user) => self.open_profile_card(user.clone(), window, cx),
         }
     }
 

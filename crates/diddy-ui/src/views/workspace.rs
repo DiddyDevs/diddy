@@ -813,6 +813,7 @@ impl Render for Workspace {
             .child(self.room_menu.clone())
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
+            .children(self.render_profile_dialog())
             .children(self.viewer.clone())
     }
 }

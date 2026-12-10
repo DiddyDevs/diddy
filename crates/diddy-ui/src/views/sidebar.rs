@@ -32,6 +32,11 @@ pub const HEADER_HEIGHT: f32 = 54.;
 /// Rail buttons and the avatars inside them.
 const TILE: f32 = 42.;
 
+/// What the sidebar asks of the workspace, which owns the dialogs.
+pub enum SidebarEvent {
+    OpenOwnProfile,
+}
+
 pub struct Sidebar {
     state: Entity<AppState>,
     /// Owns the security panel and the guarded sign-out.
@@ -57,6 +62,8 @@ pub struct Sidebar {
     /// would never reach the handlers on the window's root view.
     focus_handle: FocusHandle,
 }
+
+impl EventEmitter<SidebarEvent> for Sidebar {}
 
 impl Sidebar {
     pub fn new(

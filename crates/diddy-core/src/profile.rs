@@ -1311,12 +1311,14 @@ fn custom_badge(id: &str, rooms: &[RoomBadges]) -> Option<Badge> {
 /// up without a manual refresh.
 pub const PROFILE_TTL: Duration = Duration::from_secs(5 * 60);
 
-/// Profiles by user id with a time to live, plus the set of fetches in
-/// flight so one user is never fetched twice at once.
+/// Profiles by user id with a time to live, plus the fetches in flight so
+/// one user is not fetched twice at once.
 #[derive(Debug, Default)]
 pub struct ProfileCache {
     entries: HashMap<String, (UserProfile, Instant)>,
-    inflight: std::collections::HashSet<String>,
+    /// user id -> ticket of the newest fetch still running.
+    inflight: HashMap<String, u64>,
+    last_ticket: u64,
 }
 
 impl ProfileCache {
@@ -1340,13 +1342,26 @@ impl ProfileCache {
         self.inflight.clear();
     }
 
-    /// `true` if the caller may fetch; `false` if a fetch is already running.
-    pub fn begin_fetch(&mut self, user_id: &str) -> bool {
-        self.inflight.insert(user_id.to_owned())
+    /// A ticket if the caller may fetch, `None` if a fetch is already
+    /// running. With `force` a new fetch starts anyway and replaces it, since
+    /// the running one may have read data from before a change.
+    pub fn begin_fetch(&mut self, user_id: &str, force: bool) -> Option<u64> {
+        if !force && self.inflight.contains_key(user_id) {
+            return None;
+        }
+        self.last_ticket += 1;
+        self.inflight.insert(user_id.to_owned(), self.last_ticket);
+        Some(self.last_ticket)
     }
 
-    pub fn end_fetch(&mut self, user_id: &str) {
+    /// Ends a fetch. `false` means its result is outdated and must be dropped:
+    /// a newer fetch replaced it, or the cache was cleared (logout).
+    pub fn end_fetch(&mut self, user_id: &str, ticket: u64) -> bool {
+        if self.inflight.get(user_id) != Some(&ticket) {
+            return false;
+        }
         self.inflight.remove(user_id);
+        true
     }
 }
 
@@ -1921,11 +1936,25 @@ mod tests {
     #[test]
     fn one_fetch_per_user_at_a_time() {
         let mut cache = ProfileCache::default();
-        assert!(cache.begin_fetch(ALICE));
-        assert!(!cache.begin_fetch(ALICE));
-        assert!(cache.begin_fetch(BOB));
-        cache.end_fetch(ALICE);
-        assert!(cache.begin_fetch(ALICE));
+        let first = cache.begin_fetch(ALICE, false).unwrap();
+        assert_eq!(cache.begin_fetch(ALICE, false), None);
+        assert!(cache.begin_fetch(BOB, false).is_some());
+        assert!(cache.end_fetch(ALICE, first));
+        assert!(cache.begin_fetch(ALICE, false).is_some());
+    }
+
+    #[test]
+    fn outdated_fetches_are_dropped() {
+        let mut cache = ProfileCache::default();
+        let old = cache.begin_fetch(ALICE, false).unwrap();
+        let forced = cache.begin_fetch(ALICE, true).unwrap();
+        assert!(!cache.end_fetch(ALICE, old));
+        assert!(cache.end_fetch(ALICE, forced));
+
+        // Still running at logout: its result belongs to the old session.
+        let running = cache.begin_fetch(BOB, false).unwrap();
+        cache.clear();
+        assert!(!cache.end_fetch(BOB, running));
     }
 
     #[test]
