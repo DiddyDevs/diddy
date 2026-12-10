@@ -7,11 +7,14 @@ use gpui::{AnyElement, Entity, Window};
 use super::Workspace;
 use crate::state::Page;
 use crate::views::explore::ExploreView;
+use crate::views::lobby::LobbyView;
 
 #[derive(Default)]
 pub(super) struct Pages {
     /// Kept while hidden, so looking at a room does not lose the search.
     explore: Option<Entity<ExploreView>>,
+    /// The lobby of the last space opened; another space starts afresh.
+    lobby: Option<Entity<LobbyView>>,
 }
 
 impl Workspace {
@@ -23,9 +26,25 @@ impl Workspace {
             self.pages = Pages::default();
             return;
         }
-        if state.page == Some(Page::Explore) && self.pages.explore.is_none() {
+        let page = state.page.clone();
+        let core = state.core().clone();
+        if page == Some(Page::Explore) && self.pages.explore.is_none() {
             self.pages.explore = Some(cx.new(|cx| ExploreView::new(window, cx)));
             cx.notify();
+        }
+        if let Some(Page::Lobby(space_id)) = &page {
+            let current = self
+                .pages
+                .lobby
+                .as_ref()
+                .is_some_and(|lobby| lobby.read(cx).space_id() == space_id);
+            if !current {
+                let space_id = space_id.clone();
+                // The listings of the old lobby hold pages nobody shows.
+                core.close_space_listings();
+                self.pages.lobby = Some(cx.new(|cx| LobbyView::new(space_id, window, cx)));
+                cx.notify();
+            }
         }
     }
 
@@ -37,6 +56,7 @@ impl Workspace {
                 .explore
                 .clone()
                 .map(IntoElement::into_any_element),
+            Page::Lobby(_) => self.pages.lobby.clone().map(IntoElement::into_any_element),
         }
     }
 }

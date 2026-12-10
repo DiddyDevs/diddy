@@ -626,6 +626,7 @@ impl Core {
         self.inner.timelines.clear();
         self.inner.threads.close();
         self.inner.members.close();
+        self.inner.space_listings.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();

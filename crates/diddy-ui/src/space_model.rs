@@ -219,6 +219,16 @@ impl SpaceTree {
     }
 }
 
+/// The line under a child's name: its address, if the name is not already
+/// the address, and how many are in it.
+pub fn child_detail(child: &SpaceChild) -> String {
+    let members = crate::explore_model::member_count_label(child.member_count);
+    match &child.alias {
+        Some(alias) if *alias != child.name => format!("{alias} · {members}"),
+        _ => members,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,5 +383,19 @@ mod tests {
         let (mut tree, first) = SpaceTree::new("!Stop".into());
         tree.apply(&first, page(&[], true));
         assert_eq!(shown(&tree), ["0:empty"]);
+    }
+
+    #[test]
+    fn detail_names_the_address_once() {
+        let mut room = child("!a:x.org");
+        room.name = "General".into();
+        room.member_count = 1;
+        assert_eq!(child_detail(&room), "1 member");
+        room.alias = Some("#general:x.org".into());
+        room.member_count = 12;
+        assert_eq!(child_detail(&room), "#general:x.org · 12 members");
+        // Without a name the address already is the title.
+        room.name = "#general:x.org".into();
+        assert_eq!(child_detail(&room), "12 members");
     }
 }
