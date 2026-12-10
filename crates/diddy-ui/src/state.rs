@@ -18,7 +18,7 @@ use crate::call_state::{self, CallUiState};
 use crate::components::IdleTracker;
 use crate::desktop;
 use crate::idle;
-use crate::rail::{self, RailSelection};
+use crate::rail::{self, RailSelection, RailView};
 use crate::views::update_banner::Updates;
 
 /// A page shown in place of the selected room.
@@ -52,6 +52,8 @@ pub struct AppState {
     pub spaces: Vec<SpaceSummary>,
     /// Entry of the space rail; kept for the whole session.
     pub rail: RailSelection,
+    /// What each rail entry showed when the user last left it.
+    rail_views: HashMap<RailSelection, RailView>,
     /// Sub-spaces the user folded in the room list.
     pub collapsed_spaces: HashSet<String>,
     /// A room we created and want to select as soon as it shows up in `rooms`.
@@ -123,6 +125,7 @@ impl AppState {
             session_expired: false,
             spaces: Vec::new(),
             rail: RailSelection::default(),
+            rail_views: HashMap::new(),
             collapsed_spaces: HashSet::new(),
             pending_room: None,
             reveal_pending: false,
@@ -275,6 +278,47 @@ impl AppState {
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.rail = selection;
         self.page = None;
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    /// Opens a rail entry the way its tile does: it shows again the room or
+    /// lobby it showed when the user left it (see [`rail::view_to_restore`]).
+    pub fn open_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
+        let leaving = match &self.page {
+            None => Some(
+                self.selected_room
+                    .clone()
+                    .map_or(RailView::Welcome, RailView::Room),
+            ),
+            Some(Page::Lobby(space)) => Some(RailView::Lobby(space.clone())),
+            // Explore belongs to no rail entry.
+            Some(_) => None,
+        };
+        if let Some(view) = leaving {
+            self.rail_views.insert(self.rail.clone(), view);
+        }
+        let view = rail::view_to_restore(
+            &selection,
+            self.rail_views.get(&selection),
+            &self.rooms,
+            &self.spaces,
+        );
+        self.rail = selection;
+        match view {
+            RailView::Welcome => {
+                self.selected_room = None;
+                self.page = None;
+            }
+            RailView::Room(room_id) => {
+                self.selected_room = Some(room_id);
+                self.page = None;
+            }
+            RailView::Lobby(space) => {
+                self.selected_room = None;
+                self.page = Some(Page::Lobby(space));
+            }
+        }
         self.update_focused_room();
         cx.notify();
     }
@@ -452,6 +496,7 @@ impl AppState {
                     self.sync = SyncState::Idle;
                     self.spaces.clear();
                     self.rail = RailSelection::default();
+                    self.rail_views.clear();
                     self.collapsed_spaces.clear();
                     self.pending_room = None;
                     self.invites.clear();

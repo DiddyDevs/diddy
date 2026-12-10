@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use diddy_core::{RoomSummary, SpaceSummary};
 
 /// The entry selected in the space rail.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RailSelection {
     /// Rooms outside any space, without direct chats.
     #[default]
@@ -299,22 +299,25 @@ pub fn invite_badge(invites: usize) -> Unread {
     }
 }
 
+/// Whether the list of `selection` has `room`, folded sections included.
+fn lists_room(selection: &RailSelection, room: &RoomSummary, spaces: &[SpaceSummary]) -> bool {
+    room_list(
+        selection,
+        std::slice::from_ref(room),
+        spaces,
+        &HashSet::new(),
+    )
+    .iter()
+    .any(|entry| matches!(entry, ListEntry::Room { .. }))
+}
+
 /// The rail entry whose list has `room`, staying on the current one if it does.
 pub fn selection_showing(
     room: &RoomSummary,
     current: &RailSelection,
     spaces: &[SpaceSummary],
 ) -> RailSelection {
-    let shows = |selection: &RailSelection| {
-        room_list(
-            selection,
-            std::slice::from_ref(room),
-            spaces,
-            &HashSet::new(),
-        )
-        .iter()
-        .any(|entry| matches!(entry, ListEntry::Room { .. }))
-    };
+    let shows = |selection: &RailSelection| lists_room(selection, room, spaces);
     if shows(current) {
         return current.clone();
     }
@@ -326,6 +329,42 @@ pub fn selection_showing(
         .map(|space| RailSelection::Space(space.id.clone()))
         .find(shows)
         .unwrap_or(RailSelection::Home)
+}
+
+/// What a rail entry showed when the user left it, to show again when they
+/// come back, as the previous client does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RailView {
+    /// No room open: the welcome page.
+    Welcome,
+    Room(String),
+    /// A space's lobby (its ID).
+    Lobby(String),
+}
+
+/// What opening `selection` from the rail shows: the room or lobby it showed
+/// last, as long as it is still there. Otherwise, as on the first visit, a
+/// space opens its lobby and Home and direct messages the welcome page.
+pub fn view_to_restore(
+    selection: &RailSelection,
+    remembered: Option<&RailView>,
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+) -> RailView {
+    let still_there = match remembered {
+        Some(RailView::Welcome) => true,
+        Some(RailView::Room(id)) => rooms
+            .iter()
+            .find(|room| &room.id == id)
+            .is_some_and(|room| lists_room(selection, room, spaces)),
+        Some(RailView::Lobby(id)) => spaces.iter().any(|space| &space.id == id),
+        None => false,
+    };
+    match (remembered, selection) {
+        (Some(view), _) if still_there => view.clone(),
+        (_, RailSelection::Space(id)) => RailView::Lobby(id.clone()),
+        _ => RailView::Welcome,
+    }
 }
 
 /// Name of the selected entry for the sidebar title.
@@ -453,6 +492,49 @@ mod tests {
         let space = RailSelection::Space("!top".into());
         assert_eq!(empty_list(&space, &[], &spaces), None);
         assert_eq!(empty_list(&RailSelection::Invites, &[], &[]), None);
+    }
+
+    #[test]
+    fn rail_entries_reopen_what_they_showed() {
+        let (rooms, spaces) = fixture();
+        let top = RailSelection::Space("!top".into());
+        let restore = |selection: &RailSelection, view: Option<RailView>| {
+            view_to_restore(selection, view.as_ref(), &rooms, &spaces)
+        };
+        // First visit: a space opens its lobby, Home the welcome page.
+        assert_eq!(restore(&top, None), RailView::Lobby("!top".into()));
+        assert_eq!(restore(&RailSelection::Home, None), RailView::Welcome);
+        assert_eq!(
+            restore(&RailSelection::DirectMessages, None),
+            RailView::Welcome
+        );
+        // The room it showed last, also inside a sub-space.
+        assert_eq!(
+            restore(&top, Some(RailView::Room("!c".into()))),
+            RailView::Room("!c".into())
+        );
+        assert_eq!(
+            restore(&RailSelection::Home, Some(RailView::Room("!loose".into()))),
+            RailView::Room("!loose".into())
+        );
+        assert_eq!(
+            restore(&top, Some(RailView::Lobby("!sub".into()))),
+            RailView::Lobby("!sub".into())
+        );
+        assert_eq!(restore(&top, Some(RailView::Welcome)), RailView::Welcome);
+        // Left since, or no longer listed there: as on the first visit.
+        assert_eq!(
+            restore(&RailSelection::Home, Some(RailView::Room("!gone".into()))),
+            RailView::Welcome
+        );
+        assert_eq!(
+            restore(&RailSelection::Home, Some(RailView::Room("!a".into()))),
+            RailView::Welcome
+        );
+        assert_eq!(
+            restore(&top, Some(RailView::Lobby("!gone".into()))),
+            RailView::Lobby("!top".into())
+        );
     }
 
     #[test]
