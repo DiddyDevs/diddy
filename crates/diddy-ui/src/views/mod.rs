@@ -38,7 +38,7 @@ mod voice_recorder;
 mod welcome;
 mod workspace;
 
-pub use call::{CallHeaderButton, CallView, call_panel};
+pub use call::{CallHeaderButton, CallView, CallViewEvent, call_panel};
 pub use connections::{OpenConnections, row_hint as connection_hint};
 pub use login::LoginView;
 pub use root::DiddyRoot;

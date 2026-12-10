@@ -7,12 +7,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use diddy_core::UserRef;
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{
     CAMERA_CAPTURE_AVAILABLE, CallAudio, CallStatus, FrameSlot, VideoSource, VideoStream,
 };
 use gpui::prelude::*;
-use gpui::{App, Entity, Pixels, Point, RenderImage, SharedString, Window, div};
+use gpui::{App, Entity, EventEmitter, Pixels, Point, RenderImage, SharedString, Window, div};
 use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
@@ -207,7 +208,17 @@ pub struct CallView {
     pub(super) all_members: bool,
     /// The last message of a planned feature, above the bar.
     pub(super) notice: Option<SharedString>,
+    /// The right-click menu of a person on the stage, where it was opened.
+    pub(super) user_menu: Option<(Point<Pixels>, UserRef)>,
 }
+
+/// What the call view asks of the workspace.
+pub enum CallViewEvent {
+    /// "Profile" in a person's menu: their profile card opens.
+    OpenProfile(UserRef),
+}
+
+impl EventEmitter<CallViewEvent> for CallView {}
 
 struct PaintedFrame {
     slot: FrameSlot,
@@ -234,6 +245,7 @@ impl CallView {
             focus: None,
             all_members: false,
             notice: None,
+            user_menu: None,
         }
     }
 
@@ -437,5 +449,6 @@ impl Render for CallView {
             .text_color(theme.foreground)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.open_menu(cx))
+            .children(self.participant_menu(cx))
     }
 }

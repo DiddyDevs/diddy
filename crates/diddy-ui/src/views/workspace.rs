@@ -15,7 +15,7 @@ use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
-use super::{CallHeaderButton, CallView, SecurityCenter, Sidebar, SpaceRail};
+use super::{CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SpaceRail};
 use crate::components::{
     Avatar, ContextMenu, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex,
 };
@@ -188,6 +188,16 @@ impl Workspace {
 
         let rail = cx.new(|cx| SpaceRail::new(sidebar.clone(), cx));
         let call_view = cx.new(CallView::new);
+        cx.subscribe_in(
+            &call_view,
+            window,
+            |this, _, event: &CallViewEvent, window, cx| match event {
+                CallViewEvent::OpenProfile(user) => {
+                    this.open_profile_card(user.clone(), window, cx)
+                }
+            },
+        )
+        .detach();
         let call_button = cx.new(CallHeaderButton::new);
         cx.subscribe_in(
             &timeline,
