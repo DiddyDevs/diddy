@@ -9,7 +9,6 @@ mod login;
 mod media_message;
 mod member_panel;
 mod message_actions;
-mod notification_settings;
 mod oauth;
 mod register;
 mod reset_password;

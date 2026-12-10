@@ -107,14 +107,14 @@ fn run(commands: Receiver<Command>) {
                 }
             }
             Command::Play(sound) if config.is_enabled(sound) && config.volume > 0 => {
-                if sound == AppSound::CallRinging && app_sounds.contains_key(&sound) {
+                if sound.repeats() && app_sounds.contains_key(&sound) {
                     continue;
                 }
                 if let Some(output) = output.get_or_init(Output::open)
                     && let Some(buffer) = output.sounds.get(&sound)
                 {
                     let sink = output.sink(gain(config.volume));
-                    if sound == AppSound::CallRinging {
+                    if sound.repeats() {
                         sink.append(buffer.clone().repeat_infinite());
                     } else {
                         sink.append(buffer.clone());

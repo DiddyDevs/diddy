@@ -29,6 +29,9 @@ pub struct Workspace {
     sidebar: Entity<Sidebar>,
     rail: Entity<SpaceRail>,
     security: Entity<SecurityCenter>,
+    /// The settings window covers the workspace and shows the security
+    /// dialogs itself, so the workspace leaves them out meanwhile.
+    settings_open: bool,
     timeline: Entity<TimelineView>,
     typing: TypingNotifier,
     /// Bumped on every edit; an idle timer only fires if it is still current.
@@ -57,6 +60,19 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// The security centre, shared with the settings window.
+    pub fn security(&self) -> Entity<SecurityCenter> {
+        self.security.clone()
+    }
+
+    /// While the settings are open, they draw the security dialogs.
+    pub fn set_settings_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.settings_open != open {
+            self.settings_open = open;
+            cx.notify();
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe_in(&state, window, |this, _, window, cx| {
@@ -158,6 +174,7 @@ impl Workspace {
             sidebar,
             rail,
             security,
+            settings_open: false,
             timeline,
             typing: TypingNotifier::default(),
             typing_generation: 0,
@@ -783,7 +800,7 @@ impl Render for Workspace {
             .children(self.render_room_menu(cx))
             .children(self.room_dialogs(cx))
             .child(self.room_menu.clone())
-            .child(self.security.clone())
+            .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
             .children(self.viewer.clone())
     }
