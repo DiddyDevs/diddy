@@ -143,8 +143,11 @@ impl Sidebar {
             &menu,
             window,
             |this, _, event: &StatusMenuEvent, window, cx| match event {
+                // Picking a status closes the menu, as in the previous client.
                 StatusMenuEvent::PresenceSelected(presence) => {
-                    this.apply_status(Some(*presence), cx)
+                    this.apply_status(Some(*presence), cx);
+                    this.status_menu = None;
+                    cx.notify();
                 }
                 // Sending on every keystroke would spam the server.
                 StatusMenuEvent::StatusMessageChanged(text) => {
