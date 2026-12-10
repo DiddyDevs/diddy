@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use diddy_core::{
     CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, PAGINATION_BATCH, RoomPermissions,
-    SendState, ThreadUnread, TimelineItem, TimelineUpdate, UserRef,
+    SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -73,6 +73,8 @@ pub struct TimelineView {
     picker: Option<ReactionPicker>,
     /// Whether a page hides the room.
     covered: bool,
+    /// Which events the timeline settings hide.
+    filter: TimelineFilter,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -95,6 +97,15 @@ impl TimelineView {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             this.mark_read(window.is_window_active(), cx)
+        })
+        .detach();
+
+        cx.observe(&crate::settings::store(cx), |this, _, cx| {
+            let filter = TimelineFilter::from_settings(&crate::settings::current(cx));
+            if std::mem::replace(&mut this.filter, filter) != filter {
+                this.list.reset(this.items.len());
+                cx.notify();
+            }
         })
         .detach();
 
@@ -124,6 +135,7 @@ impl TimelineView {
             menu: None,
             picker: None,
             covered: false,
+            filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
         }
     }
 
@@ -454,12 +466,15 @@ impl TimelineView {
         let Some(item) = self.items.get(ix) else {
             return div().into_any_element();
         };
+        if !model::is_shown(&self.items, ix, &self.filter) {
+            return div().into_any_element();
+        }
         let theme = cx.theme().clone();
         match &item.kind {
             ItemKind::Event(event) => {
                 let event = event.clone();
                 let id = item.id.clone();
-                let group_start = is_group_start(&self.items, ix);
+                let group_start = is_group_start(&self.items, ix, &self.filter);
                 let rich = self.rich_text_for(id, &event);
                 self.render_event(ix, &event, group_start, rich, cx)
             }

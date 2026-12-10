@@ -109,8 +109,8 @@ pub use threads::{
     RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,
 };
 pub use timeline::{
-    EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
-    TimelineUpdate, UserRef,
+    EventCategory, EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff,
+    TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
 pub use voice::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};

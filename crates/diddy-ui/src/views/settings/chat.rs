@@ -143,10 +143,7 @@ impl SettingsView {
                 ),
             ],
         );
-        let timeline = section(
-            "Timeline",
-            vec![timeline, kit::not_applied(cx, "These options are")],
-        );
+        let timeline = section("Timeline", vec![timeline]);
         let media = card(
             cx,
             vec![
