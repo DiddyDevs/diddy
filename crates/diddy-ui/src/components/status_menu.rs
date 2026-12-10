@@ -14,6 +14,9 @@ pub enum StatusMenuEvent {
     PresenceSelected(Presence),
     StatusMessageChanged(String),
     ClearStatus,
+    /// "Settings…" was chosen. Linux and Windows have no menu bar to reach
+    /// them from, and the shortcut is not discoverable.
+    OpenSettings,
 }
 
 /// A compact status popover. Its owner handles emitted events and calls Core.
@@ -114,6 +117,13 @@ impl Render for StatusMenu {
                             .update(cx, |input, cx| input.set_value("", window, cx));
                         cx.emit(StatusMenuEvent::ClearStatus);
                     })),
+            )
+            .child(
+                div().border_t_1().border_color(theme.border).pt_1().child(
+                    Button::new("open-settings", "Settings…").ghost().on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(StatusMenuEvent::OpenSettings)),
+                    ),
+                ),
             )
     }
 }

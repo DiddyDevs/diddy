@@ -271,6 +271,9 @@ impl Workspace {
 
         v_flex()
             .flex_1()
+            // Without this the column grows to the widest line in it (a long
+            // error message, say) and pushes the header and panels off screen.
+            .min_w_0()
             .h_full()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.attachments.update(cx, |attachments, cx| {
