@@ -4,6 +4,7 @@ mod backdrop;
 mod call;
 mod call_devices;
 mod connections;
+mod create_chat;
 mod explore;
 mod image_viewer;
 mod inbox;

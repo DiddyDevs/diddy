@@ -19,8 +19,7 @@ use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
 use super::settings::{OpenDevicesSettings, OpenSettings};
 use crate::components::{
-    self, Account, Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip,
-    h_flex, icon, v_flex,
+    self, Account, Avatar, Button, StatusMenu, StatusMenuEvent, Tooltip, h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
 use crate::list_menu;
@@ -38,11 +37,6 @@ const TILE: f32 = 42.;
 
 pub struct Sidebar {
     state: Entity<AppState>,
-    /// Matrix ID field of the "new direct message" form.
-    dm_input: Entity<TextInput>,
-    dm_form_open: bool,
-    dm_busy: bool,
-    dm_error: Option<SharedString>,
     /// Message of the last planned feature that is not implemented yet.
     notice: Option<SharedString>,
     /// Open while the user picks a presence; `None` when closed.
@@ -69,30 +63,14 @@ impl Sidebar {
     pub fn new(
         dialogs: Entity<RoomDialogs>,
         room_menu: Entity<RoomMenu>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
 
-        let dm_input = cx.new(|cx| TextInput::new(window, cx).placeholder("@user:example.org"));
-        cx.subscribe_in(
-            &dm_input,
-            window,
-            |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.start_dm(window, cx);
-                }
-            },
-        )
-        .detach();
-
         Self {
             state,
-            dm_input,
-            dm_form_open: false,
-            dm_busy: false,
-            dm_error: None,
             notice: None,
             status_menu: None,
             pending_status: None,
@@ -230,50 +208,10 @@ impl Sidebar {
         .detach();
     }
 
-    fn toggle_dm_form(&mut self, cx: &mut Context<Self>) {
-        if self.dm_busy {
-            return;
-        }
-        self.dm_form_open = !self.dm_form_open;
-        self.dm_error = None;
-        cx.notify();
-    }
-
-    fn start_dm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dm_busy {
-            return;
-        }
-        let user_id = self.dm_input.read(cx).value().trim().to_string();
-        if !rail::looks_like_user_id(&user_id) {
-            self.dm_error = Some("Enter a Matrix ID like @alice:example.org.".into());
-            cx.notify();
-            return;
-        }
-        self.dm_busy = true;
-        self.dm_error = None;
-        cx.notify();
-
-        let start = self.state.read(cx).core().start_dm(user_id);
-        cx.spawn_in(window, async move |this, cx| {
-            let result = start.await;
-            this.update_in(cx, |this, window, cx| {
-                this.dm_busy = false;
-                match result {
-                    Ok(room_id) => {
-                        this.dm_form_open = false;
-                        this.dm_input
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                        this.state.update(cx, |state, cx| {
-                            state.select_rail(RailSelection::DirectMessages, cx);
-                            state.select_room_when_available(room_id, cx);
-                        });
-                    }
-                    Err(err) => this.dm_error = Some(format!("{err:#}").into()),
-                }
-                cx.notify();
-            })
-        })
-        .detach();
+    /// "New Message" and "Create Chat": the page where a direct chat starts.
+    fn open_create_chat(&mut self, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.open_page(Page::CreateChat, cx));
     }
 
     /// Reports a planned feature whose backend is still open (`diddy_core::planned`).
@@ -587,12 +525,14 @@ impl Sidebar {
         id: &'static str,
         glyph: Icon,
         label: &'static str,
+        selected: bool,
         theme: &Theme,
         on_click: F,
     ) -> impl IntoElement + use<F> {
         let hover = theme.list_hover;
         h_flex()
             .id(id)
+            .when(selected, |el| el.bg(theme.list_active))
             .h(px(36.))
             .w_full()
             .flex_none()
@@ -690,7 +630,9 @@ impl Sidebar {
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
-        let selected = state.selected_room.clone();
+        let selected = rail::highlighted_room(state.selected_room.as_deref(), state.page.as_ref())
+            .map(str::to_owned);
+        let creating_chat = state.page == Some(Page::CreateChat);
         let selection = state.rail.clone();
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
@@ -709,6 +651,7 @@ impl Sidebar {
         let in_inbox = selection == RailSelection::Inbox;
         let empty_state = rail::empty_list(&selection, &rooms, &spaces);
         let in_home = selection == RailSelection::Home && empty_state.is_none();
+        let in_dms = selection == RailSelection::DirectMessages && empty_state.is_none();
         let rooms_folded = rail::is_folded(&toggled, rail::HOME_ROOMS);
         let favourites_folded = rail::is_folded(&toggled, rail::HOME_FAVOURITES);
         let shows_favourites = in_home && rail::shows_home_favourites(&rooms);
@@ -777,6 +720,7 @@ impl Sidebar {
                     "home-create",
                     Icon::Plus,
                     "Create Room",
+                    false,
                     &theme,
                     move |_, window, cx| {
                         dialogs.update(cx, |dialogs, cx| dialogs.open_create(window, cx))
@@ -786,6 +730,7 @@ impl Sidebar {
                     "home-join",
                     Icon::Link,
                     "Join with Address",
+                    false,
                     &theme,
                     move |_, window, cx| {
                         join_dialogs.update(cx, |dialogs, cx| dialogs.open_join(window, cx))
@@ -795,13 +740,15 @@ impl Sidebar {
                     "home-new-message",
                     Icon::Mention,
                     "New Message",
+                    creating_chat,
                     &theme,
-                    cx.listener(|this, _, _, cx| this.toggle_dm_form(cx)),
+                    cx.listener(|this, _, _, cx| this.open_create_chat(cx)),
                 ))
                 .child(self.nav_row(
                     "home-search",
                     Icon::Search,
                     "Message Search",
+                    false,
                     &theme,
                     cx.listener(|this, _, _, cx| {
                         let request =
@@ -842,6 +789,17 @@ impl Sidebar {
         });
 
         let space_actions = self.space_actions(&selection, &theme, cx);
+        // The previous client's "Create Chat" row above the direct chats.
+        let dm_actions = in_dms.then(|| {
+            v_flex().flex_none().pb(px(8.)).child(self.nav_row(
+                "dms-create-chat",
+                Icon::Plus,
+                "Create Chat",
+                creating_chat,
+                &theme,
+                cx.listener(|this, _, _, cx| this.open_create_chat(cx)),
+            ))
+        });
 
         v_flex()
             .flex_1()
@@ -898,9 +856,6 @@ impl Sidebar {
                     }))
                     .child(notice)
             }))
-            .when(self.dm_form_open, |el| {
-                el.child(self.render_dm_form(&theme, cx))
-            })
             .child(
                 v_flex()
                     .id("room-list")
@@ -913,6 +868,7 @@ impl Sidebar {
                     .children(empty_state)
                     .children(inbox_nav)
                     .children(home_actions)
+                    .children(dm_actions)
                     .children(space_actions)
                     .children(empty)
                     .children(rows)
@@ -1022,11 +978,7 @@ impl Sidebar {
             rail::EmptyList::DirectMessages => vec![
                 Button::new("empty-direct-message", "Direct Message")
                     .secondary()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.dm_form_open {
-                            this.toggle_dm_form(cx);
-                        }
-                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_create_chat(cx)))
                     .into_any_element(),
             ],
         };
@@ -1061,42 +1013,6 @@ impl Sidebar {
                     ),
             )
             .child(v_flex().gap(px(8.)).children(buttons))
-    }
-
-    fn render_dm_form(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        v_flex()
-            .mx_2()
-            .mb_2()
-            .p_2()
-            .gap_2()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .child(div().text_sm().child("Start a direct message"))
-            .child(self.dm_input.clone())
-            .children(
-                self.dm_error
-                    .clone()
-                    .map(|error| div().text_sm().text_color(theme.danger).child(error)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("dm-cancel", "Cancel")
-                            .ghost()
-                            .disabled(self.dm_busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_dm_form(cx))),
-                    )
-                    .child(
-                        Button::new("dm-start", "Start chat")
-                            .primary()
-                            .loading(self.dm_busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.start_dm(window, cx))),
-                    ),
-            )
     }
 
     /// A sub-space as a category; nested ones move in like their rooms.

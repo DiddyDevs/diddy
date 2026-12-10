@@ -352,6 +352,13 @@ pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String>
     Ok(local.to_owned())
 }
 
+/// What the user reads when the server rate-limits creating a chat, as the
+/// old client words it: the wait in whole minutes, rounded up, at least one.
+pub fn rate_limited_message(wait: Option<std::time::Duration>) -> String {
+    let minutes = wait.map_or(1, |wait| wait.as_secs().div_ceil(60).max(1));
+    format!("Server rate-limited your request for {minutes} minutes!")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,6 +373,27 @@ mod tests {
         assert_eq!(
             LeaveWarning::InviteOnly.space_message(),
             "This space is invite-only. You need a new invite to come back."
+        );
+    }
+
+    #[test]
+    fn rate_limit_message_rounds_up_to_whole_minutes() {
+        use std::time::Duration;
+        assert_eq!(
+            rate_limited_message(None),
+            "Server rate-limited your request for 1 minutes!"
+        );
+        assert_eq!(
+            rate_limited_message(Some(Duration::from_secs(5))),
+            "Server rate-limited your request for 1 minutes!"
+        );
+        assert_eq!(
+            rate_limited_message(Some(Duration::from_secs(61))),
+            "Server rate-limited your request for 2 minutes!"
+        );
+        assert_eq!(
+            rate_limited_message(Some(Duration::from_secs(120))),
+            "Server rate-limited your request for 2 minutes!"
         );
     }
 

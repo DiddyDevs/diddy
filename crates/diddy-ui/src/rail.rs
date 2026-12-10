@@ -693,6 +693,12 @@ pub fn unverified_shield(
     }
 }
 
+/// The room row that shows as open: the selected room, unless a page such as
+/// Create Chat or a lobby covers it; then that page's nav row is the open one.
+pub fn highlighted_room<'a>(selected: Option<&'a str>, page: Option<&Page>) -> Option<&'a str> {
+    if page.is_some() { None } else { selected }
+}
+
 #[cfg(test)]
 mod tests {
     use diddy_core::EncryptionStatus;
@@ -745,6 +751,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_page_takes_the_highlight_from_the_room() {
+        assert_eq!(highlighted_room(Some("!a"), None), Some("!a"));
+        assert_eq!(highlighted_room(None, None), None);
+        assert_eq!(highlighted_room(Some("!a"), Some(&Page::CreateChat)), None);
+        assert_eq!(
+            highlighted_room(Some("!a"), Some(&Page::Lobby("!space".into()))),
+            None
+        );
+    }
     use diddy_core::NotificationLevel;
 
     #[test]
