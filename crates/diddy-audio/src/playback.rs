@@ -7,7 +7,7 @@ use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
 
 use crate::synthesis::{self, SOUNDS};
-use crate::{AppSound, AudioConfig, ClipId, Soundboard};
+use crate::{AppSound, AudioConfig, ClipId, CustomSounds, Soundboard};
 
 /// A cloneable handle. Sending commands does not wait on the device or filesystem.
 #[derive(Clone)]
@@ -45,6 +45,16 @@ impl AudioPlayer {
         let _ = self.0.send(Command::Audition(sound));
     }
 
+    /// Plays the own files of `custom` in place of the built-in sounds.
+    pub fn set_custom_sounds(&self, custom: CustomSounds) {
+        let _ = self.0.send(Command::CustomSounds(custom));
+    }
+
+    /// Reads the own file of `sound` again after it was replaced or reset.
+    pub fn reload(&self, sound: AppSound) {
+        let _ = self.0.send(Command::Reload(sound));
+    }
+
     /// Play a clip locally, replacing the currently playing clip.
     pub fn play_clip(&self, soundboard: &Soundboard, id: ClipId) {
         let _ = self.0.send(Command::PlayClip(soundboard.clone(), id));
@@ -57,11 +67,12 @@ enum Command {
     Stop(AppSound),
     Audition(AppSound),
     PlayClip(Soundboard, ClipId),
+    CustomSounds(CustomSounds),
+    Reload(AppSound),
 }
 
 struct Output {
     stream: OutputStream,
-    sounds: HashMap<AppSound, SamplesBuffer>,
 }
 
 impl Output {
@@ -76,13 +87,7 @@ impl Output {
             }
         };
         stream.log_on_drop(false);
-        Some(Self {
-            stream,
-            sounds: SOUNDS
-                .into_iter()
-                .map(|sound| (sound, synthesis::buffer(sound)))
-                .collect(),
-        })
+        Some(Self { stream })
     }
 
     fn sink(&self, volume: f32) -> Sink {
@@ -100,6 +105,11 @@ fn run(commands: Receiver<Command>) {
     let mut preview: Option<(Sink, u8)> = None;
     // Dropping it stops the previous one.
     let mut _audition: Option<Sink> = None;
+    let mut custom: Option<CustomSounds> = None;
+    let mut sounds: HashMap<AppSound, SamplesBuffer> = SOUNDS
+        .into_iter()
+        .map(|sound| (sound, synthesis::buffer(sound)))
+        .collect();
 
     for command in commands {
         app_sounds.retain(|_, sink| !sink.empty());
@@ -120,7 +130,7 @@ fn run(commands: Receiver<Command>) {
                     continue;
                 }
                 if let Some(output) = output.get_or_init(Output::open)
-                    && let Some(buffer) = output.sounds.get(&sound)
+                    && let Some(buffer) = sounds.get(&sound)
                 {
                     let sink = output.sink(gain(config.volume));
                     if sound.repeats() {
@@ -138,7 +148,7 @@ fn run(commands: Receiver<Command>) {
             Command::Audition(sound) => {
                 if config.volume > 0
                     && let Some(output) = output.get_or_init(Output::open)
-                    && let Some(buffer) = output.sounds.get(&sound)
+                    && let Some(buffer) = sounds.get(&sound)
                 {
                     let sink = output.sink(gain(config.volume));
                     sink.append(buffer.clone());
@@ -163,7 +173,24 @@ fn run(commands: Receiver<Command>) {
                 }
             }
             Command::PlayClip(_, _) => {}
+            Command::CustomSounds(new_custom) => {
+                for sound in SOUNDS {
+                    sounds.insert(sound, sound_buffer(Some(&new_custom), sound));
+                }
+                custom = Some(new_custom);
+            }
+            Command::Reload(sound) => {
+                sounds.insert(sound, sound_buffer(custom.as_ref(), sound));
+            }
         }
+    }
+}
+
+/// The own file of `sound` when there is a readable one, else the built-in sound.
+fn sound_buffer(custom: Option<&CustomSounds>, sound: AppSound) -> SamplesBuffer {
+    match custom.and_then(|custom| custom.load(sound)) {
+        Some(pcm) => SamplesBuffer::new(pcm.channels, pcm.sample_rate, pcm.samples),
+        None => synthesis::buffer(sound),
     }
 }
 

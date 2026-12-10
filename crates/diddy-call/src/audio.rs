@@ -337,6 +337,11 @@ impl Playback {
     pub fn set_deafened(&self, deafened: bool) {
         self.mix.lock().set_deafened(deafened);
     }
+
+    /// Plays `member`'s voice at `gain`, 0 to 1, for us only.
+    pub fn set_gain(&self, member: &str, gain: f32) {
+        self.mix.lock().set_gain(member, gain);
+    }
 }
 
 impl Drop for Playback {
