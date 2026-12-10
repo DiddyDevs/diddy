@@ -5,10 +5,11 @@ use std::rc::Rc;
 use diddy_core::{Core, CoreEvent, RoomMembers, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Entity, EventEmitter, FontWeight, Pixels, SharedString, UniformListScrollHandle,
-    Window, div, px, uniform_list,
+    AnyElement, Entity, EventEmitter, FontWeight, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
+use super::user_menu::user_menu;
 use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, Tooltip, h_flex, v_flex};
 use crate::membership_model::{MemberRow, member_order, member_rows};
 use crate::state::AppState;
@@ -38,6 +39,8 @@ pub struct MemberPanel {
     rows: Rc<Vec<MemberRow>>,
     error: Option<SharedString>,
     scroll: UniformListScrollHandle,
+    /// The right-click menu of a member, where it was opened.
+    menu: Option<(Point<Pixels>, UserRef)>,
 }
 
 impl EventEmitter<MemberPanelEvent> for MemberPanel {}
@@ -83,6 +86,7 @@ impl MemberPanel {
             rows: Rc::default(),
             error: None,
             scroll: UniformListScrollHandle::new(),
+            menu: None,
         }
     }
 
@@ -151,6 +155,8 @@ impl MemberPanel {
                             avatar_url: member.avatar_url.clone(),
                         };
                         let panel = panel.clone();
+                        let menu_panel = panel.clone();
+                        let menu_user = user.clone();
                         h_flex()
                             .id(("member", index))
                             .h(ROW_HEIGHT)
@@ -187,6 +193,18 @@ impl MemberPanel {
                                     })
                                     .ok();
                             })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                move |event: &MouseDownEvent, _, cx| {
+                                    let user = menu_user.clone();
+                                    menu_panel
+                                        .update(cx, |this, cx| {
+                                            this.menu = Some((event.position, user));
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                },
+                            )
                             .into_any_element()
                     }
                 })
@@ -221,6 +239,30 @@ impl Render for MemberPanel {
                 .into_any_element(),
             None => div().into_any_element(),
         };
+
+        let menu = self.menu.clone().map(|(position, user)| {
+            let (profile_view, dismiss_view) = (cx.weak_entity(), cx.weak_entity());
+            let profile_user = user.clone();
+            user_menu(
+                position,
+                user,
+                cx,
+                move |_, cx| {
+                    let user = profile_user.clone();
+                    profile_view
+                        .update(cx, |_, cx| cx.emit(MemberPanelEvent::MemberClicked(user)))
+                        .ok();
+                },
+                move |_, cx| {
+                    dismiss_view
+                        .update(cx, |this, cx| {
+                            this.menu = None;
+                            cx.notify();
+                        })
+                        .ok();
+                },
+            )
+        });
 
         v_flex()
             .w(PANEL_WIDTH)
@@ -264,5 +306,6 @@ impl Render for MemberPanel {
                 note("The server could not be reached; this list may be incomplete.".into())
             }))
             .child(body)
+            .children(menu)
     }
 }
