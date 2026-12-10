@@ -39,6 +39,12 @@ impl AudioPlayer {
         let _ = self.0.send(Command::Stop(sound));
     }
 
+    /// Plays `sound` once for the settings, even while it is switched off or
+    /// is one that otherwise repeats until stopped.
+    pub fn audition(&self, sound: AppSound) {
+        let _ = self.0.send(Command::Audition(sound));
+    }
+
     /// Play a clip locally, replacing the currently playing clip.
     pub fn play_clip(&self, soundboard: &Soundboard, id: ClipId) {
         let _ = self.0.send(Command::PlayClip(soundboard.clone(), id));
@@ -49,6 +55,7 @@ enum Command {
     Configure(AudioConfig),
     Play(AppSound),
     Stop(AppSound),
+    Audition(AppSound),
     PlayClip(Soundboard, ClipId),
 }
 
@@ -91,6 +98,8 @@ fn run(commands: Receiver<Command>) {
     let mut config = AudioConfig::default();
     let mut app_sounds = HashMap::<AppSound, Sink>::new();
     let mut preview: Option<(Sink, u8)> = None;
+    // Dropping it stops the previous one.
+    let mut _audition: Option<Sink> = None;
 
     for command in commands {
         app_sounds.retain(|_, sink| !sink.empty());
@@ -125,6 +134,16 @@ fn run(commands: Receiver<Command>) {
             Command::Play(_) => {}
             Command::Stop(sound) => {
                 app_sounds.remove(&sound);
+            }
+            Command::Audition(sound) => {
+                if config.volume > 0
+                    && let Some(output) = output.get_or_init(Output::open)
+                    && let Some(buffer) = output.sounds.get(&sound)
+                {
+                    let sink = output.sink(gain(config.volume));
+                    sink.append(buffer.clone());
+                    _audition = Some(sink);
+                }
             }
             Command::PlayClip(soundboard, id) if config.volume > 0 => {
                 let Some(output) = output.get_or_init(Output::open) else {

@@ -117,6 +117,8 @@ struct Inner {
     /// Privacy settings; see [`Core::set_privacy`].
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
+    /// Read by the update watcher before every check.
+    update_checks: Arc<AtomicBool>,
     calls: crate::call::Calls,
     members: members::MemberWatch,
     /// Pages of `/hierarchy` the space browser has opened; see
@@ -160,7 +162,8 @@ impl Core {
             .build()
             .context("failed to start the Tokio runtime")?;
         let (events, receiver) = async_channel::unbounded();
-        runtime.spawn(update::watch(events.clone()));
+        let update_checks = Arc::new(AtomicBool::new(true));
+        runtime.spawn(update::watch(events.clone(), update_checks.clone()));
         let core = Self {
             inner: Arc::new(Inner {
                 runtime: Some(runtime),
@@ -179,6 +182,7 @@ impl Core {
                 threads: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
+                update_checks,
                 calls: Default::default(),
                 members: Default::default(),
                 space_listings: Default::default(),
@@ -187,6 +191,12 @@ impl Core {
             }),
         };
         Ok((core, receiver))
+    }
+
+    /// Whether Diddy looks for newer releases. The first look is delayed, so
+    /// switching it off right after the start already prevents it.
+    pub fn set_update_checks(&self, enabled: bool) {
+        self.inner.update_checks.store(enabled, Ordering::Relaxed);
     }
 
     /// Without typing notices only "stopped typing" is still sent, so nobody
