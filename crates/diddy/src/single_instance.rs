@@ -1,0 +1,230 @@
+//! One Diddy per profile, like the previous client: a second start hands
+//! its arguments to the running Diddy, which shows its window, and exits.
+//!
+//! The running Diddy listens on a loopback TCP port and writes the port and
+//! a random token to a file in the profile root. A second start reads the
+//! file and connects; when nobody answers (the file is left over from a
+//! crash) it becomes the running Diddy itself. Plain std sockets, so it
+//! works the same on Linux, macOS and Windows; the token keeps other
+//! programs from poking the window.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::time::Duration;
+
+/// How long a second start waits for the running Diddy.
+const TIMEOUT: Duration = Duration::from_secs(2);
+/// The running Diddy's answer.
+const ACK: &str = "ok";
+
+/// What the instance file holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub port: u16,
+    pub token: String,
+}
+
+impl Endpoint {
+    pub fn format(&self) -> String {
+        format!("{} {}\n", self.port, self.token)
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (port, token) = raw.trim().split_once(' ')?;
+        let token = token.trim();
+        let port = port.parse().ok()?;
+        (!token.is_empty() && !token.contains(char::is_whitespace)).then(|| Self {
+            port,
+            token: token.to_owned(),
+        })
+    }
+}
+
+/// What a second start sends: the token, then one argument per line.
+pub fn request(token: &str, args: &[String]) -> String {
+    let mut message = format!("{token}\n");
+    for arg in args {
+        // An argument cannot span lines; a newline in one is dropped.
+        message.push_str(&arg.replace(['\r', '\n'], ""));
+        message.push('\n');
+    }
+    message
+}
+
+/// The arguments of a request, or `None` when its token is not `token`.
+pub fn parse_request(token: &str, raw: &str) -> Option<Vec<String>> {
+    let mut lines = raw.lines();
+    (lines.next()? == token).then(|| lines.map(str::to_owned).collect())
+}
+
+pub enum Start {
+    /// No other Diddy runs on this profile: listen for later starts.
+    First(TcpListener, String),
+    /// Another Diddy got the arguments and shows its window.
+    Handed,
+}
+
+/// Hands `args` to a Diddy already running on the profile in `dir`, or
+/// claims the profile for this one.
+pub fn claim(dir: &Path, args: &[String]) -> std::io::Result<Start> {
+    let file = dir.join("instance");
+    if let Some(endpoint) = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|raw| Endpoint::parse(&raw))
+        && hand_over(&endpoint, args).is_ok()
+    {
+        return Ok(Start::Handed);
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let endpoint = Endpoint {
+        port: listener.local_addr()?.port(),
+        token: random_token(),
+    };
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(&file, endpoint.format())?;
+    Ok(Start::First(listener, endpoint.token))
+}
+
+fn hand_over(endpoint: &Endpoint, args: &[String]) -> std::io::Result<()> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
+    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.write_all(request(&endpoint.token, args).as_bytes())?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer)?;
+    if answer.trim() == ACK {
+        Ok(())
+    } else {
+        // Something else took the port.
+        Err(std::io::Error::other("no answer from the running Diddy"))
+    }
+}
+
+/// Answers later starts on a thread of its own, calling `on_start` with
+/// their arguments.
+pub fn serve(
+    listener: TcpListener,
+    token: String,
+    on_start: impl Fn(Vec<String>) + Send + 'static,
+) {
+    std::thread::Builder::new()
+        .name("single-instance".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if let Some(args) = answer(stream, &token) {
+                    on_start(args);
+                }
+            }
+        })
+        .expect("spawn the single-instance thread");
+}
+
+fn answer(mut stream: TcpStream, token: &str) -> Option<Vec<String>> {
+    stream.set_read_timeout(Some(TIMEOUT)).ok()?;
+    let mut raw = String::new();
+    // A request is a few lines; cap it so nothing can fill the memory.
+    (&stream).take(64 * 1024).read_to_string(&mut raw).ok()?;
+    let args = parse_request(token, &raw)?;
+    stream.write_all(format!("{ACK}\n").as_bytes()).ok()?;
+    Some(args)
+}
+
+/// 128 random bits as hex, from the OS-seeded hasher keys of std.
+fn random_token() -> String {
+    let half = || {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(std::process::id().into());
+        hasher.finish()
+    };
+    format!("{:016x}{:016x}", half(), half())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn endpoint_round_trips() {
+        let endpoint = Endpoint {
+            port: 41234,
+            token: "abc123".into(),
+        };
+        assert_eq!(Endpoint::parse(&endpoint.format()), Some(endpoint));
+    }
+
+    #[test]
+    fn broken_endpoints_are_ignored() {
+        assert_eq!(Endpoint::parse(""), None);
+        assert_eq!(Endpoint::parse("41234"), None);
+        assert_eq!(Endpoint::parse("port abc"), None);
+        assert_eq!(Endpoint::parse("70000 abc"), None);
+        assert_eq!(Endpoint::parse("41234 a b"), None);
+    }
+
+    #[test]
+    fn requests_carry_the_arguments() {
+        let args = vec!["--agent-voice".to_owned(), "two\nlines".to_owned()];
+        let raw = request("t0k", &args);
+        assert_eq!(
+            parse_request("t0k", &raw),
+            Some(vec!["--agent-voice".to_owned(), "twolines".to_owned()])
+        );
+        assert_eq!(parse_request("t0k", &request("t0k", &[])), Some(vec![]));
+    }
+
+    #[test]
+    fn a_request_with_another_token_is_refused() {
+        assert_eq!(parse_request("t0k", &request("other", &[])), None);
+        assert_eq!(parse_request("t0k", ""), None);
+    }
+
+    #[test]
+    fn tokens_differ() {
+        assert_ne!(random_token(), random_token());
+        assert_eq!(random_token().len(), 32);
+    }
+
+    #[test]
+    fn a_second_start_is_handed_to_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let Start::First(listener, token) = claim(dir.path(), &[]).unwrap() else {
+            panic!("the first start must claim the profile");
+        };
+        let (sender, starts) = mpsc::channel();
+        serve(listener, token, move |args| sender.send(args).unwrap());
+
+        let args = vec!["--hello".to_owned()];
+        assert!(matches!(claim(dir.path(), &args).unwrap(), Start::Handed));
+        assert_eq!(starts.recv_timeout(TIMEOUT).unwrap(), args);
+    }
+
+    #[test]
+    fn a_left_over_file_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        // A port nobody listens on any more.
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stale = Endpoint {
+            port,
+            token: "old".into(),
+        };
+        std::fs::write(dir.path().join("instance"), stale.format()).unwrap();
+        let Start::First(_, token) = claim(dir.path(), &[]).unwrap() else {
+            panic!("a stale file must not stop the start");
+        };
+        let written =
+            Endpoint::parse(&std::fs::read_to_string(dir.path().join("instance")).unwrap())
+                .unwrap();
+        assert_eq!(written.token, token);
+        assert_ne!(written, stale);
+    }
+}
