@@ -16,7 +16,7 @@ mod tooltip;
 mod undo;
 mod unread_badge;
 
-pub use avatar::Avatar;
+pub use avatar::{Avatar, presence_color, status_icon};
 pub use button::{Button, ButtonVariant};
 pub use context_menu::ContextMenu;
 pub use icon::{Glyph, icon, icon_20};
