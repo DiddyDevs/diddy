@@ -13,6 +13,22 @@ pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
 /// Other users' avatars shown on one event before collapsing into "+n".
 pub const MAX_RECEIPT_AVATARS: usize = 3;
 
+/// Rows kept above a message that was jumped to, so it does not stick to the
+/// top edge.
+pub const ROWS_ABOVE_JUMP: usize = 2;
+
+/// The row to scroll to the top when jumping to row `target_ix`.
+pub fn jump_offset(target_ix: usize) -> usize {
+    target_ix.saturating_sub(ROWS_ABOVE_JUMP)
+}
+
+/// Whether newer messages should load into a timeline opened at an event:
+/// when `within` rows or fewer of the `len` loaded are below the viewport,
+/// whose rows end at `visible_end`.
+pub fn wants_newer_page(visible_end: usize, len: usize, within: usize) -> bool {
+    visible_end.saturating_add(within) >= len
+}
+
 /// How the list's row bookkeeping must change after a diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowChange {
@@ -287,6 +303,21 @@ impl TypingNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jump_keeps_two_rows_above_the_target() {
+        assert_eq!(jump_offset(10), 8);
+        assert_eq!(jump_offset(1), 0);
+        assert_eq!(jump_offset(0), 0);
+    }
+
+    #[test]
+    fn newer_messages_load_near_the_end_only() {
+        assert!(wants_newer_page(100, 100, 6));
+        assert!(wants_newer_page(94, 100, 6));
+        assert!(!wants_newer_page(93, 100, 6));
+        assert!(wants_newer_page(0, 0, 6));
+    }
     use chrono::Utc;
     use diddy_core::EventCategory;
     use diddy_core::{EventItem, MessageStyle, SendState};
