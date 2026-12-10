@@ -7,7 +7,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
     OwnedUserId, UserId,
-    events::{AnyGlobalAccountDataEventContent, presence::PresenceEvent, typing::SyncTypingEvent},
+    events::{
+        AnyGlobalAccountDataEventContent, SyncStateEvent, presence::PresenceEvent,
+        space::child::SpaceChildEventContent, typing::SyncTypingEvent,
+    },
     serde::Raw,
 };
 use matrix_sdk::{Client, Room, SessionChange};
@@ -578,6 +581,16 @@ impl Core {
             });
             async {}
         });
+
+        let events = self.inner.events.clone();
+        client.add_event_handler(
+            move |_: SyncStateEvent<SpaceChildEventContent>, room: Room| {
+                let _ = events.try_send(CoreEvent::SpaceChildChanged {
+                    space_id: room.room_id().to_string(),
+                });
+                async {}
+            },
+        );
 
         // Off by default in the SDK; without it attachments show no progress.
         client.send_queue().enable_upload_progress(true);

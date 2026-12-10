@@ -67,6 +67,9 @@ pub struct AppState {
     /// The latest request to show an event (search results, notifications,
     /// pins…); the timeline opens its room at it. See [`AppState::open_event`].
     pub event_target: Option<EventTarget>,
+    /// A space opened as a room by its "Event Timeline" (developer tools).
+    /// Spaces are not in [`Self::rooms`], so it keeps its own summary.
+    space_room: Option<RoomSummary>,
     pub session_expired: bool,
     pub spaces: Vec<SpaceSummary>,
     /// Entry of the space rail; kept for the whole session.
@@ -115,6 +118,16 @@ pub struct AppState {
 }
 
 /// How many invitations `now` has that `before` did not.
+/// A space as the room it also is, for its "Event Timeline".
+fn space_as_room(space: &SpaceSummary) -> RoomSummary {
+    RoomSummary {
+        id: space.id.clone(),
+        name: space.name.clone(),
+        avatar_url: space.avatar_url.clone(),
+        ..RoomSummary::default()
+    }
+}
+
 fn new_invite_count(before: &[InviteSummary], now: &[InviteSummary]) -> usize {
     now.iter()
         .filter(|invite| before.iter().all(|old| old.room_id != invite.room_id))
@@ -156,6 +169,7 @@ impl AppState {
             presence_requests: HashSet::new(),
             own_avatar_url: None,
             selected_room: None,
+            space_room: None,
             session_expired: false,
             spaces: Vec::new(),
             rail: RailSelection::default(),
@@ -314,7 +328,19 @@ impl AppState {
 
     pub fn selected_room(&self) -> Option<&RoomSummary> {
         let id = self.selected_room.as_ref()?;
-        self.rooms.iter().find(|room| &room.id == id)
+        self.rooms
+            .iter()
+            .find(|room| &room.id == id)
+            .or_else(|| self.space_room.as_ref().filter(|room| &room.id == id))
+    }
+
+    /// Shows the timeline of a space like a room's, for developer tools.
+    pub fn open_space_timeline(&mut self, space_id: String, cx: &mut Context<Self>) {
+        let Some(space) = self.spaces.iter().find(|space| space.id == space_id) else {
+            return;
+        };
+        self.space_room = Some(space_as_room(space));
+        self.select_room(space_id, cx);
     }
 
     /// Which threads of `room_id` are unread, and its thread list. `None`
@@ -632,6 +658,17 @@ impl AppState {
                     self.rail = RailSelection::default();
                 }
                 self.spaces = spaces;
+                if let Some(room) = self.space_room.take() {
+                    match self.spaces.iter().find(|space| space.id == room.id) {
+                        Some(space) => self.space_room = Some(space_as_room(space)),
+                        // The space shown as a room was left.
+                        None if self.selected_room.as_ref() == Some(&room.id) => {
+                            self.selected_room = None;
+                            self.update_focused_room();
+                        }
+                        None => {}
+                    }
+                }
                 if self.reveal_pending
                     && let Some(id) = self
                         .pending_room
@@ -687,6 +724,7 @@ impl AppState {
                 }
                 if let Some(id) = &self.selected_room
                     && !rooms.iter().any(|room| &room.id == id)
+                    && self.space_room.as_ref().is_none_or(|room| &room.id != id)
                 {
                     self.selected_room = None;
                     self.update_focused_room();
@@ -792,7 +830,8 @@ impl AppState {
             | CoreEvent::Typing { .. }
             | CoreEvent::Thread { .. }
             | CoreEvent::Members { .. }
-            | CoreEvent::RoomSettings(_) => {
+            | CoreEvent::RoomSettings(_)
+            | CoreEvent::SpaceChildChanged { .. } => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;
@@ -807,6 +846,22 @@ mod tests {
     use diddy_core::InviteKind;
 
     use super::*;
+
+    #[test]
+    fn a_space_timeline_is_titled_like_the_space() {
+        let space = SpaceSummary {
+            id: "!space:example.org".to_owned(),
+            name: "Guild".to_owned(),
+            avatar_url: Some("mxc://example.org/a".to_owned()),
+            parent_ids: Vec::new(),
+            children: vec!["!room:example.org".to_owned()],
+        };
+        let room = space_as_room(&space);
+        assert_eq!(room.id, space.id);
+        assert_eq!(room.title(), "Guild");
+        assert_eq!(room.avatar_url, space.avatar_url);
+        assert!(!room.is_direct);
+    }
 
     fn invite(room_id: &str) -> InviteSummary {
         InviteSummary {

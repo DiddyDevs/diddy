@@ -13,7 +13,6 @@ use gpui::{
 };
 
 use self::membership::{Menu, SidebarMembership};
-use super::SecurityCenter;
 use super::call_devices::DevicePicker;
 use super::connections::OpenConnections;
 use super::room_dialogs::RoomDialogs;
@@ -24,7 +23,9 @@ use crate::components::{
     h_flex, icon, icon_20, v_flex,
 };
 use crate::icons::Icon;
+use crate::list_menu;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
+use crate::space_auto_join::SpaceAutoJoin;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
@@ -37,8 +38,6 @@ const TILE: f32 = 42.;
 
 pub struct Sidebar {
     state: Entity<AppState>,
-    /// Owns the security panel and the guarded sign-out.
-    security: Entity<SecurityCenter>,
     /// Matrix ID field of the "new direct message" form.
     dm_input: Entity<TextInput>,
     dm_form_open: bool,
@@ -71,7 +70,6 @@ pub struct Sidebar {
 
 impl Sidebar {
     pub fn new(
-        security: Entity<SecurityCenter>,
         dialogs: Entity<RoomDialogs>,
         room_menu: Entity<RoomMenu>,
         window: &mut Window,
@@ -94,7 +92,6 @@ impl Sidebar {
 
         Self {
             state,
-            security,
             dm_input,
             dm_form_open: false,
             dm_busy: false,
@@ -107,7 +104,7 @@ impl Sidebar {
             device_menu: None,
             panel_hovered: false,
             over_menu_button: false,
-            membership: SidebarMembership::new(dialogs),
+            membership: SidebarMembership::new(dialogs, cx.new(SpaceAutoJoin::new)),
             room_menu,
             focus_handle: cx.focus_handle(),
         }
@@ -844,25 +841,21 @@ impl Sidebar {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(div().flex_1())
-                    // The previous client's Inbox header has no menu.
-                    .when(!in_inbox, |el| {
+                    // The faint chevron after a space's name.
+                    .when(list_menu::shows_chevron(&selection), |el| {
+                        // Folds' gap of 4 px between them, not the header's 8.
                         el.child(
-                            div()
-                                .id("list-menu")
-                                .size(px(36.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(radius::CONTROL)
-                                .cursor_pointer()
-                                .hover(|el| el.bg(cx.theme().list_hover))
-                                .child(icon(Icon::VerticalDots, px(20.)))
-                                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                                    this.open_menu(event.position(), Menu::Add, cx)
-                                })),
+                            div().flex_none().ml(px(-4.)).child(
+                                icon(Icon::ChevronBottom, px(16.))
+                                    .color(theme.foreground.opacity(0.75)),
+                            ),
                         )
-                    }),
+                    })
+                    .child(div().flex_1())
+                    .children(
+                        list_menu::list_menu(&selection)
+                            .map(|menu| self.render_list_menu_button(Menu::from_list(menu), cx)),
+                    ),
             )
             .children(self.notice.clone().map(|notice| {
                 div()
