@@ -118,7 +118,16 @@
               };
             };
 
-            env.LK_CUSTOM_WEBRTC = webrtcFor pkgs system;
+            env = {
+              LK_CUSTOM_WEBRTC = webrtcFor pkgs system;
+              # nixpkgs puts the default gcc in HOST_CC/HOST_CXX, which the
+              # cc crate prefers over CC/CXX when host and target are equal.
+              # Name the clang 21 wrapper per target, which wins over both.
+              CC_x86_64_unknown_linux_gnu = "${(llvmFor pkgs).stdenv.cc}/bin/clang";
+              CXX_x86_64_unknown_linux_gnu = "${(llvmFor pkgs).stdenv.cc}/bin/clang++";
+              CC_aarch64_unknown_linux_gnu = "${(llvmFor pkgs).stdenv.cc}/bin/clang";
+              CXX_aarch64_unknown_linux_gnu = "${(llvmFor pkgs).stdenv.cc}/bin/clang++";
+            };
 
             # clang 21 comes from the stdenv above.
             nativeBuildInputs = with pkgs; [
