@@ -20,6 +20,7 @@ pub mod settings;
 pub mod space_model;
 pub mod state;
 pub mod theme;
+mod theme_data;
 pub mod timeline_model;
 pub mod views;
 

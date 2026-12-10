@@ -73,7 +73,9 @@ pub use message_actions::{
 pub use oauth::LoginOptions;
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
-pub use planned::not_implemented;
+pub use planned::{
+    DeviceInfo, NotifyMode, NotifyTarget, OwnProfile, PluginInfo, ThirdPartyId, not_implemented,
+};
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{

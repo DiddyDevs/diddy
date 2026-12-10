@@ -4,7 +4,7 @@ use rodio::buffer::SamplesBuffer;
 
 use crate::AppSound;
 
-pub(crate) const SOUNDS: [AppSound; 10] = [
+pub(crate) const SOUNDS: [AppSound; 23] = [
     AppSound::Message,
     AppSound::Mention,
     AppSound::Notification,
@@ -15,6 +15,19 @@ pub(crate) const SOUNDS: [AppSound; 10] = [
     AppSound::Unmute,
     AppSound::Deafen,
     AppSound::Undeafen,
+    AppSound::Invitation,
+    AppSound::CallRingback,
+    AppSound::CallDeclined,
+    AppSound::ConnectionLost,
+    AppSound::CameraOn,
+    AppSound::CameraOff,
+    AppSound::ScreenShareOn,
+    AppSound::ScreenShareOff,
+    AppSound::PushToTalkOn,
+    AppSound::PushToTalkOff,
+    AppSound::MicrophoneChanged,
+    AppSound::ParticipantJoin,
+    AppSound::ParticipantLeave,
 ];
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -41,6 +54,19 @@ fn synthesize(sound: AppSound) -> Vec<f32> {
         AppSound::Unmute => (&[65, 72], 55, 8, 0, Wave::Triangle),
         AppSound::Deafen => (&[71, 67, 60], 55, 8, 0, Wave::Triangle),
         AppSound::Undeafen => (&[60, 67, 71], 55, 8, 0, Wave::Triangle),
+        AppSound::Invitation => (&[72, 79, 84], 70, 10, 0, Wave::Sine),
+        AppSound::CallRingback => (&[69, 69], 400, 200, 2_400, Wave::Sine),
+        AppSound::CallDeclined => (&[67, 62], 110, 20, 0, Wave::Sine),
+        AppSound::ConnectionLost => (&[64, 60, 55], 130, 25, 0, Wave::Triangle),
+        AppSound::CameraOn => (&[67, 74], 60, 8, 0, Wave::Sine),
+        AppSound::CameraOff => (&[74, 67], 60, 8, 0, Wave::Sine),
+        AppSound::ScreenShareOn => (&[62, 69, 74], 65, 8, 0, Wave::Sine),
+        AppSound::ScreenShareOff => (&[74, 69, 62], 65, 8, 0, Wave::Sine),
+        AppSound::PushToTalkOn => (&[84], 35, 0, 0, Wave::Triangle),
+        AppSound::PushToTalkOff => (&[79], 35, 0, 0, Wave::Triangle),
+        AppSound::MicrophoneChanged => (&[72, 76], 60, 8, 0, Wave::Sine),
+        AppSound::ParticipantJoin => (&[67, 71], 70, 10, 0, Wave::Sine),
+        AppSound::ParticipantLeave => (&[71, 67], 70, 10, 0, Wave::Sine),
     };
 
     let frames_per_ms = SAMPLE_RATE as usize / 1_000;
@@ -81,7 +107,10 @@ mod tests {
 
     #[test]
     fn sounds_have_the_expected_length_and_no_clipping() {
-        let durations_ms = [162, 275, 125, 1_655, 200, 200, 118, 118, 181, 181];
+        let durations_ms = [
+            162, 275, 125, 1_655, 200, 200, 118, 118, 181, 181, 230, 3_400, 240, 440, 128, 128,
+            211, 211, 35, 35, 128, 150, 150,
+        ];
         for (sound, duration) in SOUNDS.into_iter().zip(durations_ms) {
             let samples = synthesize(sound);
             assert_eq!(samples.len(), duration * SAMPLE_RATE as usize / 1_000);

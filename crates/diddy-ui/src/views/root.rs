@@ -61,28 +61,45 @@ impl DiddyRoot {
         let core_generation = state.read(cx).core_generation();
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
-        let settings = cx.new(|cx| SettingsView::new(window, cx));
-        cx.subscribe(
-            &settings,
-            |this, _, event: &SettingsEvent, cx| match event {
-                SettingsEvent::Close => {
-                    this.settings_open = false;
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
+        let workspace = cx.new(|cx| Workspace::new(window, cx));
+        let settings = Self::new_settings(&workspace, window, cx);
         Self {
             state,
             login,
             register: None,
             reset_password: None,
-            workspace: cx.new(|cx| Workspace::new(window, cx)),
+            workspace,
             settings,
             settings_open: false,
             connections: None,
             core_generation,
         }
+    }
+
+    /// The settings window of the account on screen; it draws the security
+    /// dialogs of that account's workspace.
+    fn new_settings(
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SettingsView> {
+        let security = workspace.read(cx).security();
+        let settings = cx.new(|cx| SettingsView::new(security, window, cx));
+        cx.subscribe(
+            &settings,
+            |this, _, event: &SettingsEvent, cx| match event {
+                SettingsEvent::Close => this.close_settings(cx),
+            },
+        )
+        .detach();
+        settings
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_settings_open(false, cx));
+        cx.notify();
     }
 
     fn new_login(window: &mut Window, cx: &mut Context<Self>) -> Entity<LoginView> {
@@ -142,6 +159,8 @@ impl DiddyRoot {
             });
         }
         self.workspace = cx.new(|cx| Workspace::new(window, cx));
+        self.settings = Self::new_settings(&self.workspace, window, cx);
+        self.settings_open = false;
     }
 
     fn open_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,10 +213,16 @@ impl Render for DiddyRoot {
             .bg(theme.window)
             .text_color(theme.foreground)
             .font_family(theme::ui_font())
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                // Settings are the signed-in user's.
+                if !matches!(this.state.read(cx).session, SessionState::LoggedIn { .. }) {
+                    return;
+                }
                 this.settings_open = true;
+                this.workspace
+                    .update(cx, |workspace, cx| workspace.set_settings_open(true, cx));
                 this.settings
-                    .update(cx, |settings, cx| settings.refresh_devices(cx));
+                    .update(cx, |settings, cx| settings.opened(window, cx));
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
