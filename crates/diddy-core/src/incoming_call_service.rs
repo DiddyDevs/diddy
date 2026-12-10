@@ -86,10 +86,16 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
-            let event_id = EventId::parse(&pending.event_id)?;
-            room.send(RtcDeclineEventContent::new(event_id))
-                .await
-                .context("Could not tell the caller that you declined.")?;
+            // The caller may have sent the invitation in more than one shape,
+            // and what they listen for is a decline of the one they track.
+            let mut sent = Ok(());
+            for event_id in pending.event_ids() {
+                let event_id = EventId::parse(event_id)?;
+                if let Err(err) = room.send(RtcDeclineEventContent::new(event_id)).await {
+                    sent = Err(err);
+                }
+            }
+            sent.context("Could not tell the caller that you declined.")?;
             Ok(())
         })
     }
@@ -198,6 +204,8 @@ impl Core {
         };
         let pending = Pending {
             event_id: event.event_id.to_string(),
+            sent_at_ms: event.origin_server_ts,
+            also: Vec::new(),
             caller_id: event.sender.to_string(),
             kind,
             legacy_format: invite.is_legacy_format(),
