@@ -27,6 +27,11 @@ const MAX_CLOCK_OFFSET_MS: u64 = 20_000;
 /// Finished invites remembered so a redelivery does not ring again.
 const REMEMBERED_INVITES: usize = 256;
 
+/// A client may announce one call in both shapes of invitation, e.g. while
+/// moving from `m.rtc.notification` to `m.rtc.invite`. Two invitations from the
+/// same person to the same room this close together are one call.
+const SAME_CALL_WINDOW_MS: u64 = 10_000;
+
 /// How insistently an incoming call asks for attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IncomingCallKind {
@@ -222,6 +227,13 @@ pub(crate) fn incoming_kind(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pending {
     pub event_id: String,
+    /// When the invite reached the server, to recognise the same call
+    /// announced twice.
+    pub sent_at_ms: u64,
+    /// Other invitations that turned out to be the same call. Declining has to
+    /// answer them all, and any of them being withdrawn or declined elsewhere
+    /// ends the call.
+    pub also: Vec<String>,
     pub caller_id: String,
     pub kind: IncomingCallKind,
     /// See [`Invite::is_legacy_format`].
@@ -252,20 +264,41 @@ pub(crate) struct PendingCalls {
     finished: VecDeque<String>,
 }
 
+impl Pending {
+    /// Every invitation event of this call, the one on offer first.
+    pub fn event_ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.event_id.as_str()).chain(self.also.iter().map(String::as_str))
+    }
+
+    fn has_event(&self, event_id: &str) -> bool {
+        self.event_ids().any(|id| id == event_id)
+    }
+
+    /// Whether `other` announces the call this one already announced.
+    fn is_same_call(&self, other: &Pending) -> bool {
+        self.caller_id == other.caller_id
+            && self.sent_at_ms.abs_diff(other.sent_at_ms) <= SAME_CALL_WINDOW_MS
+    }
+}
+
 impl PendingCalls {
     /// Offers a call, replacing an older one in the room. `false` if this
-    /// invite is already on offer or over.
+    /// invite is already on offer or over, or announces a call that is.
     pub fn offer(&mut self, room_id: &str, pending: Pending) -> bool {
-        if self.finished.contains(&pending.event_id)
-            || self
-                .active
-                .get(room_id)
-                .is_some_and(|old| old.event_id == pending.event_id)
-        {
+        if self.finished.contains(&pending.event_id) {
             return false;
         }
+        if let Some(old) = self.active.get_mut(room_id) {
+            if old.has_event(&pending.event_id) {
+                return false;
+            }
+            if old.is_same_call(&pending) {
+                old.also.push(pending.event_id);
+                return false;
+            }
+        }
         if let Some(old) = self.active.insert(room_id.to_owned(), pending) {
-            self.finish(old.event_id);
+            self.finish_all(&old);
         }
         true
     }
@@ -277,11 +310,11 @@ impl PendingCalls {
     /// Ends the room's call; with `event_id`, only if that invite is still the
     /// one on offer.
     pub fn end(&mut self, room_id: &str, event_id: Option<&str>) -> Option<Pending> {
-        if event_id.is_some_and(|id| self.get(room_id).is_none_or(|p| p.event_id != id)) {
+        if event_id.is_some_and(|id| self.get(room_id).is_none_or(|p| !p.has_event(id))) {
             return None;
         }
         let pending = self.active.remove(room_id)?;
-        self.finish(pending.event_id.clone());
+        self.finish_all(&pending);
         Some(pending)
     }
 
@@ -335,6 +368,12 @@ impl PendingCalls {
     pub fn clear(&mut self) {
         self.active.clear();
         self.finished.clear();
+    }
+
+    fn finish_all(&mut self, pending: &Pending) {
+        for id in pending.event_ids() {
+            self.finish(id.to_owned());
+        }
     }
 
     fn finish(&mut self, event_id: String) {
@@ -530,8 +569,14 @@ mod tests {
     }
 
     fn pending(event_id: &str) -> Pending {
+        pending_at(event_id, NOW)
+    }
+
+    fn pending_at(event_id: &str, sent_at_ms: u64) -> Pending {
         Pending {
             event_id: event_id.into(),
+            sent_at_ms,
+            also: Vec::new(),
             caller_id: BOB.into(),
             kind: IncomingCallKind::Ring,
             legacy_format: false,
@@ -557,10 +602,37 @@ mod tests {
     }
 
     #[test]
+    fn a_call_announced_in_both_shapes_rings_once() {
+        let mut calls = PendingCalls::default();
+        assert!(calls.offer(ROOM, pending_at("$invite", NOW)));
+        // The same caller's second event a moment later.
+        assert!(!calls.offer(ROOM, pending_at("$notification", NOW + 400)));
+        assert!(!calls.offer(ROOM, pending_at("$notification", NOW + 400)));
+        assert_eq!(calls.get(ROOM).unwrap().event_id, "$invite");
+        let ids: Vec<_> = calls.get(ROOM).unwrap().event_ids().collect();
+        assert_eq!(ids, ["$invite", "$notification"]);
+        // Declining it on another device by either name ends it, and neither
+        // rings again afterwards.
+        assert!(calls.declined_elsewhere(ROOM, "$notification").is_some());
+        assert!(!calls.offer(ROOM, pending_at("$invite", NOW)));
+        assert!(!calls.offer(ROOM, pending_at("$notification", NOW + 400)));
+    }
+
+    #[test]
+    fn another_call_of_the_same_caller_rings_again() {
+        let mut calls = PendingCalls::default();
+        assert!(calls.offer(ROOM, pending_at("$one", NOW)));
+        assert!(calls.offer(ROOM, pending_at("$two", NOW + SAME_CALL_WINDOW_MS + 1)));
+        let mut other_caller = pending_at("$three", NOW + SAME_CALL_WINDOW_MS + 2);
+        other_caller.caller_id = "@carol:example.org".into();
+        assert!(calls.offer(ROOM, other_caller));
+    }
+
+    #[test]
     fn a_newer_invite_replaces_the_old_one() {
         let mut calls = PendingCalls::default();
         calls.offer(ROOM, pending("$one"));
-        assert!(calls.offer(ROOM, pending("$two")));
+        assert!(calls.offer(ROOM, pending_at("$two", NOW + 60_000)));
         // The first invite's expiry timer must not end the second.
         assert!(calls.end(ROOM, Some("$one")).is_none());
         assert!(calls.end(ROOM, Some("$two")).is_some());
