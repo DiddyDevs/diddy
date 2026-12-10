@@ -70,6 +70,8 @@ pub struct Workspace {
     notice: Option<SharedString>,
     /// The formatting toolbar above the composer is open.
     toolbar_open: bool,
+    /// The toolbar's menu of the three heading levels is open.
+    heading_menu_open: bool,
     /// The composer's microphone button and the recording it runs.
     voice: Entity<VoiceRecorderButton>,
     /// The pages shown in place of the room.
@@ -156,6 +158,9 @@ impl Workspace {
                     this.board = None;
                     cx.notify();
                 }
+                // Like the previous client's editor, Escape first leaves the
+                // formatting at the cursor.
+                InputEvent::PressEscape if this.exit_formatting(window, cx) => {}
                 InputEvent::Change => {
                     if this.composer.read(cx).value().is_empty() {
                         this.mentions.clear();
@@ -273,6 +278,7 @@ impl Workspace {
             room_menu,
             notice: None,
             toolbar_open: false,
+            heading_menu_open: false,
             voice,
             pages: Default::default(),
             autocomplete: None,
