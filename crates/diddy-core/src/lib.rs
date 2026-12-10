@@ -43,6 +43,7 @@ pub mod threads;
 pub mod timeline;
 mod update;
 pub mod voice;
+pub mod window_state;
 
 pub use accounts::ConnectionProfile;
 pub use create_space::{CreateSpaceRequest, check_space_request};

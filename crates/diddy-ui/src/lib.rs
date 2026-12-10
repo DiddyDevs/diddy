@@ -26,12 +26,13 @@ pub mod theme;
 mod theme_data;
 pub mod timeline_model;
 pub mod views;
+mod window_bounds;
 
 use std::path::PathBuf;
 
 use diddy_core::{Core, CoreEvent};
 use gpui::prelude::*;
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, TitlebarOptions, WindowOptions};
 
 pub use assets::DiddyAssets;
 pub use state::AppState;
@@ -41,15 +42,18 @@ pub use views::{OpenConnections, OpenSettings};
 pub const APP_ID: &str = "app.diddy.Diddy";
 
 /// Call once before opening the first window. `settings_file` is where the
-/// preferences are read from and written to.
+/// preferences are read from and written to, `window_state_file` where the
+/// main window's size and position are kept.
 pub fn init(
     core: Core,
     events: async_channel::Receiver<CoreEvent>,
     settings_file: PathBuf,
+    window_state_file: PathBuf,
     cx: &mut App,
 ) {
     assets::register_fonts(cx);
     settings::init(settings_file, cx);
+    window_bounds::init(window_state_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
     components::init(cx);
@@ -89,12 +93,8 @@ fn leave_call_on_quit(cx: &mut App) {
 pub fn open_main_window(cx: &mut App) {
     let title = desktop::window_title(AppState::global(cx).read(cx).unread_total());
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1280.), px(800.)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(720.), px(480.))),
+        window_bounds: Some(window_bounds::initial(cx)),
+        window_min_size: Some(window_bounds::min_size()),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             ..Default::default()
@@ -104,7 +104,10 @@ pub fn open_main_window(cx: &mut App) {
     };
     cx.open_window(options, |window, cx| {
         theme::follow_system_appearance(window);
-        cx.new(|cx| views::DiddyRoot::new(window, cx))
+        cx.new(|cx| {
+            window_bounds::remember(window, cx);
+            views::DiddyRoot::new(window, cx)
+        })
     })
     .detach_and_log_err(cx);
 }
