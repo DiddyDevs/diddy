@@ -235,20 +235,35 @@ fn push_space<'a>(
     }
 }
 
+/// The unread counts of every room below `space`.
 fn aggregate(
     space: &SpaceSummary,
     rooms: &HashMap<&str, &RoomSummary>,
     spaces: &HashMap<&str, &SpaceSummary>,
 ) -> Unread {
     let mut unread = Unread::default();
+    for room in rooms_below(space, rooms, spaces) {
+        unread.add(room);
+    }
+    unread
+}
+
+/// The rooms below `space`, sub-spaces included, each once, without direct
+/// chats.
+fn rooms_below<'a>(
+    space: &SpaceSummary,
+    rooms: &HashMap<&str, &'a RoomSummary>,
+    spaces: &HashMap<&str, &SpaceSummary>,
+) -> Vec<&'a RoomSummary> {
+    let mut below = Vec::new();
     let mut seen_rooms = HashSet::new();
     let mut seen_spaces = HashSet::from([space.id.as_str()]);
     let mut pending = vec![space];
     while let Some(space) = pending.pop() {
         for id in space.children.iter().map(String::as_str) {
-            if let Some(room) = rooms.get(id) {
+            if let Some(&room) = rooms.get(id) {
                 if !room.is_direct && seen_rooms.insert(id) {
-                    unread.add(room);
+                    below.push(room);
                 }
             } else if let Some(&sub) = spaces.get(id)
                 && seen_spaces.insert(id)
@@ -257,7 +272,7 @@ fn aggregate(
             }
         }
     }
-    unread
+    below
 }
 
 /// Partners of direct chats whose presence has not been asked for yet, each
@@ -309,36 +324,46 @@ pub fn empty_list(
     }
 }
 
-/// Badge of a rail entry: Home and DMs sum their own rooms, a space sums all
-/// rooms below it, including sub-spaces. Every room counts once.
+/// The rooms whose unread counts make up a rail entry's badge: Home and
+/// DMs their own rooms, a space all rooms below it, including sub-spaces.
+/// Every room counts once.
+pub fn rooms_of<'a>(
+    selection: &RailSelection,
+    rooms: &'a [RoomSummary],
+    spaces: &[SpaceSummary],
+) -> Vec<&'a RoomSummary> {
+    match selection {
+        RailSelection::Home => {
+            let known = known_spaces(spaces);
+            rooms
+                .iter()
+                .filter(|room| is_home_room(room, &known))
+                .collect()
+        }
+        RailSelection::DirectMessages => rooms.iter().filter(|room| room.is_direct).collect(),
+        RailSelection::Space(id) => {
+            let rooms_by_id: HashMap<&str, &RoomSummary> =
+                rooms.iter().map(|r| (r.id.as_str(), r)).collect();
+            let spaces_by_id: HashMap<&str, &SpaceSummary> =
+                spaces.iter().map(|s| (s.id.as_str(), s)).collect();
+            spaces_by_id
+                .get(id.as_str())
+                .map(|space| rooms_below(space, &rooms_by_id, &spaces_by_id))
+                .unwrap_or_default()
+        }
+        RailSelection::Inbox => Vec::new(),
+    }
+}
+
+/// Badge of a rail entry: the sum over [`rooms_of`].
 pub fn unread_for(
     selection: &RailSelection,
     rooms: &[RoomSummary],
     spaces: &[SpaceSummary],
 ) -> Unread {
     let mut unread = Unread::default();
-    match selection {
-        RailSelection::Home => {
-            let known = known_spaces(spaces);
-            for room in rooms.iter().filter(|room| is_home_room(room, &known)) {
-                unread.add(room);
-            }
-        }
-        RailSelection::DirectMessages => {
-            for room in rooms.iter().filter(|room| room.is_direct) {
-                unread.add(room);
-            }
-        }
-        RailSelection::Space(id) => {
-            let rooms_by_id: HashMap<&str, &RoomSummary> =
-                rooms.iter().map(|r| (r.id.as_str(), r)).collect();
-            let spaces_by_id: HashMap<&str, &SpaceSummary> =
-                spaces.iter().map(|s| (s.id.as_str(), s)).collect();
-            if let Some(space) = spaces_by_id.get(id.as_str()) {
-                unread = aggregate(space, &rooms_by_id, &spaces_by_id);
-            }
-        }
-        RailSelection::Inbox => {}
+    for room in rooms_of(selection, rooms, spaces) {
+        unread.add(room);
     }
     unread
 }
