@@ -27,7 +27,14 @@ runs:
           | sudo tee /etc/apt/sources.list.d/llvm-21.list > /dev/null
         # Rebuilding the man-db index after every install is the slowest part of apt on the runners.
         sudo rm -f /var/lib/man-db/auto-update
-        sudo apt-get update -qq
+        # The runner's package mirror sometimes answers an update with empty lists, after which
+        # every package is "unable to locate" (seen 2026-12-10 on ubuntu-26.04). Retry then.
+        for attempt in 1 2 3; do
+          sudo apt-get update -qq
+          apt-cache show cmake > /dev/null 2>&1 && break
+          echo "::warning::apt-get update returned no Ubuntu package lists (attempt $attempt)."
+          sleep 10
+        done
         # shellcheck disable=SC2086 # EXTRA_PACKAGES is a space separated list.
         sudo apt-get install -y -qq --no-install-recommends clang-21 cmake pkg-config \
           libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
