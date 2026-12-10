@@ -7,8 +7,7 @@ use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
     ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
     InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary,
-    RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence,
-    UserProfile,
+    RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, UserProfile,
     VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;

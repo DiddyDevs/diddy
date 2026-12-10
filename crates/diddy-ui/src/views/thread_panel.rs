@@ -16,11 +16,11 @@ use gpui::{
     div, list, px,
 };
 
-use super::thread_list::drawer_header;
 use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::thread_list::drawer_header;
 use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::message_model::{
