@@ -15,6 +15,7 @@ pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
 mod keychain;
+pub mod log_file;
 pub mod media;
 pub mod media_message;
 pub mod membership;
