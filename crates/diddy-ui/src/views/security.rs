@@ -20,7 +20,7 @@ const MONO_FONT: &str = "Menlo";
 #[cfg(target_os = "windows")]
 const MONO_FONT: &str = "Consolas";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const MONO_FONT: &str = "monospace";
+const MONO_FONT: &str = crate::assets::MONO_FONT;
 
 /// Edge of one QR module in pixels; 5 keeps a typical code near 300 px.
 const QR_MODULE: f32 = 5.;

@@ -91,7 +91,7 @@ fn render_block(
             .child(
                 StyledText::new(text.clone()).with_font_family_overrides(vec![(
                     0..text.len(),
-                    SharedString::from("monospace"),
+                    SharedString::from(crate::assets::MONO_FONT),
                 )]),
             )
             .into_any_element(),
@@ -206,7 +206,7 @@ fn inline_row(
         if run.style.code {
             styled = styled.with_font_family_overrides([(
                 0..visible_text.len(),
-                SharedString::from("monospace"),
+                SharedString::from(crate::assets::MONO_FONT),
             )]);
         }
         let clickable = run.link.is_some() || run.style.spoiler;

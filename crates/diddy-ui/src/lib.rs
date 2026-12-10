@@ -41,6 +41,7 @@ pub fn init(
     settings_file: PathBuf,
     cx: &mut App,
 ) {
+    assets::register_fonts(cx);
     settings::init(settings_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
