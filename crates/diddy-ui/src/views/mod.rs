@@ -1,5 +1,6 @@
 mod attachments;
 mod auth;
+mod backdrop;
 mod call;
 mod call_devices;
 mod connections;
