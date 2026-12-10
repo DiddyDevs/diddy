@@ -116,6 +116,15 @@ pub enum CallStatus {
     Ended(Option<String>),
 }
 
+/// What is switched off from the moment a call is joined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JoinAudio {
+    /// The microphone is off.
+    pub muted: bool,
+    /// Everybody else is silenced.
+    pub deafened: bool,
+}
+
 /// Our own call session, rebuilt and re-sent whenever something changes.
 #[derive(Clone, Debug)]
 pub struct CallSessionView {

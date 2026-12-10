@@ -22,7 +22,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
-use diddy_call::{AudioDevices, CallEvent, MediaDevice, ShareSource};
+use diddy_call::{AudioDevices, CallEvent, JoinAudio, MediaDevice, ShareSource};
 use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::{Client, Room};
 use std::collections::HashMap;
@@ -120,9 +120,12 @@ impl Core {
     /// the room is calling us, this answers. Progress arrives as
     /// [`CallEvent::Session`]; the future resolves once the call is up, or
     /// fails with a message fit for the user.
-    pub fn join_call(&self, room_id: String) -> CoreFuture<()> {
+    ///
+    /// `audio` is what is muted or deafened from the first moment; if we are
+    /// already in the call it changes nothing.
+    pub fn join_call(&self, room_id: String, audio: JoinAudio) -> CoreFuture<()> {
         let core = self.clone();
-        self.run(async move { core.join_call_inner(room_id).await })
+        self.run(async move { core.join_call_inner(room_id, audio).await })
     }
 
     /// Leaves the current call, if any. Also call this when the app quits so
@@ -515,7 +518,7 @@ fn room_call_participants(room: &Room) -> Vec<String> {
 
 #[cfg(feature = "livekit")]
 impl Core {
-    async fn join_call_inner(&self, room_id: String) -> Result<()> {
+    async fn join_call_inner(&self, room_id: String, audio: JoinAudio) -> Result<()> {
         let _lifecycle = self.calls().lifecycle.lock().await;
         if let Some(current) = self.calls().current() {
             if current.room_id() == room_id {
@@ -569,6 +572,7 @@ impl Core {
                 input_device: devices.microphone,
                 output_device: devices.speakers,
                 camera_device: devices.camera,
+                audio,
             },
             call_events,
         )
@@ -667,7 +671,7 @@ const UNSUPPORTED: &str = "This build of Diddy was made without call support.";
 
 #[cfg(not(feature = "livekit"))]
 impl Core {
-    async fn join_call_inner(&self, _room_id: String) -> Result<()> {
+    async fn join_call_inner(&self, _room_id: String, _audio: JoinAudio) -> Result<()> {
         warn!("{UNSUPPORTED}");
         bail!(UNSUPPORTED)
     }

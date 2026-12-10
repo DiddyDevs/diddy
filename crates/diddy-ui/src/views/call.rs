@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use diddy_core::settings::CallDeviceKind;
-use diddy_core::{CAMERA_CAPTURE_AVAILABLE, CallStatus, FrameSlot, VideoSource, VideoStream};
+use diddy_core::{
+    CAMERA_CAPTURE_AVAILABLE, CallStatus, FrameSlot, JoinAudio, VideoSource, VideoStream,
+};
 use gpui::prelude::*;
 use gpui::{App, Entity, Pixels, Point, RenderImage, SharedString, Window, div};
 use image::{Frame, RgbaImage};
@@ -85,16 +87,22 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, cx: &mut App) {
         cx.notify();
     });
     let core = state.read(cx).core().clone();
-    let future = core.join_call(room_id);
+    let audio = JoinAudio {
+        muted: !prefs.microphone,
+        deafened: !prefs.sound,
+    };
+    let future = core.join_call(room_id, audio);
     let state = state.clone();
     cx.spawn(async move |cx| {
         let error = report(future).await;
-        if error.is_none() {
-            for command in prefs_commands(&core, prefs) {
-                if let Some(message) = report(command).await {
-                    tracing::warn!("call setting failed: {message}");
-                }
-            }
+        // The camera comes on once the call is up; microphone and sound were
+        // set by the join itself.
+        if error.is_none()
+            && prefs.video
+            && CAMERA_CAPTURE_AVAILABLE
+            && let Some(message) = report(core.set_call_camera(true)).await
+        {
+            tracing::warn!("turning the camera on failed: {message}");
         }
         state.update(cx, |state, cx| {
             state.calls.joining = false;
@@ -117,22 +125,6 @@ pub fn start_call(state: &Entity<AppState>, room_id: String, video: bool, cx: &m
         };
     });
     join_call(state, room_id, cx);
-}
-
-/// The commands that bring a call that is up into the state the prescreen had
-/// asked for: muted, deafened, camera on.
-fn prefs_commands(core: &diddy_core::Core, prefs: CallPrefs) -> Vec<diddy_core::CoreFuture<()>> {
-    let mut commands = Vec::new();
-    if !prefs.microphone {
-        commands.push(core.set_call_muted(true));
-    }
-    if !prefs.sound {
-        commands.push(core.set_call_deafened(true));
-    }
-    if prefs.video && CAMERA_CAPTURE_AVAILABLE {
-        commands.push(core.set_call_camera(true));
-    }
-    commands
 }
 
 /// A person on the call as the room knows them.
