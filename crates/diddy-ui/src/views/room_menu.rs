@@ -25,10 +25,12 @@ impl RoomMenu {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |this, state, cx| {
-            // Leaving the room or signing out closes its settings.
+            // Leaving the room or space, or signing out, closes its settings.
             let gone = this.settings.as_ref().is_some_and(|dialog| {
                 let room_id = dialog.read(cx).room_id();
-                !state.read(cx).rooms.iter().any(|room| room.id == room_id)
+                let state = state.read(cx);
+                !state.rooms.iter().any(|room| room.id == room_id)
+                    && !state.spaces.iter().any(|space| space.id == room_id)
             });
             if gone {
                 this.settings = None;
@@ -43,7 +45,8 @@ impl RoomMenu {
         }
     }
 
-    fn open_settings(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the settings dialog of a room, or of a space ("Space Settings").
+    pub fn open_settings(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         // The dialog takes the keyboard; closing it gives it back.
         let previous = window.focused(cx);
         let dialog = cx.new(|cx| RoomSettingsDialog::new(room_id, window, cx));

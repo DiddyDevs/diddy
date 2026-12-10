@@ -123,6 +123,8 @@ pub struct RoomPermissions {
     pub can_redact_own: bool,
     pub can_redact_other: bool,
     pub can_send_message: bool,
+    /// May change `m.room.pinned_events`, so "Pin Message" is offered.
+    pub can_pin: bool,
 }
 
 /// Whether the delete action is offered: own messages need the permission to
@@ -133,6 +135,12 @@ pub fn can_delete_message(is_own: bool, permissions: RoomPermissions) -> bool {
     } else {
         permissions.can_redact_other
     }
+}
+
+/// Whether `event_id` is among the room's pinned events, which decides
+/// between "Pin Message" and "Unpin Message".
+pub fn is_pinned(event_id: Option<&str>, pinned: &[String]) -> bool {
+    event_id.is_some_and(|id| pinned.iter().any(|pinned| pinned == id))
 }
 
 /// The kinds of message an edit can replace. Edits are sent as plain text, so
@@ -487,11 +495,21 @@ mod tests {
     }
 
     #[test]
+    fn pinned_needs_an_event_id_in_the_list() {
+        let pinned = vec!["$a".to_owned(), "$b".to_owned()];
+        assert!(is_pinned(Some("$b"), &pinned));
+        assert!(!is_pinned(Some("$c"), &pinned));
+        assert!(!is_pinned(None, &pinned));
+        assert!(!is_pinned(Some("$a"), &[]));
+    }
+
+    #[test]
     fn delete_follows_power_levels() {
         let member = RoomPermissions {
             can_redact_own: true,
             can_redact_other: false,
             can_send_message: true,
+            can_pin: false,
         };
         let moderator = RoomPermissions {
             can_redact_other: true,

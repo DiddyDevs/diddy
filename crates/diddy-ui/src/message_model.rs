@@ -74,6 +74,11 @@ pub struct Available {
     /// The poll is open and we started it or may delete other people's
     /// messages, as the previous client allows.
     pub end_poll: bool,
+    /// "Pin Message" or "Unpin Message" is offered.
+    pub pin: bool,
+    /// The message is pinned, so the item reads "Unpin Message". Set by the
+    /// view, which knows the room's pinned events.
+    pub pinned: bool,
 }
 
 impl Available {
@@ -103,6 +108,9 @@ impl Available {
                 && !in_thread
                 && matches!(&event.content, EventContent::Poll(poll) if !poll.ended)
                 && (event.is_own || permissions.can_redact_other),
+            // The thread panel does not track the room's pins.
+            pin: present && permissions.can_pin && !in_thread,
+            pinned: false,
         }
     }
 
@@ -116,6 +124,12 @@ impl Available {
             || self.report
             || self.source
             || self.end_poll
+            || self.pin
+    }
+
+    /// Whether the hover bar needs its ⋮ button for the rarer actions.
+    pub fn has_more(&self) -> bool {
+        self.copy || self.delete || self.pin || self.end_poll
     }
 }
 
@@ -505,6 +519,7 @@ mod tests {
             can_redact_own: true,
             can_redact_other: true,
             can_send_message: true,
+            can_pin: true,
         };
         let actions = Available::for_event(&pending, all, false);
         assert!(!actions.react && !actions.edit && !actions.delete);
@@ -539,5 +554,23 @@ mod tests {
         assert_eq!(outgoing_text("   ", None), None);
         assert_eq!(outgoing_text("same", Some("same")), None);
         assert_eq!(outgoing_text("new", Some("old")), Some("new".into()));
+    }
+
+    #[test]
+    fn pin_needs_permission_and_stays_out_of_threads() {
+        let ItemKind::Event(mut event) = event("e", false, false).kind else {
+            unreachable!()
+        };
+        let member = RoomPermissions::default();
+        assert!(!Available::for_event(&event, member, false).pin);
+        let moderator = RoomPermissions {
+            can_pin: true,
+            ..member
+        };
+        let actions = Available::for_event(&event, moderator, false);
+        assert!(actions.pin && actions.has_more() && !actions.pinned);
+        assert!(!Available::for_event(&event, moderator, true).pin);
+        event.content = EventContent::Redacted { reason: None };
+        assert!(!Available::for_event(&event, moderator, false).pin);
     }
 }

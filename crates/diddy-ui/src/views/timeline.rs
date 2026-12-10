@@ -7,14 +7,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use diddy_core::{
-    CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, PAGINATION_BATCH, RoomPermissions,
-    SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
+    CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, Outgoing, PAGINATION_BATCH,
+    RoomPermissions, SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate,
+    UserRef, is_pinned,
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ElementId, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment,
-    ListOffset, ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, Window, div, list, px,
+    AnyElement, App, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight,
+    ListAlignment, ListOffset, ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, Subscription, Window, div, list, px,
 };
 
 use super::media_message::render_media;
@@ -24,9 +25,15 @@ use super::message_actions::{
 use super::message_fallback::{fallback_line, location_content};
 use super::poll_card::PollCard;
 use crate::media_model::IMAGE_MAX;
-use crate::message_model::{Available, index_of_event, last_editable, message_text};
+use crate::message_model::{
+    Available, ComposerMode, index_of_event, last_editable, message_text, outgoing_text,
+};
 
-use crate::components::{Avatar, Button, Spinner, h_flex, v_flex};
+use crate::components::{
+    Avatar, Button, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, v_flex,
+};
+use crate::emoji;
+use crate::icons::Icon;
 use crate::rich_text::{EDITED_NOTE, RichText, rich_text_element, text_with_note};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -52,6 +59,18 @@ const OVERDRAW: Pixels = px(600.);
 const AVATAR_SIZE: Pixels = px(36.);
 /// The avatar column of the previous client's Modern layout: 42 px, 12 px gap.
 const GUTTER: Pixels = px(54.);
+
+/// A message being edited in place, as the previous client does: the editor
+/// takes the place of its text until it is saved or cancelled.
+struct InlineEdit {
+    event_id: String,
+    /// What the message said, to skip sending an unchanged edit.
+    original: String,
+    input: Entity<TextInput>,
+    /// The edit is on its way; the editor stays until it arrived.
+    saving: bool,
+    _subscription: Subscription,
+}
 
 pub struct TimelineView {
     state: Entity<AppState>,
@@ -88,11 +107,14 @@ pub struct TimelineView {
     rich: HashMap<String, (String, Rc<RichText>)>,
     /// What we may do in the open room; decides which message actions show.
     permissions: RoomPermissions,
+    /// The room's pinned event ids, for "Pin" or "Unpin" in the message menu.
+    pinned: Vec<String>,
     /// The right-click menu: where it opened and for which message.
     menu: Option<(Point<Pixels>, Box<EventItem>)>,
     picker: Option<ReactionPicker>,
     /// Polls whose last vote could not be sent.
     failed_votes: std::collections::HashSet<String>,
+    editing: Option<InlineEdit>,
     /// Whether a page hides the room.
     covered: bool,
     /// Which events the timeline settings hide.
@@ -162,9 +184,11 @@ impl TimelineView {
             typing: Vec::new(),
             rich: HashMap::new(),
             permissions: RoomPermissions::default(),
+            pinned: Vec::new(),
             menu: None,
             picker: None,
             failed_votes: Default::default(),
+            editing: None,
             covered: false,
             filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
         }
@@ -196,6 +220,53 @@ impl TimelineView {
             Err(err) => tracing::warn!("loading the room permissions failed: {err:#}"),
         })
         .detach();
+    }
+
+    /// Reads the room's pinned events again. Called when the room opens and
+    /// before the message menu shows, so a pin set by someone else is known.
+    fn load_pinned(&self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        let request = self.state.read(cx).core().pinned_events(room_id.clone());
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(pinned) => {
+                this.update(cx, |this, cx| {
+                    if this.is_current(&room_id) && this.pinned != pinned {
+                        this.pinned = pinned;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            Err(err) => tracing::warn!("loading the pinned messages failed: {err:#}"),
+        })
+        .detach();
+    }
+
+    fn set_pinned(&self, event_id: String, pin: bool, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .set_pinned(room_id, event_id, pin);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("changing the pinned messages failed: {err:#}");
+            }
+            this.update(cx, |this, cx| this.load_pinned(cx)).ok();
+        })
+        .detach();
+    }
+
+    /// What the hover bar and the menu offer for `event`.
+    fn available(&self, event: &EventItem) -> Available {
+        let mut available = Available::for_event(event, self.permissions, false);
+        available.pinned = is_pinned(event.event_id.as_deref(), &self.pinned);
+        available
     }
 
     fn toggle_reaction(&self, event_id: String, key: String, cx: &mut Context<Self>) {
@@ -381,7 +452,7 @@ impl TimelineView {
                 let root_event_id = event.relations.thread_root.clone().unwrap_or(event_id);
                 cx.emit(MessageIntent::OpenThread { root_event_id });
             }
-            MessageAction::Edit => cx.emit(MessageIntent::Edit(Box::new(event.clone()))),
+            MessageAction::Edit => self.begin_edit(event, window, cx),
             MessageAction::Delete => cx.emit(MessageIntent::Delete {
                 event: Box::new(event.clone()),
                 thread_root: None,
@@ -391,6 +462,7 @@ impl TimelineView {
                     actions::copy_text(text, cx);
                 }
             }
+            MessageAction::Pin(pin) => self.set_pinned(event_id, pin, cx),
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
             MessageAction::ViewSource => {
                 if let Some(event_id) = event.event_id.clone() {
@@ -410,6 +482,260 @@ impl TimelineView {
         }
     }
 
+    /// Turns `event` into an editor in place. Does nothing for a message that
+    /// cannot be edited.
+    pub fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ComposerMode::Edit { event_id, original }) = ComposerMode::edit(event) else {
+            return;
+        };
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.event_id == event_id)
+        {
+            let input = self.editing.as_ref().map(|edit| edit.input.clone());
+            if let Some(input) = input {
+                input.focus_handle(cx).focus(window, cx);
+            }
+            return;
+        }
+        let previous = self.editing.take().map(|edit| edit.event_id);
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .multiline(true)
+                .placeholder("Edit Message")
+        });
+        input.update(cx, |input, cx| input.set_value(&original, window, cx));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => {
+                    if crate::settings::current(cx).enter_sends(*secondary) {
+                        this.save_edit(window, cx)
+                    } else {
+                        let input = this.editing.as_ref().map(|edit| edit.input.clone());
+                        if let Some(input) = input {
+                            input.update(cx, |input, cx| input.insert("\n", window, cx));
+                        }
+                    }
+                }
+                InputEvent::PressEscape => this.cancel_edit(cx),
+                InputEvent::Change => this.remeasure_edited(cx),
+                _ => {}
+            },
+        );
+        input.focus_handle(cx).focus(window, cx);
+        self.editing = Some(InlineEdit {
+            event_id: event_id.clone(),
+            original,
+            input,
+            saving: false,
+            _subscription: subscription,
+        });
+        self.menu = None;
+        self.remeasure_event(previous.as_deref());
+        self.remeasure_event(Some(&event_id));
+        if let Some(ix) = index_of_event(&self.items, &event_id) {
+            self.list.scroll_to_reveal_item(ix);
+        }
+        cx.notify();
+    }
+
+    /// Closes the editor and shows the message as it was.
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.editing.take() {
+            self.remeasure_event(Some(&edit.event_id));
+            cx.notify();
+        }
+    }
+
+    /// Sends the edit. An unchanged text just closes the editor; an empty one
+    /// asks to delete the message instead, as in the previous client.
+    fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        let Some(edit) = &mut self.editing else {
+            return;
+        };
+        if edit.saving {
+            return;
+        }
+        let value = edit.input.read(cx).value().to_owned();
+        let event_id = edit.event_id.clone();
+        let Some(text) = outgoing_text(&value, Some(&edit.original)) else {
+            if value.trim().is_empty() {
+                let event = index_of_event(&self.items, &event_id).and_then(|ix| {
+                    match &self.items[ix].kind {
+                        ItemKind::Event(event) => Some(event.clone()),
+                        _ => None,
+                    }
+                });
+                if let Some(event) = event
+                    .filter(|event| Available::for_event(event, self.permissions, false).delete)
+                {
+                    cx.emit(MessageIntent::Delete {
+                        event: Box::new(event),
+                        thread_root: None,
+                    });
+                }
+            } else {
+                self.cancel_edit(cx);
+            }
+            return;
+        };
+        edit.saving = true;
+        let request = self.state.read(cx).core().edit_message(
+            room_id,
+            None,
+            event_id.clone(),
+            Outgoing {
+                body: emoji::replace_shortcodes(&text),
+                ..Outgoing::default()
+            },
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                let ours = this
+                    .editing
+                    .as_ref()
+                    .is_some_and(|edit| edit.event_id == event_id);
+                match result {
+                    Ok(()) if ours => this.cancel_edit(cx),
+                    Ok(()) => {}
+                    Err(err) => {
+                        tracing::warn!("editing the message failed: {err:#}");
+                        if let Some(edit) = this.editing.as_mut().filter(|_| ours) {
+                            edit.saving = false;
+                            cx.notify();
+                        }
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn remeasure_edited(&mut self, cx: &mut Context<Self>) {
+        let event_id = self.editing.as_ref().map(|edit| edit.event_id.clone());
+        self.remeasure_event(event_id.as_deref());
+        cx.notify();
+    }
+
+    fn remeasure_event(&self, event_id: Option<&str>) {
+        if let Some(ix) = event_id.and_then(|id| index_of_event(&self.items, id)) {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+    }
+
+    fn open_edit_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(event_id) = self.editing.as_ref().map(|edit| edit.event_id.clone()) else {
+            return;
+        };
+        let recents = self
+            .state
+            .read(cx)
+            .core()
+            .data_dir()
+            .join("emoji-recents.json");
+        self.picker = Some(ReactionPicker::open(
+            event_id,
+            recents,
+            window.mouse_position(),
+            window,
+            cx,
+            |this: &mut Self, event_id, picked, window, cx| {
+                if let crate::emoji::EmojiPickerEvent::Picked(emoji) = picked
+                    && let Some(edit) = this
+                        .editing
+                        .as_ref()
+                        .filter(|edit| edit.event_id == event_id)
+                {
+                    let input = edit.input.clone();
+                    input.update(cx, |input, cx| input.insert(emoji, window, cx));
+                    input.focus_handle(cx).focus(window, cx);
+                }
+                this.picker = None;
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    /// The editor that stands in for the text of the message being edited:
+    /// the field, then Save and Cancel on the left and the emoji button on the
+    /// right (the previous client's MessageEditor).
+    fn render_editor(&self, edit: &InlineEdit, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let chip = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(28.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(font_size::BODY))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label)
+        };
+        let hover = theme.list_hover;
+        let save = chip("edit-save", "Save")
+            .bg(theme.primary_container)
+            .border_1()
+            .border_color(theme.primary)
+            .text_color(theme.primary_on_container)
+            .when(edit.saving, |chip| {
+                chip.opacity(0.6)
+                    .child(Spinner::new().size(px(12.)).color(theme.primary))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.save_edit(window, cx)));
+        let cancel = chip("edit-cancel", "Cancel")
+            .bg(theme.surface_variant)
+            .text_color(theme.foreground)
+            .hover(move |chip| chip.bg(hover))
+            .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)));
+        let emoji_button = div()
+            .id("edit-emoji")
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius::CONTROL)
+            .cursor_pointer()
+            .text_color(theme.foreground.opacity(0.6))
+            .hover(move |el| el.bg(hover).text_color(theme.foreground))
+            .tooltip(|_, cx| Tooltip::text("Emoji", cx))
+            .child(icon(Icon::Smile, px(20.)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_edit_emoji(window, cx)));
+        v_flex()
+            .mt(px(4.))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(theme.surface_variant_line)
+            .bg(theme.surface_variant)
+            .child(div().px(px(12.)).pt(px(8.)).child(edit.input.clone()))
+            .child(
+                h_flex()
+                    .p(px(8.))
+                    .pt(px(4.))
+                    .justify_between()
+                    .items_end()
+                    .child(h_flex().gap(px(4.)).child(save).child(cancel))
+                    .child(emoji_button),
+            )
+            .into_any_element()
+    }
+
     fn action_handler(&self, event: &EventItem, cx: &mut Context<Self>) -> ActionHandler {
         let view = cx.weak_entity();
         let event = Rc::new(event.clone());
@@ -423,6 +749,9 @@ impl TimelineView {
 
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
         self.menu = Some((position, Box::new(event.clone())));
+        if self.permissions.can_pin {
+            self.load_pinned(cx);
+        }
         cx.notify();
     }
 
@@ -464,7 +793,9 @@ impl TimelineView {
         self.typing.clear();
         self.menu = None;
         self.picker = None;
+        self.editing = None;
         self.permissions = RoomPermissions::default();
+        self.pinned.clear();
         self.room_id = selected.clone();
         if let Some(new) = selected {
             // Opened to show an event (a search result, a notification…):
@@ -484,6 +815,7 @@ impl TimelineView {
             }
             self.load_permissions(new, cx);
         }
+        self.load_pinned(cx);
         cx.notify();
     }
 
@@ -904,7 +1236,16 @@ impl TimelineView {
         let receipts =
             (!event.read_receipts.is_empty()).then(|| render_receipts(&event.read_receipts, cx));
 
-        let available = Available::for_event(event, self.permissions, false);
+        let editor = self
+            .editing
+            .as_ref()
+            .filter(|edit| event.event_id.as_deref() == Some(edit.event_id.as_str()))
+            .map(|edit| self.render_editor(edit, cx));
+        let mut available = self.available(event);
+        if editor.is_some() {
+            // The hover bar and the menu would act on what the editor replaces.
+            available = Available::default();
+        }
         let handler = self.action_handler(event, cx);
         let quote = event
             .relations
@@ -969,8 +1310,9 @@ impl TimelineView {
                     .min_w_0()
                     .children(header)
                     .children(quote)
-                    .child(match &event.content {
-                        EventContent::Poll(poll) => PollCard {
+                    .child(match (editor, &event.content) {
+                        (Some(editor), _) => editor,
+                        (None, EventContent::Poll(poll)) => PollCard {
                             id: ElementId::named_usize("poll", ix),
                             poll,
                             me: self.state.read(cx).own_user_id(),
@@ -981,7 +1323,7 @@ impl TimelineView {
                                 .is_some_and(|id| self.failed_votes.contains(id)),
                         }
                         .render(&theme, handler.clone()),
-                        _ => render_content(event, rich, cx),
+                        (None, _) => render_content(event, rich, cx),
                     })
                     .children(chips)
                     .children(thread)
@@ -1145,7 +1487,7 @@ impl Render for TimelineView {
         let busy = self.paginating || (!self.loaded && self.room_id.is_some());
         let typing = typing_text(&self.typing);
         let menu = self.menu.clone().map(|(position, event)| {
-            let mut available = Available::for_event(&event, self.permissions, false);
+            let mut available = self.available(&event);
             available.source = crate::settings::current(cx).developer_tools;
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();

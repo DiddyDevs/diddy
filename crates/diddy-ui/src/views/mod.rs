@@ -7,6 +7,7 @@ mod connections;
 mod explore;
 mod file_card;
 mod image_viewer;
+mod inbox;
 mod incoming_call;
 mod listing;
 mod lobby;
@@ -40,7 +41,7 @@ mod voice_recorder;
 mod welcome;
 mod workspace;
 
-pub use call::{CallHeaderButton, CallView, call_panel};
+pub use call::{CallHeaderButton, CallView, CallViewEvent, call_panel};
 pub use connections::{OpenConnections, row_hint as connection_hint};
 pub use login::LoginView;
 pub use root::DiddyRoot;

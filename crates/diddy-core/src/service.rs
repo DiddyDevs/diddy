@@ -7,7 +7,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
     OwnedUserId, UserId,
-    events::{AnyGlobalAccountDataEventContent, presence::PresenceEvent, typing::SyncTypingEvent},
+    events::{
+        AnyGlobalAccountDataEventContent, SyncStateEvent, presence::PresenceEvent,
+        space::child::SpaceChildEventContent, typing::SyncTypingEvent,
+    },
     serde::Raw,
 };
 use matrix_sdk::{Client, Room, SessionChange};
@@ -40,8 +43,9 @@ pub use register::{
 };
 
 mod accounts;
+mod cache;
 mod create_space;
-pub use accounts::SwitchedAccount;
+pub use accounts::{BackgroundAccount, SwitchedAccount};
 
 mod ignored_users;
 mod members;
@@ -137,6 +141,8 @@ struct Inner {
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
     profiles: profiles::Profiles,
+    /// Set while [`Core::clear_cache`] runs.
+    clearing_cache: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -165,8 +171,22 @@ impl Core {
 
     /// The receiver must be drained by the UI for as long as the app runs.
     pub fn new(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
+        Self::with_workers(paths, None)
+    }
+
+    /// Like [`Core::new`], with at most `workers` runtime threads (`None`:
+    /// one per CPU core). Accounts that only sync in the background need
+    /// few, see [`crate::accounts::BACKGROUND_WORKERS`].
+    pub(crate) fn with_workers(
+        paths: AppPaths,
+        workers: Option<usize>,
+    ) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
         crate::call::install_tls_provider();
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if let Some(workers) = workers {
+            builder.worker_threads(workers);
+        }
+        let runtime = builder
             .thread_name("diddy-core")
             .enable_all()
             .build()
@@ -202,6 +222,7 @@ impl Core {
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
+                clearing_cache: AtomicBool::new(false),
             }),
         };
         Ok((core, receiver))
@@ -579,6 +600,16 @@ impl Core {
             async {}
         });
 
+        let events = self.inner.events.clone();
+        client.add_event_handler(
+            move |_: SyncStateEvent<SpaceChildEventContent>, room: Room| {
+                let _ = events.try_send(CoreEvent::SpaceChildChanged {
+                    space_id: room.room_id().to_string(),
+                });
+                async {}
+            },
+        );
+
         // Off by default in the SDK; without it attachments show no progress.
         client.send_queue().enable_upload_progress(true);
 
@@ -853,6 +884,7 @@ mod tests {
             member_count: 0,
             is_encrypted: false,
             is_public: false,
+            is_call_room: false,
             is_favourite: false,
         }
     }

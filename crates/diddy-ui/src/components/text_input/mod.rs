@@ -5,6 +5,7 @@
 
 mod layout;
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -21,6 +22,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use super::blink::BlinkCursor;
 use super::context_menu::ContextMenu;
 use super::undo::{EditKind, UndoStack};
+use crate::spelling;
 use crate::theme::ActiveTheme;
 use layout::TextLayout;
 
@@ -217,6 +219,12 @@ pub struct TextInput {
     blink: Entity<BlinkCursor>,
     /// Open context menu, at this window position.
     context_menu: Option<Point<Pixels>>,
+    /// Misspelled words get a wavy underline and suggestions on right-click.
+    spell_check: bool,
+    /// The last spell check, reused while text, cursor and word lists stay.
+    spelling_cache: RefCell<Option<SpellingCache>>,
+    /// The misspelled word the open context menu is for.
+    spelling_menu: Option<SpellingMenu>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -229,6 +237,21 @@ struct Snapshot {
 }
 
 const UNDO_STEPS: usize = 100;
+
+struct SpellingCache {
+    content: SharedString,
+    cursor: Option<usize>,
+    generation: u64,
+    misspelled: Rc<Vec<Range<usize>>>,
+}
+
+/// A right-click on a misspelled word: the word's byte range and up to five
+/// replacements.
+struct SpellingMenu {
+    range: Range<usize>,
+    word: String,
+    suggestions: Vec<String>,
+}
 
 impl EventEmitter<InputEvent> for TextInput {}
 
@@ -274,6 +297,9 @@ impl TextInput {
             typed_whitespace: false,
             blink,
             context_menu: None,
+            spell_check: false,
+            spelling_cache: RefCell::new(None),
+            spelling_menu: None,
             _subscriptions,
         }
     }
@@ -292,6 +318,13 @@ impl TextInput {
     /// Draws only the text, for use inside a composer or a row that provides the fill.
     pub fn bare(mut self, bare: bool) -> Self {
         self.bare = bare;
+        self
+    }
+
+    /// Underlines misspelled words (while "Spell Checking" is on) and offers
+    /// suggestions on right-click, like the previous client's composer.
+    pub fn spell_check(mut self, spell_check: bool) -> Self {
+        self.spell_check = spell_check;
         self
     }
 
@@ -915,7 +948,22 @@ impl TextInput {
         let in_selection = !self.selected_range.is_empty()
             && self.selected_range.start <= offset
             && offset <= self.selected_range.end;
-        if !in_selection {
+        // A misspelled word is selected, as in the previous client, so its
+        // suggestions replace it and it stays underlined meanwhile.
+        self.spelling_menu = diddy_spell::word_at(&self.misspelled(cx), offset).and_then(|range| {
+            let checker = spelling::checker(cx)?;
+            let word = self.content[range.clone()].to_string();
+            let suggestions = checker.speller.suggestions(&word);
+            Some(SpellingMenu {
+                range,
+                word,
+                suggestions,
+            })
+        });
+        if let Some(range) = self.spelling_menu.as_ref().map(|menu| menu.range.clone()) {
+            self.move_to(range.start, window, cx);
+            self.select_to(range.end, window, cx);
+        } else if !in_selection {
             self.move_to(offset, window, cx);
         }
         self.context_menu = Some(event.position);
@@ -935,13 +983,42 @@ impl TextInput {
         });
         let keys = |action: &dyn Action| shortcut(action, &self.focus_handle, window, cx);
         let this = cx.entity().downgrade();
-        ContextMenu::new(position, move |_, cx| {
+        let mut menu = ContextMenu::new(position, move |_, cx| {
             let _ = this.update(cx, |this, cx| {
                 this.context_menu = None;
                 cx.notify();
             });
-        })
-        .item(
+        });
+        if let Some(spelling) = &self.spelling_menu {
+            for suggestion in &spelling.suggestions {
+                let (range, word, suggestion) = (
+                    spelling.range.clone(),
+                    spelling.word.clone(),
+                    suggestion.clone(),
+                );
+                menu = menu.item(
+                    suggestion.clone(),
+                    None,
+                    false,
+                    cx.listener(move |this, _, window, cx| {
+                        // Only if the word is still where the menu found it.
+                        if this.content.get(range.clone()) == Some(word.as_str()) {
+                            this.replace_range(range.clone(), &suggestion, window, cx);
+                        }
+                    }),
+                );
+            }
+            if spelling.suggestions.is_empty() {
+                menu = menu.item("No suggestions", None, true, |_, _, _| {});
+            }
+            let word = spelling.word.clone();
+            menu = menu
+                .item("Add to dictionary", None, false, move |_, _, cx| {
+                    spelling::add_word(&word, cx)
+                })
+                .separator();
+        }
+        menu.item(
             "Undo",
             keys(&Undo),
             self.read_only || !self.undo.can_undo(),
@@ -1339,11 +1416,12 @@ struct PrepaintState {
 
 impl TextInput {
     /// The text to draw and the runs that style it: the placeholder while empty,
-    /// the composition underlined.
+    /// the composition underlined, misspelled words with a red wavy line.
     fn text_runs(
         &self,
         style: &gpui::TextStyle,
         placeholder_color: gpui::Hsla,
+        cx: &App,
     ) -> (SharedString, Vec<TextRun>) {
         let (text, color) = if self.content.is_empty() {
             (self.placeholder.clone(), placeholder_color)
@@ -1358,36 +1436,114 @@ impl TextInput {
             underline: None,
             strikethrough: None,
         };
-        let runs = match &self.marked_range {
-            Some(marked) if !self.content.is_empty() => {
-                let marked = self.display_offset(marked.start)..self.display_offset(marked.end);
-                [
-                    TextRun {
-                        len: marked.start,
-                        ..run.clone()
-                    },
-                    TextRun {
-                        len: marked.end - marked.start,
-                        underline: Some(UnderlineStyle {
-                            color: Some(color),
-                            thickness: px(1.),
-                            wavy: false,
-                        }),
-                        ..run.clone()
-                    },
-                    TextRun {
-                        len: text.len() - marked.end,
-                        ..run
-                    },
-                ]
-                .into_iter()
-                .filter(|run| run.len > 0)
-                .collect()
-            }
-            _ => vec![run],
-        };
+        if self.content.is_empty() {
+            return (text, vec![run]);
+        }
+        let composing = self
+            .marked_range
+            .as_ref()
+            .map(|marked| self.display_offset(marked.start)..self.display_offset(marked.end));
+        let misspelled = self.misspelled(cx);
+        let misspelled_color = cx.theme().danger;
+        let runs = marked_spans(text.len(), composing, &misspelled)
+            .into_iter()
+            .map(|(len, mark)| TextRun {
+                len,
+                underline: match mark {
+                    Mark::Plain => None,
+                    Mark::Composing => Some(UnderlineStyle {
+                        color: Some(color),
+                        thickness: px(1.),
+                        wavy: false,
+                    }),
+                    Mark::Misspelled => Some(UnderlineStyle {
+                        color: Some(misspelled_color),
+                        thickness: px(1.),
+                        wavy: true,
+                    }),
+                },
+                ..run.clone()
+            })
+            .collect();
         (text, runs)
     }
+
+    /// Byte ranges of the misspelled words, empty while spell checking is off,
+    /// the dictionaries are still loading or the field is masked.
+    fn misspelled(&self, cx: &App) -> Rc<Vec<Range<usize>>> {
+        if !self.spell_check || self.masked || self.content.is_empty() {
+            return Rc::default();
+        }
+        let Some(checker) = spelling::checker(cx) else {
+            return Rc::default();
+        };
+        let cursor = self.selected_range.is_empty().then(|| self.cursor_offset());
+        if let Some(cache) = self.spelling_cache.borrow().as_ref()
+            && cache.content == self.content
+            && cache.cursor == cursor
+            && cache.generation == checker.generation
+        {
+            return cache.misspelled.clone();
+        }
+        let misspelled = Rc::new(
+            checker
+                .speller
+                .misspelled(&self.content, cursor, &checker.own),
+        );
+        *self.spelling_cache.borrow_mut() = Some(SpellingCache {
+            content: self.content.clone(),
+            cursor,
+            generation: checker.generation,
+            misspelled: misspelled.clone(),
+        });
+        misspelled
+    }
+}
+
+/// How a stretch of the text is underlined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Plain,
+    /// IME composition.
+    Composing,
+    Misspelled,
+}
+
+/// `0..len` cut into consecutive stretches (lengths and marks). The
+/// composition wins over a misspelled word it overlaps.
+fn marked_spans(
+    len: usize,
+    composing: Option<Range<usize>>,
+    misspelled: &[Range<usize>],
+) -> Vec<(usize, Mark)> {
+    let mut marks = misspelled
+        .iter()
+        .filter(|word| {
+            composing
+                .as_ref()
+                .is_none_or(|c| word.end <= c.start || word.start >= c.end)
+        })
+        .map(|word| (word.clone(), Mark::Misspelled))
+        .collect::<Vec<_>>();
+    marks.extend(composing.map(|c| (c, Mark::Composing)));
+    marks.sort_by_key(|(range, _)| range.start);
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for (range, mark) in marks {
+        let start = range.start.clamp(at, len);
+        let end = range.end.clamp(start, len);
+        if start > at {
+            spans.push((start - at, Mark::Plain));
+        }
+        if end > start {
+            spans.push((end - start, mark));
+        }
+        at = end;
+    }
+    if len > at {
+        spans.push((len - at, Mark::Plain));
+    }
+    spans
 }
 
 impl Element for TextElement {
@@ -1430,7 +1586,7 @@ impl Element for TextElement {
                 });
                 let input = entity.read(cx);
                 let placeholder = cx.theme().placeholder();
-                let (text, runs) = input.text_runs(&text_style, placeholder);
+                let (text, runs) = input.text_runs(&text_style, placeholder, cx);
                 let layout = TextLayout::shape(text, font_size, &runs, width, line_height, window);
                 size(width, layout.height().min(max_height).max(line_height))
             });
@@ -1449,7 +1605,7 @@ impl Element for TextElement {
         let theme = cx.theme().clone();
         let input = self.input.read(cx);
         let style = window.text_style();
-        let (text, runs) = input.text_runs(&style, theme.placeholder());
+        let (text, runs) = input.text_runs(&style, theme.placeholder(), cx);
         let font_size = style.font_size.to_pixels(window.rem_size());
         let cursor_width = px(2.);
 
@@ -1794,6 +1950,27 @@ mod tests {
         };
         assert_eq!(key_label(&ctrl_shift, "z"), "Ctrl+Shift+Z");
         assert_eq!(key_label(&Modifiers::default(), "escape"), "Escape");
+    }
+
+    #[test]
+    fn spans_cover_the_text_with_words_and_composition() {
+        use Mark::*;
+        assert_eq!(marked_spans(10, None, &[]), [(10, Plain)]);
+        assert_eq!(
+            marked_spans(12, None, &[0..3, 6..9]),
+            [(3, Misspelled), (3, Plain), (3, Misspelled), (3, Plain)]
+        );
+        // The composition hides a misspelled word it touches.
+        assert_eq!(
+            marked_spans(10, Some(5..8), &[0..2, 4..7]),
+            [(2, Misspelled), (3, Plain), (3, Composing), (2, Plain)]
+        );
+        // Ranges past the end are clamped.
+        assert_eq!(
+            marked_spans(4, None, &[2..9, 9..12]),
+            [(2, Plain), (2, Misspelled)]
+        );
+        assert!(marked_spans(0, None, &[]).is_empty());
     }
 
     #[test]

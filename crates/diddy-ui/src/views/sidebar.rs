@@ -13,7 +13,6 @@ use gpui::{
 };
 
 use self::membership::{Menu, SidebarMembership};
-use super::SecurityCenter;
 use super::call_devices::DevicePicker;
 use super::connections::OpenConnections;
 use super::room_dialogs::RoomDialogs;
@@ -21,10 +20,12 @@ use super::room_menu::RoomMenu;
 use super::settings::{OpenDevicesSettings, OpenSettings};
 use crate::components::{
     self, Account, Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip,
-    h_flex, icon, icon_20, v_flex,
+    h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
+use crate::list_menu;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
+use crate::space_auto_join::SpaceAutoJoin;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
@@ -37,8 +38,6 @@ const TILE: f32 = 42.;
 
 pub struct Sidebar {
     state: Entity<AppState>,
-    /// Owns the security panel and the guarded sign-out.
-    security: Entity<SecurityCenter>,
     /// Matrix ID field of the "new direct message" form.
     dm_input: Entity<TextInput>,
     dm_form_open: bool,
@@ -71,7 +70,6 @@ pub struct Sidebar {
 
 impl Sidebar {
     pub fn new(
-        security: Entity<SecurityCenter>,
         dialogs: Entity<RoomDialogs>,
         room_menu: Entity<RoomMenu>,
         window: &mut Window,
@@ -94,7 +92,6 @@ impl Sidebar {
 
         Self {
             state,
-            security,
             dm_input,
             dm_form_open: false,
             dm_busy: false,
@@ -107,7 +104,7 @@ impl Sidebar {
             device_menu: None,
             panel_hovered: false,
             over_menu_button: false,
-            membership: SidebarMembership::new(dialogs),
+            membership: SidebarMembership::new(dialogs, cx.new(SpaceAutoJoin::new)),
             room_menu,
             focus_handle: cx.focus_handle(),
         }
@@ -192,15 +189,14 @@ impl Sidebar {
     /// Opens account `id` in place of the current one, as the connections
     /// dialog does.
     fn switch_account(&mut self, id: String, cx: &mut Context<Self>) {
-        let switch = self.state.read(cx).core().switch_account(id);
+        let switch = self
+            .state
+            .update(cx, |state, cx| state.open_account(id, cx));
         cx.spawn(async move |this, cx| {
             let result = switch.await;
             this.update(cx, |this, cx| {
-                match result {
-                    Ok(switched) => this
-                        .state
-                        .update(cx, |state, cx| state.switch_account(switched, cx)),
-                    Err(err) => this.notice = Some(format!("{err:#}").into()),
+                if let Err(err) = result {
+                    this.notice = Some(format!("{err:#}").into());
                 }
                 cx.notify();
             })
@@ -311,7 +307,7 @@ impl Sidebar {
         let selection = (!exploring).then(|| state.rail.clone());
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
-        let invite_count = state.invites.len();
+        let inbox_badge = rail::inbox_badge(state.invites.len(), &rooms);
         // Other sessions are counted once the device list (#75) is in.
         let shield = rail::unverified_shield(&state.encryption, 0);
 
@@ -319,7 +315,10 @@ impl Sidebar {
             "rail-home".into(),
             "Home".into(),
             selection == Some(RailSelection::Home),
-            rail::unread_for(&RailSelection::Home, &rooms, &spaces),
+            rail_badge(
+                rail::unread_for(&RailSelection::Home, &rooms, &spaces),
+                &theme,
+            ),
             icon(Icon::Home, px(24.))
                 .filled(selection == Some(RailSelection::Home))
                 .into_any_element(),
@@ -333,7 +332,10 @@ impl Sidebar {
             "rail-dms".into(),
             "Direct messages".into(),
             selection == Some(RailSelection::DirectMessages),
-            rail::unread_for(&RailSelection::DirectMessages, &rooms, &spaces),
+            rail_badge(
+                rail::unread_for(&RailSelection::DirectMessages, &rooms, &spaces),
+                &theme,
+            ),
             icon(Icon::Message, px(24.))
                 .filled(selection == Some(RailSelection::DirectMessages))
                 .into_any_element(),
@@ -344,25 +346,32 @@ impl Sidebar {
                 });
             }),
         );
-        // The previous client always shows its Inbox; Diddy only has invites
-        // so far, so the tile appears while there are any (#49 is the rest).
-        let invites = (invite_count > 0).then(|| {
-            self.rail_tile(
-                "rail-invites".into(),
-                "Invites".into(),
-                selection == Some(RailSelection::Invites),
-                rail::invite_badge(invite_count),
-                icon(Icon::Inbox, px(24.))
-                    .filled(selection == Some(RailSelection::Invites))
-                    .into_any_element(),
-                &theme,
-                cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |state, cx| {
-                        state.select_rail(RailSelection::Invites, cx)
-                    });
-                }),
-            )
-        });
+        // Always there, right under Home, like the previous client's Inbox
+        // (`app/pages/client/sidebar/InboxTab.tsx`).
+        let in_inbox = selection == Some(RailSelection::Inbox);
+        let inbox = self.rail_tile(
+            "rail-inbox".into(),
+            "Inbox".into(),
+            in_inbox,
+            match inbox_badge {
+                rail::InboxBadge::None => None,
+                rail::InboxBadge::Invites(count) => Some(
+                    components::unread_badge(Some(count.to_string().into()), true, &theme)
+                        .into_any_element(),
+                ),
+                rail::InboxBadge::MentionDot => {
+                    Some(components::unread_badge(None, true, &theme).into_any_element())
+                }
+            },
+            icon(Icon::Inbox, px(24.))
+                .filled(in_inbox)
+                .into_any_element(),
+            &theme,
+            cx.listener(|this, _, _, cx| {
+                this.state
+                    .update(cx, |state, cx| state.open_inbox(None, cx));
+            }),
+        );
         let tiles: Vec<_> = rail::top_level_spaces(&spaces)
             .into_iter()
             .map(|space| {
@@ -372,7 +381,7 @@ impl Sidebar {
                     ElementId::Name(format!("rail-{}", space.id).into()),
                     space.name.clone().into(),
                     selection.as_ref() == Some(&target),
-                    rail::unread_for(&target, &rooms, &spaces),
+                    rail_badge(rail::unread_for(&target, &rooms, &spaces), &theme),
                     Avatar::new(space.name.clone())
                         .seed(space.id.clone())
                         .image(space.avatar_url.clone())
@@ -394,7 +403,7 @@ impl Sidebar {
             "rail-explore".into(),
             "Explore public rooms".into(),
             exploring,
-            Unread::default(),
+            None,
             icon(Icon::Explore, px(24.))
                 .filled(exploring)
                 .into_any_element(),
@@ -408,7 +417,7 @@ impl Sidebar {
             "rail-create".into(),
             "Create or join a space".into(),
             false,
-            Unread::default(),
+            None,
             icon(Icon::Plus, px(24.)).into_any_element(),
             &theme,
             cx.listener(|this, _, window, cx| {
@@ -438,7 +447,7 @@ impl Sidebar {
             .w(px(RAIL_WIDTH))
             .h_full()
             .flex_none()
-            .child(group().child(home).child(dms).children(invites))
+            .child(group().child(home).child(inbox).child(dms))
             .child(divider())
             .child(
                 v_flex()
@@ -509,7 +518,7 @@ impl Sidebar {
             "rail-unverified".into(),
             shield.tooltip().into(),
             false,
-            Unread::default(),
+            None,
             body.into_any_element(),
             theme,
             cx.listener(|_, _, window, cx| {
@@ -526,7 +535,7 @@ impl Sidebar {
         id: ElementId,
         tooltip: SharedString,
         selected: bool,
-        unread: Unread,
+        badge: Option<gpui::AnyElement>,
         body: gpui::AnyElement,
         theme: &Theme,
         on_click: F,
@@ -569,13 +578,10 @@ impl Sidebar {
                     .hover(move |el| el.bg(hover))
                     .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
                     .child(body)
-                    .children((!unread.is_empty()).then(|| {
-                        div()
-                            .absolute()
-                            .top(px(-5.))
-                            .right(px(-5.))
-                            .child(room_badge(unread, theme))
-                    }))
+                    .children(
+                        badge
+                            .map(|badge| div().absolute().top(px(-5.)).right(px(-5.)).child(badge)),
+                    )
                     .on_click(on_click),
             )
     }
@@ -669,8 +675,11 @@ impl Sidebar {
         let collapsed = state.collapsed_spaces.clone();
         let title = rail::title(&selection, &spaces).to_owned();
 
+        let page = state.page.clone();
+        let invite_count = state.invites.len();
+
         let entries = rail::room_list(&selection, &rooms, &spaces, &collapsed);
-        let in_invites = selection == RailSelection::Invites;
+        let in_inbox = selection == RailSelection::Inbox;
         let empty_state = rail::empty_list(&selection, &rooms, &spaces);
         let in_home = selection == RailSelection::Home && empty_state.is_none();
         let favourites = if in_home {
@@ -679,20 +688,31 @@ impl Sidebar {
             Vec::new()
         };
         let shows_rooms = rail::shows_home_rooms(entries.len(), favourites.len());
-        let empty = (entries.is_empty()
-            && !in_invites
-            && empty_state.is_none()
-            && (!in_home || shows_rooms))
-            .then(|| {
-                div()
-                    .p_2()
-                    .text_size(px(font_size::BODY))
-                    .text_color(theme.muted_foreground)
-                    .child("No rooms here.")
-            });
+        let empty =
+            (entries.is_empty() && !in_inbox && empty_state.is_none() && (!in_home || shows_rooms))
+                .then(|| {
+                    div()
+                        .p_2()
+                        .text_size(px(font_size::BODY))
+                        .text_color(theme.muted_foreground)
+                        .child("No rooms here.")
+                });
         let empty_state = empty_state.map(|kind| self.render_empty_state(kind, &theme, cx));
+        let inbox_nav =
+            in_inbox.then(|| self.render_inbox_nav(page.as_ref(), invite_count, &theme, cx));
         let membership_rows = match selection {
-            RailSelection::Invites => self.render_invites(cx),
+            // Until the Invites page has its cards (#174), the invites stay
+            // in the list, under its row.
+            RailSelection::Inbox if page == Some(Page::Invites) => {
+                let rows = self.render_invites(cx);
+                if rows.is_empty() {
+                    rows
+                } else {
+                    std::iter::once(div().h(px(12.)).flex_none().into_any_element())
+                        .chain(rows)
+                        .collect()
+                }
+            }
             RailSelection::Home => self.render_left_rooms(cx),
             _ => Vec::new(),
         };
@@ -820,21 +840,20 @@ impl Sidebar {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
+                    // The faint chevron after a space's name.
+                    .when(list_menu::shows_chevron(&selection), |el| {
+                        // Folds' gap of 4 px between them, not the header's 8.
+                        el.child(
+                            div().flex_none().ml(px(-4.)).child(
+                                icon(Icon::ChevronBottom, px(16.))
+                                    .color(theme.foreground.opacity(0.75)),
+                            ),
+                        )
+                    })
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("list-menu")
-                            .size(px(36.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(radius::CONTROL)
-                            .cursor_pointer()
-                            .hover(|el| el.bg(cx.theme().list_hover))
-                            .child(icon(Icon::VerticalDots, px(20.)))
-                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                                this.open_menu(event.position(), Menu::Add, cx)
-                            })),
+                    .children(
+                        list_menu::list_menu(&selection)
+                            .map(|menu| self.render_list_menu_button(Menu::from_list(menu), cx)),
                     ),
             )
             .children(self.notice.clone().map(|notice| {
@@ -868,12 +887,76 @@ impl Sidebar {
                     .pt(px(8.))
                     .gap(px(0.))
                     .children(empty_state)
+                    .children(inbox_nav)
                     .children(home_actions)
                     .children(space_actions)
                     .children(empty)
                     .children(rows)
                     .children(membership_rows),
             )
+    }
+
+    /// The Inbox's rows: Notifications, Invites and Saved, the open page
+    /// selected, as in the previous client (`app/pages/client/inbox/Inbox.tsx`).
+    fn render_inbox_nav(
+        &self,
+        open: Option<&Page>,
+        invites: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let hover = theme.list_hover;
+        let rows = rail::INBOX_PAGES.iter().map(|page| {
+            let selected = open == Some(page);
+            let (id, glyph) = match page {
+                Page::Invites => ("inbox-invites", Icon::Mail),
+                Page::Saved => ("inbox-saved", Icon::Bookmark),
+                _ => ("inbox-notifications", Icon::MessageUnread),
+            };
+            let label = rail::inbox_page_title(page).unwrap_or_default();
+            // Pending invites set their row in semibold, with their count.
+            let invites = if *page == Page::Invites { invites } else { 0 };
+            let badge = rail::invite_badge(invites);
+            let target = page.clone();
+            h_flex()
+                .id(id)
+                .h(px(36.))
+                .w_full()
+                .flex_none()
+                .pl(px(8.))
+                .pr(px(12.))
+                .gap(px(8.))
+                .rounded(radius::ROW)
+                .cursor_pointer()
+                .text_size(px(font_size::BODY))
+                .font_weight(if invites > 0 {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .when(selected, |el| el.bg(theme.list_active))
+                .when(!selected, |el| el.hover(move |el| el.bg(hover)))
+                .child(
+                    div()
+                        .size(px(24.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(glyph, px(16.)).filled(selected)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .children((!badge.is_empty()).then(|| room_badge(badge, theme)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let page = target.clone();
+                    this.state.update(cx, |state, cx| state.open_page(page, cx));
+                }))
+                .into_any_element()
+        });
+        v_flex()
+            .flex_none()
+            .children(rows.collect::<Vec<_>>())
+            .into_any_element()
     }
 
     /// The previous client's "No Rooms" / "No Direct Messages" page
@@ -1049,8 +1132,9 @@ impl Sidebar {
         let theme = cx.theme().clone();
         let room_id = room.id.clone();
         let unread = Unread::of(room);
+        let bell = rail::notification_bell(room.notification_level);
+        let room_icon = rail::room_icon(room);
         let typing = self.state.read(cx).typing_rooms.contains(&room.id);
-        let muted = room.is_muted();
         let title = room.title().to_owned();
         let menu = Menu::Room {
             room_id: room.id.clone(),
@@ -1088,7 +1172,15 @@ impl Sidebar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon_20(Icon::Hash))
+                .child(
+                    // 18 px (folds `size="100"`), filled on the open room and
+                    // dimmed on rooms without unread messages, like before.
+                    icon(room_icon, px(18.)).filled(active).color(
+                        theme
+                            .foreground
+                            .opacity(if unread.notifications > 0 { 1. } else { 0.75 }),
+                    ),
+                )
                 .into_any_element()
         };
 
@@ -1113,11 +1205,11 @@ impl Sidebar {
             })
             .child(leading)
             .child(div().flex_1().min_w_0().truncate().child(title))
-            .children(muted.then(|| icon(Icon::BellMute, px(14.)).color(theme.muted_foreground)))
             .children((unread.notifications > 0).then(|| room_badge(unread, &theme)))
             .when(rail::shows_typing(typing, active, unread), |el| {
                 el.child(typing_badge(&theme))
             })
+            .children(bell.map(|bell| icon(bell, px(16.)).color(theme.foreground)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
                 this.state
@@ -1498,6 +1590,11 @@ fn typing_badge(theme: &Theme) -> impl IntoElement {
         .child(dot())
         .child(dot())
         .child(dot())
+}
+
+/// The badge of a rail tile that sums rooms, if any of them is unread.
+fn rail_badge(unread: Unread, theme: &Theme) -> Option<gpui::AnyElement> {
+    (!unread.is_empty()).then(|| room_badge(unread, theme).into_any_element())
 }
 
 fn room_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<'_> {
