@@ -111,6 +111,22 @@ mod tests {
     }
 
     #[test]
+    fn returning_from_idle_keeps_the_chosen_preset() {
+        for presence in [
+            Presence::Online,
+            Presence::Idle,
+            Presence::DoNotDisturb,
+            Presence::Invisible,
+        ] {
+            let settings = PresenceSettings {
+                presence,
+                status_message: None,
+            };
+            assert_eq!(settings.effective_presence(false), presence);
+        }
+    }
+
+    #[test]
     fn settings_persist_round_trip() {
         let settings = PresenceSettings {
             presence: Presence::DoNotDisturb,

@@ -141,42 +141,71 @@ impl Render for StatusMenu {
     }
 }
 
-/// Tracks inactivity for a UI window. Call [`record_input`](Self::record_input)
-/// for each window input event, then poll [`update`](Self::update) on a timer;
-/// the returned value is the new idle state to pass to `Core::set_idle`.
+/// Tracks inactivity and which idle state the core was last told about.
+///
+/// Call [`record_input`](Self::record_input) for each input event Diddy gets,
+/// [`set_system_idle`](Self::set_system_idle) with what the operating system
+/// says about input anywhere, then [`report`](Self::report) after input and on
+/// a timer; it returns a value only when `Core::set_idle` needs to be called.
+///
+/// With a system source, the system decides: it has seen every input Diddy
+/// has, and more. Only input to Diddy after the last system answer overrides
+/// it, so the return to online is immediate. Without a source, Diddy's own
+/// input and the timeout decide.
 #[derive(Clone, Debug)]
 pub struct IdleTracker {
     timeout: Duration,
     last_input: Instant,
-    idle: bool,
+    /// What `report` last returned. `false` while signed out, because the core
+    /// starts every session as active.
+    reported: bool,
+    /// What the operating system last said: `Some(true)` when the whole
+    /// computer has been without input for the timeout. `None` when it cannot
+    /// say.
+    system_idle: Option<bool>,
+    /// Whether Diddy got input after `system_idle` was read, which makes that
+    /// answer out of date.
+    input_since_system: bool,
 }
 
 impl IdleTracker {
-    pub fn new(timeout: Duration) -> Self {
+    pub fn new(timeout: Duration, now: Instant) -> Self {
         Self {
             timeout,
-            last_input: Instant::now(),
-            idle: false,
+            last_input: now,
+            reported: false,
+            system_idle: None,
+            input_since_system: false,
         }
     }
 
-    pub fn record_input(&mut self, now: Instant) -> Option<bool> {
+    /// Records the answer of the system-wide idle source.
+    pub fn set_system_idle(&mut self, idle: Option<bool>) {
+        self.system_idle = idle;
+        self.input_since_system = false;
+    }
+
+    pub fn record_input(&mut self, now: Instant) {
         self.last_input = now;
-        if self.idle {
-            self.idle = false;
-            Some(false)
-        } else {
-            None
-        }
+        self.input_since_system = true;
     }
 
-    pub fn update(&mut self, now: Instant) -> Option<bool> {
-        if !self.idle && now.duration_since(self.last_input) >= self.timeout {
-            self.idle = true;
-            Some(true)
-        } else {
-            None
+    /// The new idle state, if it differs from what was last reported. Nothing
+    /// is reported while signed out; a user who is already away when the
+    /// session starts is reported on the first call after it.
+    pub fn report(&mut self, now: Instant, signed_in: bool) -> Option<bool> {
+        if !signed_in {
+            self.reported = false;
+            return None;
         }
+        let idle = match self.system_idle {
+            Some(system_idle) => system_idle && !self.input_since_system,
+            None => now.saturating_duration_since(self.last_input) >= self.timeout,
+        };
+        (idle != self.reported).then(|| {
+            self.reported = idle;
+            idle
+        })
     }
 }
 
@@ -184,22 +213,90 @@ impl IdleTracker {
 mod tests {
     use super::*;
 
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn at(start: Instant, secs: u64) -> Instant {
+        start + Duration::from_secs(secs)
+    }
+
     #[test]
-    fn inactivity_changes_only_when_threshold_or_input_state_changes() {
+    fn idle_is_reported_only_on_transitions() {
         let start = Instant::now();
-        let mut tracker = IdleTracker {
-            timeout: Duration::from_secs(5),
-            last_input: start,
-            idle: false,
-        };
-        assert_eq!(tracker.update(start + Duration::from_secs(4)), None);
-        assert_eq!(tracker.update(start + Duration::from_secs(5)), Some(true));
-        assert_eq!(tracker.update(start + Duration::from_secs(8)), None);
-        assert_eq!(
-            tracker.record_input(start + Duration::from_secs(9)),
-            Some(false)
-        );
-        assert_eq!(tracker.update(start + Duration::from_secs(13)), None);
-        assert_eq!(tracker.update(start + Duration::from_secs(14)), Some(true));
+        let mut tracker = IdleTracker::new(TIMEOUT, start);
+        assert_eq!(tracker.report(at(start, 4), true), None);
+        assert_eq!(tracker.report(at(start, 5), true), Some(true));
+        assert_eq!(tracker.report(at(start, 8), true), None);
+
+        tracker.record_input(at(start, 9));
+        assert_eq!(tracker.report(at(start, 9), true), Some(false));
+        tracker.record_input(at(start, 10));
+        assert_eq!(tracker.report(at(start, 10), true), None);
+
+        assert_eq!(tracker.report(at(start, 14), true), None);
+        assert_eq!(tracker.report(at(start, 15), true), Some(true));
+    }
+
+    #[test]
+    fn input_in_other_applications_keeps_the_user_present() {
+        let start = Instant::now();
+        let mut tracker = IdleTracker::new(TIMEOUT, start);
+        // Diddy sees nothing, but the system saw input a moment ago.
+        tracker.set_system_idle(Some(false));
+        assert_eq!(tracker.report(at(start, 20), true), None);
+        // The system says so too: away.
+        tracker.set_system_idle(Some(true));
+        assert_eq!(tracker.report(at(start, 21), true), Some(true));
+        // Typing in another application brings the user back.
+        tracker.set_system_idle(Some(false));
+        assert_eq!(tracker.report(at(start, 22), true), Some(false));
+    }
+
+    #[test]
+    fn input_to_diddy_wins_over_a_stale_system_answer() {
+        let start = Instant::now();
+        let mut tracker = IdleTracker::new(TIMEOUT, start);
+        tracker.set_system_idle(Some(true));
+        assert_eq!(tracker.report(at(start, 6), true), Some(true));
+        tracker.record_input(at(start, 7));
+        assert_eq!(tracker.report(at(start, 7), true), Some(false));
+    }
+
+    #[test]
+    fn without_a_system_source_only_diddys_input_counts() {
+        let start = Instant::now();
+        let mut tracker = IdleTracker::new(TIMEOUT, start);
+        tracker.set_system_idle(None);
+        assert_eq!(tracker.report(at(start, 5), true), Some(true));
+    }
+
+    #[test]
+    fn a_user_who_is_away_when_the_app_starts_is_idle_at_once() {
+        let start = Instant::now();
+        let mut tracker = IdleTracker::new(TIMEOUT, start);
+        // Starting the app is not input: the system knows nobody was there.
+        tracker.set_system_idle(Some(true));
+        assert_eq!(tracker.report(start, true), Some(true));
+        // Input brings them back; the next system answer agrees.
+        tracker.record_input(at(start, 1));
+        assert_eq!(tracker.report(at(start, 1), true), Some(false));
+        tracker.set_system_idle(Some(false));
+        assert_eq!(tracker.report(at(start, 2), true), None);
+        tracker.set_system_idle(Some(true));
+        assert_eq!(tracker.report(at(start, 3), true), Some(true));
+    }
+
+    #[test]
+    fn nothing_is_reported_while_signed_out() {
+        let start = Instant::now();
+        let mut tracker = IdleTracker::new(TIMEOUT, start);
+        assert_eq!(tracker.report(at(start, 60), false), None);
+        // Still away when the session starts.
+        assert_eq!(tracker.report(at(start, 61), true), Some(true));
+
+        // Signing out forgets what the old session was told: the next one
+        // starts active, so coming back needs no report.
+        assert_eq!(tracker.report(at(start, 62), false), None);
+        tracker.record_input(at(start, 63));
+        assert_eq!(tracker.report(at(start, 63), true), None);
     }
 }

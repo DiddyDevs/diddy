@@ -1,0 +1,42 @@
+[package]
+name = "diddy-idle"
+description = "System-wide user idle time for Diddy (desktop only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# The workspace forbids `unsafe`. Windows has no safe way to ask for the time of
+# the last input, so this crate denies it instead and the one call that needs it
+# (src/windows.rs) opts in. Everything else is as in the workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[dependencies]
+tracing.workspace = true
+
+# Linux, X11: the XScreenSaver extension, over a pure-Rust connection (no libX11, libXss).
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13.1", features = ["screensaver"] }
+# Linux, Wayland: the `ext-idle-notify-v1` protocol. The same crates and features as GPUI's
+# Wayland backend, so Cargo builds them once.
+wayland-client = "0.31.11"
+wayland-protocols = { version = "0.32.9", features = ["client", "staging"] }
+# GNOME (Wayland and X11): Mutter's `org.gnome.Mutter.IdleMonitor` on the session bus, since
+# mutter offers no `ext-idle-notify-v1`. The zbus that the tray (ksni) and the file portal (ashpd)
+# already build.
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }

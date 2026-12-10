@@ -1879,6 +1879,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "diddy-idle"
+version = "0.1.0"
+dependencies = [
+ "objc2-core-graphics",
+ "tracing",
+ "wayland-client",
+ "wayland-protocols",
+ "windows 0.62.2",
+ "x11rb",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "diddy-ui"
 version = "0.1.0"
 dependencies = [
@@ -1888,6 +1901,7 @@ dependencies = [
  "chrono",
  "diddy-audio",
  "diddy-core",
+ "diddy-idle",
  "emojis",
  "gpui",
  "html5ever 0.27.0",
