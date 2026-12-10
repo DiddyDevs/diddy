@@ -4,6 +4,7 @@
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
 mod call;
+pub mod create_space;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
@@ -31,6 +32,7 @@ mod sync_state;
 pub mod timeline;
 mod update;
 
+pub use create_space::{CreateSpaceRequest, check_space_request};
 pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
@@ -59,9 +61,7 @@ pub use message_actions::{
 };
 pub use oauth::LoginOptions;
 pub use paths::AppPaths;
-pub use planned::{
-    CreateSpaceRequest, PublicRoom, PublicRooms, SearchHit, SearchResults, not_implemented,
-};
+pub use planned::{PublicRoom, PublicRooms, SearchHit, SearchResults, not_implemented};
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{

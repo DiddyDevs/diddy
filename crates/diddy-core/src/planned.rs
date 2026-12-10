@@ -13,7 +13,6 @@ use crate::service::{Core, CoreFuture};
 pub mod issue {
     pub const MESSAGE_SEARCH: u32 = 46;
     pub const EXPLORE_ROOMS: u32 = 47;
-    pub const CREATE_SPACE: u32 = 48;
     pub const NOTIFICATIONS_INBOX: u32 = 49;
 }
 
@@ -64,15 +63,6 @@ pub struct PublicRooms {
     pub next_batch: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CreateSpaceRequest {
-    pub name: String,
-    pub topic: Option<String>,
-    pub public: bool,
-    /// Local part of the public address; only for public spaces.
-    pub address: Option<String>,
-}
-
 impl Core {
     /// Searches message text, in one room or in all rooms (#46).
     pub fn search_messages(
@@ -92,11 +82,6 @@ impl Core {
         _next_batch: Option<String>,
     ) -> CoreFuture<PublicRooms> {
         planned("The room directory", issue::EXPLORE_ROOMS)
-    }
-
-    /// Creates a space and returns its room id (#48).
-    pub fn create_space(&self, _request: CreateSpaceRequest) -> CoreFuture<String> {
-        planned("Creating a space", issue::CREATE_SPACE)
     }
 }
 
