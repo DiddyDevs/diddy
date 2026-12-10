@@ -1,0 +1,100 @@
+//! Rules for link cards under messages: which links get one, how big the
+//! picture is, how the accent colour is read.
+
+use diddy_core::link_preview::extract_urls;
+use diddy_core::{EventContent, strip_reply_fallback};
+
+/// Width of a card, where there is room for it (the previous client's 400 px).
+pub const CARD_WIDTH: f32 = 400.;
+/// The picture of a card is never taller than this.
+pub const PICTURE_MAX_HEIGHT: f32 = 225.;
+/// Pictures inside a post on X.
+pub const POST_PICTURE_MAX_HEIGHT: f32 = 300.;
+/// Width taken by the accent stripe, border and padding around the picture:
+/// 4 + 1 px of border and 12 px of margin on both sides.
+pub const PICTURE_INSET: f32 = 4. + 1. + 24.;
+
+/// The links of a message that get a card. Only text, notices and emotes
+/// have them; a reply's quoted text does not count.
+pub fn card_urls(content: &EventContent) -> Vec<String> {
+    match content {
+        EventContent::Message { body, .. } if body.contains("http") => {
+            extract_urls(strip_reply_fallback(body))
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Size of a picture that fills `width` px of a card: as wide as the card
+/// allows, as tall as its shape needs, but not taller than `max_height`.
+pub fn picture_box(natural: (u32, u32), width: f32, max_height: f32) -> (f32, f32) {
+    if natural.0 == 0 || natural.1 == 0 || width <= 0. {
+        return (width.max(0.), 0.);
+    }
+    let height = width * natural.1 as f32 / natural.0 as f32;
+    (width, height.min(max_height).round().max(1.))
+}
+
+/// `#rgb`, `#rrggbb` or `#rrggbbaa` as `0xRRGGBB` (the alpha is dropped).
+pub fn parse_hex_color(text: &str) -> Option<u32> {
+    let hex = text.trim().strip_prefix('#')?;
+    if !hex.is_ascii() {
+        return None;
+    }
+    let digit = |s: &str| u32::from_str_radix(s, 16).ok();
+    match hex.len() {
+        3 => {
+            let [r, g, b] = [&hex[0..1], &hex[1..2], &hex[2..3]].map(|d| digit(d).map(|v| v * 17));
+            Some(r? << 16 | g? << 8 | b?)
+        }
+        6 | 8 => digit(&hex[..6]),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(body: &str) -> EventContent {
+        EventContent::Message {
+            style: diddy_core::MessageStyle::Text,
+            body: body.into(),
+            formatted_html: None,
+            edited: false,
+        }
+    }
+
+    #[test]
+    fn only_messages_with_links_get_cards() {
+        assert_eq!(
+            card_urls(&text("look https://example.com/a")),
+            ["https://example.com/a"]
+        );
+        assert!(card_urls(&text("nothing here")).is_empty());
+        assert!(card_urls(&EventContent::Redacted).is_empty());
+    }
+
+    #[test]
+    fn a_reply_does_not_repeat_the_links_it_quotes() {
+        let body = "> <@a:b.c> https://quoted.example/x\n\nand my answer https://mine.example/y";
+        assert_eq!(card_urls(&text(body)), ["https://mine.example/y"]);
+    }
+
+    #[test]
+    fn pictures_keep_their_shape_up_to_the_limit() {
+        assert_eq!(picture_box((800, 400), 371., 225.), (371., 186.));
+        assert_eq!(picture_box((400, 800), 371., 225.), (371., 225.));
+        assert_eq!(picture_box((0, 0), 371., 225.), (371., 0.));
+    }
+
+    #[test]
+    fn hex_colours() {
+        assert_eq!(parse_hex_color("#ff6fa5"), Some(0xff6fa5));
+        assert_eq!(parse_hex_color("#f0a"), Some(0xff00aa));
+        assert_eq!(parse_hex_color("#11223344"), Some(0x112233));
+        assert_eq!(parse_hex_color("#12345"), None);
+        assert_eq!(parse_hex_color("red"), None);
+        assert_eq!(parse_hex_color("#gggggg"), None);
+    }
+}

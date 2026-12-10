@@ -18,6 +18,7 @@ use gpui::{
     Point, SharedString, Subscription, Window, div, list, px,
 };
 
+use super::link_cards;
 use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
@@ -1235,6 +1236,7 @@ impl TimelineView {
 
         let receipts =
             (!event.read_receipts.is_empty()).then(|| render_receipts(&event.read_receipts, cx));
+        let link_cards = link_cards::for_event(event, IMAGE_MAX.0, cx);
 
         let editor = self
             .editing
@@ -1325,6 +1327,7 @@ impl TimelineView {
                         .render(&theme, handler.clone()),
                         (None, _) => render_content(event, rich, cx),
                     })
+                    .children(link_cards)
                     .children(chips)
                     .children(thread)
                     .children(actions)

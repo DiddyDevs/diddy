@@ -18,6 +18,7 @@ mod incoming_call_service;
 pub mod key_export;
 mod keychain;
 pub mod log_file;
+pub mod link_preview;
 pub mod media;
 pub mod media_message;
 pub mod membership;
@@ -73,6 +74,7 @@ pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, 
 pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use key_export::KEY_EXPORT_FILE_NAME;
+pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,

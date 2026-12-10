@@ -13,6 +13,8 @@ mod idle;
 mod images;
 mod licenses;
 pub mod list_menu;
+mod link_cache;
+mod link_card_model;
 mod media_cache;
 pub mod media_model;
 pub mod membership_model;
