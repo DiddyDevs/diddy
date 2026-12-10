@@ -118,6 +118,8 @@ struct Inner {
     timelines: timelines::Timelines,
     threads: message_actions::Threads,
     thread_watch: thread_unread::ThreadWatch,
+    /// Server counts the thread watcher found out of date.
+    stale_counts: room_state::StaleServerCounts,
     /// Privacy settings; see [`Core::set_privacy`].
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
@@ -188,6 +190,7 @@ impl Core {
                 timelines: Default::default(),
                 threads: Default::default(),
                 thread_watch: Default::default(),
+                stale_counts: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 update_checks,
@@ -633,7 +636,8 @@ impl Core {
     /// Spaces first, so the UI never sees rooms that point to unknown spaces.
     pub(crate) async fn emit_room_state(&self, client: &Client) {
         let show_options_rooms = self.inner.show_options_rooms.load(Ordering::Relaxed);
-        let mut state = room_state::load(client, show_options_rooms).await;
+        let mut state =
+            room_state::load(client, show_options_rooms, &self.inner.stale_counts).await;
         self.apply_notification_levels(&mut state.rooms).await;
         self.emit(CoreEvent::Invites(state.invites));
         self.emit(CoreEvent::LeftRooms(state.left_rooms));
@@ -671,6 +675,7 @@ impl Core {
         self.inner.timelines.clear();
         self.inner.threads.close();
         self.inner.thread_watch.clear();
+        self.inner.stale_counts.clear();
         self.inner.members.close();
         self.inner.space_listings.clear();
         self.inner.profiles.clear();

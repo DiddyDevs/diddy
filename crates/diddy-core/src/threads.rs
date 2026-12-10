@@ -112,10 +112,10 @@ pub fn total_unread<'a>(unread: impl IntoIterator<Item = &'a ThreadUnread>) -> T
         })
 }
 
-/// One event of a room as the badge of an encrypted room sees it. There the
-/// SDK counts on its own, thread replies included, and moves that count forward
-/// only for our own events and for receipts that are unthreaded or for the main
-/// timeline, not for the receipts threads are read with.
+/// One event of a room as the SDK's count for its badge sees it. The SDK counts
+/// thread replies too, and moves that count forward only for our own events
+/// and for receipts that are unthreaded or for the main timeline, not for the
+/// receipts threads are read with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BadgeEvent {
     /// An unthreaded or main-timeline receipt of ours points at it.
