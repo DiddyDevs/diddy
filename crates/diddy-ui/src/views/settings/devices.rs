@@ -91,28 +91,6 @@ fn last_activity(device: &DeviceInfo) -> String {
 }
 
 impl SettingsView {
-    fn device_change(
-        &mut self,
-        request: impl FnOnce(&diddy_core::Core) -> diddy_core::CoreFuture<()>,
-        cx: &mut Context<Self>,
-    ) {
-        self.devices_page.error = None;
-        let request = request(self.state.read(cx).core());
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    // The list may have changed.
-                    Ok(()) => this.devices_page.refresh(&this.state, cx),
-                    Err(err) => this.devices_page.error = Some(format!("{err:#}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn start_device_rename(
         &mut self,
         device: &DeviceInfo,
