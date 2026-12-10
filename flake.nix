@@ -6,9 +6,9 @@
 #
 # Every git dependency in Cargo.lock needs its output hash in
 # cargoLock.outputHashes: one entry per repository, keyed by any one crate from
-# it. They cannot be computed without running nix, so they are lib.fakeHash
-# below: each `nix build` stops at a hash mismatch that prints the real sha256;
-# paste it in and build again until all of them are replaced.
+# it. When Cargo.lock moves a git revision, or adds a repository, `nix build`
+# stops at a hash mismatch that prints the real sha256; paste it in. (CI, the
+# Nix workflow, runs the build on every Cargo.lock change.)
 #
 # Calls need clang 21 or newer (libwebrtc's hermetic libc++) and the glib
 # headers, so both outputs use the LLVM 21 stdenv.

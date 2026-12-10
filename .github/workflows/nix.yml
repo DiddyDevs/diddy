@@ -39,7 +39,3 @@ jobs:
         run: nix build --print-build-logs
       - name: Check the flake
         run: nix flake check --print-build-logs
-      - name: Show the generated lock file
-        # Without a committed flake.lock nix creates one; print it so it can be committed.
-        if: always()
-        run: cat flake.lock || true
