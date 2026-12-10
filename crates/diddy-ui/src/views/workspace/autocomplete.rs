@@ -132,13 +132,14 @@ pub(super) fn parse_command(text: &str) -> Option<(TextKind, String)> {
 }
 
 /// The message to send for what the composer holds: a slash command applied,
-/// the mentions kept.
-pub(super) fn outgoing(text: String, mentions: Vec<Mention>) -> Outgoing {
+/// the mentions kept, Markdown applied unless `markdown` is off.
+pub(super) fn outgoing(text: String, mentions: Vec<Mention>, markdown: bool) -> Outgoing {
     let (kind, body) = parse_command(&text).unwrap_or((TextKind::Text, text));
     Outgoing {
         body,
         kind,
         mentions,
+        plain: !markdown,
     }
 }
 
@@ -691,13 +692,13 @@ mod tests {
             label: "@Al".into(),
             target: "@al:x".into(),
         };
-        let message = outgoing("/me hugs @Al".into(), vec![mention.clone()]);
+        let message = outgoing("/me hugs @Al".into(), vec![mention.clone()], true);
         assert_eq!(
             (message.kind, message.body.as_str()),
             (TextKind::Emote, "hugs @Al")
         );
         assert_eq!(message.mentions, vec![mention]);
-        let message = outgoing("/unknown".into(), Vec::new());
+        let message = outgoing("/unknown".into(), Vec::new(), true);
         assert_eq!(
             (message.kind, message.body.as_str()),
             (TextKind::Text, "/unknown")

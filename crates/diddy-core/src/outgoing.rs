@@ -45,6 +45,9 @@ pub struct Outgoing {
     pub body: String,
     pub kind: TextKind,
     pub mentions: Vec<Mention>,
+    /// Sent as typed, without Markdown (Settings → Chat → Markdown
+    /// Formatting off). Mentions are still links.
+    pub plain: bool,
 }
 
 impl From<String> for Outgoing {
@@ -183,6 +186,45 @@ pub fn spoiler_markup(text: &str) -> String {
     out
 }
 
+/// `body` as HTML with each mention label a link to its target (a custom
+/// emoji its image, `@room` plain text), and nothing else formatted: for
+/// messages sent without Markdown.
+pub fn plain_html(body: &str, mentions: &[Mention]) -> String {
+    fn escape(text: &str, out: &mut String) {
+        for ch in text.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                '\n' => out.push_str("<br>"),
+                _ => out.push(ch),
+            }
+        }
+    }
+    let mut out = String::with_capacity(body.len());
+    let mut copied = 0;
+    for (at, mention) in find_mentions(body, mentions) {
+        if mention.target == ROOM_MENTION {
+            continue;
+        }
+        escape(&body[copied..at], &mut out);
+        if mention.target.starts_with("mxc://") {
+            out.push_str(&emoticon_html(&mention.label, &mention.target));
+            copied = at + mention.label.len();
+            continue;
+        }
+        out.push_str("<a href=\"https://matrix.to/#/");
+        escape(&mention.target, &mut out);
+        out.push_str("\">");
+        escape(&mention.label, &mut out);
+        out.push_str("</a>");
+        copied = at + mention.label.len();
+    }
+    escape(&body[copied..], &mut out);
+    out
+}
+
 /// The users among `mentions` that are still named in `body`.
 pub fn mentioned_users(body: &str, mentions: &[Mention]) -> Vec<OwnedUserId> {
     let mut users = Vec::new();
@@ -230,7 +272,11 @@ pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
         body,
         kind,
         mentions,
+        plain,
     } = message;
+    if plain || kind == TextKind::Plain {
+        return plain_content(body, kind, &mentions);
+    }
     let linked = spoiler_markup(&link_mentions(&body, &mentions));
     let mut content = match kind {
         TextKind::Text => RoomMessageEventContent::text_markdown(linked),
@@ -248,6 +294,32 @@ pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
         }
     }
     match mentions_of(&body, &mentions) {
+        Some(mentions) => content.add_mentions(mentions),
+        None => content,
+    }
+}
+
+/// A message sent as typed: HTML only where it names someone.
+fn plain_content(body: String, kind: TextKind, mentions: &[Mention]) -> RoomMessageEventContent {
+    let named = mentions_of(&body, mentions);
+    let linked = find_mentions(&body, mentions)
+        .iter()
+        .any(|(_, mention)| mention.target != ROOM_MENTION);
+    let content = if !linked {
+        match kind {
+            TextKind::Emote => RoomMessageEventContent::emote_plain(body),
+            TextKind::Notice => RoomMessageEventContent::notice_plain(body),
+            TextKind::Text | TextKind::Plain => RoomMessageEventContent::text_plain(body),
+        }
+    } else {
+        let html = plain_html(&body, mentions);
+        match kind {
+            TextKind::Emote => RoomMessageEventContent::emote_html(body, html),
+            TextKind::Notice => RoomMessageEventContent::notice_html(body, html),
+            TextKind::Text | TextKind::Plain => RoomMessageEventContent::text_html(body, html),
+        }
+    };
+    match named {
         Some(mentions) => content.add_mentions(mentions),
         None => content,
     }
@@ -325,6 +397,7 @@ mod tests {
             body: "@room hello".into(),
             kind: TextKind::Text,
             mentions: vec![room],
+            plain: false,
         });
         let mentions = content.mentions.expect("m.mentions is set");
         assert!(mentions.room);
@@ -400,6 +473,7 @@ mod tests {
             body: "hi @Alice".into(),
             kind: TextKind::Text,
             mentions: vec![mention("@Alice", "@alice:x")],
+            plain: false,
         });
         let MessageType::Text(text) = &content.msgtype else {
             panic!("not text");
@@ -447,6 +521,7 @@ mod tests {
             body: "\u{af}\\_(x)_/\u{af} *hi*".into(),
             kind: TextKind::Plain,
             mentions: Vec::new(),
+            plain: false,
         });
         let MessageType::Text(text) = &content.msgtype else {
             panic!("not text");
@@ -462,5 +537,71 @@ mod tests {
         assert_eq!(caption.body, "for @Alice");
         assert!(caption.formatted.is_some());
         assert_eq!(mentions.unwrap().user_ids.len(), 1);
+    }
+
+    #[test]
+    fn without_markdown_custom_emoji_and_at_room_still_work() {
+        let mentions = [mention(":p:", "mxc://x/p"), mention("@room", ROOM_MENTION)];
+        assert_eq!(
+            plain_html("*a* :p: @room", &mentions),
+            "*a* <img data-mx-emoticon src=\"mxc://x/p\" alt=\":p:\" title=\":p:\" \
+             height=\"32\" /> @room"
+        );
+        let content = text_content(Outgoing {
+            body: "hey @room".into(),
+            kind: TextKind::Text,
+            mentions: mentions.to_vec(),
+            plain: true,
+        });
+        assert!(content.mentions.as_ref().is_some_and(|named| named.room));
+        let MessageType::Text(text) = &content.msgtype else {
+            panic!("not text");
+        };
+        // `@room` alone needs no HTML.
+        assert!(text.formatted.is_none());
+    }
+
+    #[test]
+    fn without_markdown_only_mentions_are_html() {
+        let send = |body: &str, kind, mentions: Vec<Mention>| {
+            text_content(Outgoing {
+                body: body.into(),
+                kind,
+                mentions,
+                plain: true,
+            })
+        };
+        let content = send("**hi**\n- a", TextKind::Text, Vec::new());
+        let MessageType::Text(text) = &content.msgtype else {
+            panic!("not text");
+        };
+        assert_eq!(text.body, "**hi**\n- a");
+        assert!(text.formatted.is_none());
+
+        let content = send(
+            "<b>@Alice</b> *x*\nok",
+            TextKind::Text,
+            vec![mention("@Alice", "@alice:x")],
+        );
+        let MessageType::Text(text) = &content.msgtype else {
+            panic!("not text");
+        };
+        assert_eq!(text.body, "<b>@Alice</b> *x*\nok");
+        assert_eq!(
+            text.formatted.as_ref().unwrap().body,
+            "&lt;b&gt;<a href=\"https://matrix.to/#/@alice:x\">@Alice</a>&lt;/b&gt; *x*<br>ok"
+        );
+        assert_eq!(content.mentions.unwrap().user_ids.len(), 1);
+
+        let content = send("waves **big**", TextKind::Emote, Vec::new());
+        let MessageType::Emote(emote) = &content.msgtype else {
+            panic!("not an emote");
+        };
+        assert_eq!(emote.body, "waves **big**");
+        assert!(emote.formatted.is_none());
+        assert!(matches!(
+            send("_hi_", TextKind::Notice, Vec::new()).msgtype,
+            MessageType::Notice(ref n) if n.formatted.is_none()
+        ));
     }
 }

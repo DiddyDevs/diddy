@@ -253,6 +253,7 @@ mod tests {
                     edited: false,
                 },
                 relations: Default::default(),
+                category: Default::default(),
             }),
         }
     }

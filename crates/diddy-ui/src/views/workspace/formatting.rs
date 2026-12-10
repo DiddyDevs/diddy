@@ -1104,7 +1104,7 @@ mod tests {
         assert_eq!(run(Format::Italic, "*it* and *x*", 11..11).0, "*it* and x");
         assert_eq!(run(Format::Underline, "<u>und</u>", 4..5).0, "und");
         // Closed pairs before the cursor are not around it.
-        assert_eq!(run(Format::Bold, "**a** b", 6..6).0, "**a** b****");
+        assert_eq!(run(Format::Bold, "**a** b", 7..7).0, "**a** b****");
         // A bold marker is not an italic one.
         assert_eq!(run(Format::Italic, "**bold**", 4..4).0, "**bo**ld**");
         assert_eq!(
