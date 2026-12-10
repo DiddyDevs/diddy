@@ -1,11 +1,13 @@
 //! `cargo xtask notices`: writes `THIRD_PARTY_NOTICES.md`, the file every package ships and
-//! every release attaches (docs/licenses.md).
+//! every release attaches (`.github/workflows/notices.yml` runs it in CI and for releases).
 //!
 //! cargo-about covers the Cargo crates (`about.toml`, `about.hbs`). This adds what it does not
 //! see, each part read from where the build takes it:
 //!
 //! - third-party material copied into this repository (`packaging/licenses/bundled.md`),
+//! - the fonts compiled into the app (`assets/fonts/LICENSE-*.txt`),
 //! - libwebrtc: `LICENSE.md` from the prebuilt archives of the tag `webrtc-sys-build` downloads,
+//! - the C and C++ libraries that crates compile into the binary ([`VENDORED`]),
 //! - the Rust standard library: the notices the toolchain ships,
 //! - the `NOTICE` files of dependencies (Apache-2.0, section 4(d)).
 //!
@@ -32,6 +34,51 @@ const WEBRTC_TARGETS: [(&str, &str); 4] = [
     ("mac-x64-release", "macOS x86_64"),
     ("win-x64-release", "Windows x86_64"),
 ];
+
+/// C and C++ code that a crate compiles into Diddy, with the license files it ships for it.
+/// cargo-about takes one text per license id of the crate's manifest, which loses the copyright
+/// lines these files hold (AWS-LC's OpenSSL and SSLeay notices) or the code altogether (FreeType
+/// is listed under the MIT license of its Rust wrapper). A crate or file that is gone fails the
+/// command: update this list then.
+const VENDORED: [Vendored; 3] = [
+    Vendored {
+        package: "aws-lc-sys",
+        title: "AWS-LC",
+        about: "The TLS cryptography library.",
+        files: &["aws-lc/LICENSE", "aws-lc/third_party/fiat/LICENSE"],
+    },
+    Vendored {
+        package: "ring",
+        title: "ring",
+        about: "Cryptography, partly from BoringSSL.",
+        files: &[
+            "LICENSE",
+            "LICENSE-BoringSSL",
+            "LICENSE-other-bits",
+            "third_party/fiat/LICENSE",
+        ],
+    },
+    Vendored {
+        package: "freetype-sys",
+        title: "FreeType",
+        about: "Font rendering. The Linux packages contain the copy that this crate ships, \
+                because the system they are built on has an older FreeType than it asks for. \
+                Diddy uses it under the FreeType License (FTL).",
+        files: &[
+            "freetype2/LICENSE.TXT",
+            "freetype2/docs/FTL.TXT",
+            "freetype2/src/bdf/README",
+            "freetype2/src/pcf/README",
+        ],
+    },
+];
+
+struct Vendored {
+    package: &'static str,
+    title: &'static str,
+    about: &'static str,
+    files: &'static [&'static str],
+}
 
 /// The licenses of the standard library's own sources, as `share/doc/rust/licenses` names them.
 const RUST_LICENSES: [&str; 5] = [
@@ -114,6 +161,8 @@ pub fn run(root: &Path, output: &Path) -> Result<()> {
             .with_context(|| format!("libwebrtc {tag} {target}: unexpected LICENSE.md"))?;
         builds.push((label, sections));
     }
+    let fonts = font_section(&root.join("assets/fonts"))?;
+    let vendored = vendored_section(&metadata)?;
     let rust = rust_notices()?;
     let notices = notice_files(&metadata)?;
     let crates = cargo_about(&root, &work.join("crates.md"))?;
@@ -121,7 +170,9 @@ pub fn run(root: &Path, output: &Path) -> Result<()> {
     let document = [
         header(&version, &commit, &tag),
         bundled,
+        fonts,
         webrtc_section(&tag, &merge(builds)),
+        vendored,
         rust,
         notice_section(&notices),
         crates,
@@ -142,8 +193,9 @@ fn header(version: &str, commit: &str, webrtc_tag: &str) -> String {
         "# Third-party notices for Diddy {version}
 
 Diddy is free software under the GNU Affero General Public License, version 3 only
-(AGPL-3.0-only). It comes with no warranty, to the extent the law allows. A copy of the license
-is distributed with this file, named `LICENSE`.
+(AGPL-3.0-only). It comes with no warranty, to the extent the law allows. The license is the
+`LICENSE` file installed next to this one (`LICENSE.txt` on macOS and Windows), and
+<{REPOSITORY}/blob/{commit}/LICENSE>.
 
 The third-party software in Diddy stays under its own licenses, reproduced below.
 
@@ -159,7 +211,8 @@ charge:
 Release builds write their version number into `Cargo.toml` with
 `cargo xtask set-version {version}` before compiling. `Cargo.lock` of that commit names the exact
 version of every Rust dependency and where its source is published (crates.io or a git
-repository).
+repository). That includes the crates under the Mozilla Public License 2.0, which Diddy uses
+unmodified.
 
 Diddy links a prebuilt libwebrtc. Its build scripts and patches, which name the WebRTC sources
 they use, are at
@@ -264,7 +317,8 @@ fn license_sections(license: &str) -> Result<Vec<Section>> {
         }
         sections.push(Section {
             name: name.trim().to_owned(),
-            text: text.join("\n"),
+            // The script that writes this file escapes the texts as HTML.
+            text: decode_entities(&text.join("\n")),
         });
     }
     ensure!(
@@ -310,6 +364,115 @@ it, each text with the platforms whose build carries it.
         ));
     }
     out
+}
+
+/// The licenses of the fonts compiled into the app: every `LICENSE-<family>.txt` of `directory`
+/// with the font files it covers.
+fn font_section(directory: &Path) -> Result<String> {
+    let mut names = Vec::new();
+    for entry in
+        fs::read_dir(directory).with_context(|| format!("Cannot read {}", directory.display()))?
+    {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    let mut out = String::from("## Fonts\n\nThe fonts compiled into Diddy.\n");
+    for (license, fonts) in licensed_fonts(&names)? {
+        let path = directory.join(&license);
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("Cannot read {}", path.display()))?;
+        out.push_str(&format!(
+            "\n### {}\n\n{}",
+            fonts.join(", "),
+            fenced(&text.replace("\r\n", "\n"))
+        ));
+    }
+    Ok(out)
+}
+
+/// Pairs each `LICENSE-<family>.txt` with the fonts whose names start with `<family>`. A font
+/// without a license and a license without a font are errors.
+fn licensed_fonts(names: &[String]) -> Result<Vec<(String, Vec<String>)>> {
+    let mut licensed: Vec<(String, &str, Vec<String>)> = names
+        .iter()
+        .filter_map(|name| {
+            let family = name.strip_prefix("LICENSE-")?.strip_suffix(".txt")?;
+            Some((name.clone(), family, Vec::new()))
+        })
+        .collect();
+    for font in names.iter().filter(|name| !name.starts_with("LICENSE-")) {
+        let (_, _, fonts) = licensed
+            .iter_mut()
+            .find(|(_, family, _)| font.starts_with(family))
+            .with_context(|| format!("No LICENSE-<family>.txt for the font {font}"))?;
+        fonts.push(font.clone());
+    }
+    licensed
+        .into_iter()
+        .map(|(license, _, fonts)| {
+            ensure!(!fonts.is_empty(), "{license} covers no font");
+            Ok((license, fonts))
+        })
+        .collect()
+}
+
+/// The license files of the libraries in [`VENDORED`], from the crate sources the build uses.
+fn vendored_section(metadata: &Metadata) -> Result<String> {
+    let mut out = String::from(
+        "## C and C++ libraries compiled in
+
+Libraries that come with the source of a Rust crate and are compiled into Diddy.
+",
+    );
+    for library in &VENDORED {
+        let mut packages: Vec<&Package> = metadata
+            .packages
+            .iter()
+            .filter(|package| package.name == library.package)
+            .collect();
+        ensure!(
+            !packages.is_empty(),
+            "{} is no longer a dependency: update crates/xtask/src/notices.rs",
+            library.package
+        );
+        packages.sort_by(|a, b| a.version.cmp(&b.version));
+        for package in packages {
+            let directory = package
+                .manifest_path
+                .parent()
+                .context("Manifest without a directory")?;
+            let read = |file: &str| {
+                let path = directory.join(file);
+                fs::read(&path)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).replace("\r\n", "\n"))
+                    .with_context(|| format!("Cannot read {}", path.display()))
+            };
+            out.push_str(&format!(
+                "\n### {} ({} {})\n\n{}\n",
+                library.title, package.name, package.version, library.about
+            ));
+            if library.package == "freetype-sys" {
+                let header = read("freetype2/include/freetype/freetype.h")?;
+                let year = copyright_year(&header).context("No copyright year in freetype.h")?;
+                out.push_str(&format!(
+                    "\nPortions of this software are copyright © {year} The FreeType Project \
+                     (www.freetype.org). All rights reserved.\n"
+                ));
+            }
+            for file in library.files {
+                out.push_str(&format!("\n`{file}`:\n\n{}", fenced(&read(file)?)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The last year of the first `Copyright (C) <from>-<to>` line.
+fn copyright_year(source: &str) -> Option<String> {
+    let (_, rest) = source.split_once("Copyright (C) ")?;
+    let years = rest.split_whitespace().next()?;
+    let year = years.rsplit('-').next()?;
+    (year.len() == 4 && year.chars().all(|c| c.is_ascii_digit())).then(|| year.to_owned())
 }
 
 /// The notices of the standard library, which is linked into the binary but is no dependency
@@ -534,7 +697,8 @@ fn cargo_about(root: &Path, scratch: &Path) -> Result<String> {
         .context("Cannot run cargo")?;
     ensure!(
         status.success(),
-        "cargo about failed (is cargo-about installed? see docs/licenses.md)"
+        "cargo about failed (is cargo-about installed? the version is in \
+         .github/workflows/notices.yml)"
     );
     fs::read_to_string(scratch).context("cargo about wrote no output")
 }
@@ -612,6 +776,43 @@ mod tests {
         ] {
             assert!(license_sections(license).is_err(), "{license:?}");
         }
+    }
+
+    #[test]
+    fn decodes_the_escaped_license_texts() {
+        let sections = license_sections("# webrtc\n```\nthe &quot;Program&#x27;s&quot;\n```\n");
+        assert_eq!(sections.unwrap()[0].text, "the \"Program's\"");
+    }
+
+    #[test]
+    fn every_font_needs_a_license_and_every_license_a_font() {
+        let names = |list: &[&str]| -> Vec<String> { list.iter().map(|n| (*n).into()).collect() };
+        let paired = licensed_fonts(&names(&[
+            "IBMPlexMono-Bold.ttf",
+            "Inter-Bold.ttf",
+            "LICENSE-IBMPlex.txt",
+            "LICENSE-Inter.txt",
+        ]))
+        .unwrap();
+        assert_eq!(
+            paired,
+            [
+                (
+                    "LICENSE-IBMPlex.txt".to_owned(),
+                    names(&["IBMPlexMono-Bold.ttf"])
+                ),
+                ("LICENSE-Inter.txt".to_owned(), names(&["Inter-Bold.ttf"])),
+            ]
+        );
+        assert!(licensed_fonts(&names(&["Other.ttf", "LICENSE-Inter.txt"])).is_err());
+        assert!(licensed_fonts(&names(&["LICENSE-Inter.txt"])).is_err());
+    }
+
+    #[test]
+    fn reads_the_year_of_the_freetype_credit() {
+        let header = " *\n * Copyright (C) 1996-2023 by\n * David Turner\n";
+        assert_eq!(copyright_year(header).as_deref(), Some("2023"));
+        assert_eq!(copyright_year("no notice"), None);
     }
 
     #[test]

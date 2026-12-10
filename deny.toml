@@ -1,8 +1,15 @@
 # cargo-deny configuration. Run with:
-#   cargo deny check
+#   cargo deny --locked check
 # CI (.github/workflows/ci.yml, job "deny") runs the same checks on every PR.
 # The configuration is checked against the whole workspace; the license policy
 # is what must hold for shipping Diddy under AGPL-3.0-only.
+#
+# about.toml (the third-party notices, `cargo xtask notices`) accepts the same
+# licenses for the same targets; crates/xtask/tests/workspace_rules.rs checks that.
+#
+# Code that is not a Cargo crate (libwebrtc, vendored C libraries, fonts, icons)
+# is invisible to cargo-deny: review its license when adding or updating it, and
+# list it in crates/xtask/src/notices.rs or packaging/licenses/bundled.md.
 
 [graph]
 # Only the platforms we ship; wasm/android-only dependencies would otherwise
@@ -14,7 +21,9 @@ targets = [
     { triple = "aarch64-apple-darwin" },
     { triple = "x86_64-pc-windows-msvc" },
 ]
-all-features = false
+# The notices are generated with every feature enabled, so check them all here:
+# a license that only a non-default feature pulls in must not fail a release.
+all-features = true
 exclude = []
 
 [advisories]

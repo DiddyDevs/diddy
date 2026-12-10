@@ -1,10 +1,18 @@
-# cargo-about configuration for THIRD_PARTY_NOTICES.md. Regenerate with:
-#   cargo about generate --workspace --all-features --locked --fail about.hbs -o THIRD_PARTY_NOTICES.md
-# See docs/licenses.md.
+# cargo-about configuration for the Rust crates part of THIRD_PARTY_NOTICES.md, which
+# `cargo xtask notices` generates (crates/xtask/src/notices.rs). The file is not
+# committed: it would go stale with every Cargo.lock change.
 
-# The licenses we may ship alongside an AGPL-3.0-only work. Keep this list in
-# step with the `allow` list in deny.toml: cargo-deny enforces that list in CI,
-# cargo-about fails the notices build on anything outside this one.
+# Only the platforms we ship, the same list as in deny.toml.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+# The licenses we may ship alongside an AGPL-3.0-only work: the `allow` list of
+# deny.toml, which says why each is there.
 accepted = [
     "0BSD",
     "AGPL-3.0-only",
