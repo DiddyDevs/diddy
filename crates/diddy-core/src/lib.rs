@@ -47,6 +47,7 @@ mod session;
 pub mod settings;
 pub mod slash_commands;
 pub mod space_hierarchy;
+pub mod space_join;
 mod spaces;
 pub mod stickers;
 mod sync_state;
@@ -117,6 +118,7 @@ pub use service::{
     RoomAvatar, SwitchedAccount, normalize_registration_username,
 };
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
+pub use space_join::{JoinAll, JoinOutcome};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};
 pub use threads::{
     RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,

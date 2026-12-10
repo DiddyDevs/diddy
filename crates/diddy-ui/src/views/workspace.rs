@@ -180,15 +180,8 @@ impl Workspace {
         let timeline = cx.new(|cx| TimelineView::new(window, cx));
         let membership = membership::MembershipUi::new(cx);
         let room_menu = cx.new(RoomMenu::new);
-        let sidebar = cx.new(|cx| {
-            Sidebar::new(
-                security.clone(),
-                membership.dialogs.clone(),
-                room_menu.clone(),
-                window,
-                cx,
-            )
-        });
+        let sidebar =
+            cx.new(|cx| Sidebar::new(membership.dialogs.clone(), room_menu.clone(), window, cx));
 
         let rail = cx.new(|cx| SpaceRail::new(sidebar.clone(), cx));
         let call_view = cx.new(CallView::new);

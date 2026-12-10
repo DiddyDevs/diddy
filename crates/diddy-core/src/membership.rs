@@ -197,6 +197,11 @@ impl LeaveWarning {
         }
     }
 
+    /// [`message`](Self::message) for leaving a space.
+    pub fn space_message(self) -> String {
+        self.message().replace("room", "space")
+    }
+
     /// Whether leaving is likely irreversible.
     pub fn is_severe(self) -> bool {
         !matches!(self, Self::InviteOnly)
@@ -350,6 +355,19 @@ pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_warnings_speak_of_the_space() {
+        assert_eq!(
+            LeaveWarning::LastAdminInviteOnly.space_message(),
+            "You are the only admin of this invite-only space. Nobody will be able to manage it, \
+             and you need a new invite to come back."
+        );
+        assert_eq!(
+            LeaveWarning::InviteOnly.space_message(),
+            "This space is invite-only. You need a new invite to come back."
+        );
+    }
 
     #[test]
     fn roles_and_labels() {
