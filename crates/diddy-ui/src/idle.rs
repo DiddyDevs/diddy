@@ -2,10 +2,10 @@
 //! inactivity, which publishes the user as idle until they return.
 //!
 //! The user is idle after [`IDLE_AFTER`] without input anywhere on the computer.
-//! GPUI only sees its own windows, so that comes from [`diddy_idle`]: Windows, macOS, Linux/X11 and
-//! Linux/Wayland compositors with `ext-idle-notify-v1`. Where there is no such
-//! source (GNOME on Wayland) only Diddy's own input counts, and working in
-//! another application for [`IDLE_AFTER`] also reads as idle.
+//! GPUI only sees its own windows, so that comes from [`diddy_idle`]: Windows, macOS, Linux/X11,
+//! Linux/Wayland compositors with `ext-idle-notify-v1` and GNOME's idle monitor. Where there is no
+//! such source only Diddy's own input counts, and working in another application for
+//! [`IDLE_AFTER`] also reads as idle.
 //!
 //! Input to Diddy returns the user to online at once; input elsewhere is
 //! noticed by the next poll ([`POLL_EVERY`]).

@@ -1,9 +1,11 @@
 //! Linux: Wayland through `ext-idle-notify-v1`, X11 through the XScreenSaver
 //! extension. The session decides, the same way GPUI picks its backend: a
-//! `WAYLAND_DISPLAY` means Wayland.
+//! `WAYLAND_DISPLAY` means Wayland. Where the display server's own source is
+//! missing (GNOME on Wayland: mutter has no `ext-idle-notify-v1`), Mutter's
+//! idle monitor on the session bus answers instead.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -21,22 +23,107 @@ use x11rb::rust_connection::RustConnection;
 pub enum Source {
     Wayland(Wayland),
     X11(Box<X11>),
+    Gnome(Gnome),
 }
 
 impl Source {
     pub fn new(threshold: Duration) -> Result<Self, String> {
         let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
-        if on_wayland {
+        let display = if on_wayland {
             Wayland::new(threshold).map(Self::Wayland)
         } else {
             X11::new().map(|source| Self::X11(Box::new(source)))
-        }
+        };
+        display.or_else(|display_reason| {
+            Gnome::new().map(Self::Gnome).map_err(|gnome_reason| {
+                format!("{display_reason}; GNOME's idle monitor: {gnome_reason}")
+            })
+        })
     }
 
     pub fn is_idle(&self, threshold: Duration) -> Option<bool> {
         match self {
             Self::Wayland(source) => Some(source.is_idle()),
-            Self::X11(source) => source.idle_time().map(|idle| idle >= threshold),
+            Self::X11(source) => source.idle_time().map(|idle| reaches(idle, threshold)),
+            Self::Gnome(source) => source.idle_time().map(|idle| reaches(idle, threshold)),
+        }
+    }
+}
+
+/// Whether an idle time read from the system counts as away.
+fn reaches(idle: Duration, threshold: Duration) -> bool {
+    idle >= threshold
+}
+
+/// GNOME's compositor keeps the time since the last input and answers
+/// `GetIdletime` on `org.gnome.Mutter.IdleMonitor` (on Wayland and on X11). The
+/// call is a round trip to the session bus, so a thread asks every
+/// [`Gnome::POLL_EVERY`] and the GPUI thread only reads the last answer.
+pub struct Gnome {
+    /// Milliseconds since the last input at the last answer, or
+    /// [`Gnome::UNKNOWN`] while the monitor does not answer.
+    idle_ms: Arc<AtomicU64>,
+}
+
+impl Gnome {
+    const DESTINATION: &str = "org.gnome.Mutter.IdleMonitor";
+    const PATH: &str = "/org/gnome/Mutter/IdleMonitor/Core";
+    const POLL_EVERY: Duration = Duration::from_secs(2);
+    const UNKNOWN: u64 = u64::MAX;
+
+    fn new() -> Result<Self, String> {
+        let connection = zbus::blocking::Connection::session()
+            .map_err(|err| format!("no session bus: {err}"))?;
+        // Asking once here tells a GNOME session from any other: elsewhere the
+        // name is not on the bus and the call fails at once.
+        let first = Self::query(&connection).map_err(|err| format!("no answer: {err}"))?;
+        let idle_ms = Arc::new(AtomicU64::new(first));
+        let shared = idle_ms.clone();
+        thread::Builder::new()
+            .name("gnome-idle".into())
+            .spawn(move || {
+                let mut failing = false;
+                loop {
+                    thread::sleep(Self::POLL_EVERY);
+                    match Self::query(&connection) {
+                        Ok(ms) => {
+                            if failing {
+                                tracing::info!("GNOME's idle monitor answers again");
+                                failing = false;
+                            }
+                            shared.store(ms, Ordering::Relaxed);
+                        }
+                        Err(err) => {
+                            if !failing {
+                                tracing::warn!("GNOME's idle monitor stopped answering: {err}");
+                                failing = true;
+                            }
+                            shared.store(Self::UNKNOWN, Ordering::Relaxed);
+                        }
+                    }
+                }
+            })
+            .map_err(|err| format!("cannot start the GNOME idle thread: {err}"))?;
+        Ok(Self { idle_ms })
+    }
+
+    fn query(connection: &zbus::blocking::Connection) -> zbus::Result<u64> {
+        connection
+            .call_method(
+                Some(Self::DESTINATION),
+                Self::PATH,
+                Some(Self::DESTINATION),
+                "GetIdletime",
+                &(),
+            )?
+            .body()
+            .deserialize::<u64>()
+    }
+
+    fn idle_time(&self) -> Option<Duration> {
+        match self.idle_ms.load(Ordering::Relaxed) {
+            Self::UNKNOWN => None,
+            ms => Some(Duration::from_millis(ms)),
         }
     }
 }
@@ -190,5 +277,18 @@ impl Dispatch<ExtIdleNotificationV1, ()> for State {
             ext_idle_notification_v1::Event::Resumed => state.idle.store(false, Ordering::Relaxed),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn away_from_the_threshold_on() {
+        let threshold = Duration::from_secs(600);
+        assert!(!reaches(Duration::from_secs(599), threshold));
+        assert!(reaches(threshold, threshold));
+        assert!(reaches(Duration::from_secs(3600), threshold));
     }
 }

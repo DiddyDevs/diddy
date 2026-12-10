@@ -10,9 +10,9 @@
 //! | macOS | `CGEventSourceSecondsSinceLastEventType` |
 //! | Linux, X11 | the XScreenSaver extension |
 //! | Linux, Wayland | the `ext-idle-notify-v1` protocol (KDE, wlroots compositors, COSMIC, Hyprland, niri and others) |
+//! | Linux, GNOME on Wayland | `org.gnome.Mutter.IdleMonitor` on the session bus (mutter has no `ext-idle-notify-v1`) |
 //!
-//! [`SystemIdle::new`] returns `None` where none of these is available (for
-//! example GNOME on Wayland, which does not offer `ext-idle-notify-v1`); the
+//! [`SystemIdle::new`] returns `None` where none of these is available; the
 //! caller then counts only the input Diddy receives itself.
 
 use std::time::Duration;
