@@ -20,6 +20,6 @@ impl Source {
             ANY_INPUT_EVENT,
         );
         // A negative or non-finite answer means the system could not say.
-        (seconds.is_finite() && seconds >= 0.0).then(|| seconds >= threshold.as_secs_f64())
+        (seconds.is_finite() && seconds >= 0.0).then_some(seconds >= threshold.as_secs_f64())
     }
 }
