@@ -143,10 +143,7 @@ impl SettingsView {
                 ),
             ],
         );
-        let timeline = section(
-            "Timeline",
-            vec![timeline, kit::not_applied(cx, "These options are")],
-        );
+        let timeline = section("Timeline", vec![timeline]);
         let media = card(
             cx,
             vec![
@@ -225,13 +222,7 @@ impl SettingsView {
                 ),
             ],
         );
-        let editor = section(
-            "Editor",
-            vec![
-                editor,
-                kit::not_applied(cx, "ENTER for Newline and Markdown Formatting are"),
-            ],
-        );
+        let editor = section("Editor", vec![editor]);
 
         // Date and time.
         let custom = self.chat.custom;

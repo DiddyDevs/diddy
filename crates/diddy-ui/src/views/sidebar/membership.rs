@@ -339,6 +339,8 @@ impl Sidebar {
             Menu::Room { room_id, name } => {
                 let state = self.state.clone();
                 let members_of = room_id.clone();
+                let context =
+                    room_menu::favourite_item(context, &self.room_menu, &room_id, cx).separator();
                 let context = room_menu::notification_items(context, &self.room_menu, &room_id, cx)
                     .separator()
                     .item("Members", None, false, move |_, _, cx| {

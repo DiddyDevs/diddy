@@ -48,6 +48,7 @@ pub struct Sidebar {
     notice: Option<SharedString>,
     /// The "Rooms" category of Home is folded.
     rooms_folded: bool,
+    favourites_folded: bool,
     /// Open while the user picks a presence; `None` when closed.
     status_menu: Option<Entity<StatusMenu>>,
     /// Typed but not yet sent; applied when the menu closes or a state is picked.
@@ -100,6 +101,7 @@ impl Sidebar {
             dm_error: None,
             notice: None,
             rooms_folded: false,
+            favourites_folded: false,
             status_menu: None,
             pending_status: None,
             device_menu: None,
@@ -322,7 +324,7 @@ impl Sidebar {
             &theme,
             cx.listener(|this, _, _, cx| {
                 this.state
-                    .update(cx, |state, cx| state.select_rail(RailSelection::Home, cx));
+                    .update(cx, |state, cx| state.open_rail(RailSelection::Home, cx));
             }),
         );
         let dms = self.rail_tile(
@@ -336,7 +338,7 @@ impl Sidebar {
             &theme,
             cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |state, cx| {
-                    state.select_rail(RailSelection::DirectMessages, cx)
+                    state.open_rail(RailSelection::DirectMessages, cx)
                 });
             }),
         );
@@ -381,7 +383,7 @@ impl Sidebar {
                     cx.listener(move |this, _, _, cx| {
                         let target = for_click.clone();
                         this.state
-                            .update(cx, |state, cx| state.select_rail(target, cx));
+                            .update(cx, |state, cx| state.open_rail(target, cx));
                     }),
                 )
             })
@@ -601,13 +603,23 @@ impl Sidebar {
         let in_invites = selection == RailSelection::Invites;
         let empty_state = rail::empty_list(&selection, &rooms, &spaces);
         let in_home = selection == RailSelection::Home && empty_state.is_none();
-        let empty = (entries.is_empty() && !in_invites && empty_state.is_none()).then(|| {
-            div()
-                .p_2()
-                .text_size(px(font_size::BODY))
-                .text_color(theme.muted_foreground)
-                .child("No rooms here.")
-        });
+        let favourites = if in_home {
+            rail::home_favourites(&rooms)
+        } else {
+            Vec::new()
+        };
+        let shows_rooms = rail::shows_home_rooms(entries.len(), favourites.len());
+        let empty = (entries.is_empty()
+            && !in_invites
+            && empty_state.is_none()
+            && (!in_home || shows_rooms))
+            .then(|| {
+                div()
+                    .p_2()
+                    .text_size(px(font_size::BODY))
+                    .text_color(theme.muted_foreground)
+                    .child("No rooms here.")
+            });
         let empty_state = empty_state.map(|kind| self.render_empty_state(kind, &theme, cx));
         let membership_rows = match selection {
             RailSelection::Invites => self.render_invites(cx),
@@ -683,16 +695,36 @@ impl Sidebar {
                     }),
                 ))
                 .child(div().h(px(12.)).flex_none())
-                .child(self.category_header(
-                    "home-rooms",
-                    "Rooms",
-                    self.rooms_folded,
-                    &theme,
-                    cx.listener(|this, _, _, cx| {
-                        this.rooms_folded = !this.rooms_folded;
-                        cx.notify();
-                    }),
-                ))
+                .when(!favourites.is_empty(), |el| {
+                    el.child(self.category_header(
+                        "home-favourites",
+                        "Favourites",
+                        self.favourites_folded,
+                        &theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.favourites_folded = !this.favourites_folded;
+                            cx.notify();
+                        }),
+                    ))
+                    .when(!self.favourites_folded, |el| {
+                        el.children(favourites.iter().map(|room| {
+                            let active = selected.as_deref() == Some(room.id.as_str());
+                            self.render_room_item(room, 0, active, cx)
+                        }))
+                    })
+                })
+                .when(shows_rooms, |el| {
+                    el.child(self.category_header(
+                        "home-rooms",
+                        "Rooms",
+                        self.rooms_folded,
+                        &theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.rooms_folded = !this.rooms_folded;
+                            cx.notify();
+                        }),
+                    ))
+                })
         });
 
         let space_actions = self.space_actions(&selection, &theme, cx);
@@ -964,12 +996,23 @@ impl Sidebar {
         };
         let leading = if room.is_direct {
             let seed = room.dm_user_id.clone().unwrap_or_else(|| room.id.clone());
-            Avatar::new(title.clone())
+            // The partner's presence, ringed in the room list's tone (the
+            // avatar's default ring), like the previous client.
+            let presence = room
+                .dm_user_id
+                .as_ref()
+                .and_then(|user_id| self.state.read(cx).presences.get(user_id))
+                .map(|presence| presence.state);
+            let avatar = Avatar::new(title.clone())
                 .seed(seed)
                 .image(room.avatar_url.clone())
                 .tinted()
-                .size(px(24.))
-                .into_any_element()
+                .size(px(24.));
+            match presence {
+                Some(presence) => avatar.presence(presence),
+                None => avatar,
+            }
+            .into_any_element()
         } else {
             div()
                 .size(px(24.))

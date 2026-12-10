@@ -108,6 +108,50 @@ pub fn member_rows(members: &[MemberSummary], order: &[usize], filter: &str) -> 
     rows
 }
 
+/// The previous client shows the member search only from this many joined
+/// members (`MEMBER_SEARCH_MIN`), or while a search is typed.
+pub const MEMBER_SEARCH_MIN: u64 = 20;
+
+pub fn member_search_visible(joined: u64, query: &str) -> bool {
+    joined >= MEMBER_SEARCH_MIN || !query.is_empty()
+}
+
+/// The chip in the member search: "No Results", "1 Result", "n Results".
+pub fn member_result_label(results: usize) -> String {
+    match results {
+        0 => "No Results".to_owned(),
+        1 => "1 Result".to_owned(),
+        n => format!("{n} Results"),
+    }
+}
+
+/// A count as the previous client's `millify` writes it next to "Members":
+/// 999, 1K, 1.2K, 15.3K, 2M. Like `millify`, the unit follows the number's
+/// size before rounding, so 999,999 is "1000K".
+pub fn compact_count(count: u64) -> String {
+    const UNITS: [(u128, &str); 3] = [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")];
+    let wide = u128::from(count);
+    for (size, unit) in UNITS {
+        if wide >= size {
+            // One decimal, rounded, without a trailing ".0".
+            let tenths = (wide * 10 + size / 2) / size;
+            return if tenths % 10 == 0 {
+                format!("{}{unit}", tenths / 10)
+            } else {
+                format!("{}.{}{unit}", tenths / 10, tenths % 10)
+            };
+        }
+    }
+    count.to_string()
+}
+
+/// Members in `rows` that are not section headers: what the search found.
+pub fn member_result_count(rows: &[MemberRow]) -> usize {
+    rows.iter()
+        .filter(|row| matches!(row, MemberRow::Member(_)))
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +260,39 @@ mod tests {
         assert_eq!(filtered("@zoe"), ["Joined 1", "Someone Else"]);
         assert_eq!(filtered("ivy"), ["Invited 1", "Ivy"]);
         assert!(filtered("nobody").is_empty());
+    }
+
+    #[test]
+    fn member_search_shows_from_twenty_members_or_while_typing() {
+        assert!(!member_search_visible(19, ""));
+        assert!(member_search_visible(20, ""));
+        assert!(member_search_visible(3, "al"));
+    }
+
+    #[test]
+    fn member_search_chip_wording() {
+        assert_eq!(member_result_label(0), "No Results");
+        assert_eq!(member_result_label(1), "1 Result");
+        assert_eq!(member_result_label(12), "12 Results");
+        let rows = [
+            MemberRow::Header {
+                label: "Joined",
+                count: 2,
+            },
+            MemberRow::Member(0),
+            MemberRow::Member(1),
+        ];
+        assert_eq!(member_result_count(&rows), 2);
+    }
+
+    #[test]
+    fn member_counts_are_shortened_like_millify() {
+        assert_eq!(compact_count(0), "0");
+        assert_eq!(compact_count(999), "999");
+        assert_eq!(compact_count(1_000), "1K");
+        assert_eq!(compact_count(1_234), "1.2K");
+        assert_eq!(compact_count(15_300), "15.3K");
+        assert_eq!(compact_count(999_999), "1000K");
+        assert_eq!(compact_count(2_000_000), "2M");
     }
 }

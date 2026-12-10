@@ -73,6 +73,7 @@ pub(crate) async fn load(
             is_call_room: is_call_room_type(
                 room.room_type().map(|kind| kind.to_string()).as_deref(),
             ),
+            is_favourite: room.is_favourite(),
         });
     }
 

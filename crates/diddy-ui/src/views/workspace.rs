@@ -121,9 +121,16 @@ impl Workspace {
             &composer,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => {
-                    if !this.accept_autocomplete(window, cx) {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => {
+                    if this.accept_autocomplete(window, cx) {
+                    } else if crate::settings::current(cx).enter_sends(*secondary) {
                         this.send(window, cx)
+                    } else {
+                        this.composer
+                            .update(cx, |input, cx| input.insert("\n", window, cx));
                     }
                 }
                 InputEvent::PressTab => {
@@ -406,7 +413,8 @@ impl Workspace {
         if body.is_empty() {
             return;
         }
-        let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions));
+        let markdown = crate::settings::current(cx).markdown_formatting;
+        let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions), markdown);
         let send = self.state.read(cx).core().send_message(room_id, message);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));

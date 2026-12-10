@@ -50,6 +50,8 @@ pub struct RoomSummary {
     /// A room made for calls (`org.matrix.msc3417.call`), shown with a
     /// speaker instead of a hash.
     pub is_call_room: bool,
+    /// Tagged `m.favourite`, so it shows under "Favourites" in Home.
+    pub is_favourite: bool,
 }
 
 impl RoomSummary {
