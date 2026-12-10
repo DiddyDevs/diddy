@@ -73,25 +73,6 @@ pub struct ThirdPartyId {
 }
 
 impl Core {
-    /// The account's devices, the current one included (#75).
-    pub fn devices(&self) -> CoreFuture<Vec<DeviceInfo>> {
-        planned("The device list", issue::DEVICES)
-    }
-
-    pub fn rename_device(&self, _device_id: String, _name: String) -> CoreFuture<()> {
-        planned("Renaming a device", issue::DEVICES)
-    }
-
-    /// Signs the devices out. Needs the account password, or the issuer's
-    /// account page for OAuth sessions (#75).
-    pub fn delete_devices(
-        &self,
-        _device_ids: Vec<String>,
-        _password: Option<String>,
-    ) -> CoreFuture<()> {
-        planned("Signing out devices", issue::DEVICES)
-    }
-
     /// The account's email addresses and phone numbers (#77).
     pub fn third_party_ids(&self) -> CoreFuture<Vec<ThirdPartyId>> {
         planned("Contact information", issue::CONTACT_INFO)

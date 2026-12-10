@@ -13,15 +13,18 @@ use crate::message_actions::{self, MessageRelations};
 use crate::state_text;
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
-use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
+use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType, Relation};
 use matrix_sdk::ruma::events::{
-    AnySyncStateEvent, AnySyncTimelineEvent, StateEventType, SyncStateEvent,
+    AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, StateEventType,
+    SyncStateEvent,
 };
 use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
-    AnyOtherStateEventContentChange, EventSendState, EventTimelineItem, MsgLikeKind,
-    TimelineDetails, TimelineItem as SdkItem, TimelineItemContent, VirtualTimelineItem,
+    AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
+    MsgLikeKind, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
+    VirtualTimelineItem,
 };
 
 /// A user as shown next to messages and receipts.
@@ -55,11 +58,17 @@ pub enum EventContent {
     Media(Box<crate::media_message::MediaContent>),
     /// A poll and its votes (#105).
     Poll(Box<crate::polls::PollContent>),
-    /// Message types we cannot show yet (locations, …) as one line.
+    /// Message types we cannot show yet as one line.
     Placeholder(String),
-    Redacted,
-    /// Keys are missing; the SDK retries when they arrive.
-    UnableToDecrypt,
+    /// A message type or event this client does not know.
+    Unsupported,
+    /// A location, from `m.location` or a live location share.
+    Location { geo_uri: String, live: bool },
+    /// Deleted by its sender, with the reason if one was given.
+    Redacted { reason: Option<String> },
+    /// The event cannot be decrypted. `waiting_for_key` means the key may
+    /// still arrive; the SDK retries then.
+    UnableToDecrypt { waiting_for_key: bool },
     /// Membership and other state changes as one line, e.g. "Alice joined the room".
     State(crate::state_text::StateContent),
 }
@@ -122,7 +131,7 @@ impl TimelineFilter {
     /// Whether `event` is drawn, like the previous client: deleted messages
     /// and events without a renderer only with "Show Hidden Events".
     pub fn shows(&self, event: &EventItem) -> bool {
-        if matches!(event.content, EventContent::Redacted) {
+        if matches!(event.content, EventContent::Redacted { .. }) {
             return self.show_hidden;
         }
         match event.category {
@@ -376,6 +385,9 @@ impl NameCache {
             Some(joined) => EventContent::State(state_text::call_membership(&sender_name, joined)),
             None => map_content(event.content(), &sender_name),
         };
+        if let EventContent::Redacted { reason } = &mut content {
+            *reason = non_blank(event.redaction_reason());
+        }
         if let EventContent::Media(media) = &mut content {
             media.spoiler = match event.original_json() {
                 Some(raw) => raw
@@ -496,10 +508,18 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
             MsgLikeKind::Poll(poll) => EventContent::Poll(Box::new(
                 crate::polls::PollContent::from_result(poll.results()),
             )),
-            MsgLikeKind::Redacted => EventContent::Redacted,
-            MsgLikeKind::UnableToDecrypt(_) => EventContent::UnableToDecrypt,
-            MsgLikeKind::Other(_) => EventContent::Placeholder("[Unsupported message]".into()),
-            MsgLikeKind::LiveLocation(_) => EventContent::Placeholder("[Live location]".into()),
+            MsgLikeKind::Redacted => EventContent::Redacted { reason: None },
+            MsgLikeKind::UnableToDecrypt(message) => EventContent::UnableToDecrypt {
+                waiting_for_key: undecryptable_waits_for_key(message),
+            },
+            MsgLikeKind::Other(_) => EventContent::Unsupported,
+            MsgLikeKind::LiveLocation(state) => state
+                .latest_location()
+                .map(|location| EventContent::Location {
+                    geo_uri: location.geo_uri().to_owned(),
+                    live: true,
+                })
+                .unwrap_or(EventContent::Unsupported),
         },
         TimelineItemContent::MembershipChange(change) => {
             let name = change
@@ -529,16 +549,39 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
                 // `notification_type`), so it arrives here as a failure.
                 EventContent::State(state_text::call_started(sender))
             } else {
-                EventContent::Placeholder(format!("[Unsupported event: {event_type}]"))
+                EventContent::Unsupported
             }
         }
-        TimelineItemContent::FailedToParseState { event_type, .. } => {
-            EventContent::Placeholder(format!("[Unsupported event: {event_type}]"))
-        }
+        TimelineItemContent::FailedToParseState { .. } => EventContent::Unsupported,
         TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
             EventContent::State(state_text::call_started(sender))
         }
     }
+}
+
+/// Whether a decryption failure may still be fixed by a key that is on its way.
+/// Keys that never come (a device we will not trust, history we cannot get)
+/// are a plain failure.
+pub(crate) fn undecryptable_waits_for_key(message: &EncryptedMessage) -> bool {
+    match message {
+        EncryptedMessage::MegolmV1AesSha2 { cause, .. } => utd_cause_waits_for_key(cause),
+        _ => false,
+    }
+}
+
+pub(crate) fn utd_cause_waits_for_key(cause: &UtdCause) -> bool {
+    matches!(
+        cause,
+        UtdCause::Unknown | UtdCause::UnknownDevice | UtdCause::SentBeforeWeJoined
+    )
+}
+
+/// A reason with text in it, trimmed; blank reasons count as none.
+pub(crate) fn non_blank(reason: Option<&str>) -> Option<String> {
+    reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned)
 }
 
 /// Slot the call opens in (`org.matrix.msc4143.rtc.slot`) and the membership
@@ -550,6 +593,22 @@ const CALL_PLUMBING_EVENT_TYPES: [&str; 2] = [
     "org.matrix.msc4143.rtc.slot",
     "org.matrix.msc3401.call.member",
 ];
+
+/// A message whose type this client does not know, such as a custom
+/// `msgtype`. The SDK's default filter drops these; the previous client shows
+/// them as "Unsupported message", so the timelines let them through. Edits
+/// stay hidden, as for every other message.
+pub(crate) fn is_unknown_message_type(event: &AnySyncTimelineEvent) -> bool {
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) = event
+    else {
+        return false;
+    };
+    let Some(content) = message.as_original().map(|original| &original.content) else {
+        return false;
+    };
+    !matches!(content.relates_to, Some(Relation::Replacement(_)))
+        && matches!(content.msgtype, MessageType::_Custom(_))
+}
 
 /// Whether the timeline leaves this event out altogether.
 pub(crate) fn is_call_plumbing_event(event_type: &str) -> bool {
@@ -617,8 +676,11 @@ pub(crate) fn map_message_type(msgtype: &MessageType, edited: bool) -> EventCont
             message(MessageStyle::Emote, &text.body, text.formatted.as_ref())
         }
         MessageType::ServerNotice(notice) => message(MessageStyle::Notice, &notice.body, None),
-        MessageType::Location(c) => EventContent::Placeholder(format!("[Location] {}", c.body)),
-        other => EventContent::Placeholder(format!("[Unsupported message] {}", other.body())),
+        MessageType::Location(c) => EventContent::Location {
+            geo_uri: c.geo_uri.clone(),
+            live: false,
+        },
+        _ => EventContent::Unsupported,
     }
 }
 
@@ -706,6 +768,35 @@ mod tests {
         assert_eq!(media.kind, crate::media_message::MediaKind::Image);
     }
 
+    fn sync_event(json: serde_json::Value) -> AnySyncTimelineEvent {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn unknown_message_types_are_let_through_but_not_their_edits() {
+        let message = |content: serde_json::Value| {
+            sync_event(serde_json::json!({
+                "type": "m.room.message",
+                "event_id": "$a",
+                "sender": "@a:example.org",
+                "origin_server_ts": 1,
+                "content": content,
+            }))
+        };
+        assert!(is_unknown_message_type(&message(
+            serde_json::json!({"msgtype": "org.example.custom", "body": "x"})
+        )));
+        assert!(!is_unknown_message_type(&message(
+            serde_json::json!({"msgtype": "m.text", "body": "x"})
+        )));
+        assert!(!is_unknown_message_type(&message(serde_json::json!({
+            "msgtype": "org.example.custom",
+            "body": "* x",
+            "m.new_content": {"msgtype": "org.example.custom", "body": "x"},
+            "m.relates_to": {"rel_type": "m.replace", "event_id": "$b"},
+        }))));
+    }
+
     #[test]
     fn the_filter_follows_the_previous_clients_settings() {
         let event = |category, content| EventItem {
@@ -732,15 +823,23 @@ mod tests {
         assert!(defaults.shows(&state(EventCategory::RoomDetails)));
         assert!(defaults.shows(&state(EventCategory::Call)));
         assert!(!defaults.shows(&state(EventCategory::Hidden)));
-        assert!(!defaults.shows(&event(EventCategory::Message, EventContent::Redacted)));
+        assert!(!defaults.shows(&event(
+            EventCategory::Message,
+            EventContent::Redacted { reason: None }
+        )));
         assert!(defaults.shows(&event(
             EventCategory::Message,
-            EventContent::UnableToDecrypt
+            EventContent::UnableToDecrypt {
+                waiting_for_key: false
+            }
         )));
 
         let all = TimelineFilter::SHOW_ALL;
         assert!(all.shows(&state(EventCategory::Hidden)));
-        assert!(all.shows(&event(EventCategory::Message, EventContent::Redacted)));
+        assert!(all.shows(&event(
+            EventCategory::Message,
+            EventContent::Redacted { reason: None }
+        )));
         let no_members = TimelineFilter {
             hide_membership: true,
             ..all
@@ -789,8 +888,23 @@ mod tests {
     fn other_unparsable_events_stay_unsupported() {
         assert_eq!(
             map_content(&failed_to_parse("org.example.thing"), "Alice"),
-            EventContent::Placeholder("[Unsupported event: org.example.thing]".into())
+            EventContent::Unsupported
         );
+    }
+
+    #[test]
+    fn keys_that_may_still_arrive_are_waited_for() {
+        assert!(utd_cause_waits_for_key(&UtdCause::Unknown));
+        assert!(utd_cause_waits_for_key(&UtdCause::UnknownDevice));
+        assert!(!utd_cause_waits_for_key(&UtdCause::Malformed));
+        assert!(!utd_cause_waits_for_key(&UtdCause::VerificationViolation));
+    }
+
+    #[test]
+    fn blank_redaction_reasons_count_as_none() {
+        assert_eq!(non_blank(Some("  spam ")), Some("spam".to_owned()));
+        assert_eq!(non_blank(Some("   ")), None);
+        assert_eq!(non_blank(None), None);
     }
 
     #[test]
