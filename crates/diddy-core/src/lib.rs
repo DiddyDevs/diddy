@@ -26,6 +26,7 @@ mod room_state;
 mod service;
 mod session;
 pub mod settings;
+pub mod space_hierarchy;
 mod spaces;
 mod sync_state;
 pub mod timeline;
@@ -75,6 +76,7 @@ pub use service::{
     RegistrationRequest, RegistrationStep, RegistrationVerification,
     normalize_registration_username,
 };
+pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use timeline::{
     EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
     TimelineUpdate, UserRef,
