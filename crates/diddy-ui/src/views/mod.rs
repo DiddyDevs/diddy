@@ -1,4 +1,5 @@
 mod attachments;
+mod auth;
 mod call;
 mod call_devices;
 mod image_viewer;
@@ -20,6 +21,7 @@ mod sidebar;
 mod thread_panel;
 mod timeline;
 pub(crate) mod update_banner;
+mod voice_recorder;
 mod workspace;
 
 pub use call::CallPanel;

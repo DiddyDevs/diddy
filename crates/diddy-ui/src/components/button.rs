@@ -4,12 +4,15 @@ use gpui::{
 };
 
 use super::{Spinner, h_flex};
+use crate::components::icon::Glyph;
 use crate::theme::ActiveTheme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonVariant {
     /// Filled with the brand color, for the main action of a view.
     Primary,
+    /// Filled grey, for the alternative to the main action.
+    Secondary,
     /// No background until hovered.
     #[default]
     Ghost,
@@ -24,6 +27,9 @@ pub struct Button {
     variant: ButtonVariant,
     loading: bool,
     disabled: bool,
+    large: bool,
+    pill: bool,
+    before: Option<Glyph>,
     on_click: Option<ClickHandler>,
 }
 
@@ -35,12 +41,39 @@ impl Button {
             variant: ButtonVariant::default(),
             loading: false,
             disabled: false,
+            large: false,
+            pill: false,
+            before: None,
             on_click: None,
         }
     }
 
     pub fn primary(mut self) -> Self {
         self.variant = ButtonVariant::Primary;
+        self
+    }
+
+    pub fn secondary(mut self) -> Self {
+        self.variant = ButtonVariant::Secondary;
+        self
+    }
+
+    /// 48 px high with larger text, as the buttons of the sign-in screens.
+    pub fn large(mut self) -> Self {
+        self.large = true;
+        self
+    }
+
+    /// 40 px high pill, for the quiet buttons of a header.
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
+        self
+    }
+
+    /// An icon before the label, as the header buttons of the previous
+    /// client have.
+    pub fn before(mut self, glyph: Glyph) -> Self {
+        self.before = Some(glyph);
         self
     }
 
@@ -80,6 +113,12 @@ impl RenderOnce for Button {
                 theme.primary_active,
                 theme.primary_foreground,
             ),
+            ButtonVariant::Secondary => (
+                theme.secondary,
+                theme.secondary_hover,
+                theme.secondary_active,
+                theme.foreground,
+            ),
             ButtonVariant::Ghost => (
                 gpui::transparent_black(),
                 theme.ghost_hover,
@@ -90,14 +129,35 @@ impl RenderOnce for Button {
 
         h_flex()
             .id(self.id)
-            .h(px(32.))
-            .px_3()
+            .h(if self.pill {
+                px(40.)
+            } else if self.large {
+                px(48.)
+            } else {
+                px(32.)
+            })
+            .px(if self.large { px(16.) } else { px(12.) })
             .gap_2()
             .justify_center()
-            .rounded_md()
+            .map(|el| {
+                if self.pill {
+                    el.rounded_full()
+                } else {
+                    el.rounded(crate::theme::radius::CONTROL)
+                }
+            })
             .bg(bg)
+            .when(matches!(self.variant, ButtonVariant::Secondary), |el| {
+                el.border_1().border_color(theme.secondary_line)
+            })
             .text_color(fg)
-            .text_sm()
+            .map(|el| {
+                if self.large {
+                    el.text_size(px(16.))
+                } else {
+                    el.text_sm()
+                }
+            })
             .font_weight(FontWeight::MEDIUM)
             .when(self.disabled, |el| el.opacity(0.5))
             .when(!inert, |el| {
@@ -108,6 +168,7 @@ impl RenderOnce for Button {
             .when(self.loading, |el| {
                 el.child(Spinner::new().size(px(14.)).color(fg))
             })
+            .when_some(self.before, |el, glyph| el.child(glyph))
             .child(self.label)
             .when_some(self.on_click.filter(|_| !inert), |el, handler| {
                 el.on_click(move |event, window, cx| {

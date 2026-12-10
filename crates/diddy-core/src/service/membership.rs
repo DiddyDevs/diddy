@@ -325,7 +325,7 @@ pub(super) fn power_level(level: UserPowerLevel) -> i64 {
 /// waits until the room is marked as one, which the SDK does through account
 /// data that has to come back from the server. Gives up quietly: the room then
 /// fills in with a later sync.
-async fn wait_for_room(client: &Client, room_id: &RoomId, direct: bool) {
+pub(super) async fn wait_for_room(client: &Client, room_id: &RoomId, direct: bool) {
     let described = async {
         while !client.get_room(room_id).is_some_and(|room| {
             room.create_content().is_some() && (!direct || room.direct_targets_length() > 0)

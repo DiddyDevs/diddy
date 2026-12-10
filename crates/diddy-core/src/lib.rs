@@ -4,9 +4,11 @@
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
 mod call;
+pub mod create_space;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
 mod keychain;
@@ -23,6 +25,7 @@ pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
+pub mod search;
 mod service;
 mod session;
 pub mod settings;
@@ -31,7 +34,9 @@ pub mod stickers;
 mod sync_state;
 pub mod timeline;
 mod update;
+pub mod voice;
 
+pub use create_space::{CreateSpaceRequest, check_space_request};
 pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
@@ -44,6 +49,7 @@ pub use encryption::{
 };
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
@@ -60,10 +66,7 @@ pub use message_actions::{
 };
 pub use oauth::LoginOptions;
 pub use paths::AppPaths;
-pub use planned::{
-    CreateSpaceRequest, PublicRoom, PublicRooms, SearchHit, SearchResults, VoiceClip,
-    not_implemented,
-};
+pub use planned::{ConnectionProfile, PublicRoom, PublicRooms, not_implemented};
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{
@@ -73,6 +76,7 @@ pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
 };
+pub use search::{SearchHit, SearchResults};
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
@@ -85,6 +89,7 @@ pub use timeline::{
     TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
+pub use voice::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};
 
 /// Shown in the user's device list on the homeserver.
 pub const DEVICE_DISPLAY_NAME: &str = "Diddy Desktop";
