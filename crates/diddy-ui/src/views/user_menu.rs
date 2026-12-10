@@ -115,7 +115,7 @@ fn message_user(user_id: String, cx: &mut App) {
     let start = state.read(cx).core().start_dm(user_id);
     cx.spawn(async move |cx| match start.await {
         Ok(room_id) => state.update(cx, |state, cx| {
-            state.select_rail(RailSelection::DirectMessages, cx);
+            state.select_rail(RailSelection::Home, cx);
             state.select_room_when_available(room_id, cx);
         }),
         Err(err) => tracing::warn!("opening the direct chat failed: {err:#}"),

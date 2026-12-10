@@ -15,10 +15,10 @@ use crate::state::Page;
 /// The entry selected in the space rail.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RailSelection {
-    /// Rooms outside any space, without direct chats.
+    /// Rooms outside any space ("Rooms") and every direct chat ("Direct
+    /// Messages"), like the previous client, which has no separate DM list.
     #[default]
     Home,
-    DirectMessages,
     Space(String),
     /// Notifications, invites and saved messages; always offered, like the
     /// previous client's Inbox.
@@ -92,6 +92,8 @@ pub enum ListEntry<'a> {
 pub const HOME_ROOMS: &str = "home|room";
 /// Home's "Favourites" category.
 pub const HOME_FAVOURITES: &str = "home|favourite";
+/// Home's "Direct Messages" category.
+pub const HOME_DIRECT: &str = "home|direct";
 /// The rooms the user left, at the end of Home. Folded until opened.
 pub const HOME_LEFT_ROOMS: &str = "home|left";
 
@@ -217,19 +219,39 @@ pub fn shows_home_favourites(rooms: &[RoomSummary]) -> bool {
     rooms.iter().any(is_home_favourite)
 }
 
+/// Home's "Direct Messages": every direct chat, also one inside a space and
+/// a favourite one, most recent first (`rooms`' order), as in the previous
+/// client. Folded, only the chats `kept` keeps.
+pub fn home_direct_messages<'a>(
+    rooms: &'a [RoomSummary],
+    folded: bool,
+    kept: Kept<'_>,
+) -> Vec<&'a RoomSummary> {
+    let direct = rooms.iter().filter(|room| room.is_direct).collect();
+    // As in Home's "Rooms", no call room stays in the fold.
+    let kept = Kept { call: None, ..kept };
+    category_rooms(direct, folded, kept, |_| {})
+}
+
+/// Whether Home shows its "Direct Messages" category: when it has any.
+pub fn shows_home_direct(rooms: &[RoomSummary]) -> bool {
+    rooms.iter().any(|room| room.is_direct)
+}
+
 /// Whether Home shows its "Rooms" category: when it has rooms that are not
-/// favourites, or no favourites to show instead. Folding changes nothing.
+/// favourites, or neither favourites nor direct chats to show instead.
+/// Folding changes nothing.
 pub fn shows_home_rooms(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> bool {
     let known = known_spaces(spaces);
     rooms
         .iter()
         .any(|room| is_home_room(room, &known) && !room.is_favourite)
-        || !shows_home_favourites(rooms)
+        || !(shows_home_favourites(rooms) || shows_home_direct(rooms))
 }
 
-/// The rows to show for `selection`. Home lists its rooms A to Z (see
-/// [`home_sort_key`]), favourites aside (see [`home_favourites`]); direct
-/// messages keep `rooms`' order (most recent first); inside a space the
+/// The rows to show for `selection`. Home's "Rooms" lists its rooms A to Z
+/// (see [`home_sort_key`]), favourites and direct chats aside (see
+/// [`home_favourites`] and [`home_direct_messages`]); inside a space the
 /// space's own child order wins. `toggled` are the categories the user
 /// folded or opened (see [`is_folded`]); a folded one still lists the rooms
 /// `kept` keeps.
@@ -257,11 +279,6 @@ pub fn room_list<'a>(
             .map(|room| ListEntry::Room { room, depth: 0 })
             .collect()
         }
-        RailSelection::DirectMessages => rooms
-            .iter()
-            .filter(|room| room.is_direct)
-            .map(|room| ListEntry::Room { room, depth: 0 })
-            .collect(),
         // The Inbox lists its pages, not rooms; the sidebar draws them itself.
         RailSelection::Inbox => Vec::new(),
         RailSelection::Space(id) => {
@@ -396,14 +413,12 @@ pub fn dm_presence_to_request<'a>(
 }
 
 /// The old client's empty states of the room list. Home counts its direct
-/// chats too (it lists them as a category there), so it is only empty
-/// without any room at all.
+/// chats too (it lists them as a category), so it is only empty without any
+/// room at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmptyList {
     /// "No Rooms", with Create Room and Explore Community Rooms.
     Home,
-    /// "No Direct Messages", with Direct Message.
-    DirectMessages,
 }
 
 /// Which empty state the list for `selection` shows, if any. Spaces keep
@@ -421,16 +436,13 @@ pub fn empty_list(
                 .any(|room| room.is_direct || room.is_favourite || is_home_room(room, &known));
             empty.then_some(EmptyList::Home)
         }
-        RailSelection::DirectMessages => {
-            (!rooms.iter().any(|room| room.is_direct)).then_some(EmptyList::DirectMessages)
-        }
         RailSelection::Space(_) | RailSelection::Inbox => None,
     }
 }
 
-/// The rooms whose unread counts make up a rail entry's badge: Home and
-/// DMs their own rooms, a space all rooms below it, including sub-spaces.
-/// Every room counts once.
+/// The rooms of a rail entry, as its "Mark as Read" takes them: Home its
+/// "Rooms" without direct chats (as in the previous client), a space all
+/// rooms below it, including sub-spaces. Every room counts once.
 pub fn rooms_of<'a>(
     selection: &RailSelection,
     rooms: &'a [RoomSummary],
@@ -444,7 +456,6 @@ pub fn rooms_of<'a>(
                 .filter(|room| is_home_room(room, &known))
                 .collect()
         }
-        RailSelection::DirectMessages => rooms.iter().filter(|room| room.is_direct).collect(),
         RailSelection::Space(id) => {
             let rooms_by_id: HashMap<&str, &RoomSummary> =
                 rooms.iter().map(|r| (r.id.as_str(), r)).collect();
@@ -459,7 +470,8 @@ pub fn rooms_of<'a>(
     }
 }
 
-/// Badge of a rail entry: the sum over [`rooms_of`].
+/// Badge of a rail entry: the sum over [`rooms_of`], and for Home also over
+/// every direct chat, as the previous client's Home tile counts them.
 pub fn unread_for(
     selection: &RailSelection,
     rooms: &[RoomSummary],
@@ -468,6 +480,11 @@ pub fn unread_for(
     let mut unread = Unread::default();
     for room in rooms_of(selection, rooms, spaces) {
         unread.add(room);
+    }
+    if *selection == RailSelection::Home {
+        for room in rooms.iter().filter(|room| room.is_direct) {
+            unread.add(room);
+        }
     }
     unread
 }
@@ -534,7 +551,11 @@ pub fn inbox_badge(invites: usize, rooms: &[RoomSummary]) -> InboxBadge {
 }
 
 /// Whether the list of `selection` has `room`, folded sections included.
+/// Home also lists every direct chat.
 fn lists_room(selection: &RailSelection, room: &RoomSummary, spaces: &[SpaceSummary]) -> bool {
+    if *selection == RailSelection::Home && room.is_direct {
+        return true;
+    }
     room_list(
         selection,
         std::slice::from_ref(room),
@@ -546,7 +567,8 @@ fn lists_room(selection: &RailSelection, room: &RoomSummary, spaces: &[SpaceSumm
     .any(|entry| matches!(entry, ListEntry::Room { .. }))
 }
 
-/// The rail entry whose list has `room`, staying on the current one if it does.
+/// The rail entry whose list has `room`, staying on the current one if it
+/// does. A direct chat opens in Home, like the previous client.
 pub fn selection_showing(
     room: &RoomSummary,
     current: &RailSelection,
@@ -557,7 +579,7 @@ pub fn selection_showing(
         return current.clone();
     }
     if room.is_direct {
-        return RailSelection::DirectMessages;
+        return RailSelection::Home;
     }
     top_level_spaces(spaces)
         .into_iter()
@@ -579,7 +601,7 @@ pub enum RailView {
 
 /// What opening `selection` from the rail shows: the room or lobby it showed
 /// last, as long as it is still there. Otherwise, as on the first visit, a
-/// space opens its lobby and Home and direct messages the welcome page.
+/// space opens its lobby and Home the welcome page.
 pub fn view_to_restore(
     selection: &RailSelection,
     remembered: Option<&RailView>,
@@ -606,7 +628,6 @@ pub fn view_to_restore(
 pub fn title<'a>(selection: &RailSelection, spaces: &'a [SpaceSummary]) -> &'a str {
     match selection {
         RailSelection::Home => "Home",
-        RailSelection::DirectMessages => "Direct messages",
         RailSelection::Inbox => "Inbox",
         RailSelection::Space(id) => spaces
             .iter()
@@ -883,10 +904,6 @@ mod tests {
         let (rooms, spaces) = fixture();
         // Rooms exist: no empty state anywhere.
         assert_eq!(empty_list(&RailSelection::Home, &rooms, &spaces), None);
-        assert_eq!(
-            empty_list(&RailSelection::DirectMessages, &rooms, &spaces),
-            None
-        );
         // Only rooms inside spaces: Home is empty, unless there are DMs.
         let in_spaces: Vec<_> = rooms
             .iter()
@@ -901,10 +918,6 @@ mod tests {
         assert_eq!(
             empty_list(&RailSelection::Home, &no_dms, &spaces),
             Some(EmptyList::Home)
-        );
-        assert_eq!(
-            empty_list(&RailSelection::DirectMessages, &no_dms, &spaces),
-            Some(EmptyList::DirectMessages)
         );
         // A space keeps its own line; invites are hidden when there are none.
         let space = RailSelection::Space("!top".into());
@@ -922,10 +935,6 @@ mod tests {
         // First visit: a space opens its lobby, Home the welcome page.
         assert_eq!(restore(&top, None), RailView::Lobby("!top".into()));
         assert_eq!(restore(&RailSelection::Home, None), RailView::Welcome);
-        assert_eq!(
-            restore(&RailSelection::DirectMessages, None),
-            RailView::Welcome
-        );
         // The room it showed last, also inside a sub-space.
         assert_eq!(
             restore(&top, Some(RailView::Room("!c".into()))),
@@ -934,6 +943,18 @@ mod tests {
         assert_eq!(
             restore(&RailSelection::Home, Some(RailView::Room("!loose".into()))),
             RailView::Room("!loose".into())
+        );
+        // Home lists every direct chat, also one inside a space.
+        assert_eq!(
+            restore(
+                &RailSelection::Home,
+                Some(RailView::Room("!dm-in-space".into()))
+            ),
+            RailView::Room("!dm-in-space".into())
+        );
+        assert_eq!(
+            restore(&top, Some(RailView::Room("!dm-in-space".into()))),
+            RailView::Lobby("!top".into())
         );
         assert_eq!(
             restore(&top, Some(RailView::Lobby("!sub".into()))),
@@ -1109,16 +1130,52 @@ mod tests {
     }
 
     #[test]
-    fn dms_list_only_direct_chats_in_given_order() {
-        let (rooms, spaces) = fixture();
-        let list = room_list(
-            &RailSelection::DirectMessages,
-            &rooms,
-            &spaces,
-            &HashSet::new(),
-            Kept::default(),
+    fn home_lists_every_direct_chat_most_recent_first() {
+        let (mut rooms, _) = fixture();
+        // A favourite direct chat stays with the direct messages.
+        rooms[1].is_favourite = true;
+        let direct = |rooms: &[RoomSummary], folded, kept| {
+            home_direct_messages(rooms, folded, kept)
+                .iter()
+                .map(|room| room.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            direct(&rooms, false, Kept::default()),
+            ["!dm", "!dm-in-space"]
         );
-        assert_eq!(ids(&list), ["0:!dm", "0:!dm-in-space"]);
+        assert!(shows_home_direct(&rooms));
+        // Folded: unread chats and the open one stay, no call room.
+        rooms[1].unread_notifications = 0;
+        rooms[1].unread_highlights = 0;
+        let open = Kept {
+            selected: Some("!dm"),
+            call: None,
+        };
+        let call = Kept {
+            selected: None,
+            call: Some("!dm"),
+        };
+        assert_eq!(direct(&rooms, true, open), ["!dm", "!dm-in-space"]);
+        assert_eq!(direct(&rooms, true, call), ["!dm-in-space"]);
+        assert!(!shows_home_direct(&rooms[2..4]));
+    }
+
+    #[test]
+    fn home_shows_rooms_unless_something_else_fills_it() {
+        let only = |direct: bool, favourite: bool| {
+            let mut one = room("!one", &[], direct, (0, 0));
+            one.is_favourite = favourite;
+            vec![one]
+        };
+        assert!(shows_home_rooms(&only(false, false), &[]));
+        // Nothing at all: the empty category stays, as in the old client.
+        assert!(shows_home_rooms(&[], &[]));
+        // Only favourites or only direct chats: they take its place.
+        assert!(!shows_home_rooms(&only(false, true), &[]));
+        assert!(!shows_home_rooms(&only(true, false), &[]));
+        // A favourite direct chat counts as a direct chat.
+        assert!(!shows_home_rooms(&only(true, true), &[]));
     }
 
     #[test]
@@ -1228,19 +1285,11 @@ mod tests {
     fn badges_aggregate_per_rail_entry() {
         let (rooms, spaces) = fixture();
         let unread = |selection| unread_for(&selection, &rooms, &spaces);
-        // Home: only !loose.
+        // Home: !loose and both direct chats, wherever they are.
         assert_eq!(
             unread(RailSelection::Home),
             Unread {
-                notifications: 1,
-                highlights: 0
-            }
-        );
-        // DMs: both, wherever they are listed.
-        assert_eq!(
-            unread(RailSelection::DirectMessages),
-            Unread {
-                notifications: 11,
+                notifications: 12,
                 highlights: 1
             }
         );
@@ -1383,20 +1432,16 @@ mod tests {
         // Already visible in the sub-space that is selected.
         let sub = RailSelection::Space("!sub".into());
         assert_eq!(showing("!c", sub.clone()), sub);
-        assert_eq!(
-            showing("!dm", RailSelection::Inbox),
-            RailSelection::DirectMessages
-        );
+        // A direct chat opens in Home, also from a space it belongs to.
+        assert_eq!(showing("!dm", RailSelection::Inbox), RailSelection::Home);
+        assert_eq!(showing("!dm-in-space", top), RailSelection::Home);
+        assert_eq!(showing("!dm", RailSelection::Home), RailSelection::Home);
     }
 
     #[test]
     fn titles() {
         let (_, spaces) = fixture();
         assert_eq!(title(&RailSelection::Home, &spaces), "Home");
-        assert_eq!(
-            title(&RailSelection::DirectMessages, &spaces),
-            "Direct messages"
-        );
         assert_eq!(title(&RailSelection::Space("!top".into()), &spaces), "top");
         assert_eq!(title(&RailSelection::Space("!x".into()), &spaces), "Space");
     }
