@@ -6,12 +6,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use diddy_core::{
-    Core, CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, RoomPermissions, SendState,
-    TimelineItem, TimelineUpdate,
+    Core, CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, Outgoing, RoomPermissions,
+    SendState, TimelineItem, TimelineUpdate,
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, ListAlignment,
+    AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight, ListAlignment,
     ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
     div, list, px,
 };
@@ -20,16 +20,17 @@ use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::poll_card::PollCard;
 use super::thread_list::drawer_header;
 use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::message_model::{
     Available, ComposerMode, index_of_event, last_editable, message_text, newest_reply,
-    outgoing_text,
+    outgoing_text, thread_panel_reply_count, thread_reply_count_label,
 };
 use crate::rich_text::{EDITED_NOTE, RichText, rich_text_element, text_with_note};
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, font_size};
 use crate::timeline_model::{self as model, RowChange, apply_diff, is_group_start, neighbours};
 
 const PANEL_WIDTH: Pixels = px(400.);
@@ -119,7 +120,17 @@ impl ThreadPanel {
             &composer,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false } => this.submit(window, cx),
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => {
+                    if crate::settings::current(cx).enter_sends(*secondary) {
+                        this.submit(window, cx)
+                    } else {
+                        this.composer
+                            .update(cx, |input, cx| input.insert("\n", window, cx));
+                    }
+                }
                 InputEvent::PressUp => this.edit_last(window, cx),
                 InputEvent::PressEscape => this.cancel_mode(window, cx),
                 _ => {}
@@ -332,22 +343,24 @@ impl ThreadPanel {
             }
             return;
         };
-        let body = emoji::replace_shortcodes(&text);
+        let message = Outgoing {
+            body: emoji::replace_shortcodes(&text),
+            plain: !crate::settings::current(cx).markdown_formatting,
+            ..Outgoing::default()
+        };
         let (room, root) = (self.room_id.clone(), self.root_event_id.clone());
         match self.mode.clone() {
             ComposerMode::Send => {
-                Self::detach(cx, self.core.send_in_thread(room, root, body), "sending");
+                Self::detach(cx, self.core.send_in_thread(room, root, message), "sending");
             }
             ComposerMode::Reply { event_id, .. } => Self::detach(
                 cx,
-                self.core
-                    .send_reply(room, Some(root), event_id, body.into()),
+                self.core.send_reply(room, Some(root), event_id, message),
                 "sending the reply",
             ),
             ComposerMode::Edit { event_id, .. } => Self::detach(
                 cx,
-                self.core
-                    .edit_message(room, Some(root), event_id, body.into()),
+                self.core.edit_message(room, Some(root), event_id, message),
                 "editing the message",
             ),
         }
@@ -443,6 +456,8 @@ impl ThreadPanel {
             MessageAction::Reply => self.begin_reply(event, window, cx),
             // Everything here is in the thread already.
             MessageAction::ReplyInThread | MessageAction::OpenThread => {}
+            // Polls in threads are shown but not voted on yet.
+            MessageAction::Vote(_) | MessageAction::EndPoll => {}
             MessageAction::Edit => self.begin_edit(event, window, cx),
             MessageAction::Delete => cx.emit(MessageIntent::Delete {
                 event: Box::new(event.clone()),
@@ -513,7 +528,25 @@ impl ThreadPanel {
                 let id = item.id.clone();
                 let group_start = is_group_start(&self.items, ix);
                 let rich = self.rich_text_for(&id, &event);
-                self.render_event(ix, &event, group_start, rich, cx)
+                let row = self.render_event(ix, &event, group_start, rich, cx);
+                if event.event_id.as_deref() != Some(self.root_event_id.as_str()) {
+                    return row;
+                }
+                // The old client's "N replies" label between the root and its replies.
+                let replies = thread_panel_reply_count(&self.items, &self.root_event_id);
+                v_flex()
+                    .child(row)
+                    .child(
+                        div()
+                            .px_3()
+                            .pt_1()
+                            .pb_2()
+                            .text_size(px(font_size::BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .child(thread_reply_count_label(replies)),
+                    )
+                    .into_any_element()
             }
             ItemKind::DateDivider { timestamp_ms } => div()
                 .px_3()
@@ -590,6 +623,14 @@ impl ThreadPanel {
                     .into_any_element()
             }
             EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),
+            EventContent::Poll(poll) => PollCard {
+                id: ElementId::named_usize("thread-poll", ix),
+                poll,
+                me: crate::state::AppState::global(cx).read(cx).own_user_id(),
+                can_vote: false,
+                failed: false,
+            }
+            .render(&theme, handler.clone()),
             EventContent::Placeholder(text) => div()
                 .italic()
                 .text_color(muted)

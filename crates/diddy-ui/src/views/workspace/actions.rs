@@ -174,13 +174,14 @@ impl Workspace {
         let body = emoji::replace_shortcodes(&text);
         let core = self.state.read(cx).core().clone();
         let mentions = std::mem::take(&mut self.mentions);
+        let markdown = crate::settings::current(cx).markdown_formatting;
         let (request, what) = match mode {
             ComposerMode::Reply { event_id, .. } => (
                 core.send_reply(
                     room_id,
                     None,
                     event_id,
-                    super::autocomplete::outgoing(body, mentions),
+                    super::autocomplete::outgoing(body, mentions, markdown),
                 ),
                 "sending the reply",
             ),
@@ -193,6 +194,7 @@ impl Workspace {
                     Outgoing {
                         body,
                         mentions,
+                        plain: !markdown,
                         ..Outgoing::default()
                     },
                 ),

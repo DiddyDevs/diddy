@@ -322,7 +322,7 @@ impl Sidebar {
             &theme,
             cx.listener(|this, _, _, cx| {
                 this.state
-                    .update(cx, |state, cx| state.select_rail(RailSelection::Home, cx));
+                    .update(cx, |state, cx| state.open_rail(RailSelection::Home, cx));
             }),
         );
         let dms = self.rail_tile(
@@ -336,7 +336,7 @@ impl Sidebar {
             &theme,
             cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |state, cx| {
-                    state.select_rail(RailSelection::DirectMessages, cx)
+                    state.open_rail(RailSelection::DirectMessages, cx)
                 });
             }),
         );
@@ -381,7 +381,7 @@ impl Sidebar {
                     cx.listener(move |this, _, _, cx| {
                         let target = for_click.clone();
                         this.state
-                            .update(cx, |state, cx| state.select_rail(target, cx));
+                            .update(cx, |state, cx| state.open_rail(target, cx));
                     }),
                 )
             })
@@ -599,17 +599,16 @@ impl Sidebar {
 
         let entries = rail::room_list(&selection, &rooms, &spaces, &collapsed);
         let in_invites = selection == RailSelection::Invites;
-        let in_home = selection == RailSelection::Home;
-        let empty = (entries.is_empty() && !in_invites).then(|| {
+        let empty_state = rail::empty_list(&selection, &rooms, &spaces);
+        let in_home = selection == RailSelection::Home && empty_state.is_none();
+        let empty = (entries.is_empty() && !in_invites && empty_state.is_none()).then(|| {
             div()
                 .p_2()
                 .text_size(px(font_size::BODY))
                 .text_color(theme.muted_foreground)
-                .child(match selection {
-                    RailSelection::DirectMessages => "No direct messages yet.",
-                    _ => "No rooms here.",
-                })
+                .child("No rooms here.")
         });
+        let empty_state = empty_state.map(|kind| self.render_empty_state(kind, &theme, cx));
         let membership_rows = match selection {
             RailSelection::Invites => self.render_invites(cx),
             RailSelection::Home => self.render_left_rooms(cx),
@@ -766,12 +765,93 @@ impl Sidebar {
                     .px(px(8.))
                     .pt(px(8.))
                     .gap(px(0.))
+                    .children(empty_state)
                     .children(home_actions)
                     .children(space_actions)
                     .children(empty)
                     .children(rows)
                     .children(membership_rows),
             )
+    }
+
+    /// The previous client's "No Rooms" / "No Direct Messages" page
+    /// (`HomeEmpty`, `DirectEmpty` and `NavEmptyLayout`): a centred icon,
+    /// title and line, and the buttons that get the user started.
+    fn render_empty_state(
+        &self,
+        kind: rail::EmptyList,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (glyph, title, line) = match kind {
+            rail::EmptyList::Home => (Icon::Hash, "No Rooms", "You do not have any rooms yet."),
+            rail::EmptyList::DirectMessages => (
+                Icon::Mention,
+                "No Direct Messages",
+                "You do not have any direct messages yet.",
+            ),
+        };
+        let buttons = match kind {
+            rail::EmptyList::Home => {
+                let dialogs = self.membership.dialogs();
+                vec![
+                    Button::new("empty-create-room", "Create Room")
+                        .secondary()
+                        .on_click(move |_, window, cx| {
+                            dialogs.update(cx, |dialogs, cx| dialogs.open_create(window, cx))
+                        })
+                        .into_any_element(),
+                    Button::new("empty-explore", "Explore Community Rooms")
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state
+                                .update(cx, |state, cx| state.open_page(Page::Explore, cx));
+                        }))
+                        .into_any_element(),
+                ]
+            }
+            rail::EmptyList::DirectMessages => vec![
+                Button::new("empty-direct-message", "Direct Message")
+                    .secondary()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.dm_form_open {
+                            this.toggle_dm_form(cx);
+                        }
+                    }))
+                    .into_any_element(),
+            ],
+        };
+        v_flex()
+            .flex_1()
+            .min_h(px(240.))
+            .justify_center()
+            .p(px(20.))
+            .gap(px(16.))
+            .child(
+                h_flex()
+                    .justify_center()
+                    .text_color(theme.foreground)
+                    .child(icon(glyph, px(40.))),
+            )
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(font_size::CALLOUT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_center()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(font_size::BODY))
+                            .text_center()
+                            .child(line),
+                    ),
+            )
+            .child(v_flex().gap(px(8.)).children(buttons))
     }
 
     fn render_dm_form(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -867,6 +947,7 @@ impl Sidebar {
         let theme = cx.theme().clone();
         let room_id = room.id.clone();
         let unread = Unread::of(room);
+        let typing = self.state.read(cx).typing_rooms.contains(&room.id);
         let muted = room.is_muted();
         let title = room.title().to_owned();
         let menu = Menu::Room {
@@ -882,12 +963,23 @@ impl Sidebar {
         };
         let leading = if room.is_direct {
             let seed = room.dm_user_id.clone().unwrap_or_else(|| room.id.clone());
-            Avatar::new(title.clone())
+            // The partner's presence, ringed in the room list's tone (the
+            // avatar's default ring), like the previous client.
+            let presence = room
+                .dm_user_id
+                .as_ref()
+                .and_then(|user_id| self.state.read(cx).presences.get(user_id))
+                .map(|presence| presence.state);
+            let avatar = Avatar::new(title.clone())
                 .seed(seed)
                 .image(room.avatar_url.clone())
                 .tinted()
-                .size(px(24.))
-                .into_any_element()
+                .size(px(24.));
+            match presence {
+                Some(presence) => avatar.presence(presence),
+                None => avatar,
+            }
+            .into_any_element()
         } else {
             div()
                 .size(px(24.))
@@ -921,6 +1013,9 @@ impl Sidebar {
             .child(div().flex_1().min_w_0().truncate().child(title))
             .children(muted.then(|| icon(Icon::BellMute, px(14.)).color(theme.muted_foreground)))
             .children((unread.notifications > 0).then(|| room_badge(unread, &theme)))
+            .when(rail::shows_typing(typing, active, unread), |el| {
+                el.child(typing_badge(&theme))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
                 this.state
@@ -950,10 +1045,12 @@ impl Sidebar {
         let status = components::panel_status(own.presence, own.status_message.as_deref());
         let panel = theme.foreground.opacity(0.05);
         let hover = theme.list_hover;
+        // 26 px like the previous client's buttons, so the name keeps its
+        // room while the device chevrons show.
         let control = |id: &'static str, glyph: Icon, color: gpui::Hsla| {
             div()
                 .id(id)
-                .size(px(28.))
+                .size(px(26.))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1047,7 +1144,7 @@ impl Sidebar {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_device_menu(kind, cx)
                                 }))
-                                .child(icon(Icon::ChevronBottom, px(12.))),
+                                .child(icon(Icon::ChevronBottom, px(16.))),
                         )
                         .children(menu.map(|menu| {
                             above(
@@ -1105,7 +1202,9 @@ impl Sidebar {
                                         .w_full()
                                         .h(px(44.))
                                         .pl(px(4.))
-                                        .pr(px(6.))
+                                        // 6 px in the previous client, whose Inter 4 is about
+                                        // 2 px narrower on a name than the bundled Inter.
+                                        .pr(px(3.))
                                         .gap(px(8.))
                                         .rounded(radius::CONTROL)
                                         .cursor_pointer()
@@ -1272,6 +1371,31 @@ impl Render for SpaceRail {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.render_rail(cx))
     }
+}
+
+/// Someone types in a room that is not open: the previous client's small
+/// outlined pill with three still dots (folds `Badge` 300, `TypingIndicator`
+/// 300 without animation).
+fn typing_badge(theme: &Theme) -> impl IntoElement {
+    let dot = || {
+        div()
+            .size(px(4.))
+            .flex_none()
+            .rounded_full()
+            .bg(theme.foreground)
+    };
+    h_flex()
+        .h(px(12.))
+        .px(px(3.))
+        .gap(px(1.))
+        .flex_none()
+        .rounded_full()
+        .bg(theme.secondary)
+        .border_1()
+        .border_color(theme.secondary_line)
+        .child(dot())
+        .child(dot())
+        .child(dot())
 }
 
 fn room_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<'_> {

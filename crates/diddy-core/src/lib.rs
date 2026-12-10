@@ -20,11 +20,13 @@ pub mod media_message;
 pub mod membership;
 pub mod message_actions;
 mod notifications;
+pub mod notify_modes;
 pub mod oauth;
 pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
 pub mod planned;
+pub mod polls;
 pub mod presence;
 pub mod profile;
 pub mod room_access;
@@ -45,6 +47,7 @@ pub mod threads;
 pub mod timeline;
 mod update;
 pub mod voice;
+pub mod window_state;
 
 pub use accounts::ConnectionProfile;
 pub use create_space::{CreateSpaceRequest, check_space_request};
@@ -77,13 +80,13 @@ pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
     ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
 };
+pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
 pub use outgoing::{Mention, Outgoing, TextKind, link_mentions};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
-pub use planned::{
-    DeviceInfo, NotifyMode, NotifyTarget, PluginInfo, ThirdPartyId, not_implemented,
-};
+pub use planned::{DeviceInfo, PluginInfo, ThirdPartyId, not_implemented};
+pub use polls::{PollAnswer, PollContent, PollDraft, PollTally};
 pub use presence::{Presence, PresenceSettings};
 pub use profile::{
     AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,
