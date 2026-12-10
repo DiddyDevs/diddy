@@ -192,15 +192,14 @@ impl Sidebar {
     /// Opens account `id` in place of the current one, as the connections
     /// dialog does.
     fn switch_account(&mut self, id: String, cx: &mut Context<Self>) {
-        let switch = self.state.read(cx).core().switch_account(id);
+        let switch = self
+            .state
+            .update(cx, |state, cx| state.open_account(id, cx));
         cx.spawn(async move |this, cx| {
             let result = switch.await;
             this.update(cx, |this, cx| {
-                match result {
-                    Ok(switched) => this
-                        .state
-                        .update(cx, |state, cx| state.switch_account(switched, cx)),
-                    Err(err) => this.notice = Some(format!("{err:#}").into()),
+                if let Err(err) = result {
+                    this.notice = Some(format!("{err:#}").into());
                 }
                 cx.notify();
             })
