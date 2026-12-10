@@ -382,58 +382,7 @@ impl SettingsView {
         ];
         let encryption = section("Encryption & Recovery", vec![card(cx, encryption_rows)]);
 
-        // Local backup.
-        let export = button(
-            cx,
-            "export-keys",
-            "Export",
-            Tone::Secondary,
-            cx.listener(|this, _, _, cx| {
-                this.device_change(
-                    |core| core.export_room_keys(std::path::PathBuf::new(), String::new()),
-                    cx,
-                );
-            }),
-        );
-        let import = button(
-            cx,
-            "import-keys",
-            "Import",
-            Tone::Secondary,
-            cx.listener(|this, _, _, cx| {
-                this.device_change(
-                    |core| {
-                        let import =
-                            core.import_room_keys(std::path::PathBuf::new(), String::new());
-                        Box::pin(async move { import.await.map(|_| ()) })
-                    },
-                    cx,
-                );
-            }),
-        );
-        let local_backup = section(
-            "Local Backup",
-            vec![card(
-                cx,
-                vec![
-                    row(
-                        cx,
-                        "Export Messages Data",
-                        Some(
-                            "Save your encryption keys to a file, protected with a passphrase."
-                                .into(),
-                        ),
-                        Some(export.into_any_element()),
-                    ),
-                    row(
-                        cx,
-                        "Import Messages Data",
-                        Some("Load encryption keys from a file to read old messages.".into()),
-                        Some(import.into_any_element()),
-                    ),
-                ],
-            )],
-        );
+        let local_backup = self.local_backup_section(cx);
         vec![
             security,
             this_device,
