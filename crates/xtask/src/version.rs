@@ -1,6 +1,6 @@
 //! Versions, tags and names of the release channels.
 //!
-//! Three channels share one version scheme (see docs/RELEASING.md):
+//! Three channels share one version scheme:
 //!
 //! | channel | version                                  | tag                                       |
 //! |---------|------------------------------------------|-------------------------------------------|

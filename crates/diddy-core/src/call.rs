@@ -5,6 +5,15 @@
 //! The protocol and media work is in `diddy-call` on top of Element's
 //! MatrixRTC SDK; this module only connects it to the logged-in client and the
 //! event channel.
+//!
+//! What a call needs outside this code, the usual answers to "nobody shows up"
+//! or "nobody hears me":
+//! - the homeserver advertises a LiveKit transport (`/_matrix/client/v1/rtc/transports`
+//!   or `rtc_foci` in `.well-known`) and supports MSC4195 `get_token`;
+//! - the device is cross-signed: media keys are accepted only from verified
+//!   devices (MSC4153), both ways;
+//! - sliding sync delivers sticky events (`matrix-sdk-ui/unstable-msc4354`),
+//!   which carry the current-format memberships.
 
 use std::sync::Mutex as StdMutex;
 

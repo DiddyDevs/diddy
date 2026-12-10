@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
 # Builds a universal (arm64 + x86_64) Diddy.app and packs it into a .dmg.
 #
-# Signing and notarisation are optional. Without the variables below the result
-# is an ad-hoc signed build that runs only after the user opens it via the
-# context menu (or `xattr -dr com.apple.quarantine`).
+# The app is ad-hoc signed and not notarised: Gatekeeper blocks the first start until the
+# user allows it under System Settings → Privacy & Security (or runs
+# `xattr -dr com.apple.quarantine /Applications/Diddy.app`).
 #
-#   MACOS_SIGNING_IDENTITY  "Developer ID Application: Name (TEAMID)"; enables
-#                           hardened-runtime signing of the app and the dmg.
-#   Notarisation needs the identity plus one of:
-#     APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD       (app-specific password)
-#     APPLE_API_KEY_PATH, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID   (App Store Connect key)
 #   DIDDY_DIST_DIR          output directory, default <repo>/dist
 #   DIDDY_BINARY_ARM64, DIDDY_BINARY_X86_64
 #                           already built `diddy` binaries for the two architectures
@@ -28,7 +23,6 @@ version=$("$packaging/version.sh")
 # Apple bundle versions are plain numbers; nightlies and previews keep their suffix in file names.
 bundle_version=$("$packaging/version.sh" --numeric)
 dist=${DIDDY_DIST_DIR:-$root/dist}
-identity=${MACOS_SIGNING_IDENTITY:-}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -38,7 +32,7 @@ require() {
 		exit 1
 	fi
 }
-for tool in lipo rsvg-convert iconutil codesign hdiutil python3; do
+for tool in lipo rsvg-convert iconutil codesign hdiutil; do
 	require "$tool"
 done
 
@@ -87,16 +81,9 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns"
 
-# 5. Sign. Signing the app last is required: lipo invalidates the per-architecture
-#    signatures. The hardened runtime is what notarisation demands.
-if [[ -n "$identity" ]]; then
-	codesign --force --timestamp --options runtime \
-		--entitlements "$packaging/macos/entitlements.plist" \
-		--sign "$identity" "$app"
-else
-	echo "note: MACOS_SIGNING_IDENTITY not set, signing ad-hoc (not distributable)"
-	codesign --force --sign - "$app"
-fi
+# 5. Sign ad-hoc, last: lipo invalidates the per-architecture signatures, and Apple Silicon
+#    refuses to run unsigned code.
+codesign --force --sign - "$app"
 codesign --verify --strict --verbose=2 "$app"
 
 # 6. Disk image with the usual drag-to-Applications layout.
@@ -107,43 +94,6 @@ ln -s /Applications "$stage/Applications"
 dmg="$dist/Diddy-$version-macos-universal.dmg"
 rm -f "$dmg"
 hdiutil create -volname "Diddy $version" -srcfolder "$stage" -ov -format UDZO "$dmg"
-
-# 7. Sign and notarise the dmg. Stapling attaches the ticket, so Gatekeeper
-#    accepts it offline.
-notarise() {
-	local file=$1
-	shift
-	local out="$work/notary.json"
-	if ! xcrun notarytool submit "$file" "$@" --wait --output-format json > "$out"; then
-		cat "$out" >&2 || true
-		echo "error: notarytool submit failed" >&2
-		exit 1
-	fi
-	local status id
-	status=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$out")
-	id=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$out")
-	if [[ "$status" != "Accepted" ]]; then
-		echo "error: notarisation finished with status '$status'; log:" >&2
-		xcrun notarytool log "$id" "$@" >&2 || true
-		exit 1
-	fi
-	xcrun stapler staple "$file"
-	xcrun stapler validate "$file"
-}
-
-if [[ -n "$identity" ]]; then
-	codesign --force --timestamp --sign "$identity" "$dmg"
-	if [[ -n "${APPLE_API_KEY_PATH:-}" && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER_ID:-}" ]]; then
-		notarise "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID"
-	elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
-		# "@env:" keeps the password out of the process list.
-		notarise "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "@env:APPLE_APP_PASSWORD"
-	else
-		echo "note: notarisation skipped, no Apple credentials set"
-	fi
-else
-	echo "note: signing and notarisation skipped, MACOS_SIGNING_IDENTITY not set"
-fi
 
 shasum -a 256 "$dmg" > "$dmg.sha256"
 echo "built $dmg"
