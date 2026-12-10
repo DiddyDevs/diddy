@@ -102,11 +102,7 @@ fn press_audio(
     press: fn(&mut CallUiState, CallAudio) -> CallAudio,
 ) {
     let Some((now, next)) = state.update(cx, |state, _| {
-        let session = state.calls.session.as_ref()?;
-        let now = CallAudio {
-            muted: session.muted,
-            deafened: session.deafened,
-        };
+        let now = state.calls.live_audio()?;
         Some((now, press(&mut state.calls, now)))
     }) else {
         return;

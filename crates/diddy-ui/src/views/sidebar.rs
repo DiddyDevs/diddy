@@ -893,6 +893,46 @@ impl Sidebar {
                 .child(icon(glyph, px(16.)))
         };
         let call_panel = super::call_panel(&self.state, cx);
+        let audio = state.calls.live_audio();
+        // Mute and deafen act on the call we are in; they are shown dimmed
+        // outside one.
+        let audio_button =
+            |id: &'static str,
+             on: Icon,
+             off: Icon,
+             switched_off: Option<bool>,
+             tips: [&'static str; 2],
+             press: fn(&Entity<AppState>, &mut gpui::App)| {
+                let Some(is_off) = switched_off else {
+                    return control(id, on, dim);
+                };
+                let color = if is_off {
+                    theme.danger
+                } else {
+                    theme.foreground
+                };
+                let state = self.state.clone();
+                control(id, if is_off { off } else { on }, color)
+                    .cursor_pointer()
+                    .tooltip(move |_, cx| Tooltip::text(tips[usize::from(is_off)], cx))
+                    .on_click(move |_, _, cx| press(&state, cx))
+            };
+        let mic = audio_button(
+            "footer-mic",
+            Icon::Mic,
+            Icon::MicMute,
+            audio.map(|audio| audio.muted),
+            ["Turn off microphone", "Turn on microphone"],
+            super::call::press_microphone,
+        );
+        let sound = audio_button(
+            "footer-deafen",
+            Icon::Headphone,
+            Icon::HeadphoneMute,
+            audio.map(|audio| audio.deafened),
+            ["Turn Off Sound", "Turn On Sound"],
+            super::call::press_sound,
+        );
         div().flex_none().p(px(8.)).child(
             v_flex()
                 .w_full()
@@ -950,10 +990,8 @@ impl Sidebar {
                                         ),
                                 ),
                         )
-                        // Mute and deafen only act inside a call; they are shown
-                        // dimmed until then.
-                        .child(control("footer-mic", Icon::Mic, dim))
-                        .child(control("footer-deafen", Icon::Headphone, dim))
+                        .child(mic)
+                        .child(sound)
                         .child(
                             control("footer-settings", Icon::Setting, theme.foreground)
                                 .cursor_pointer()

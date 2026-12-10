@@ -116,6 +116,17 @@ impl CallUiState {
         self.error = None;
     }
 
+    /// The switches of the call we are in, if we are in one.
+    pub fn live_audio(&self) -> Option<CallAudio> {
+        self.session
+            .as_ref()
+            .filter(|s| !matches!(s.status, CallStatus::Ended(_)))
+            .map(|s| CallAudio {
+                muted: s.muted,
+                deafened: s.deafened,
+            })
+    }
+
     /// The switches after the microphone button in a call: unmuting while
     /// deafened lifts the deafen too.
     pub fn press_microphone(&mut self, now: CallAudio) -> CallAudio {
