@@ -123,8 +123,10 @@ pub(crate) struct BadgeCounts {
 /// client counts from the decrypted events with the push rules, which also
 /// puts the room's own level into the count: a muted room counts nothing, a
 /// room on "Mentions and keywords" only its mentions and keywords. Rooms in
-/// the clear keep the server's counts, which are exact and available before
-/// the SDK has loaded any events.
+/// the clear take the larger of the server's and the client's counts: the
+/// server's are exact and available before the SDK has loaded any events,
+/// but Synapse's simplified sliding sync (MSC4186) reports 0 for every room,
+/// so on Synapse only the client's count shows the badge.
 pub(crate) fn select_counts(
     encrypted: bool,
     server: ServerCounts,
@@ -133,7 +135,10 @@ pub(crate) fn select_counts(
     let (notifications, highlights) = if encrypted {
         (client.notifications, client.mentions)
     } else {
-        (server.notifications, server.highlights)
+        (
+            server.notifications.max(client.notifications),
+            server.highlights.max(client.mentions),
+        )
     };
     BadgeCounts {
         // A mention always notifies, even when a custom rule only highlights.
@@ -292,7 +297,18 @@ mod tests {
     #[test]
     fn rooms_in_the_clear_keep_the_servers_counts() {
         assert_eq!(select_counts(false, SERVER, client(0, 0)), badge(5, 1));
-        assert_eq!(select_counts(false, SERVER, client(9, 4)), badge(5, 1));
+        assert_eq!(select_counts(false, SERVER, client(2, 0)), badge(5, 1));
+    }
+
+    #[test]
+    fn rooms_in_the_clear_fall_back_to_the_clients_counts() {
+        // Synapse's simplified sliding sync reports no counts at all.
+        let none = ServerCounts {
+            notifications: 0,
+            highlights: 0,
+        };
+        assert_eq!(select_counts(false, none, client(9, 4)), badge(9, 4));
+        assert_eq!(select_counts(false, SERVER, client(9, 4)), badge(9, 4));
     }
 
     #[test]

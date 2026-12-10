@@ -30,6 +30,7 @@ mod thread_panel;
 mod timeline;
 pub(crate) mod update_banner;
 mod voice_recorder;
+mod welcome;
 mod workspace;
 
 pub use call::{CallHeaderButton, CallView, call_panel};

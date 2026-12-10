@@ -253,6 +253,13 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 ````
 
+### Icons: folds
+
+The icons in `assets/icons/folds/` are the icons of [folds](https://github.com/cinnyapp/folds)
+2.7.3, Cinny's component library, rendered to SVG without changes by
+`docs/reference/tools/gen-icons.mjs`. folds is licensed under the Apache License 2.0, whose text
+is under "Text input: GPUI Kit and GPUI" above.
+
 ### AppImage runtime (AppImage package only)
 
 The `.AppImage` starts with the
