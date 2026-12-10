@@ -6,6 +6,7 @@ mod call_devices;
 mod connections;
 mod explore;
 mod image_viewer;
+mod inbox;
 mod incoming_call;
 mod listing;
 mod lobby;
