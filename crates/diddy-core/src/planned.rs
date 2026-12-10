@@ -15,6 +15,8 @@ pub mod issue {
     pub const EXPLORE_ROOMS: u32 = 47;
     pub const CREATE_SPACE: u32 = 48;
     pub const NOTIFICATIONS_INBOX: u32 = 49;
+    pub const VOICE_MESSAGES: u32 = 54;
+    pub const STICKERS: u32 = 55;
 }
 
 /// The error every planned command returns. The text is shown to the user.
@@ -73,6 +75,32 @@ pub struct CreateSpaceRequest {
     pub address: Option<String>,
 }
 
+/// A recorded voice message, ready to upload.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VoiceClip {
+    pub bytes: Vec<u8>,
+    pub mime_type: String,
+    pub duration_ms: u64,
+    /// Amplitude samples (0..=1024) for the waveform.
+    pub waveform: Vec<u16>,
+}
+
+/// A sticker pack: the user's own, a room's or a global one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StickerPack {
+    pub id: String,
+    pub name: String,
+    pub stickers: Vec<StickerRef>,
+}
+
+/// One sticker of a pack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StickerRef {
+    pub shortcode: String,
+    pub body: String,
+    pub mxc_uri: String,
+}
+
 impl Core {
     /// Searches message text, in one room or in all rooms (#46).
     pub fn search_messages(
@@ -97,6 +125,26 @@ impl Core {
     /// Creates a space and returns its room id (#48).
     pub fn create_space(&self, _request: CreateSpaceRequest) -> CoreFuture<String> {
         planned("Creating a space", issue::CREATE_SPACE)
+    }
+
+    /// Uploads a recorded clip and sends it as a voice message (#54).
+    pub fn send_voice_message(
+        &self,
+        _room_id: String,
+        _clip: VoiceClip,
+        _reply_to: Option<String>,
+    ) -> CoreFuture<()> {
+        planned("Voice messages", issue::VOICE_MESSAGES)
+    }
+
+    /// Sticker packs usable in a room (#55).
+    pub fn sticker_packs(&self, _room_id: Option<String>) -> CoreFuture<Vec<StickerPack>> {
+        planned("Stickers", issue::STICKERS)
+    }
+
+    /// Sends a sticker (#55).
+    pub fn send_sticker(&self, _room_id: String, _sticker: StickerRef) -> CoreFuture<()> {
+        planned("Stickers", issue::STICKERS)
     }
 }
 

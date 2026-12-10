@@ -60,7 +60,8 @@ pub use message_actions::{
 pub use oauth::LoginOptions;
 pub use paths::AppPaths;
 pub use planned::{
-    CreateSpaceRequest, PublicRoom, PublicRooms, SearchHit, SearchResults, not_implemented,
+    CreateSpaceRequest, PublicRoom, PublicRooms, SearchHit, SearchResults, StickerPack, StickerRef,
+    VoiceClip, not_implemented,
 };
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
