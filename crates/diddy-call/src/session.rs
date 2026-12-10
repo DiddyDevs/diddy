@@ -73,6 +73,12 @@ pub struct JoinOptions {
 enum Command {
     SetMuted(bool),
     SetDeafened(bool),
+    /// A member's voice (`screen_share` false) or screen share volume, for us.
+    SetVolume {
+        member: String,
+        screen_share: bool,
+        volume: f32,
+    },
     ScreenShare {
         source: Option<ShareSource>,
         reply: oneshot::Sender<Result<()>>,
@@ -126,6 +132,21 @@ impl CallHandle {
     /// Deafening silences everybody locally.
     pub fn set_deafened(&self, deafened: bool) -> Result<()> {
         self.send(Command::SetDeafened(deafened))
+    }
+
+    /// Plays `member`'s voice, or with `screen_share` their screen share, at
+    /// `volume` (0 to 1) on this device only. Nothing is sent.
+    pub fn set_participant_volume(
+        &self,
+        member: String,
+        screen_share: bool,
+        volume: f32,
+    ) -> Result<()> {
+        self.send(Command::SetVolume {
+            member,
+            screen_share,
+            volume,
+        })
     }
 
     /// Shares `source`, or the default screen (on Wayland: the one picked in
@@ -325,6 +346,7 @@ pub async fn join(
         mic_pump,
         capture,
         playback,
+        volumes: HashMap::new(),
         remote: HashMap::new(),
         video: HashMap::new(),
         screen: None,
@@ -436,6 +458,9 @@ struct Actor {
     mic_pump: JoinHandle<()>,
     capture: Option<Capture>,
     playback: Option<Playback>,
+    /// Volumes set for us only, by (member, screen share); reapplied when the
+    /// speakers change.
+    volumes: HashMap<(String, bool), f32>,
     /// Receiving tasks by (member, stream).
     remote: HashMap<(String, MediaStreamKind), JoinHandle<()>>,
     video: HashMap<(String, VideoSource), RemoteVideo>,
@@ -529,6 +554,15 @@ impl Actor {
                 }
                 self.publish();
             }
+            Command::SetVolume {
+                member,
+                screen_share,
+                volume,
+            } => {
+                let volume = crate::pcm::clamp_volume(volume);
+                self.volumes.insert((member, screen_share), volume);
+                self.apply_volumes();
+            }
             Command::ScreenShare { source, reply } => {
                 let result = self.start_screen_share(source).await;
                 let _ = reply.send(result);
@@ -616,6 +650,19 @@ impl Actor {
         }
     }
 
+    /// Screen shares are received without sound so far, so only voice
+    /// volumes reach the speakers; the others wait for it.
+    fn apply_volumes(&self) {
+        let Some(playback) = &self.playback else {
+            return;
+        };
+        for ((member, screen_share), volume) in &self.volumes {
+            if !screen_share {
+                playback.set_gain(member, *volume);
+            }
+        }
+    }
+
     fn switch_output(&mut self, id: Option<String>) -> Result<()> {
         self.playback = None;
         let open =
@@ -641,6 +688,7 @@ impl Actor {
         if let Some(playback) = &self.playback {
             playback.set_deafened(self.local.deafened);
         }
+        self.apply_volumes();
         // Soundboard clips follow the call to whichever device is open now.
         let _ = self.mic_commands.try_send(MicCommand::Playback(
             self.playback.as_ref().map(Playback::mix),
