@@ -47,6 +47,18 @@ impl Unread {
         }
     }
 
+    /// The sum over `rooms`, as on an account's badge.
+    pub fn of_rooms(rooms: &[RoomSummary]) -> Self {
+        let mut unread = Self::default();
+        for room in rooms {
+            unread.notifications = unread
+                .notifications
+                .saturating_add(Self::of(room).notifications);
+            unread.highlights = unread.highlights.saturating_add(room.unread_highlights);
+        }
+        unread
+    }
+
     fn add(&mut self, room: &RoomSummary) {
         let room = Self::of(room);
         self.notifications += room.notifications;
