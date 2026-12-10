@@ -963,12 +963,23 @@ impl Sidebar {
         };
         let leading = if room.is_direct {
             let seed = room.dm_user_id.clone().unwrap_or_else(|| room.id.clone());
-            Avatar::new(title.clone())
+            // The partner's presence, ringed in the room list's tone (the
+            // avatar's default ring), like the previous client.
+            let presence = room
+                .dm_user_id
+                .as_ref()
+                .and_then(|user_id| self.state.read(cx).presences.get(user_id))
+                .map(|presence| presence.state);
+            let avatar = Avatar::new(title.clone())
                 .seed(seed)
                 .image(room.avatar_url.clone())
                 .tinted()
-                .size(px(24.))
-                .into_any_element()
+                .size(px(24.));
+            match presence {
+                Some(presence) => avatar.presence(presence),
+                None => avatar,
+            }
+            .into_any_element()
         } else {
             div()
                 .size(px(24.))
