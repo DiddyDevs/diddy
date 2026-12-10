@@ -4,10 +4,15 @@
 use diddy_audio::AppSound;
 use diddy_core::settings::{AgentMute, InputMode};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Window, div, px};
+use gpui::{AnyElement, Context, SharedString, Window, div, px};
+
+use diddy_core::planned::issue;
 
 use super::SettingsView;
-use super::kit::{Tone, button, card, row, section, segmented, switch, switch_row};
+use super::kit::{
+    Tone, button, card, disabled_button, hint, not_applied, row, section, segmented, switch,
+    switch_row,
+};
 use crate::components::{h_flex, icon};
 use crate::icons::Icon;
 use crate::settings as prefs;
@@ -157,25 +162,16 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let s = prefs::current(cx);
 
-        let reset_volumes = button(
-            cx,
-            "reset-volumes",
-            "Reset volumes",
-            Tone::Secondary,
-            |_, _, _| {
-                // Volumes of people are not stored yet, so there is nothing to put back.
-            },
-        );
-        let calls = section(
-            "Calls",
-            vec![card(
+        // Nothing to put back until volumes of people can be set.
+        let reset_volumes = disabled_button(cx, "reset-volumes", "Reset volumes", Tone::Secondary);
+        let calls = card(
                 cx,
                 vec![
                     switch_row(
                         cx,
                         "noise-suppression",
                         "Noise suppression",
-                        Some("Removes background noise such as keyboard, fan and room noise from your microphone (RNNoise, open source). It runs inside Diddy and does not turn your music down. Applies the next time you join a call."),
+                        Some("Removes background noise such as keyboard, fan and room noise from your microphone."),
                         s.noise_suppression,
                         |v, _, cx| prefs::edit(cx, |s| s.noise_suppression = v),
                     ),
@@ -183,7 +179,7 @@ impl SettingsView {
                         cx,
                         "voice-processing",
                         "Voice processing",
-                        Some("Echo cancellation, noise suppression and auto gain. Off keeps your music and other apps sounding normal and avoids short audio glitches when you join a call. Turn it on if you use speakers instead of headphones. Applies the next time you join a call."),
+                        Some("Echo cancellation, noise suppression and auto gain, for calls on speakers instead of headphones."),
                         s.voice_processing,
                         |v, _, cx| prefs::edit(cx, |s| s.voice_processing = v),
                     ),
@@ -191,7 +187,7 @@ impl SettingsView {
                         cx,
                         "auto-mic-volume",
                         "Automatic mic volume",
-                        Some("Raises a quiet microphone to a normal speaking level, also while Voice processing is off. Your system microphone slider stays as it is. Turn it off if you play music through your microphone. Applies the next time you join a call."),
+                        Some("Raises a quiet microphone to a normal speaking level."),
                         s.automatic_mic_volume,
                         |v, _, cx| prefs::edit(cx, |s| s.automatic_mic_volume = v),
                     ),
@@ -199,11 +195,26 @@ impl SettingsView {
                     row(
                         cx,
                         "Volumes of people",
-                        Some("Diddy remembers the volume and mute for me you give each person (and their screen share) on this device. Reset puts everyone back to 100 % from their next call on.".into()),
+                        Some(
+                            format!(
+                                "Setting the volume of one person in a call is not implemented yet (#{}).",
+                                issue::CALL_VOLUMES
+                            )
+                            .into(),
+                        ),
                         Some(reset_volumes.into_any_element()),
                     ),
                 ],
-            )],
+        );
+        let calls = section(
+            "Calls",
+            vec![
+                calls,
+                not_applied(
+                    cx,
+                    "Calls always use echo cancellation and noise suppression. The three switches above are",
+                ),
+            ],
         );
 
         // Push to talk.
@@ -226,14 +237,15 @@ impl SettingsView {
         let mut ptt_rows = vec![row(
             cx,
             "Input mode",
-            Some(
-                if ptt {
-                    "You are heard only while you hold the push-to-talk key."
-                } else {
-                    "Your microphone is open while it is on (voice activity)."
-                }
-                .into(),
-            ),
+            Some(if ptt {
+                // The microphone must not look closed while it is open.
+                SharedString::from(format!(
+                    "Push to talk is not implemented yet (#{}): your microphone stays open in calls.",
+                    issue::PUSH_TO_TALK
+                ))
+            } else {
+                "Your microphone is open while it is on (voice activity).".into()
+            }),
             Some(mode),
         )];
         if ptt {
@@ -253,7 +265,7 @@ impl SettingsView {
                     if recording {
                         "Press the key or combination now (Escape cancels)."
                     } else {
-                        "Only while the Diddy window is focused."
+                        "The key is saved for when push to talk works."
                     }
                     .into(),
                 ),
@@ -284,14 +296,19 @@ impl SettingsView {
                 })),
             ));
         }
-        let mut ptt_section = vec![card(cx, ptt_rows)];
-        if ptt {
-            ptt_section.push(super::kit::hint(
-                cx,
-                "Your microphone is off until you hold the key or the microphone button. Full mute wins: holding the key does not lift it.",
-            ));
-        }
-        let push_to_talk = section("Push to talk", ptt_section);
+        let push_to_talk = section(
+            "Push to talk",
+            vec![
+                card(cx, ptt_rows),
+                hint(
+                    cx,
+                    format!(
+                        "Push to talk is not implemented yet (#{}).",
+                        issue::PUSH_TO_TALK
+                    ),
+                ),
+            ],
+        );
 
         // The app's sounds.
         let sounds =
@@ -311,6 +328,13 @@ impl SettingsView {
                     )],
                 )
             };
+        let sounds_note = hint(
+            cx,
+            format!(
+                "Only incoming calls, new messages and mentions play a sound so far (#{}).",
+                issue::APP_SOUNDS
+            ),
+        );
         let sounds_messages = sounds("Sounds: Messages", "sound-messages", &MESSAGES, cx);
         let sounds_calls = sounds("Sounds: Calls", "sound-calls", &CALLS, cx);
         let sounds_controls = sounds("Sounds: Your controls", "sound-controls", &CONTROLS, cx);
@@ -407,7 +431,19 @@ impl SettingsView {
                 |v, _, cx| prefs::edit(cx, |s| s.agent_voice_show_others = v),
             ));
         }
-        let agent = section("Talking to an agent", vec![card(cx, agent_rows)]);
+        let agent = section(
+            "Talking to an agent",
+            vec![
+                card(cx, agent_rows),
+                hint(
+                    cx,
+                    format!(
+                        "Not implemented yet (#{}): calls do not react to the hotkey.",
+                        issue::AGENT_WATCH
+                    ),
+                ),
+            ],
+        );
 
         let watch = section(
             "Watch together",
@@ -425,15 +461,19 @@ impl SettingsView {
                         |v, _, cx| prefs::edit(cx, |s| s.watch_together_sponsorblock = v),
                     )],
                 ),
-                super::kit::hint(
+                hint(
                     cx,
-                    "Watch a YouTube video with everyone in the call. Play, pause and seeking are shared; your volume and quality stay yours.",
+                    format!(
+                        "Watching videos together in a call is not implemented yet (#{}).",
+                        issue::WATCH_TOGETHER
+                    ),
                 ),
             ],
         );
         vec![
             calls,
             push_to_talk,
+            sounds_note,
             sounds_messages,
             sounds_calls,
             sounds_controls,
@@ -569,7 +609,7 @@ fn sound_row(
         .child(icon(Icon::Play, px(14.)))
         .on_click(move |_, _, cx| {
             if let Some(audio) = cx.try_global::<crate::audio::Audio>() {
-                audio.player.play(app_sound);
+                audio.player.audition(app_sound);
             }
         });
     row(

@@ -19,6 +19,7 @@ mod profile;
 mod search;
 mod search_index;
 
+use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -152,7 +153,14 @@ impl SettingsView {
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
         let state = AppState::global(cx);
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this, state, cx| {
+            // Signed out or expired: nothing of this window applies any more.
+            if !matches!(state.read(cx).session, SessionState::LoggedIn { .. }) {
+                this.close(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Search")
@@ -215,6 +223,10 @@ impl SettingsView {
         self.page = Page::Appearance;
         self.confirm_logout = false;
         self.recording = None;
+        self.about = about::AboutState::default();
+        self.appearance.error = None;
+        self.plugins.error = None;
+        self.profile.error = None;
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.focus.focus(window, cx);

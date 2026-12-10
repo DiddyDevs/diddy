@@ -58,7 +58,11 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                this.devices_page.error = result.err().map(|e| format!("{e:#}").into());
+                match result {
+                    // The list may have changed.
+                    Ok(()) => this.devices_page.refresh(&this.state, cx),
+                    Err(err) => this.devices_page.error = Some(format!("{err:#}").into()),
+                }
                 cx.notify();
             })
             .ok();

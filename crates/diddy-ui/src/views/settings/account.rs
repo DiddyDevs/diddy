@@ -139,9 +139,17 @@ impl SettingsView {
         let request = request(self.state.read(cx).core());
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |this, cx| {
+            let blocked = this.update(cx, |this, cx| {
                 this.account.busy = false;
                 this.account.error = result.err().map(|e| format!("{e:#}").into());
+                cx.notify();
+                this.state.read(cx).core().ignored_users()
+            });
+            // The list may have changed.
+            let Ok(blocked) = blocked else { return };
+            let blocked = blocked.await;
+            this.update(cx, |this, cx| {
+                this.account.blocked = Some(blocked.map_err(|e| format!("{e:#}").into()));
                 cx.notify();
             })
             .ok();
@@ -204,6 +212,15 @@ impl SettingsView {
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.pick_profile_picture(cx)),
         );
+        let remove = avatar_url.is_some().then(|| {
+            button(
+                cx,
+                "profile-remove",
+                "Remove",
+                Tone::Quiet,
+                cx.listener(|this, _, _, cx| this.account_change(|core| core.remove_avatar(), cx)),
+            )
+        });
         let picture_row = v_flex()
             .w_full()
             .px(px(16.))
@@ -237,6 +254,7 @@ impl SettingsView {
                                     .child(display_name.clone()),
                             ),
                     )
+                    .children(remove)
                     .child(upload),
             )
             .child(
@@ -279,7 +297,11 @@ impl SettingsView {
                 .into_any_element(),
         );
         let mut profile_rows = vec![picture_row, name_row];
-        if let Some(error) = self.account.error.clone() {
+        let load_error = match &self.account.profile {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if let Some(error) = self.account.error.clone().or(load_error) {
             profile_rows.push(
                 div()
                     .px(px(16.))

@@ -6,14 +6,11 @@ use gpui::{AnyElement, Context, Entity, SharedString, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{self, Tone, button, card, error_line, fs, row, row_with, section, switch_row};
-use crate::components::{InputEvent, TextInput, h_flex, v_flex};
+use crate::components::{InputEvent, TextInput, h_flex};
 use crate::settings as prefs;
-use crate::theme::ActiveTheme as _;
 
 pub struct DeveloperState {
     event_type: Entity<TextInput>,
-    /// Types of the account's global account data, once listed.
-    types: Option<Result<Vec<String>, SharedString>>,
     /// The text of the event being read.
     shown: Option<Result<Option<String>, SharedString>>,
 }
@@ -38,7 +35,6 @@ impl DeveloperState {
         .detach();
         Self {
             event_type,
-            types: None,
             shown: None,
         }
     }
@@ -50,14 +46,10 @@ impl SettingsView {
         if event_type.is_empty() {
             return;
         }
-        let core = self.state.read(cx).core().clone();
-        let types = core.account_data_types(None);
-        let data = core.account_data(None, event_type);
+        let data = self.state.read(cx).core().account_data(None, event_type);
         cx.spawn(async move |this, cx| {
-            let types = types.await;
             let data = data.await;
             this.update(cx, |this, cx| {
-                this.developer.types = Some(types.map_err(|e| format!("{e:#}").into()));
                 this.developer.shown = Some(data.map_err(|e| format!("{e:#}").into()));
                 cx.notify();
             })
@@ -71,7 +63,6 @@ impl SettingsView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
         let s = prefs::current(cx);
         let mut sections = vec![section(
             "Options",
@@ -131,9 +122,7 @@ impl SettingsView {
                 ),
                 None => {}
             }
-            let _ = &theme;
             sections.push(section("Account Data", vec![card(cx, rows)]));
-            let _ = v_flex();
         }
         sections
     }

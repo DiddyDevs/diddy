@@ -1,6 +1,6 @@
 //! Settings → Profile: the profile card editor. Its backend (the hidden
 //! "Diddy Options" room that carries profile cards, badges and name styles)
-//! is DrGablonski's work in draft PR #11; this page is the editor's frame,
+//! is #108 (draft PR #11 has the core half); this page is the editor's frame,
 //! wired to stubs that say so.
 
 use gpui::prelude::*;
@@ -25,7 +25,7 @@ pub struct ProfileState {
     layout: usize,
     /// "Create a new hidden room" or "Use an existing room".
     existing_room: bool,
-    error: Option<SharedString>,
+    pub(super) error: Option<SharedString>,
 }
 
 fn panel(cx: &gpui::App) -> gpui::Div {
@@ -388,7 +388,14 @@ impl SettingsView {
             )
             .into_any_element();
 
-        let mut sections: Vec<AnyElement> = vec![share];
+        let notice = kit::hint(
+            cx,
+            format!(
+                "The profile card is not implemented yet (#{}).",
+                diddy_core::planned::issue::PROFILE_CARD
+            ),
+        );
+        let mut sections: Vec<AnyElement> = vec![notice, share];
         sections.push(
             h_flex()
                 .w_full()

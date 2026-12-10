@@ -39,6 +39,11 @@ pub mod issue {
     pub const PUSH_TO_TALK: u32 = 84;
     pub const SETTINGS_SYNC: u32 = 85;
     pub const CLEAR_CACHE: u32 = 86;
+    pub const CALL_VOLUMES: u32 = 88;
+    pub const WATCH_TOGETHER: u32 = 89;
+    pub const APP_SOUNDS: u32 = 109;
+    /// Settings that are stored but not applied yet.
+    pub const STORED_SETTINGS: u32 = 112;
 }
 
 /// The error every planned command returns. The text is shown to the user.
@@ -171,7 +176,10 @@ impl Core {
 
     /// Sets how a kind of message notifies, silent mode included (#79).
     pub fn set_notify_mode(&self, _target: NotifyTarget, _mode: NotifyMode) -> CoreFuture<()> {
-        planned("Silent notifications", issue::SILENT_NOTIFICATIONS)
+        planned(
+            "Changing this notification rule",
+            issue::SILENT_NOTIFICATIONS,
+        )
     }
 
     /// Types of the account data events of the account or of one room (#78).

@@ -180,7 +180,12 @@ impl SettingsView {
             _ => this
                 .notification_change(|core| core.set_notify_mode(target, NotifyMode::Silent), cx),
         });
-        row(cx, title, None, Some(switcher))
+        row(
+            cx,
+            title,
+            Some("Encrypted and unencrypted.".into()),
+            Some(switcher),
+        )
     }
 
     pub(super) fn notifications_page(
@@ -256,7 +261,9 @@ impl SettingsView {
                         cx,
                         "desktop-notifications",
                         "Desktop Notifications",
-                        Some("Show desktop notifications when messages arrive."),
+                        Some(
+                            "Desktop notifications, their sounds and call ringing on this device.",
+                        ),
                         s.show_notifications,
                         |v, _, cx| prefs::edit(cx, |s| s.show_notifications = v),
                     ),
@@ -280,6 +287,7 @@ impl SettingsView {
             ];
         };
 
+        // One default each: Diddy keeps encrypted and unencrypted rooms alike.
         let default_rows = vec![
             self.default_row(
                 cx,
@@ -291,26 +299,10 @@ impl SettingsView {
             ),
             self.default_row(
                 cx,
-                "default-direct-enc",
-                "1-to-1 Chats (Encrypted)",
-                RoomKind::Direct,
-                NotifyTarget::DirectChatsEncrypted,
-                defaults.direct,
-            ),
-            self.default_row(
-                cx,
                 "default-group",
                 "Rooms",
                 RoomKind::Group,
                 NotifyTarget::Rooms,
-                defaults.group,
-            ),
-            self.default_row(
-                cx,
-                "default-group-enc",
-                "Rooms (Encrypted)",
-                RoomKind::Group,
-                NotifyTarget::RoomsEncrypted,
                 defaults.group,
             ),
         ];
@@ -333,7 +325,8 @@ impl SettingsView {
             .to_owned();
         let unread_mode =
             |this: &Self, cx: &mut Context<Self>, id: &'static str, target: NotifyTarget| {
-                this.mode_switcher(cx, id, Some(0), move |this, index, cx| {
+                // These rules cannot be read yet, so none is marked.
+                this.mode_switcher(cx, id, None, move |this, index, cx| {
                     let mode = [NotifyMode::Sound, NotifyMode::Silent, NotifyMode::Off][index];
                     this.notification_change(move |core| core.set_notify_mode(target, mode), cx);
                 })
@@ -386,7 +379,14 @@ impl SettingsView {
                 Some(format!("\"{local_part}\"")),
                 NotifyTarget::ContainsUsername,
             ),
-            row(cx, "Mention @room", None, Some(room_switcher)),
+            row(
+                cx,
+                "Mention @room",
+                room_mentions
+                    .is_none()
+                    .then(|| "Your homeserver does not offer this setting.".into()),
+                Some(room_switcher),
+            ),
             mention_row(
                 self,
                 cx,
@@ -399,7 +399,16 @@ impl SettingsView {
         let mentions = section_with(
             "Mentions",
             badge_legend(cx, true),
-            vec![card(cx, mention_rows)],
+            vec![
+                card(cx, mention_rows),
+                kit::hint(
+                    cx,
+                    format!(
+                        "Only “Mention @room” can be changed so far (#{}).",
+                        diddy_core::planned::issue::SILENT_NOTIFICATIONS
+                    ),
+                ),
+            ],
         );
 
         // Keywords.

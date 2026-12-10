@@ -369,11 +369,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// "Hide Typing & Read Receipts": both are off.
-    pub fn activity_hidden(&self) -> bool {
-        !self.send_typing_notifications && !self.send_read_receipts
-    }
-
     pub fn sound_enabled(&self, id: &str) -> bool {
         !self.disabled_sounds.iter().any(|sound| sound == id)
     }

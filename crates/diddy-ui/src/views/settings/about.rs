@@ -4,7 +4,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
 
 use super::SettingsView;
-use super::kit::{self, Tone, button, card, error_line, fs, hint, pill, row, section, switch_row};
+use super::kit::{self, Tone, card, error_line, fs, hint, pill, row, section, switch_row};
 use crate::components::{h_flex, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
@@ -134,7 +134,7 @@ impl SettingsView {
                         "sync-settings",
                         "Sync settings between devices",
                         Some(
-                            "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device.",
+                            "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device. Not implemented yet (#85).",
                         ),
                         s.sync_settings,
                         {
@@ -167,16 +167,13 @@ impl SettingsView {
                     row(
                         cx,
                         "Welcome guide",
-                        Some("Show the setup walkthrough for Diddy servers again.".into()),
+                        Some("The setup walkthrough is not available yet (#45).".into()),
                         Some(
-                            button(
+                            kit::disabled_button(
                                 cx,
                                 "welcome-guide",
                                 "Show again",
                                 Tone::Secondary,
-                                |_, _, _| {
-                                    // The onboarding tour is part of #45 section 5.
-                                },
                             )
                             .into_any_element(),
                         ),
@@ -229,7 +226,7 @@ impl SettingsView {
                             cx,
                             "check-updates",
                             "Check for updates",
-                            Some("Look for a newer version when Diddy starts."),
+                            Some("Look for a newer version while Diddy runs."),
                             s.check_updates_at_start,
                             |v, _, cx| prefs::edit(cx, |s| s.check_updates_at_start = v),
                         ),
@@ -289,7 +286,6 @@ impl SettingsView {
         if let Some(error) = self.about.error.clone() {
             sections.push(error_line(cx, error));
         }
-        let _ = kit::COLUMN_WIDTH;
         sections
     }
 }

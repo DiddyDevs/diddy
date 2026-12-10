@@ -10,7 +10,6 @@ use super::kit::{self, Tone, button, card, error_line, fs, row, section};
 use crate::components::{h_flex, icon};
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
 
 #[derive(Default)]
 pub struct EmojisState {
@@ -42,7 +41,6 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
         let packs: Vec<StickerPack> = match &self.emojis.packs {
             Some(Ok(packs)) => packs.clone(),
             _ => Vec::new(),
@@ -160,7 +158,6 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        let _ = &theme;
         sections
     }
 }

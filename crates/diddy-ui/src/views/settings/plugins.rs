@@ -1,6 +1,6 @@
-//! Settings → Plugins. The plugin system itself is DrGablonski's work (draft
-//! PR #8: sandboxed WebAssembly plugins); this page is the previous client's
-//! list and forms, wired to stubs that say so.
+//! Settings → Plugins. The plugin system itself is #107 (draft PR #8:
+//! sandboxed WebAssembly plugins, after 0.1.0); this page is the previous
+//! client's list and forms, wired to stubs that say so.
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, SharedString, Window, div, px};
@@ -30,7 +30,7 @@ pub struct PluginsState {
     address: Entity<TextInput>,
     file_name: Entity<TextInput>,
     source: usize,
-    error: Option<SharedString>,
+    pub(super) error: Option<SharedString>,
 }
 
 impl PluginsState {
@@ -250,7 +250,14 @@ impl SettingsView {
                 ),
             ],
         );
-        let mut sections = vec![built_in, add_plugin, without_hosting];
+        let notice = hint(
+            cx,
+            format!(
+                "Plugins are not implemented yet (#{}).",
+                diddy_core::planned::issue::PLUGINS
+            ),
+        );
+        let mut sections = vec![notice, built_in, add_plugin, without_hosting];
         if let Some(error) = self.plugins.error.clone() {
             sections.push(error_line(cx, error));
         }

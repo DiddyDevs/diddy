@@ -95,91 +95,90 @@ impl SettingsView {
             |index, _, cx| prefs::edit(cx, |s| s.message_spacing = MessageSpacing::ALL[index]),
         );
 
+        let messages = card(
+            cx,
+            vec![
+                row(cx, "Message Layout", None, Some(layout)),
+                row(cx, "Message Spacing", None, Some(spacing)),
+                switch_row(
+                    cx,
+                    "legacy-color",
+                    "Legacy Username Color",
+                    None,
+                    s.legacy_username_color,
+                    |v, _, cx| prefs::edit(cx, |s| s.legacy_username_color = v),
+                ),
+            ],
+        );
         let messages = section(
             "Messages",
-            vec![card(
-                cx,
-                vec![
-                    row(cx, "Message Layout", None, Some(layout)),
-                    row(cx, "Message Spacing", None, Some(spacing)),
-                    switch_row(
-                        cx,
-                        "legacy-color",
-                        "Legacy Username Color",
-                        None,
-                        s.legacy_username_color,
-                        |v, _, cx| prefs::edit(cx, |s| s.legacy_username_color = v),
-                    ),
-                ],
-            )],
+            vec![messages, kit::not_applied(cx, "These options are")],
+        );
+        let timeline = card(
+            cx,
+            vec![
+                switch_row(
+                    cx,
+                    "hide-membership",
+                    "Hide Membership Change",
+                    None,
+                    s.hide_membership_events,
+                    |v, _, cx| prefs::edit(cx, |s| s.hide_membership_events = v),
+                ),
+                switch_row(
+                    cx,
+                    "hide-profile",
+                    "Hide Profile Change",
+                    None,
+                    s.hide_profile_events,
+                    |v, _, cx| prefs::edit(cx, |s| s.hide_profile_events = v),
+                ),
+                switch_row(
+                    cx,
+                    "show-hidden",
+                    "Show Hidden Events",
+                    None,
+                    s.show_hidden_events,
+                    |v, _, cx| prefs::edit(cx, |s| s.show_hidden_events = v),
+                ),
+            ],
         );
         let timeline = section(
             "Timeline",
-            vec![card(
-                cx,
-                vec![
-                    switch_row(
-                        cx,
-                        "hide-membership",
-                        "Hide Membership Change",
-                        None,
-                        s.hide_membership_events,
-                        |v, _, cx| prefs::edit(cx, |s| s.hide_membership_events = v),
-                    ),
-                    switch_row(
-                        cx,
-                        "hide-profile",
-                        "Hide Profile Change",
-                        None,
-                        s.hide_profile_events,
-                        |v, _, cx| prefs::edit(cx, |s| s.hide_profile_events = v),
-                    ),
-                    switch_row(
-                        cx,
-                        "show-hidden",
-                        "Show Hidden Events",
-                        None,
-                        s.show_hidden_events,
-                        |v, _, cx| prefs::edit(cx, |s| s.show_hidden_events = v),
-                    ),
-                ],
-            )],
+            vec![timeline, kit::not_applied(cx, "These options are")],
+        );
+        let media = card(
+            cx,
+            vec![
+                switch_row(
+                    cx,
+                    "no-autoload",
+                    "Disable Media Auto Load",
+                    None,
+                    !s.media_auto_load,
+                    |v, _, cx| prefs::edit(cx, |s| s.media_auto_load = !v),
+                ),
+                switch_row(
+                    cx,
+                    "url-preview",
+                    "Url Preview",
+                    Some("Cards and pictures under links."),
+                    s.url_preview,
+                    |v, _, cx| prefs::edit(cx, |s| s.url_preview = v),
+                ),
+                switch_row(
+                    cx,
+                    "url-preview-enc",
+                    "Url Preview in Encrypted Room",
+                    None,
+                    s.url_preview_encrypted,
+                    |v, _, cx| prefs::edit(cx, |s| s.url_preview_encrypted = v),
+                ),
+            ],
         );
         let media = section(
             "Media & Previews",
-            vec![card(
-                cx,
-                vec![
-                    switch_row(
-                        cx,
-                        "no-autoload",
-                        "Disable Media Auto Load",
-                        None,
-                        !s.media_auto_load,
-                        |v, _, cx| prefs::edit(cx, |s| s.media_auto_load = !v),
-                    ),
-                    switch_row(
-                        cx,
-                        "url-preview",
-                        "Url Preview",
-                        Some(
-                            "Cards and pictures under links. Picture links load straight from the site.",
-                        ),
-                        s.url_preview,
-                        |v, _, cx| prefs::edit(cx, |s| s.url_preview = v),
-                    ),
-                    switch_row(
-                        cx,
-                        "url-preview-enc",
-                        "Url Preview in Encrypted Room",
-                        Some(
-                            "Diddy reads the page itself, the link is not sent to your homeserver.",
-                        ),
-                        s.url_preview_encrypted,
-                        |v, _, cx| prefs::edit(cx, |s| s.url_preview_encrypted = v),
-                    ),
-                ],
-            )],
+            vec![media, kit::not_applied(cx, "These options are")],
         );
 
         let newline_key = if cfg!(target_os = "macos") {
@@ -187,46 +186,51 @@ impl SettingsView {
         } else {
             "Ctrl"
         };
+        let editor = card(
+            cx,
+            vec![
+                switch_row(
+                    cx,
+                    "enter-newline",
+                    "ENTER for Newline",
+                    Some(&format!(
+                        "Use {newline_key} + ENTER to send message and ENTER for newline."
+                    )),
+                    s.enter_for_newline,
+                    |v, _, cx| prefs::edit(cx, |s| s.enter_for_newline = v),
+                ),
+                switch_row(
+                    cx,
+                    "markdown",
+                    "Markdown Formatting",
+                    None,
+                    s.markdown_formatting,
+                    |v, _, cx| prefs::edit(cx, |s| s.markdown_formatting = v),
+                ),
+                switch_row(
+                    cx,
+                    "send-typing",
+                    "Send Typing Notifications",
+                    Some("Let others see when you are typing."),
+                    s.send_typing_notifications,
+                    |v, _, cx| prefs::edit(cx, |s| s.send_typing_notifications = v),
+                ),
+                switch_row(
+                    cx,
+                    "send-receipts",
+                    "Send Read Receipts",
+                    Some("Let others see which messages you have read."),
+                    s.send_read_receipts,
+                    |v, _, cx| prefs::edit(cx, |s| s.send_read_receipts = v),
+                ),
+            ],
+        );
         let editor = section(
             "Editor",
-            vec![card(
-                cx,
-                vec![
-                    switch_row(
-                        cx,
-                        "enter-newline",
-                        "ENTER for Newline",
-                        Some(&format!(
-                            "Use {newline_key} + ENTER to send message and ENTER for newline."
-                        )),
-                        s.enter_for_newline,
-                        |v, _, cx| prefs::edit(cx, |s| s.enter_for_newline = v),
-                    ),
-                    switch_row(
-                        cx,
-                        "markdown",
-                        "Markdown Formatting",
-                        None,
-                        s.markdown_formatting,
-                        |v, _, cx| prefs::edit(cx, |s| s.markdown_formatting = v),
-                    ),
-                    switch_row(
-                        cx,
-                        "hide-activity",
-                        "Hide Typing & Read Receipts",
-                        Some(
-                            "Turn off both typing status and read receipts to keep your activity private.",
-                        ),
-                        s.activity_hidden(),
-                        |v, _, cx| {
-                            prefs::edit(cx, |s| {
-                                s.send_typing_notifications = !v;
-                                s.send_read_receipts = !v;
-                            })
-                        },
-                    ),
-                ],
-            )],
+            vec![
+                editor,
+                kit::not_applied(cx, "ENTER for Newline and Markdown Formatting are"),
+            ],
         );
 
         // Date and time.
@@ -281,22 +285,23 @@ impl SettingsView {
         } else {
             row(cx, "Date Format", None, Some(date_select))
         };
+        let date_time = card(
+            cx,
+            vec![
+                switch_row(
+                    cx,
+                    "hour24",
+                    "24-Hour Time Format",
+                    None,
+                    s.hour24_clock,
+                    |v, _, cx| prefs::edit(cx, |s| s.hour24_clock = v),
+                ),
+                date_row,
+            ],
+        );
         let date_time = section(
             "Date & Time",
-            vec![card(
-                cx,
-                vec![
-                    switch_row(
-                        cx,
-                        "hour24",
-                        "24-Hour Time Format",
-                        None,
-                        s.hour24_clock,
-                        |v, _, cx| prefs::edit(cx, |s| s.hour24_clock = v),
-                    ),
-                    date_row,
-                ],
-            )],
+            vec![date_time, kit::not_applied(cx, "The date format is")],
         );
         vec![messages, timeline, media, editor, date_time]
     }
