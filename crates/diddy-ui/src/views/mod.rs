@@ -26,7 +26,7 @@ pub(crate) mod update_banner;
 mod voice_recorder;
 mod workspace;
 
-pub use call::CallPanel;
+pub use call::{CallHeaderButton, CallView, call_panel};
 pub use connections::OpenConnections;
 pub use login::LoginView;
 pub use root::DiddyRoot;

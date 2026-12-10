@@ -160,6 +160,14 @@ pub struct Theme {
     pub danger_foreground: Hsla,
     pub success: Hsla,
     pub warning: Hsla,
+    /// Soft fills of the call controls: folds `Critical.Container` / `OnContainer`.
+    pub critical_container: Hsla,
+    pub critical_on_container: Hsla,
+    /// Folds `Success.Container` / `OnContainer`.
+    pub success_container: Hsla,
+    pub success_on_container: Hsla,
+    /// Floating material (call bar, call cards): `Surface` at 78 %.
+    pub material: Hsla,
     /// Shadow of the main card and menus (`--diddy-shadow-2`).
     pub shadow: Hsla,
 }
@@ -210,6 +218,11 @@ impl Theme {
             danger_foreground: rgb(0xffffff).into(),
             success: rgb(0x00844c).into(),
             warning: rgb(0xa85400).into(),
+            critical_container: rgb(0xf9e7e7).into(),
+            critical_on_container: rgb(0x890a0a).into(),
+            success_container: rgb(0xe5f3ed).into(),
+            success_on_container: rgb(0x005c35).into(),
+            material: rgba_of(0xffffff, 0.78),
             shadow: rgba_of(0x000000, 0.1),
         }
     }
@@ -261,6 +274,11 @@ impl Theme {
             danger_foreground: rgb(0x401c1c).into(),
             success: rgb(0x85e0ba).into(),
             warning: rgb(0xe3ba91).into(),
+            critical_container: rgb(0x602929).into(),
+            critical_on_container: rgb(0xf5d6d6).into(),
+            success_container: rgb(0x175c3f).into(),
+            success_on_container: rgb(0xccf2e2).into(),
+            material: rgba_of(0x262626, 0.78),
             shadow: rgba_of(0x000000, 0.28),
         }
     }
