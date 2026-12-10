@@ -20,6 +20,7 @@ use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::message_fallback::{fallback_line, location_content};
 use crate::media_model::IMAGE_MAX;
 use crate::message_model::{Available, index_of_event, last_editable, message_text};
 
@@ -225,6 +226,19 @@ impl TimelineView {
                 }
             }
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
+            MessageAction::ViewSource => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::ViewSource {
+                        event_id,
+                        thread_root: None,
+                    });
+                }
+            }
+            MessageAction::Report => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::Report { event_id });
+                }
+            }
         }
     }
 
@@ -793,11 +807,12 @@ fn render_content(
         }
         EventContent::Media(media) => render_media(event, media, IMAGE_MAX.0, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
-        EventContent::Redacted => italic_line("Message deleted".into(), muted),
-        EventContent::UnableToDecrypt => italic_line(
-            "Unable to decrypt this message. Waiting for the key…".into(),
-            theme.warning,
-        ),
+        EventContent::Location { geo_uri, live } => location_content(geo_uri, *live, &theme),
+        content @ (EventContent::Redacted { .. }
+        | EventContent::UnableToDecrypt { .. }
+        | EventContent::Unsupported) => {
+            fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
+        }
         EventContent::State(text) => italic_line(text.clone(), muted),
     }
 }
@@ -860,7 +875,8 @@ impl Render for TimelineView {
         let busy = self.paginating || (!self.loaded && self.room_id.is_some());
         let typing = typing_text(&self.typing);
         let menu = self.menu.clone().map(|(position, event)| {
-            let available = Available::for_event(&event, self.permissions, false);
+            let mut available = Available::for_event(&event, self.permissions, false);
+            available.source = crate::settings::current(cx).developer_tools;
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
             actions::context_menu(position, available, &handler, move |_, cx| {

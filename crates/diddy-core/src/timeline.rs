@@ -14,10 +14,11 @@ use matrix_sdk::Room;
 use matrix_sdk::ruma::events::StateEventContentChange;
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
 use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
-    AnyOtherStateEventContentChange, EventSendState, EventTimelineItem, MembershipChange,
-    MsgLikeKind, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
+    AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
+    MembershipChange, MsgLikeKind, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
     VirtualTimelineItem,
 };
 
@@ -50,11 +51,17 @@ pub enum EventContent {
     },
     /// An image, sticker, video, audio clip or file.
     Media(Box<crate::media_message::MediaContent>),
-    /// Message types we cannot show yet (polls, locations, …) as one line.
+    /// Message types we cannot show yet (polls, …) as one line.
     Placeholder(String),
-    Redacted,
-    /// Keys are missing; the SDK retries when they arrive.
-    UnableToDecrypt,
+    /// A message type or event this client does not know.
+    Unsupported,
+    /// A location, from `m.location` or a live location share.
+    Location { geo_uri: String, live: bool },
+    /// Deleted by its sender, with the reason if one was given.
+    Redacted { reason: Option<String> },
+    /// The event cannot be decrypted. `waiting_for_key` means the key may
+    /// still arrive; the SDK retries then.
+    UnableToDecrypt { waiting_for_key: bool },
     /// Membership and other state changes as one line, e.g. "Alice joined the room".
     State(String),
 }
@@ -307,6 +314,9 @@ impl NameCache {
         order_receipts(&mut receipts);
 
         let mut content = map_content(event.content(), &sender_name);
+        if let EventContent::Redacted { reason } = &mut content {
+            *reason = non_blank(event.redaction_reason());
+        }
         if let Some(EventSendState::NotSentYet {
             progress: Some(progress),
         }) = event.send_state()
@@ -375,10 +385,18 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
                 )
             }
             MsgLikeKind::Poll(_) => EventContent::Placeholder("[Poll]".into()),
-            MsgLikeKind::Redacted => EventContent::Redacted,
-            MsgLikeKind::UnableToDecrypt(_) => EventContent::UnableToDecrypt,
-            MsgLikeKind::Other(_) => EventContent::Placeholder("[Unsupported message]".into()),
-            MsgLikeKind::LiveLocation(_) => EventContent::Placeholder("[Live location]".into()),
+            MsgLikeKind::Redacted => EventContent::Redacted { reason: None },
+            MsgLikeKind::UnableToDecrypt(message) => EventContent::UnableToDecrypt {
+                waiting_for_key: undecryptable_waits_for_key(message),
+            },
+            MsgLikeKind::Other(_) => EventContent::Unsupported,
+            MsgLikeKind::LiveLocation(state) => state
+                .latest_location()
+                .map(|location| EventContent::Location {
+                    geo_uri: location.geo_uri().to_owned(),
+                    live: true,
+                })
+                .unwrap_or(EventContent::Unsupported),
         },
         TimelineItemContent::MembershipChange(change) => {
             let name = change
@@ -408,16 +426,39 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
                 // `notification_type`), so it arrives here as a failure.
                 EventContent::State(call_started(sender))
             } else {
-                EventContent::Placeholder(format!("[Unsupported event: {event_type}]"))
+                EventContent::Unsupported
             }
         }
-        TimelineItemContent::FailedToParseState { event_type, .. } => {
-            EventContent::Placeholder(format!("[Unsupported event: {event_type}]"))
-        }
+        TimelineItemContent::FailedToParseState { .. } => EventContent::Unsupported,
         TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
             EventContent::State(call_started(sender))
         }
     }
+}
+
+/// Whether a decryption failure may still be fixed by a key that is on its way.
+/// Keys that never come (a device we will not trust, history we cannot get)
+/// are a plain failure.
+pub(crate) fn undecryptable_waits_for_key(message: &EncryptedMessage) -> bool {
+    match message {
+        EncryptedMessage::MegolmV1AesSha2 { cause, .. } => utd_cause_waits_for_key(cause),
+        _ => false,
+    }
+}
+
+pub(crate) fn utd_cause_waits_for_key(cause: &UtdCause) -> bool {
+    matches!(
+        cause,
+        UtdCause::Unknown | UtdCause::UnknownDevice | UtdCause::SentBeforeWeJoined
+    )
+}
+
+/// A reason with text in it, trimmed; blank reasons count as none.
+pub(crate) fn non_blank(reason: Option<&str>) -> Option<String> {
+    reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned)
 }
 
 /// Slot the call opens in (`org.matrix.msc4143.rtc.slot`) and the membership
@@ -460,8 +501,11 @@ pub(crate) fn map_message_type(msgtype: &MessageType, edited: bool) -> EventCont
             message(MessageStyle::Emote, &text.body, text.formatted.as_ref())
         }
         MessageType::ServerNotice(notice) => message(MessageStyle::Notice, &notice.body, None),
-        MessageType::Location(c) => EventContent::Placeholder(format!("[Location] {}", c.body)),
-        other => EventContent::Placeholder(format!("[Unsupported message] {}", other.body())),
+        MessageType::Location(c) => EventContent::Location {
+            geo_uri: c.geo_uri.clone(),
+            live: false,
+        },
+        _ => EventContent::Unsupported,
     }
 }
 
@@ -716,8 +760,23 @@ mod tests {
     fn other_unparsable_events_stay_unsupported() {
         assert_eq!(
             map_content(&failed_to_parse("org.example.thing"), "Alice"),
-            EventContent::Placeholder("[Unsupported event: org.example.thing]".into())
+            EventContent::Unsupported
         );
+    }
+
+    #[test]
+    fn keys_that_may_still_arrive_are_waited_for() {
+        assert!(utd_cause_waits_for_key(&UtdCause::Unknown));
+        assert!(utd_cause_waits_for_key(&UtdCause::UnknownDevice));
+        assert!(!utd_cause_waits_for_key(&UtdCause::Malformed));
+        assert!(!utd_cause_waits_for_key(&UtdCause::VerificationViolation));
+    }
+
+    #[test]
+    fn blank_redaction_reasons_count_as_none() {
+        assert_eq!(non_blank(Some("  spam ")), Some("spam".to_owned()));
+        assert_eq!(non_blank(Some("   ")), None);
+        assert_eq!(non_blank(None), None);
     }
 
     #[test]

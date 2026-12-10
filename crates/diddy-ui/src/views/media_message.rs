@@ -12,6 +12,7 @@ use gpui::{
     SharedString, div, img, px,
 };
 
+use super::file_card::{self, download_label};
 use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
 use crate::components::{Button, Spinner, h_flex, v_flex};
@@ -30,7 +31,7 @@ impl EventEmitter<OpenViewer> for TimelineView {}
 impl EventEmitter<OpenViewer> for ThreadPanel {}
 
 /// Width of a file card, where there is room for it.
-const CARD_WIDTH: f32 = 340.;
+const CARD_WIDTH: f32 = file_card::CARD_WIDTH;
 
 /// The body of a media message: picture or card, then the caption. Nothing is
 /// drawn wider than `max_width`. Used by the room timeline and thread panel.
@@ -219,7 +220,8 @@ fn render_poster<V: 'static>(
         .into_any_element()
 }
 
-/// Icon badge, name, details and the save button.
+/// The file card: an extension badge, the name and a round download button
+/// on top, a "Download (size)" button below, as the previous client shows it.
 fn render_card<V: 'static>(
     key: &str,
     media: &MediaContent,
@@ -233,12 +235,10 @@ fn render_card<V: 'static>(
             div()
                 .w(px(CARD_WIDTH.min(max_width)))
                 .max_w_full()
-                .p_2()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
+                .rounded(px(file_card::CARD_RADIUS))
+                .overflow_hidden()
                 .bg(theme.list_hover)
-                .child(file_row(key, media, cx)),
+                .child(file_card_content(key, media, cx)),
         )
         .when(
             matches!(media.kind, MediaKind::Video | MediaKind::Audio),
@@ -254,10 +254,108 @@ fn render_card<V: 'static>(
         .into_any_element()
 }
 
-fn file_row<V: 'static>(key: &str, media: &MediaContent, cx: &mut Context<V>) -> AnyElement {
+/// Header with the badge, name and round download button, then the download
+/// button, then the status of the save or upload.
+fn file_card_content<V: 'static>(
+    key: &str,
+    media: &MediaContent,
+    cx: &mut Context<V>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let state = media_cache::save_state(&media.source, cx);
-    let status = match (&media.upload, &state) {
+    let status = save_status(media, &state, &theme);
+    let saving = matches!(state, Some(SaveState::Saving));
+    let failed = matches!(state, Some(SaveState::Failed(_)));
+    let uploading = media.upload.is_some();
+    let owned = media.clone();
+    let header_button = {
+        let owned = owned.clone();
+        let mut button = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "download-{key}"
+            ))))
+            .size(px(28.))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!saving && !uploading, |el| {
+                el.cursor_pointer()
+                    .hover(|el| el.bg(theme.ghost_hover))
+                    .on_click(move |_, _, cx| media_cache::save(&owned, cx))
+            });
+        button = if saving {
+            button.child(Spinner::new().size(px(14.)).color(theme.foreground))
+        } else {
+            button.child(
+                crate::components::icon(crate::icons::Icon::Download, px(16.)).color(if failed {
+                    theme.danger
+                } else {
+                    theme.foreground
+                }),
+            )
+        };
+        button
+    };
+    v_flex()
+        .child(
+            h_flex()
+                .gap_2()
+                .p_3()
+                .items_center()
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(100.))
+                        .truncate()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(theme.secondary)
+                        .text_xs()
+                        .child(file_badge(media)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(media.filename.clone()),
+                )
+                .child(header_button),
+        )
+        .child(
+            div().px_3().pb_3().child(
+                Button::new(
+                    ElementId::Name(SharedString::from(format!("download-label-{key}"))),
+                    download_label(media.size, failed),
+                )
+                .secondary()
+                .loading(saving)
+                .disabled(uploading)
+                .on_click(move |_, _, cx| media_cache::save(&owned, cx)),
+            ),
+        )
+        .children(status.map(|(text, color)| {
+            div()
+                .px_3()
+                .pb_3()
+                .text_xs()
+                .text_color(color)
+                .child(SharedString::from(text))
+        }))
+        .into_any_element()
+}
+
+/// The line under a file: the upload, the save in progress, or its outcome.
+fn save_status(
+    media: &MediaContent,
+    state: &Option<SaveState>,
+    theme: &crate::theme::Theme,
+) -> Option<(String, gpui::Hsla)> {
+    match (&media.upload, state) {
         (Some(progress), _) => Some((upload_label(*progress), theme.muted_foreground)),
         (None, Some(SaveState::Saving)) => Some(("Saving…".to_owned(), theme.muted_foreground)),
         (None, Some(SaveState::Saved(path))) => {
@@ -267,7 +365,13 @@ fn file_row<V: 'static>(key: &str, media: &MediaContent, cx: &mut Context<V>) ->
             Some((format!("Could not save: {error}"), theme.danger))
         }
         (None, None) => None,
-    };
+    }
+}
+
+fn file_row<V: 'static>(key: &str, media: &MediaContent, cx: &mut Context<V>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let state = media_cache::save_state(&media.source, cx);
+    let status = save_status(media, &state, &theme);
     let saving = matches!(state, Some(SaveState::Saving));
     let uploading = media.upload.is_some();
     let owned = media.clone();

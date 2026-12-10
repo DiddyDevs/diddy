@@ -226,6 +226,53 @@ impl Core {
         })
     }
 
+    /// The event as JSON, for the developer's "View Source". Encrypted events
+    /// come back decrypted, as the timeline holds them. Resolves to `None` if
+    /// the event is not in the timeline (yet).
+    pub fn message_source(
+        &self,
+        room_id: String,
+        thread_root: Option<String>,
+        event_id: String,
+    ) -> CoreFuture<Option<String>> {
+        let core = self.clone();
+        self.run(async move {
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
+                .await?;
+            let id = EventId::parse(&event_id)?;
+            Ok(timeline
+                .item_by_event_id(&id)
+                .await
+                .and_then(|item| item.original_json().map(|raw| raw.json().get().to_owned())))
+        })
+    }
+
+    /// Reports a message to the room's server with a reason, so that the
+    /// server's administrators can act on it. The previous client also sent a
+    /// severity score; the SDK's report request has none, so the server applies
+    /// its own default.
+    pub fn report_message(
+        &self,
+        room_id: String,
+        event_id: String,
+        reason: String,
+    ) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
+            room.report_content(
+                EventId::parse(&event_id)?,
+                Some(crate::message_actions::report_reason(&reason)),
+            )
+            .await?;
+            Ok(())
+        })
+    }
+
     /// What we may do in the room, to decide which message actions to offer.
     pub fn room_permissions(&self, room_id: String) -> CoreFuture<RoomPermissions> {
         let core = self.clone();

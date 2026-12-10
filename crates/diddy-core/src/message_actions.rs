@@ -155,6 +155,17 @@ pub fn can_edit_message(is_own: bool, has_event_id: bool, kind: Editable) -> boo
 /// timeline already strips it for the message itself; this covers quoted
 /// events, edit prefills and copied text. A body that merely starts with a
 /// Markdown quote is left alone, because the fallback always names the user.
+/// The reason sent with a report: the user's text, or the previous client's
+/// fallback when it is blank.
+pub fn report_reason(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        "No reason provided".to_owned()
+    } else {
+        reason.to_owned()
+    }
+}
+
 pub fn strip_reply_fallback(body: &str) -> &str {
     let is_fallback_start = |line: &str| {
         line.starts_with("> <@")
@@ -214,6 +225,8 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
                         quote_snippet(&media_summary(&media), SNIPPET_CHARS)
                     }
                     EventContent::Placeholder(text) => text,
+                    EventContent::Location { .. } => "Location".to_owned(),
+                    EventContent::Unsupported => "Unsupported message".to_owned(),
                     _ => String::new(),
                 }
             }
@@ -221,7 +234,8 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
             MsgLikeKind::UnableToDecrypt(_) => "Unable to decrypt this message".to_owned(),
             MsgLikeKind::Sticker(_) => "[Sticker]".to_owned(),
             MsgLikeKind::Poll(_) => "[Poll]".to_owned(),
-            MsgLikeKind::Other(_) | MsgLikeKind::LiveLocation(_) => "[Unsupported message]".into(),
+            MsgLikeKind::LiveLocation(_) => "Live location".to_owned(),
+            MsgLikeKind::Other(_) => "Unsupported message".into(),
         },
         _ => String::new(),
     }
@@ -469,5 +483,12 @@ mod tests {
         assert!(can_delete_message(false, moderator));
         let muted = RoomPermissions::default();
         assert!(!can_delete_message(true, muted));
+    }
+
+    #[test]
+    fn report_reasons_fall_back_when_blank() {
+        assert_eq!(report_reason("  spam  "), "spam");
+        assert_eq!(report_reason("   "), "No reason provided");
+        assert_eq!(report_reason(""), "No reason provided");
     }
 }
