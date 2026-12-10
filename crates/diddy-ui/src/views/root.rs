@@ -8,8 +8,7 @@ use super::login::{CreateAccount, ResetPassword};
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
 use super::settings::{OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView};
-use super::{LoginView, Workspace};
-use crate::components::{Spinner, v_flex};
+use super::{LoginView, Workspace, auth};
 use crate::idle;
 use crate::settings as prefs;
 use crate::state::AppState;
@@ -218,18 +217,7 @@ impl Render for DiddyRoot {
                 }
             }
             SessionState::LoggedIn { .. } => self.workspace.clone().into_any_element(),
-            SessionState::Restoring => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(Spinner::new())
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Loading session…"),
-                )
-                .into_any_element(),
+            SessionState::Restoring => auth::splash(cx).into_any_element(),
         };
         div()
             .relative()

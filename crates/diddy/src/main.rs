@@ -30,6 +30,7 @@ fn main() -> Result<()> {
 
     // Settings and the soundboard are app-wide, not per account.
     let settings_file = root.settings_file();
+    let window_state_file = root.window_state_file();
     let audio = diddy_ui::audio::Audio::new(root.data_dir());
     let (core, events) = Core::new(paths)?;
 
@@ -38,7 +39,7 @@ fn main() -> Result<()> {
     app.on_reopen(diddy_ui::show_main_window);
     app.run(move |cx: &mut App| {
         cx.set_global(audio);
-        diddy_ui::init(core, events, settings_file, cx);
+        diddy_ui::init(core, events, settings_file, window_state_file, cx);
         install_actions(cx);
         diddy_ui::open_main_window(cx);
         desktop::init(cx);

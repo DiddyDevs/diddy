@@ -8,12 +8,14 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, ParentElement, Pixels,
-    SharedString, Stateful, Styled, Window, div, px, svg,
+    AnyElement, App, Bounds, ClickEvent, Div, ElementId, FontWeight, Hsla, ParentElement, Pixels,
+    SharedString, Stateful, Styled, Window, canvas, div, fill, point, px, size, svg,
 };
 
+use super::connections::OpenConnections;
 use crate::assets::LOGO_MARK;
-use crate::components::{Glyph, h_flex, v_flex};
+use crate::components::{Glyph, Spinner, h_flex, icon, v_flex};
+use crate::icons::Icon;
 use crate::theme::{self, ActiveTheme as _};
 
 /// Width of the sign-in card (folds `AuthCard` maxWidth).
@@ -23,19 +25,125 @@ pub const CONTENT_WIDTH: Pixels = px(402.);
 /// Height of the card header.
 pub const HEADER_HEIGHT: Pixels = px(54.);
 
-/// The whole page: the centred card, the footer links under it.
+/// Distance between the dots behind the sign-in and loading pages (the
+/// previous client's `BackgroundDotPattern`: a dot in every 40 px square).
+pub const DOT_SPACING: f32 = 40.;
+/// Radius of one dot.
+const DOT_RADIUS: f32 = 2.;
+
+/// The whole page: the centred card, the footer links under it, on the dots.
 pub fn page(cx: &App, header_right: AnyElement, content: Div) -> Stateful<Div> {
     let theme = cx.theme();
     v_flex()
         .id("auth-page")
+        .relative()
         .size_full()
         .bg(theme.window)
         .items_center()
         .justify_center()
         .gap(px(16.))
         .overflow_y_scroll()
+        .child(dots(theme.window_dot))
         .child(card(cx, header_right, content))
         .child(footer(cx))
+}
+
+/// What shows while the saved session loads, like the previous client's
+/// splash: the dots, a spinner with "Preparing your login …" and the
+/// connections, and a large "Diddy" at the bottom.
+pub fn splash(cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .relative()
+        .size_full()
+        .bg(theme.window)
+        .text_color(theme.foreground)
+        .child(dots(theme.window_dot))
+        .child(
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(16.))
+                .child(Spinner::new().size(px(36.)))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .line_height(px(22.))
+                        .child("Preparing your login …"),
+                )
+                .child(connections_button(cx)),
+        )
+        .child(
+            h_flex().flex_none().justify_center().p(px(16.)).child(
+                div()
+                    .text_size(px(22.))
+                    .line_height(px(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Diddy"),
+            ),
+        )
+}
+
+/// Opens "Your connections", in the card header and on the splash: the
+/// previous client's 40 px pill with an 18 px link icon and 12 px text.
+pub fn connections_button(cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    h_flex()
+        .id("connections")
+        .h(px(40.))
+        .px(px(16.))
+        .gap(px(4.))
+        .rounded_full()
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(theme.foreground)
+        .cursor_pointer()
+        .hover(|el| el.bg(theme.ghost_hover))
+        .active(|el| el.bg(theme.ghost_active))
+        .child(icon(Icon::Link, px(18.)))
+        .child("Connections")
+        .on_click(|_, window, cx| {
+            cx.stop_propagation();
+            window.dispatch_action(Box::new(OpenConnections), cx);
+        })
+}
+
+/// Centres of the dots that cover `width` × `height`, from the top left: one
+/// in the middle of every [`DOT_SPACING`] square, cut off at the edges as in
+/// the previous client.
+pub fn dot_centers(width: f32, height: f32) -> Vec<(f32, f32)> {
+    let half = DOT_SPACING / 2.;
+    let along = |extent: f32| {
+        (0..)
+            .map(move |ix| half + ix as f32 * DOT_SPACING)
+            .take_while(move |centre| centre - DOT_RADIUS < extent)
+    };
+    along(height)
+        .flat_map(|y| along(width).map(move |x| (x, y)))
+        .collect()
+}
+
+/// The dot pattern as a layer behind its parent's children.
+fn dots(color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let width = f32::from(bounds.size.width);
+            let height = f32::from(bounds.size.height);
+            for (x, y) in dot_centers(width, height) {
+                let origin = bounds.origin + point(px(x - DOT_RADIUS), px(y - DOT_RADIUS));
+                let side = px(2. * DOT_RADIUS);
+                window.paint_quad(
+                    fill(Bounds::new(origin, size(side, side)), color).corner_radii(px(DOT_RADIUS)),
+                );
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 fn card(cx: &App, header_right: AnyElement, content: Div) -> Div {
@@ -210,4 +318,29 @@ pub fn text_link(
         .cursor_pointer()
         .child(label.into())
         .on_click(move |event, window, cx| on_click(event, window, cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dots_sit_in_the_middle_of_every_square() {
+        assert_eq!(dot_centers(80., 40.), vec![(20., 20.), (60., 20.)]);
+    }
+
+    #[test]
+    fn dots_cut_by_the_edge_are_kept() {
+        // The dot at 100 reaches back to 98, inside a 99 px wide area.
+        let row: Vec<f32> = dot_centers(99., 40.).into_iter().map(|(x, _)| x).collect();
+        assert_eq!(row, vec![20., 60., 100.]);
+        // At 98 px it would be outside.
+        assert_eq!(dot_centers(98., 40.).len(), 2);
+    }
+
+    #[test]
+    fn dots_cover_a_window() {
+        assert_eq!(dot_centers(1280., 800.).len(), 32 * 20);
+        assert!(dot_centers(0., 0.).is_empty());
+    }
 }
