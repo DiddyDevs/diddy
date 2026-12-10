@@ -3,9 +3,9 @@ use std::rc::Rc;
 
 use diddy_core::{
     ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
-    InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary, RoomThreads,
-    SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, VerificationFlow,
-    VerificationStage,
+    InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary,
+    RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence,
+    VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};

@@ -112,6 +112,47 @@ pub fn total_unread<'a>(unread: impl IntoIterator<Item = &'a ThreadUnread>) -> T
         })
 }
 
+/// One event of a room as the badge of an encrypted room sees it. There the
+/// SDK counts on its own, thread replies included, and moves that count forward
+/// only for our own events and for receipts that are unthreaded or for the main
+/// timeline, not for the receipts threads are read with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadgeEvent {
+    /// An unthreaded or main-timeline receipt of ours points at it.
+    pub is_receipt_target: bool,
+    pub is_own: bool,
+    /// It can add to the badge: a message or a notification, not an edit, a
+    /// reaction or a redacted message.
+    pub counts: bool,
+    /// For a thread reply, whether the receipt of its thread covers it;
+    /// `None` in the main timeline.
+    pub reply_read: Option<bool>,
+}
+
+/// Where an unthreaded receipt has to go so that the badge of a room that has
+/// been read entirely goes away: the position, from the newest event, of the
+/// newest reply that is still counted. `None` if there is nothing to clear, or
+/// something is unread.
+///
+/// The events are read only as far as the room's read position. If that is not
+/// among them, nothing is known about what lies before, so nothing is sent.
+pub fn catch_up_target(newest_first: impl IntoIterator<Item = BadgeEvent>) -> Option<usize> {
+    let mut target = None;
+    for (position, event) in newest_first.into_iter().enumerate() {
+        if event.is_receipt_target || event.is_own {
+            return target;
+        }
+        if !event.counts {
+            continue;
+        }
+        if event.reply_read != Some(true) {
+            return None;
+        }
+        target.get_or_insert(position);
+    }
+    None
+}
+
 /// One row of the thread list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadListEntry {
@@ -310,6 +351,68 @@ mod tests {
             }
         );
         assert!(!total_unread(&threads[..1]).highlight);
+    }
+
+    const MESSAGE: BadgeEvent = BadgeEvent {
+        is_receipt_target: false,
+        is_own: false,
+        counts: true,
+        reply_read: None,
+    };
+    const READ_UP_TO: BadgeEvent = BadgeEvent {
+        is_receipt_target: true,
+        ..MESSAGE
+    };
+    const READ_REPLY: BadgeEvent = BadgeEvent {
+        reply_read: Some(true),
+        ..MESSAGE
+    };
+    const UNREAD_REPLY: BadgeEvent = BadgeEvent {
+        reply_read: Some(false),
+        ..MESSAGE
+    };
+    const REACTION: BadgeEvent = BadgeEvent {
+        counts: false,
+        ..MESSAGE
+    };
+
+    const OWN: BadgeEvent = BadgeEvent {
+        is_own: true,
+        ..MESSAGE
+    };
+
+    #[test]
+    fn read_replies_after_the_read_position_need_an_unthreaded_receipt() {
+        let events = [REACTION, READ_REPLY, OWN, UNREAD_REPLY];
+        assert_eq!(catch_up_target(events), Some(1));
+        assert_eq!(
+            catch_up_target([READ_REPLY, READ_REPLY, READ_UP_TO]),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn nothing_is_sent_while_something_is_unread() {
+        assert_eq!(catch_up_target([UNREAD_REPLY, READ_UP_TO]), None);
+        assert_eq!(
+            catch_up_target([READ_REPLY, UNREAD_REPLY, READ_UP_TO]),
+            None
+        );
+        // The main timeline is not read yet.
+        assert_eq!(catch_up_target([READ_REPLY, MESSAGE, READ_UP_TO]), None);
+        assert_eq!(catch_up_target([MESSAGE, READ_REPLY, READ_UP_TO]), None);
+    }
+
+    #[test]
+    fn rooms_without_replies_after_the_read_position_are_left_alone() {
+        assert_eq!(catch_up_target([READ_UP_TO]), None);
+        assert_eq!(catch_up_target([REACTION, READ_UP_TO, READ_REPLY]), None);
+    }
+
+    #[test]
+    fn an_unknown_read_position_sends_nothing() {
+        // Older messages that were never loaded may be unread.
+        assert_eq!(catch_up_target([READ_REPLY, READ_REPLY]), None);
     }
 
     fn entry(id: &str, last_activity_ms: u64, is_unread: bool) -> ThreadListEntry {

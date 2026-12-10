@@ -13,7 +13,7 @@ use gpui::{
     SharedString, Subscription, Window, anchored, deferred, div, px,
 };
 
-use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon, unread_badge, v_flex};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::message_model::{
@@ -367,24 +367,10 @@ pub fn reply_quote(
 }
 
 /// The marker of a thread with unread replies: the number of them, or a dot if
-/// it is not known. Coloured like the room list's badge, so a mention stands
-/// out.
+/// it is not known.
 pub fn thread_unread_badge(unread: ThreadUnread, theme: &Theme) -> AnyElement {
-    let color = if unread.highlight {
-        theme.primary
-    } else {
-        theme.muted_foreground
-    };
-    let badge = div().flex_none().rounded_full().bg(color);
-    match thread_unread_count_label(unread.count) {
-        Some(count) => badge
-            .px_1p5()
-            .text_xs()
-            .text_color(theme.background)
-            .child(count),
-        None => badge.size_2(),
-    }
-    .into_any_element()
+    let label = thread_unread_count_label(unread.count).map(SharedString::from);
+    unread_badge(label, unread.highlight, theme).into_any_element()
 }
 
 /// The line under a thread's root message: reply count and latest reply.

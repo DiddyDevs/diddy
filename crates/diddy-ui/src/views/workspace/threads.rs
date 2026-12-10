@@ -1,17 +1,18 @@
 //! The "Threads" button in the room header and the thread list it opens.
 
-use diddy_core::total_unread;
+use diddy_core::{ThreadUnread, total_unread};
 use gpui::prelude::*;
-use gpui::{Entity, Window};
+use gpui::{Entity, Window, px};
 
 use super::Workspace;
-use crate::components::{Button, h_flex};
-use crate::theme::ActiveTheme as _;
+use crate::components::{Tooltip, h_flex, icon_20};
+use crate::icons::Icon;
+use crate::theme::{ActiveTheme as _, radius};
 use crate::views::message_actions::thread_unread_badge;
 use crate::views::thread_list::{ThreadList, ThreadListEvent};
 
 impl Workspace {
-    /// The button, with the number of unread threads on it.
+    /// The header button, with the number of unread threads beside its icon.
     pub(super) fn render_threads_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let state = self.state.read(cx);
         let total = state
@@ -21,19 +22,29 @@ impl Workspace {
             .map(|threads| total_unread(threads.unread.values()))
             .unwrap_or_default();
         let theme = cx.theme().clone();
+        let (hover, active) = (theme.list_hover, theme.list_active);
+        let open = self.message_ui.thread_list.is_some();
         h_flex()
-            .child(
-                Button::new("room-threads", "Threads").ghost().on_click(
-                    cx.listener(|this, _, window, cx| this.toggle_thread_list(window, cx)),
-                ),
-            )
+            .id("room-threads")
+            .h(px(28.))
+            .min_w(px(28.))
+            .px(px(4.))
+            .gap(px(2.))
+            .justify_center()
+            .rounded(radius::CONTROL)
+            .cursor_pointer()
+            .when(open, |el| el.bg(active))
+            .hover(move |el| el.bg(hover))
+            .tooltip(|_, cx| Tooltip::text("Threads", cx))
+            .child(icon_20(Icon::Message))
             .children((total.threads > 0).then(|| {
-                let unread = diddy_core::ThreadUnread {
+                let unread = ThreadUnread {
                     count: total.threads as u64,
                     highlight: total.highlight,
                 };
                 thread_unread_badge(unread, &theme)
             }))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_thread_list(window, cx)))
     }
 
     fn toggle_thread_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {

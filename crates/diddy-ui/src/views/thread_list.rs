@@ -13,7 +13,7 @@ use super::message_actions::thread_unread_badge;
 use crate::components::{Button, Spinner, h_flex, v_flex};
 use crate::message_model::thread_reply_count_label;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme};
+use crate::theme::{ActiveTheme as _, Theme, font_size};
 use crate::timeline_model::local_day_label;
 
 const PANEL_WIDTH: Pixels = px(320.);
@@ -103,7 +103,7 @@ fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use
         .child(
             h_flex()
                 .gap_2()
-                .text_xs()
+                .text_size(px(font_size::CAPTION))
                 .child(
                     line(thread.root_sender.clone())
                         .flex_1()
@@ -125,10 +125,14 @@ fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use
                         .map(|unread| thread_unread_badge(unread, theme)),
                 ),
         )
-        .child(line(thread.root_snippet.clone()).text_sm())
-        .child(line(latest).text_xs().when(thread.unread.is_none(), |el| {
-            el.text_color(theme.muted_foreground)
-        }))
+        .child(line(thread.root_snippet.clone()).text_size(px(font_size::BODY)))
+        .child(
+            line(latest)
+                .text_size(px(font_size::CAPTION))
+                .when(thread.unread.is_none(), |el| {
+                    el.text_color(theme.muted_foreground)
+                }),
+        )
 }
 
 impl Render for ThreadList {

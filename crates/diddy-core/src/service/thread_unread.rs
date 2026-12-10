@@ -6,8 +6,17 @@
 //! arriving with sync and the server's thread list (`/threads`, through the
 //! SDK's `ThreadListService`). How far each one is read comes from the SDK's
 //! event cache and our receipts; the rules are in [`crate::threads`].
+//!
+//! The room's badge (see `room_state::select_counts`) is not made of these
+//! counts and they are not added to it. In rooms in the clear the server counts
+//! thread replies and drops them again with each thread's receipt. In encrypted
+//! rooms the SDK counts, and the watcher sends one more receipt once every
+//! thread is read, see [`Watch::clear_badge`]. The SDK's count starts at the
+//! newest read message of the main timeline, so there a reply older than that
+//! one no longer shows on the badge, only on its thread.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -17,11 +26,13 @@ use futures_util::{FutureExt as _, StreamExt as _};
 use matrix_sdk::Room;
 use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::event_cache::{RoomEventCache, ThreadEventCache};
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as SendReceiptType;
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
 use matrix_sdk::serde_helpers::extract_thread_root;
 use matrix_sdk::sync::RoomUpdate;
+use matrix_sdk_base::serde_helpers::extract_relation;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::thread_list_service::{
     ThreadListItem, ThreadListItemEvent, ThreadListPaginationState, ThreadListService,
@@ -36,8 +47,9 @@ use tracing::warn;
 use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::{ThreadReply, content_snippet};
 use crate::threads::{
-    ReplyCounts, ReplyInfo, RoomThreads, ThreadListEntry, ThreadListState, ThreadReadState,
-    ThreadUnread, count_replies_after, sort_threads, thread_unread,
+    BadgeEvent, ReplyCounts, ReplyInfo, RoomThreads, ThreadListEntry, ThreadListState,
+    ThreadReadState, ThreadUnread, catch_up_target, count_replies_after, sort_threads,
+    thread_unread,
 };
 use crate::timeline::NameCache;
 
@@ -45,10 +57,11 @@ use crate::timeline::NameCache;
 /// sync touches several of the sources at once.
 const SETTLE: Duration = Duration::from_millis(150);
 
-/// The way to the watcher of the open room.
+/// The way to the watchers of the open rooms. One entry per room, so that a
+/// room that finishes opening late does not take another one's place.
 #[derive(Default)]
 pub(super) struct ThreadWatch {
-    current: Mutex<Option<(OwnedRoomId, mpsc::UnboundedSender<Command>)>>,
+    senders: Mutex<HashMap<OwnedRoomId, mpsc::UnboundedSender<Command>>>,
 }
 
 enum Command {
@@ -59,29 +72,27 @@ enum Command {
 }
 
 impl ThreadWatch {
-    fn lock(&self) -> MutexGuard<'_, Option<(OwnedRoomId, mpsc::UnboundedSender<Command>)>> {
-        self.current.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, HashMap<OwnedRoomId, mpsc::UnboundedSender<Command>>> {
+        self.senders.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn start(&self, room_id: OwnedRoomId) -> mpsc::UnboundedReceiver<Command> {
         let (sender, receiver) = mpsc::unbounded_channel();
-        *self.lock() = Some((room_id, sender));
+        self.lock().insert(room_id, sender);
         receiver
     }
 
-    /// Does nothing if another room is watched by now.
+    /// Does nothing if the room is not watched.
     fn send(&self, room_id: &RoomId, command: Command) {
-        if let Some((watched, sender)) = self.lock().as_ref()
-            && watched == room_id
-        {
+        if let Some(sender) = self.lock().get(room_id) {
             // Fails only if the room was closed, and then nobody is looking.
             let _ = sender.send(command);
         }
     }
 
-    /// Ends the watcher.
+    /// Ends the watchers.
     pub(super) fn clear(&self) {
-        *self.lock() = None;
+        self.lock().clear();
     }
 }
 
@@ -208,6 +219,15 @@ impl Core {
                     let threads = watch
                         .snapshot(&list, &shown, loading.is_some(), error.as_deref())
                         .await;
+                    // While the list is loading, unread threads may be missing.
+                    if loading.is_none() && threads.unread.is_empty() {
+                        let kind = if self.inner.public_receipts.load(Ordering::Relaxed) {
+                            SendReceiptType::Read
+                        } else {
+                            SendReceiptType::ReadPrivate
+                        };
+                        watch.clear_badge(kind).await;
+                    }
                     if !sent || threads != shown {
                         sent = true;
                         shown = threads.clone();
@@ -267,6 +287,41 @@ fn thread_root_of(item: &TimelineItem) -> Option<OwnedEventId> {
     }
 }
 
+/// A new message or a notification; edits and redacted messages are neither.
+fn counts_towards_badge(event: &TimelineEvent) -> bool {
+    let raw = event.raw();
+    let redacted = raw
+        .get_field::<serde_json::Value>("unsigned")
+        .ok()
+        .flatten()
+        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some());
+    if redacted || matches!(extract_relation(raw), Some((RelationType::Replacement, _))) {
+        return false;
+    }
+    let is_message = raw
+        .get_field::<String>("type")
+        .ok()
+        .flatten()
+        .is_some_and(|kind| {
+            matches!(
+                kind.as_str(),
+                "m.room.message"
+                    | "m.room.encrypted"
+                    | "m.sticker"
+                    | "m.poll.start"
+                    | "m.poll.end"
+                    | "org.matrix.msc3381.poll.start"
+                    | "org.matrix.msc3381.poll.end"
+            )
+        });
+    is_message
+        || event.push_actions().is_some_and(|actions| {
+            actions
+                .iter()
+                .any(|action| action.should_notify() || action.is_highlight())
+        })
+}
+
 fn newer(a: Option<ReplyInfo>, b: ReplyInfo) -> ReplyInfo {
     match a {
         Some(a) if a.timestamp_ms > b.timestamp_ms => a,
@@ -292,6 +347,9 @@ struct Watch {
     /// mutex only because the streams are not `Sync`; it is never locked.
     changes: Mutex<SelectAll<BoxStream<'static, ()>>>,
     names: NameCache,
+    /// The reply the last receipt of [`Watch::clear_badge`] went to, so it is
+    /// not sent again while sync has not echoed it.
+    caught_up: Option<OwnedEventId>,
 }
 
 impl Watch {
@@ -311,6 +369,7 @@ impl Watch {
             _drop_handles: drop_handles,
             threads: BTreeMap::new(),
             changes: Mutex::default(),
+            caught_up: None,
         })
     }
 
@@ -395,6 +454,89 @@ impl Watch {
             newest = newest.max(time.map(|time| u64::from(time.0)));
         }
         newest
+    }
+
+    /// Events our unthreaded and main-timeline receipts point at.
+    async fn room_receipt_targets(&self) -> HashSet<OwnedEventId> {
+        let own = self.room.own_user_id();
+        let mut targets = HashSet::new();
+        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+            for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+                if let Ok(Some((event_id, _))) =
+                    self.room.load_user_receipt(kind, &thread, own).await
+                {
+                    targets.insert(event_id);
+                }
+            }
+        }
+        targets
+    }
+
+    /// In an encrypted room the badge counts thread replies too, and the
+    /// receipts threads are read with do not move it. Once the whole room is
+    /// read, an unthreaded receipt on the newest counted reply clears it.
+    ///
+    /// Only receipts that came back from sync count here: something that is
+    /// merely assumed to be read must not end up marked as read.
+    async fn clear_badge(&mut self, kind: SendReceiptType) {
+        if !self.room.encryption_state().is_encrypted()
+            || (self.room.num_unread_notifications() == 0 && self.room.num_unread_mentions() == 0)
+        {
+            return;
+        }
+        let events = match self.room_cache.events().await {
+            Ok(events) => events,
+            Err(err) => {
+                warn!("reading the room's events failed: {err:#}");
+                return;
+            }
+        };
+        let targets = self.room_receipt_targets().await;
+        let mut read_up_to = HashMap::new();
+        let mut seen = Vec::new();
+        let mut ids = Vec::new();
+        for event in events.iter().rev() {
+            let reply_read = match extract_thread_root(event.raw()) {
+                Some(root) => {
+                    if !read_up_to.contains_key(&root) {
+                        let time = self
+                            .receipt_time(&ReceiptThread::Thread(root.clone()))
+                            .await;
+                        read_up_to.insert(root.clone(), time);
+                    }
+                    let time = event.timestamp().map(|time| u64::from(time.0));
+                    Some(time.is_some() && read_up_to[&root] >= time)
+                }
+                None => None,
+            };
+            let event_id = event.event_id();
+            let badge_event = BadgeEvent {
+                is_receipt_target: event_id.is_some_and(|id| targets.contains(id)),
+                is_own: event.sender().as_deref() == Some(self.room.own_user_id()),
+                counts: counts_towards_badge(event),
+                reply_read,
+            };
+            ids.push(event_id.map(ToOwned::to_owned));
+            seen.push(badge_event);
+            // Nothing older matters.
+            if badge_event.is_receipt_target || badge_event.is_own {
+                break;
+            }
+        }
+        let Some(target) = catch_up_target(seen).and_then(|position| ids[position].clone()) else {
+            return;
+        };
+        if self.caught_up.as_ref() == Some(&target) {
+            return;
+        }
+        let sent = self
+            .room
+            .send_single_receipt(kind, ReceiptThread::Unthreaded, target.clone())
+            .await;
+        match sent {
+            Ok(()) => self.caught_up = Some(target),
+            Err(err) => warn!("marking the room as read failed: {err:#}"),
+        }
     }
 
     async fn mark_read(&mut self, root: &EventId) {
