@@ -26,7 +26,7 @@ use crate::message_model::{
     Available, ComposerMode, index_of_event, last_editable, message_text, newest_reply,
     outgoing_text,
 };
-use crate::rich_text::{RichText, rich_text_element};
+use crate::rich_text::{EDITED_NOTE, RichText, rich_text_element, text_with_note};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{self as model, RowChange, apply_diff, is_group_start, neighbours};
@@ -553,21 +553,33 @@ impl ThreadPanel {
             } => {
                 let text = match rich {
                     Some(rich) => div()
-                        .child(rich_text_element(&rich, &theme, |_| {}))
+                        .child(if *edited {
+                            rich_text_element(
+                                &(*rich).clone().with_note(EDITED_NOTE),
+                                &theme,
+                                |_| {},
+                            )
+                            .into_any_element()
+                        } else {
+                            rich_text_element(&rich, &theme, |_| {}).into_any_element()
+                        })
                         .into_any_element(),
-                    None => match style {
-                        MessageStyle::Emote => format!("* {} {body}", event.sender.name),
-                        _ => body.clone(),
+                    None => {
+                        let plain = match style {
+                            MessageStyle::Emote => format!("* {} {body}", event.sender.name),
+                            _ => body.clone(),
+                        };
+                        if *edited {
+                            text_with_note(&plain, EDITED_NOTE, muted)
+                        } else {
+                            plain.into_any_element()
+                        }
                     }
-                    .into_any_element(),
                 };
                 div()
                     .when(*style == MessageStyle::Notice, |el| el.text_color(muted))
                     .when(*style == MessageStyle::Emote, |el| el.italic())
                     .child(text)
-                    .when(*edited, |el| {
-                        el.child(div().text_xs().text_color(muted).child(" (edited)"))
-                    })
                     .into_any_element()
             }
             EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),

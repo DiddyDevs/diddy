@@ -12,6 +12,9 @@ use super::parse::{
     Block, Document, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
 };
 
+/// The note after an edited message's text.
+pub const EDITED_NOTE: &str = " (edited)";
+
 /// A parsed Matrix message body. Parsing is pure and can be done away from the UI thread.
 #[derive(Clone, Debug, Default)]
 pub struct RichText {
@@ -35,6 +38,40 @@ impl RichText {
     pub fn emoji_only(&self) -> bool {
         self.document.emoji_only
     }
+
+    /// Appends a muted `note` to the last paragraph, so it sits on the text's
+    /// last line. Without a paragraph to end on, the note becomes one.
+    pub fn with_note(mut self, note: &str) -> Self {
+        let run = InlineRun {
+            text: note.to_owned(),
+            style: RunStyle {
+                muted: true,
+                ..RunStyle::default()
+            },
+            link: None,
+            spoiler_revealed: false,
+        };
+        match self.document.blocks.last_mut() {
+            Some(Block::Paragraph(runs)) => runs.push(run),
+            _ => self.document.blocks.push(Block::Paragraph(vec![run])),
+        }
+        self
+    }
+}
+
+/// Plain `text` followed by a muted `note` in one text run, so the note sits on
+/// the text's last line.
+pub fn text_with_note(text: &str, note: &str, muted: Hsla) -> gpui::AnyElement {
+    let start = text.len();
+    StyledText::new(format!("{text}{note}"))
+        .with_highlights([(
+            start..start + note.len(),
+            gpui::HighlightStyle {
+                color: Some(muted),
+                ..Default::default()
+            },
+        )])
+        .into_any_element()
 }
 
 /// Build GPUI elements from a parsed message. Mention targets are passed to the caller.
@@ -266,6 +303,8 @@ fn make_highlight(
         .unwrap_or({
             if linked {
                 theme.primary
+            } else if style.muted {
+                theme.muted_foreground
             } else {
                 theme.foreground
             }
@@ -310,4 +349,32 @@ fn parse_color(value: &str) -> Option<Hsla> {
     u32::from_str_radix(&expanded, 16)
         .ok()
         .map(|value| rgb(value).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_joins_the_last_paragraph() {
+        let rich = RichText::from_plain("see you").with_note(EDITED_NOTE);
+        let [Block::Paragraph(runs)] = rich.document.blocks.as_slice() else {
+            panic!("expected one paragraph");
+        };
+        let note = runs.last().expect("a note run");
+        assert_eq!(note.text, EDITED_NOTE);
+        assert!(note.style.muted);
+        assert_eq!(runs[0].text, "see you");
+        assert!(!runs[0].style.muted);
+    }
+
+    #[test]
+    fn note_without_text_becomes_its_own_paragraph() {
+        let rich = RichText::from_plain("").with_note(EDITED_NOTE);
+        let [Block::Paragraph(runs)] = rich.document.blocks.as_slice() else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, EDITED_NOTE);
+    }
 }

@@ -12,6 +12,8 @@ pub struct RunStyle {
     pub strike: bool,
     pub code: bool,
     pub spoiler: bool,
+    /// Set by the UI for notes such as "(edited)"; never by the HTML parser.
+    pub muted: bool,
     pub foreground: Option<String>,
     pub background: Option<String>,
 }
@@ -88,6 +90,7 @@ impl Inherited {
             strike: self.style.strike,
             code: self.style.code,
             spoiler: self.style.spoiler,
+            muted: false,
             foreground: color,
             background,
         }
