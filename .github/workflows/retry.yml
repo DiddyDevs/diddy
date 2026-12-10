@@ -1,0 +1,54 @@
+name: Retry
+
+# Re-runs the failed jobs of a CI or Release run that failed only because GitHub had no runner
+# for a job (macOS arm64 runners are often short: the job waits 15 min, then is cancelled) or
+# lost one; the jobs that passed are kept. A real failure is never re-run. The rule is
+# retry_decision in crates/xtask/src/retry.rs: at most three attempts in all.
+#
+# A CI run on main that passes on a re-run starts the nightly check like any other (release.yml).
+# workflow_run only starts workflows of the default branch, so changes here take effect once
+# they are on main.
+
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  retry:
+    name: Re-run after a runner shortage
+    if: >-
+      !github.event.repository.fork && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write # gh run rerun
+      checks: read # the annotations that say why a job failed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # The xtask build that release.yml's plan job saves on main.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: xtask
+          save-if: false
+      - name: Decide and re-run
+        run: cargo run --quiet --profile ci --package xtask -- retry | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
