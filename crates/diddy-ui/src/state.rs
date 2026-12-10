@@ -423,11 +423,7 @@ impl AppState {
             }
             this.update(cx, |state, cx| match room_id {
                 Some(room_id) => state.select_room_when_available(room_id, cx),
-                None => {
-                    if !state.invites.is_empty() {
-                        state.select_rail(RailSelection::Invites, cx);
-                    }
-                }
+                None => state.open_inbox(Some(Page::Invites), cx),
             })
             .ok();
         })
