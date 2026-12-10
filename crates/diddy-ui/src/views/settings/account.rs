@@ -19,6 +19,10 @@ pub struct AccountState {
     profile: Option<Result<OwnProfile, SharedString>>,
     name: Entity<TextInput>,
     accounts: Option<Vec<ConnectionProfile>>,
+    /// The account whose Remove was clicked once.
+    confirm_remove: Option<String>,
+    /// Why opening or removing an account failed.
+    accounts_error: Option<SharedString>,
     contact: Option<Result<Vec<ThirdPartyId>, SharedString>>,
     blocked: Option<Result<Vec<String>, SharedString>>,
     block: Entity<TextInput>,
@@ -60,6 +64,8 @@ impl AccountState {
             profile: None,
             name,
             accounts: None,
+            confirm_remove: None,
+            accounts_error: None,
             contact: None,
             blocked: None,
             block,
@@ -78,6 +84,8 @@ impl AccountState {
     ) {
         self.copied = false;
         self.error = None;
+        self.confirm_remove = None;
+        self.accounts_error = None;
         let core = state.read(cx).core().clone();
         let profile = core.own_profile();
         let accounts = core.connection_profiles();
@@ -112,7 +120,84 @@ impl AccountState {
     }
 }
 
+/// The line under an account: its name and "This window" for the one on
+/// screen, otherwise its name and server.
+pub fn account_detail(account: &ConnectionProfile) -> String {
+    if account.current {
+        format!("{} · This window", account.name)
+    } else if account.server.is_empty() {
+        account.name.clone()
+    } else {
+        format!("{} · {}", account.name, account.server)
+    }
+}
+
 impl SettingsView {
+    /// Shows account `id` in this window in place of the current one.
+    fn open_account(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.account.busy {
+            return;
+        }
+        self.account.busy = true;
+        self.account.accounts_error = None;
+        self.account.confirm_remove = None;
+        let switch = self.state.read(cx).core().switch_account(id);
+        cx.spawn(async move |this, cx| {
+            let result = switch.await;
+            this.update(cx, |this, cx| {
+                this.account.busy = false;
+                match result {
+                    Ok(switched) => {
+                        this.state
+                            .update(cx, |state, cx| state.switch_account(switched, cx));
+                        cx.emit(super::SettingsEvent::Close);
+                    }
+                    Err(_) => {
+                        this.account.accounts_error =
+                            Some("The account could not be opened.".into())
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The first click arms Remove, the second deletes the account with its
+    /// stored login and keys.
+    fn remove_account(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.account.busy {
+            return;
+        }
+        if self.account.confirm_remove.as_ref() != Some(&id) {
+            self.account.confirm_remove = Some(id);
+            cx.notify();
+            return;
+        }
+        self.account.busy = true;
+        self.account.accounts_error = None;
+        self.account.confirm_remove = None;
+        let core = self.state.read(cx).core().clone();
+        cx.spawn(async move |this, cx| {
+            let removed = core.remove_account(id).await;
+            // The entry may be gone even if deleting its data failed.
+            let accounts = core.connection_profiles().await;
+            this.update(cx, |this, cx| {
+                this.account.busy = false;
+                if removed.is_err() {
+                    this.account.accounts_error = Some("The account could not be removed.".into());
+                }
+                if let Ok(accounts) = accounts {
+                    this.account.accounts = Some(accounts);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn save_display_name(&mut self, cx: &mut Context<Self>) {
         let name = self.account.name.read(cx).value().trim().to_owned();
         self.account_change(|core| core.set_display_name(name), cx);
@@ -321,6 +406,7 @@ impl SettingsView {
 
         // Accounts of this app.
         let accounts = self.account.accounts.clone().unwrap_or_default();
+        let armed = self.account.confirm_remove.clone();
         let mut account_rows: Vec<AnyElement> = accounts
             .iter()
             .map(|account| {
@@ -328,35 +414,74 @@ impl SettingsView {
                     .user_id
                     .clone()
                     .unwrap_or_else(|| account.name.clone());
-                let detail = if account.current {
-                    format!("{} · This window", account.name)
-                } else if account.server.is_empty() {
-                    account.name.clone()
-                } else {
-                    format!("{} · {}", account.name, account.server)
-                };
-                row(cx, title, Some(detail.into()), None)
+                let detail = account_detail(account);
+                if account.current {
+                    return row(cx, title, Some(detail.into()), None);
+                }
+                let id = account.id.clone();
+                let open = button(
+                    cx,
+                    SharedString::from(format!("open-account-{}", account.id)),
+                    "Open",
+                    Tone::Secondary,
+                    cx.listener(move |this, _, _, cx| this.open_account(id.clone(), cx)),
+                );
+                let mut actions = h_flex().gap(px(8.)).child(open);
+                if !account.original {
+                    let is_armed = armed.as_deref() == Some(account.id.as_str());
+                    let id = account.id.clone();
+                    actions = actions.child(button(
+                        cx,
+                        SharedString::from(format!("remove-account-{}", account.id)),
+                        if is_armed { "Really remove?" } else { "Remove" },
+                        if is_armed {
+                            Tone::Critical
+                        } else {
+                            Tone::Quiet
+                        },
+                        cx.listener(move |this, _, _, cx| this.remove_account(id.clone(), cx)),
+                    ));
+                }
+                row(
+                    cx,
+                    title,
+                    Some(detail.into()),
+                    Some(actions.into_any_element()),
+                )
             })
             .collect();
         if account_rows.is_empty() {
             account_rows.push(row(cx, user_id.clone(), Some("This window".into()), None));
         }
-        let add_account = button(
+        let add_account = button(cx, "add-account", "Add", Tone::Primary, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::views::OpenConnections), cx)
+        });
+        account_rows.push(row(
             cx,
-            "add-account",
             "Add an account or server",
-            Tone::Secondary,
-            |_, window, cx| window.dispatch_action(Box::new(crate::views::OpenConnections), cx),
+            Some("Sign in with another account".into()),
+            Some(add_account.into_any_element()),
+        ));
+        if let Some(error) = self.account.accounts_error.clone() {
+            account_rows.push(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .child(error_line(cx, error))
+                    .into_any_element(),
+            );
+        }
+        let accounts = section(
+            "Accounts",
+            vec![
+                card(cx, account_rows),
+                kit::hint(
+                    cx,
+                    "Every other account opens in this window with its own login. \
+                     Removing one deletes its saved login and keys; the original login stays.",
+                ),
+            ],
         );
-        account_rows.push(
-            h_flex()
-                .w_full()
-                .px(px(16.))
-                .py(px(14.))
-                .child(add_account)
-                .into_any_element(),
-        );
-        let accounts = section("Accounts", vec![card(cx, account_rows)]);
 
         // Matrix ID.
         let id_for_copy = user_id.clone();
@@ -484,5 +609,35 @@ impl SettingsView {
         }
         let blocked = section("Blocked Users", vec![card(cx, blocked_rows)]);
         vec![profile, accounts, matrix_id, contact, blocked]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(current: bool, server: &str) -> ConnectionProfile {
+        ConnectionProfile {
+            id: "a".into(),
+            name: "@ava:example.org".into(),
+            server: server.into(),
+            user_id: Some("@ava:example.org".into()),
+            signed_in: true,
+            original: false,
+            current,
+        }
+    }
+
+    #[test]
+    fn detail_names_this_window_or_the_server() {
+        assert_eq!(
+            account_detail(&profile(true, "example.org")),
+            "@ava:example.org · This window"
+        );
+        assert_eq!(
+            account_detail(&profile(false, "example.org")),
+            "@ava:example.org · example.org"
+        );
+        assert_eq!(account_detail(&profile(false, "")), "@ava:example.org");
     }
 }
