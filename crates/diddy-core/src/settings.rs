@@ -7,6 +7,7 @@
 //! their defaults, and unknown enum values fall back to the default variant, so
 //! a file written by a newer version still loads in an older one.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -235,6 +236,10 @@ pub struct Settings {
     pub dynamic_page_title: bool,
     /// A collapsible "Direct Messages" section in every space's room list.
     pub direct_messages_in_spaces: bool,
+    /// Room list categories each account folded, by user ID, like the
+    /// previous client's `closedNavCategories` (`home|room`, `space|sub-space`).
+    /// A category that starts folded is listed once opened instead.
+    pub folded_categories: BTreeMap<String, Vec<String>>,
     /// Where animated profile pictures play: `profile-card`, `chat`,
     /// `member-list`, `account` and `calls`; elsewhere they stand still.
     pub animated_avatars: Vec<String>,
@@ -330,6 +335,7 @@ impl Default for Settings {
             background_file: None,
             dynamic_page_title: false,
             direct_messages_in_spaces: false,
+            folded_categories: BTreeMap::new(),
             animated_avatars: ANIMATED_AVATAR_PLACES
                 .iter()
                 .map(|p| (*p).to_owned())
@@ -414,6 +420,30 @@ impl Settings {
         self.disabled_sounds.retain(|sound| sound != id);
         if !enabled {
             self.disabled_sounds.push(id.to_owned());
+        }
+    }
+
+    /// The room list categories `user_id` folded.
+    pub fn folded_categories(&self, user_id: &str) -> HashSet<String> {
+        self.folded_categories
+            .get(user_id)
+            .map(|categories| categories.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Folds or unfolds `category` for `user_id`. An account without folds
+    /// leaves no entry behind.
+    pub fn set_category_folded(&mut self, user_id: &str, category: &str, folded: bool) {
+        let categories = self
+            .folded_categories
+            .entry(user_id.to_owned())
+            .or_default();
+        categories.retain(|stored| stored != category);
+        if folded {
+            categories.push(category.to_owned());
+        }
+        if categories.is_empty() {
+            self.folded_categories.remove(user_id);
         }
     }
 }
@@ -598,6 +628,32 @@ mod tests {
         assert_eq!(settings.disabled_sounds, ["message"]);
     }
 
+    #[test]
+    fn folds_are_kept_per_account() {
+        let mut settings = Settings::default();
+        settings.set_category_folded("@a:x", "home|room", true);
+        settings.set_category_folded("@a:x", "!s|!sub", true);
+        settings.set_category_folded("@b:x", "home|favourite", true);
+        // Folding twice stores it once.
+        settings.set_category_folded("@a:x", "home|room", true);
+        assert_eq!(
+            settings.folded_categories("@a:x"),
+            HashSet::from(["home|room".to_owned(), "!s|!sub".to_owned()])
+        );
+        assert_eq!(
+            settings.folded_categories("@b:x"),
+            HashSet::from(["home|favourite".to_owned()])
+        );
+        assert!(settings.folded_categories("@c:x").is_empty());
+        settings.set_category_folded("@b:x", "home|favourite", false);
+        assert!(!settings.folded_categories.contains_key("@b:x"));
+        settings.set_category_folded("@a:x", "home|room", false);
+        assert_eq!(
+            settings.folded_categories("@a:x"),
+            HashSet::from(["!s|!sub".to_owned()])
+        );
+    }
+
     fn temp_path() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("diddy-settings-{}", random_string(8)));
         dir.join("settings.json")
@@ -652,6 +708,10 @@ mod tests {
             agent_voice_mute: AgentMute::FullMute,
             background_file: Some("/pictures/wall.png".into()),
             check_updates_at_start: false,
+            folded_categories: BTreeMap::from([(
+                "@a:x".to_owned(),
+                vec!["home|room".to_owned(), "!s|!sub".to_owned()],
+            )]),
             ..Settings::default()
         };
         save(&path, &settings).unwrap();

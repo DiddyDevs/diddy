@@ -31,6 +31,23 @@ pub fn invite_rows(invites: &[InviteSummary]) -> Vec<InviteRow<'_>> {
     rows
 }
 
+/// `rows` without the invites of folded groups; their headers stay.
+pub fn unfolded_invite_rows<'a>(
+    rows: Vec<InviteRow<'a>>,
+    folded: impl Fn(&str) -> bool,
+) -> Vec<InviteRow<'a>> {
+    let mut hidden = false;
+    rows.into_iter()
+        .filter(|row| match row {
+            InviteRow::Header(header) => {
+                hidden = folded(header);
+                true
+            }
+            InviteRow::Invite(_) => !hidden,
+        })
+        .collect()
+}
+
 /// Who sent an invite: the profile name, else the Matrix ID.
 pub fn inviter(invite: &InviteSummary) -> Option<&str> {
     invite
@@ -183,6 +200,24 @@ mod tests {
             .collect();
         assert_eq!(rows, ["Direct messages", "!d1", "Rooms", "!r1", "!r2"]);
         assert!(invite_rows(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_folded_invite_group_keeps_only_its_header() {
+        let invites = [
+            invite("!r1", InviteKind::Room, None),
+            invite("!d1", InviteKind::DirectMessage, None),
+            invite("!s1", InviteKind::Space, None),
+        ];
+        let rows: Vec<&str> =
+            unfolded_invite_rows(invite_rows(&invites), |group| group == "Direct messages")
+                .iter()
+                .map(|row| match row {
+                    InviteRow::Header(header) => *header,
+                    InviteRow::Invite(invite) => &invite.room_id,
+                })
+                .collect();
+        assert_eq!(rows, ["Direct messages", "Rooms", "!r1", "Spaces", "!s1"]);
     }
 
     #[test]
