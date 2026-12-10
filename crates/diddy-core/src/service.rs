@@ -40,6 +40,7 @@ pub use register::{
 };
 
 mod accounts;
+mod cache;
 mod create_space;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 
@@ -137,6 +138,8 @@ struct Inner {
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
     profiles: profiles::Profiles,
+    /// Set while [`Core::clear_cache`] runs.
+    clearing_cache: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -216,6 +219,7 @@ impl Core {
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
+                clearing_cache: AtomicBool::new(false),
             }),
         };
         Ok((core, receiver))
