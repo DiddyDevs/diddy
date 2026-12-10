@@ -25,6 +25,7 @@ pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
 pub mod planned;
+pub mod power_tags;
 pub mod presence;
 pub mod profile;
 pub mod room_address;
@@ -68,8 +69,8 @@ pub use media_message::{
     format_size, kind_for_mime, kind_label, media_summary,
 };
 pub use membership::{
-    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
-    MemberSummary, NewRoom, RoomMembers, alias_local_part,
+    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole, MemberSort,
+    MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
@@ -82,6 +83,7 @@ pub use paths::AppPaths;
 pub use planned::{
     DeviceInfo, NotifyMode, NotifyTarget, PluginInfo, ThirdPartyId, not_implemented,
 };
+pub use power_tags::{PowerTag, PowerTags};
 pub use presence::{Presence, PresenceSettings};
 pub use profile::{
     AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,

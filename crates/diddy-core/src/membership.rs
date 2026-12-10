@@ -2,7 +2,11 @@
 //! member lists. The commands that use them are in `service/membership.rs`.
 
 use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::room::{JoinRule, JoinRuleSummary};
+use serde::{Deserialize, Serialize};
+
+use crate::power_tags::PowerTags;
 
 /// Power level from which a member counts as an administrator.
 pub const ADMIN_POWER: i64 = 100;
@@ -69,6 +73,81 @@ impl MemberRole {
     }
 }
 
+/// Where somebody stands in a room, as the member list filters it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Membership {
+    Joined,
+    Invited,
+    /// Left on their own.
+    Left,
+    /// Removed by somebody else.
+    Kicked,
+    Banned,
+}
+
+impl Membership {
+    /// The member list's filter menu, in order.
+    pub const ALL: [Self; 5] = [
+        Self::Joined,
+        Self::Invited,
+        Self::Left,
+        Self::Kicked,
+        Self::Banned,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Joined => "Joined",
+            Self::Invited => "Invited",
+            Self::Left => "Left",
+            Self::Kicked => "Kicked",
+            Self::Banned => "Banned",
+        }
+    }
+
+    /// From a member event: a leave sent by somebody else than the member is
+    /// a kick. `None` for knocks, which the member list does not show.
+    pub fn from_event(state: &MembershipState, sender: &str, member: &str) -> Option<Self> {
+        match state {
+            MembershipState::Join => Some(Self::Joined),
+            MembershipState::Invite => Some(Self::Invited),
+            MembershipState::Leave if sender == member => Some(Self::Left),
+            MembershipState::Leave => Some(Self::Kicked),
+            MembershipState::Ban => Some(Self::Banned),
+            _ => None,
+        }
+    }
+}
+
+/// The order of the member list within a power tag (previous client's sort
+/// menu). Kept in the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberSort {
+    ZToA,
+    /// Latest membership change first.
+    Newest,
+    Oldest,
+    /// Last, because `serde(other)` must be; unknown values map here.
+    #[default]
+    #[serde(other)]
+    AToZ,
+}
+
+impl MemberSort {
+    /// The sort menu, in order.
+    pub const ALL: [Self; 4] = [Self::AToZ, Self::ZToA, Self::Newest, Self::Oldest];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AToZ => "A to Z",
+            Self::ZToA => "Z to A",
+            Self::Newest => "Newest",
+            Self::Oldest => "Oldest",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberSummary {
     pub user_id: String,
@@ -76,8 +155,13 @@ pub struct MemberSummary {
     pub avatar_url: Option<String>,
     /// [`CREATOR_POWER`] for room creators with unlimited power.
     pub power_level: i64,
-    /// Invited but not joined yet.
-    pub invited: bool,
+    pub membership: Membership,
+    /// When the membership last changed, in milliseconds since the Unix
+    /// epoch; unknown for invites seen from outside the room.
+    pub since: Option<u64>,
+    /// Announced itself as a bot in this room
+    /// ([`crate::power_tags::BOT_EVENT`]).
+    pub bot: bool,
 }
 
 impl MemberSummary {
@@ -99,7 +183,8 @@ impl MemberSummary {
     }
 }
 
-/// The joined and invited members of a room, in no particular order.
+/// The members of a room, in no particular order: the joined and invited
+/// ones, and for the member panel also those who left or were banned.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomMembers {
     pub members: Vec<MemberSummary>,
@@ -108,6 +193,8 @@ pub struct RoomMembers {
     /// The server could not be asked, so only the locally known members are
     /// listed.
     pub incomplete: bool,
+    /// The room's own names for power levels.
+    pub power_tags: PowerTags,
 }
 
 /// How somebody who is not in a room can get in.
@@ -372,13 +459,43 @@ mod tests {
     }
 
     #[test]
+    fn memberships_from_member_events() {
+        let alice = "@alice:example.org";
+        let admin = "@admin:example.org";
+        let of = |state, sender| Membership::from_event(&state, sender, alice);
+        assert_eq!(of(MembershipState::Join, alice), Some(Membership::Joined));
+        assert_eq!(
+            of(MembershipState::Invite, admin),
+            Some(Membership::Invited)
+        );
+        assert_eq!(of(MembershipState::Leave, alice), Some(Membership::Left));
+        assert_eq!(of(MembershipState::Leave, admin), Some(Membership::Kicked));
+        assert_eq!(of(MembershipState::Ban, admin), Some(Membership::Banned));
+        assert_eq!(of(MembershipState::Knock, alice), None);
+    }
+
+    #[test]
+    fn member_sort_survives_unknown_values() {
+        let sort: MemberSort = serde_json::from_str("\"newest\"").unwrap();
+        assert_eq!(sort, MemberSort::Newest);
+        let sort: MemberSort = serde_json::from_str("\"by_mood\"").unwrap();
+        assert_eq!(sort, MemberSort::AToZ);
+        assert_eq!(
+            serde_json::to_string(&MemberSort::AToZ).unwrap(),
+            "\"a_to_z\""
+        );
+    }
+
+    #[test]
     fn member_name_falls_back_to_the_local_part() {
         let mut member = MemberSummary {
             user_id: "@alice:example.org".into(),
             display_name: Some("Alice A.".into()),
             avatar_url: None,
             power_level: 0,
-            invited: false,
+            membership: Membership::Joined,
+            since: None,
+            bot: false,
         };
         assert_eq!(member.name(), "Alice A.");
         member.display_name = Some("  ".into());

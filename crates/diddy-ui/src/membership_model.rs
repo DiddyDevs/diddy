@@ -1,9 +1,10 @@
 //! Pure view-model for invites and the member list: grouping, ordering,
 //! filtering and wording, kept free of GPUI so it can be tested.
 
-use std::cmp::Reverse;
-
-use diddy_core::{InviteKind, InviteSummary, MemberSummary};
+use diddy_core::power_tags::power_tag;
+use diddy_core::{
+    InviteKind, InviteSummary, MemberSort, MemberSummary, Membership, PowerTags, Presence,
+};
 
 /// One row of the invite list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,59 +54,191 @@ pub fn invite_description(invite: &InviteSummary) -> String {
     }
 }
 
-/// One row of the member list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MemberRow {
-    Header {
-        label: &'static str,
-        count: usize,
-    },
-    /// Index into the member list.
-    Member(usize),
+/// From this many joined members on, the member list has a search field.
+pub const SEARCH_MIN_MEMBERS: usize = 20;
+
+/// Whether the member list shows its search field: only in bigger rooms, and
+/// as long as something is typed in it.
+pub fn shows_member_search(joined: usize, query: &str) -> bool {
+    joined >= SEARCH_MIN_MEMBERS || !query.is_empty()
 }
 
-/// The order of the member list, as indices: joined before invited, then by
-/// power level, then by name. Sorted once per load; filtering keeps it.
-pub fn member_order(members: &[MemberSummary]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..members.len()).collect();
-    order.sort_by_cached_key(|&ix| {
-        let member = &members[ix];
-        (
-            member.invited,
-            Reverse(member.power_level),
-            member.name().to_lowercase(),
-            member.user_id.clone(),
-        )
-    });
-    order
-}
-
-/// The rows for the members whose name or ID contains `filter`.
-pub fn member_rows(members: &[MemberSummary], order: &[usize], filter: &str) -> Vec<MemberRow> {
-    let needle = filter.trim().to_lowercase();
-    let matches = |ix: &usize| {
-        let member = &members[*ix];
-        needle.is_empty()
-            || member.name().to_lowercase().contains(&needle)
-            || member.user_id.to_lowercase().contains(&needle)
-    };
-    let mut rows = Vec::new();
-    for (invited, label) in [(false, "Joined"), (true, "Invited")] {
-        let section: Vec<usize> = order
-            .iter()
-            .copied()
-            .filter(|&ix| members[ix].invited == invited)
-            .filter(matches)
-            .collect();
-        if !section.is_empty() {
-            rows.push(MemberRow::Header {
-                label,
-                count: section.len(),
-            });
-            rows.extend(section.into_iter().map(MemberRow::Member));
-        }
+/// The chip in the search field: "No Results", "1 Result", "12 Results".
+pub fn search_results_label(count: usize) -> String {
+    match count {
+        0 => "No Results".to_owned(),
+        1 => "1 Result".to_owned(),
+        n => format!("{n} Results"),
     }
-    rows
+}
+
+/// Tooltip of the filter button.
+pub fn filter_title(filter: Membership) -> String {
+    format!("Show: {}", filter.label())
+}
+
+/// Tooltip of the sort button.
+pub fn sort_title(sort: MemberSort) -> String {
+    format!("Sort: {}", sort.label())
+}
+
+/// Shown when nobody has the chosen membership.
+pub fn no_members_label(filter: Membership) -> String {
+    format!("No \"{}\" Members", filter.label())
+}
+
+/// A count as the previous client shows it in the drawer header: 999, 1.2K,
+/// 15K, 3.4M.
+pub fn compact_count(count: usize) -> String {
+    const UNITS: [&str; 5] = ["", "K", "M", "B", "T"];
+    let mut value = count as f64;
+    let mut unit = 0;
+    while unit + 1 < UNITS.len() && (value * 10.).round() / 10. >= 1000. {
+        value /= 1000.;
+        unit += 1;
+    }
+    let rounded = (value * 10.).round() / 10.;
+    if rounded.fract() == 0. {
+        format!("{rounded:.0}{}", UNITS[unit])
+    } else {
+        format!("{rounded:.1}{}", UNITS[unit])
+    }
+}
+
+/// What the member list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemberQuery<'a> {
+    pub filter: Membership,
+    pub sort: MemberSort,
+    /// The search field; empty for none.
+    pub search: &'a str,
+    pub own_user_id: Option<&'a str>,
+}
+
+/// One row of the member list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberRow {
+    /// "Admin — 2", "Bots — 1", "Offline — 7".
+    Header { label: String, count: usize },
+    Member {
+        /// Index into the member list.
+        index: usize,
+        /// In the "Offline" group: drawn dimmed.
+        offline: bool,
+    },
+}
+
+impl MemberRow {
+    pub fn header_text(label: &str, count: usize) -> String {
+        format!("{label} — {count}")
+    }
+}
+
+/// The rows of the member list and how many members they hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MemberList {
+    pub rows: Vec<MemberRow>,
+    /// Members with the chosen membership that match the search.
+    pub matched: usize,
+}
+
+/// The member list like the previous client's: the members with the chosen
+/// membership that match the search, ordered by power level and then by the
+/// chosen sort. Those who are online are grouped under their power tag, bots
+/// follow under "Bots", and everyone offline comes last under "Offline".
+///
+/// `present` tells whether somebody is online (or idle, or busy): `None`
+/// when nothing is known. If nothing is known about anybody but the user,
+/// the server does not share presence and there is no "Offline" group.
+pub fn member_rows(
+    members: &[MemberSummary],
+    tags: &PowerTags,
+    query: &MemberQuery,
+    present: impl Fn(&str) -> Option<bool>,
+) -> MemberList {
+    let needle = query.search.trim().to_lowercase();
+    let names: Vec<String> = members
+        .iter()
+        .map(|member| member.name().to_lowercase())
+        .collect();
+    let mut shown: Vec<usize> = (0..members.len())
+        .filter(|&ix| members[ix].membership == query.filter)
+        .filter(|&ix| {
+            needle.is_empty()
+                || names[ix].contains(&needle)
+                || members[ix].user_id.to_lowercase().contains(&needle)
+        })
+        .collect();
+    shown.sort_by(|&a, &b| {
+        let (left, right) = (&members[a], &members[b]);
+        right
+            .power_level
+            .cmp(&left.power_level)
+            .then_with(|| match query.sort {
+                MemberSort::AToZ => names[a].cmp(&names[b]),
+                MemberSort::ZToA => names[b].cmp(&names[a]),
+                MemberSort::Newest => right.since.cmp(&left.since),
+                MemberSort::Oldest => left.since.cmp(&right.since),
+            })
+            .then_with(|| left.user_id.cmp(&right.user_id))
+    });
+
+    let (bots, people): (Vec<usize>, Vec<usize>) =
+        shown.iter().copied().partition(|&ix| members[ix].bot);
+    let presence: Vec<Option<bool>> = people
+        .iter()
+        .map(|&ix| present(&members[ix].user_id))
+        .collect();
+    let known = people.iter().zip(&presence).any(|(&ix, state)| {
+        state.is_some() && Some(members[ix].user_id.as_str()) != query.own_user_id
+    });
+    let (online, offline): (Vec<usize>, Vec<usize>) = if known {
+        let (online, offline): (Vec<_>, Vec<_>) = people
+            .iter()
+            .zip(&presence)
+            .partition(|(_, state)| **state == Some(true));
+        (
+            online.into_iter().map(|(&ix, _)| ix).collect(),
+            offline.into_iter().map(|(&ix, _)| ix).collect(),
+        )
+    } else {
+        (people, Vec::new())
+    };
+
+    let mut rows = Vec::with_capacity(shown.len() + 8);
+    let mut push_group = |label: String, group: &[usize], offline: bool| {
+        if group.is_empty() {
+            return;
+        }
+        rows.push(MemberRow::Header {
+            label,
+            count: group.len(),
+        });
+        rows.extend(
+            group
+                .iter()
+                .map(|&index| MemberRow::Member { index, offline }),
+        );
+    };
+    for group in online.chunk_by(|&a, &b| members[a].power_level == members[b].power_level) {
+        push_group(
+            power_tag(members[group[0]].power_level, tags).name,
+            group,
+            false,
+        );
+    }
+    push_group("Bots".to_owned(), &bots, false);
+    push_group("Offline".to_owned(), &offline, true);
+    MemberList {
+        rows,
+        matched: shown.len(),
+    }
+}
+
+/// The presence an avatar in the member list shows: only states in which the
+/// member can be reached; offline members have no badge.
+pub fn member_badge(presence: Option<Presence>) -> Option<Presence> {
+    presence.filter(|presence| *presence != Presence::Invisible)
 }
 
 #[cfg(test)]
@@ -156,65 +289,236 @@ mod tests {
         );
     }
 
-    fn member(name: &str, power: i64, invited: bool) -> MemberSummary {
+    fn member(name: &str, power: i64, membership: Membership) -> MemberSummary {
         MemberSummary {
             user_id: format!("@{}:example.org", name.to_lowercase()),
             display_name: Some(name.into()),
             avatar_url: None,
             power_level: power,
-            invited,
+            membership,
+            since: None,
+            bot: false,
         }
     }
 
-    fn names(members: &[MemberSummary], rows: &[MemberRow]) -> Vec<String> {
-        rows.iter()
+    fn names(members: &[MemberSummary], list: &MemberList) -> Vec<String> {
+        list.rows
+            .iter()
             .map(|row| match row {
-                MemberRow::Header { label, count } => format!("{label} {count}"),
-                MemberRow::Member(ix) => members[*ix].name().to_owned(),
+                MemberRow::Header { label, count } => MemberRow::header_text(label, *count),
+                MemberRow::Member { index, offline } => {
+                    let name = members[*index].name();
+                    if *offline {
+                        format!("({name})")
+                    } else {
+                        name.to_owned()
+                    }
+                }
             })
             .collect()
     }
 
+    fn query(search: &str) -> MemberQuery<'_> {
+        MemberQuery {
+            filter: Membership::Joined,
+            sort: MemberSort::AToZ,
+            search,
+            own_user_id: Some("@alice:example.org"),
+        }
+    }
+
     fn members() -> Vec<MemberSummary> {
         vec![
-            member("zoe", 0, false),
-            member("Ivy", 100, true),
-            member("bob", 0, false),
-            member("Mod", 50, false),
-            member("Alice", 0, false),
-            member("Root", 100, false),
+            member("zoe", 0, Membership::Joined),
+            member("Ivy", 100, Membership::Invited),
+            member("bob", 0, Membership::Joined),
+            member("Mod", 50, Membership::Joined),
+            member("Alice", 0, Membership::Joined),
+            member("Root", 100, Membership::Joined),
+            member("Rex", 100, Membership::Joined),
+            member(
+                "Ann",
+                diddy_core::membership::CREATOR_POWER,
+                Membership::Joined,
+            ),
         ]
     }
 
+    const UNKNOWN: fn(&str) -> Option<bool> = |_| None;
+
     #[test]
-    fn joined_first_then_power_then_name() {
+    fn grouped_by_power_tag_then_by_name() {
         let members = members();
-        let rows = member_rows(&members, &member_order(&members), "");
+        let list = member_rows(&members, &PowerTags::new(), &query(""), UNKNOWN);
         assert_eq!(
-            names(&members, &rows),
+            names(&members, &list),
             [
-                "Joined 5",
+                "Founder — 1",
+                "Ann",
+                "Admin — 2",
+                "Rex",
                 "Root",
+                "Moderator — 1",
                 "Mod",
+                "Member — 3",
                 "Alice",
                 "bob",
                 "zoe",
-                "Invited 1",
-                "Ivy"
+            ]
+        );
+        assert_eq!(list.matched, 7);
+    }
+
+    #[test]
+    fn room_tags_name_the_groups() {
+        let members = members();
+        let tags = diddy_core::power_tags::parse_power_tags(&serde_json::json!({
+            "100": { "name": "Crew" },
+        }));
+        let list = member_rows(&members, &tags, &query("@r"), UNKNOWN);
+        assert_eq!(names(&members, &list), ["Crew — 2", "Rex", "Root"]);
+    }
+
+    #[test]
+    fn offline_members_and_bots_come_last() {
+        let mut members = members();
+        members[6].bot = true; // Rex
+        let online = ["@zoe:example.org", "@root:example.org", "@rex:example.org"];
+        let present = |id: &str| match id {
+            "@ann:example.org" => None,
+            id => Some(online.contains(&id)),
+        };
+        let list = member_rows(&members, &PowerTags::new(), &query(""), present);
+        assert_eq!(
+            names(&members, &list),
+            [
+                "Admin — 1",
+                "Root",
+                "Member — 1",
+                "zoe",
+                "Bots — 1",
+                "Rex",
+                // Unknown presence counts as offline once others have one.
+                "Offline — 4",
+                "(Ann)",
+                "(Mod)",
+                "(Alice)",
+                "(bob)",
             ]
         );
     }
 
     #[test]
-    fn filter_matches_name_or_id_and_drops_empty_sections() {
+    fn without_presence_from_others_nobody_is_offline() {
+        let members = members();
+        // Only the user's own presence is known.
+        let present = |id: &str| (id == "@alice:example.org").then_some(true);
+        let list = member_rows(&members, &PowerTags::new(), &query(""), present);
+        assert!(
+            !names(&members, &list)
+                .iter()
+                .any(|row| row.starts_with("Offline"))
+        );
+    }
+
+    #[test]
+    fn filter_by_membership_and_search_by_name_or_id() {
         let mut members = members();
         members[0].display_name = Some("Someone Else".into());
-        let order = member_order(&members);
-        let filtered = |filter| names(&members, &member_rows(&members, &order, filter));
-        assert_eq!(filtered(" ALI "), ["Joined 1", "Alice"]);
+        let list = |filter, search| {
+            let query = MemberQuery {
+                filter,
+                ..query(search)
+            };
+            names(
+                &members,
+                &member_rows(&members, &PowerTags::new(), &query, UNKNOWN),
+            )
+        };
+        assert_eq!(list(Membership::Joined, " ALI "), ["Member — 1", "Alice"]);
         // By ID, although the display name differs.
-        assert_eq!(filtered("@zoe"), ["Joined 1", "Someone Else"]);
-        assert_eq!(filtered("ivy"), ["Invited 1", "Ivy"]);
-        assert!(filtered("nobody").is_empty());
+        assert_eq!(
+            list(Membership::Joined, "@zoe"),
+            ["Member — 1", "Someone Else"]
+        );
+        assert_eq!(list(Membership::Invited, ""), ["Admin — 1", "Ivy"]);
+        assert!(list(Membership::Invited, "bob").is_empty());
+        assert!(list(Membership::Banned, "").is_empty());
+    }
+
+    #[test]
+    fn sorts_within_a_power_level() {
+        let mut members = vec![
+            member("b", 0, Membership::Left),
+            member("a", 0, Membership::Left),
+            member("c", 0, Membership::Left),
+            member("boss", 100, Membership::Left),
+        ];
+        members[0].since = Some(300);
+        members[1].since = Some(100);
+        members[2].since = Some(200);
+        let order = |sort| {
+            let query = MemberQuery {
+                filter: Membership::Left,
+                sort,
+                ..query("")
+            };
+            names(
+                &members,
+                &member_rows(&members, &PowerTags::new(), &query, UNKNOWN),
+            )
+        };
+        assert_eq!(
+            order(MemberSort::AToZ),
+            ["Admin — 1", "boss", "Member — 3", "a", "b", "c"]
+        );
+        assert_eq!(order(MemberSort::ZToA)[2..], ["Member — 3", "c", "b", "a"]);
+        assert_eq!(
+            order(MemberSort::Newest)[2..],
+            ["Member — 3", "b", "c", "a"]
+        );
+        assert_eq!(
+            order(MemberSort::Oldest)[2..],
+            ["Member — 3", "a", "c", "b"]
+        );
+    }
+
+    #[test]
+    fn wording() {
+        assert_eq!(search_results_label(0), "No Results");
+        assert_eq!(search_results_label(1), "1 Result");
+        assert_eq!(search_results_label(12), "12 Results");
+        assert_eq!(filter_title(Membership::Joined), "Show: Joined");
+        assert_eq!(sort_title(MemberSort::AToZ), "Sort: A to Z");
+        assert_eq!(
+            no_members_label(Membership::Kicked),
+            "No \"Kicked\" Members"
+        );
+    }
+
+    #[test]
+    fn search_only_in_bigger_rooms() {
+        assert!(!shows_member_search(19, ""));
+        assert!(shows_member_search(20, ""));
+        // Stays while something is typed, e.g. after members left.
+        assert!(shows_member_search(3, "a"));
+    }
+
+    #[test]
+    fn compact_counts() {
+        assert_eq!(compact_count(5), "5");
+        assert_eq!(compact_count(999), "999");
+        assert_eq!(compact_count(1000), "1K");
+        assert_eq!(compact_count(1234), "1.2K");
+        assert_eq!(compact_count(15_000), "15K");
+        assert_eq!(compact_count(999_960), "1M");
+        assert_eq!(compact_count(3_400_000), "3.4M");
+    }
+
+    #[test]
+    fn only_reachable_members_have_a_badge() {
+        assert_eq!(member_badge(Some(Presence::Idle)), Some(Presence::Idle));
+        assert_eq!(member_badge(Some(Presence::Invisible)), None);
+        assert_eq!(member_badge(None), None);
     }
 }

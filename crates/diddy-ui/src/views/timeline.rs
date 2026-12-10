@@ -290,7 +290,7 @@ impl TimelineView {
                 self.apply_update(update, cx);
                 self.mark_read(window.is_window_active(), cx);
             }
-            CoreEvent::Typing { room_id, users } if self.is_current(room_id) => {
+            CoreEvent::Typing { room_id, users, .. } if self.is_current(room_id) => {
                 self.typing = users.clone();
                 cx.notify();
             }

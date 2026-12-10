@@ -27,6 +27,7 @@ mod thread_list;
 mod thread_panel;
 mod timeline;
 pub(crate) mod update_banner;
+mod user_menu;
 mod voice_recorder;
 mod workspace;
 

@@ -128,6 +128,8 @@ pub enum CoreEvent {
     Typing {
         room_id: String,
         users: Vec<String>,
+        /// Their IDs, in the same order.
+        user_ids: Vec<String>,
     },
     /// Group-call state: who is in a room's call, and our own call.
     Call(diddy_call::CallEvent),

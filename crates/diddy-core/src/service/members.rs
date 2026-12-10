@@ -1,20 +1,27 @@
-//! The member list of the room whose member panel is open, kept up to date.
+//! The member list of the room whose member panel is open, kept up to date,
+//! with the room's power tags and bots.
 
+use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
 use matrix_sdk::ruma::RoomId;
-use matrix_sdk::ruma::events::room::member::MembershipState;
+use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::sync::{RoomUpdate, State};
 use matrix_sdk::{Room, RoomMemberships};
+use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 use tracing::warn;
 
 use super::membership::power_level;
 use super::{Core, CoreEvent};
-use crate::membership::{MemberSummary, RoomMembers};
+use crate::membership::{MemberSummary, Membership, RoomMembers};
+use crate::power_tags::{
+    BOT_COMMANDS_EVENT, BOT_EVENT, POWER_TAGS_EVENT, PowerTags, announces_bot, parse_power_tags,
+};
 
 /// A busy room changes many members at once; they are reported together.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -66,7 +73,7 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
-            load_members(&room).await
+            load_members(&room, false).await
         })
     }
 
@@ -104,7 +111,7 @@ impl Core {
             }
         };
         loop {
-            let result = load_members(&room).await.map_err(|err| {
+            let result = load_members(&room, true).await.map_err(|err| {
                 warn!("loading the members failed: {err:#}");
                 format!("Could not load the members: {err}")
             });
@@ -125,35 +132,104 @@ impl Core {
     }
 }
 
-async fn load_members(room: &Room) -> Result<RoomMembers> {
+/// The joined and invited members, and with `all` also those who left, were
+/// kicked or were banned.
+async fn load_members(room: &Room, all: bool) -> Result<RoomMembers> {
+    let memberships = if all {
+        RoomMemberships::JOIN
+            | RoomMemberships::INVITE
+            | RoomMemberships::LEAVE
+            | RoomMemberships::BAN
+    } else {
+        RoomMemberships::ACTIVE
+    };
     // The first form asks the server, because sync only sends the members
     // needed to show recent messages.
-    let (members, incomplete) = match room.members(RoomMemberships::ACTIVE).await {
+    let (members, incomplete) = match room.members(memberships).await {
         Ok(members) => (members, false),
         Err(err) => {
             warn!("fetching the members failed: {err:#}");
-            (room.members_no_sync(RoomMemberships::ACTIVE).await?, true)
+            (room.members_no_sync(memberships).await?, true)
         }
     };
     let can_invite = room
         .power_levels_or_default()
         .await
         .user_can_invite(room.own_user_id());
+    let bots = room_bots(room).await;
     let members = members
         .iter()
-        .map(|member| MemberSummary {
-            user_id: member.user_id().to_string(),
-            display_name: member.display_name().map(str::to_owned),
-            avatar_url: member.avatar_url().map(|url| url.to_string()),
-            power_level: power_level(member.power_level()),
-            invited: *member.membership() == MembershipState::Invite,
+        .filter_map(|member| {
+            let event = member.event();
+            let user_id = member.user_id().to_string();
+            Some(MemberSummary {
+                membership: Membership::from_event(
+                    member.membership(),
+                    event.sender().as_str(),
+                    &user_id,
+                )?,
+                since: event.origin_server_ts().map(|ts| ts.0.into()),
+                bot: bots.contains(&user_id),
+                display_name: member.display_name().map(str::to_owned),
+                avatar_url: member.avatar_url().map(|url| url.to_string()),
+                power_level: power_level(member.power_level()),
+                user_id,
+            })
         })
         .collect();
     Ok(RoomMembers {
         members,
         can_invite,
         incomplete,
+        power_tags: room_power_tags(room).await,
     })
+}
+
+fn state_json(event: &RawAnySyncOrStrippedState) -> Option<Value> {
+    match event {
+        RawAnySyncOrStrippedState::Sync(raw) => raw.deserialize_as_unchecked().ok(),
+        RawAnySyncOrStrippedState::Stripped(raw) => raw.deserialize_as_unchecked().ok(),
+    }
+}
+
+/// The room's own power tags; none if they cannot be read.
+async fn room_power_tags(room: &Room) -> PowerTags {
+    match room
+        .get_state_event(StateEventType::from(POWER_TAGS_EVENT), "")
+        .await
+    {
+        Ok(event) => event
+            .as_ref()
+            .and_then(state_json)
+            .and_then(|event| event.get("content").map(parse_power_tags))
+            .unwrap_or_default(),
+        Err(err) => {
+            warn!("reading the power tags failed: {err:#}");
+            PowerTags::new()
+        }
+    }
+}
+
+/// The users who announced themselves as bots in the room.
+async fn room_bots(room: &Room) -> HashSet<String> {
+    let mut bots = HashSet::new();
+    for kind in [BOT_EVENT, BOT_COMMANDS_EVENT] {
+        let events = match room.get_state_events(StateEventType::from(kind)).await {
+            Ok(events) => events,
+            Err(err) => {
+                warn!("reading the bots failed: {err:#}");
+                continue;
+            }
+        };
+        for event in events.iter().filter_map(state_json) {
+            let text = |field: &str| event.get(field).and_then(Value::as_str).unwrap_or_default();
+            let content = event.get("content").unwrap_or(&Value::Null);
+            if announces_bot(text("state_key"), text("sender"), content) {
+                bots.insert(text("state_key").to_owned());
+            }
+        }
+    }
+    bots
 }
 
 /// Whether a sync update can have changed the member list. Most are messages,
@@ -181,7 +257,10 @@ fn changes_members(update: &RoomUpdate) -> bool {
 }
 
 fn is_member_type(event_type: &str) -> bool {
-    matches!(event_type, "m.room.member" | "m.room.power_levels")
+    matches!(
+        event_type,
+        "m.room.member" | "m.room.power_levels" | POWER_TAGS_EVENT | BOT_EVENT | BOT_COMMANDS_EVENT
+    )
 }
 
 #[cfg(test)]
@@ -192,6 +271,8 @@ mod tests {
     fn only_member_and_power_level_events_reload() {
         assert!(is_member_type("m.room.member"));
         assert!(is_member_type("m.room.power_levels"));
+        assert!(is_member_type("in.cinny.room.power_level_tags"));
+        assert!(is_member_type("dev.diddy.bot"));
         assert!(!is_member_type("m.room.message"));
         assert!(!is_member_type("m.reaction"));
     }

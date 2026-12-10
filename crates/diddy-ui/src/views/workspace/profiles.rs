@@ -16,7 +16,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let card = cx.new(|cx| ProfileCard::new(user, window, cx));
+        let card = cx.new(|cx| ProfileCard::new(user.clone(), window, cx));
         cx.subscribe_in(
             &card,
             window,
@@ -28,6 +28,7 @@ impl Workspace {
             },
         )
         .detach();
+        self.member_panel_shows_profile(&user.id, &card, cx);
         self.profile_card = Some(card);
         cx.notify();
     }

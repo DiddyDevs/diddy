@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use diddy_core::{Mention, Outgoing, TextKind};
+use diddy_core::{Membership, Mention, Outgoing, TextKind};
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, ScrollHandle, Window, div, px, relative};
@@ -270,7 +270,10 @@ impl Workspace {
                 if state.selected_room.as_ref() != Some(room) {
                     return Vec::new();
                 }
-                for member in members.iter().filter(|member| !member.invited) {
+                for member in members
+                    .iter()
+                    .filter(|member| member.membership == Membership::Joined)
+                {
                     let name = member.name().to_owned();
                     let Some(rank) = rank(&[&name, &member.user_id], &query.text) else {
                         continue;

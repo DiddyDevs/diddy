@@ -373,6 +373,7 @@ impl Core {
                     self.emit(CoreEvent::Typing {
                         room_id: room_id.to_string(),
                         users,
+                        user_ids: user_ids.iter().map(ToString::to_string).collect(),
                     });
                 }
                 Err(RecvError::Lagged(_)) => {}
