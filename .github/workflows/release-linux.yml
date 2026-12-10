@@ -109,7 +109,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
-      # Comes with the runtime and SDK the manifest names, so nothing is downloaded from Flathub.
+      # Comes with flatpak-builder and the runtime and SDK the manifest names.
       image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
     steps:
@@ -121,10 +121,24 @@ jobs:
         with:
           name: linux-binary
           path: target/release
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+      # flatpak-builder directly, not flatpak/flatpak-github-actions: that action always passes
+      # --install-deps-from=flathub, which updates the container's runtime and SDK whenever
+      # Flathub has newer ones, and the update fails in the container ("Invalid cross-device
+      # link"). The installed ones are what this build needs.
+      - name: Build the bundle
+        env:
+          BUNDLE: Diddy-${{ needs.build.outputs.version }}-x86_64.flatpak
+        run: |
+          flatpak-builder --repo=repo --disable-rofiles-fuse --force-clean --default-branch=master \
+            --subject="Built from $GITHUB_SHA" build-dir packaging/flatpak/app.diddy.Diddy.yml
+          mkdir -p dist
+          flatpak build-bundle repo "dist/$BUNDLE" app.diddy.Diddy master \
+            --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+          ls -la dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          bundle: Diddy-${{ needs.build.outputs.version }}-x86_64.flatpak
-          manifest-path: packaging/flatpak/app.diddy.Diddy.yml
-          artifact-name: diddy-linux-flatpak
-          # Nothing worth caching: the build only copies files.
-          cache: false
+          name: diddy-linux-flatpak
+          path: dist/*.flatpak
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

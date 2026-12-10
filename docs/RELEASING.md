@@ -119,14 +119,19 @@ already takes half of it, so:
 - Release builds keep **no** Rust cache. A release build cache is as large as a CI one (the
   macOS one held two targets, 2.2 GB, and a new one was saved for every lockfile change), and
   three of them had pushed the CI caches out. Release builds compile from scratch instead:
-  about 15 min on Linux, 20 min per macOS architecture and 22 min on Windows, so a whole release
-  takes about 26 min. A warm cache would save roughly 10 min per platform, which matters less
-  for a nightly than fast pull request checks.
+  about 15 min for the Linux binary, 27 to 31 min per macOS architecture and 31 min on Windows,
+  so a whole release takes about 33 min. A warm cache would save 10 to 15 min per platform,
+  which matters less for a nightly than fast pull request checks.
+- `[profile.release]` keeps `codegen-units = 1`. 16 units (measured 2026-12-10) made the cold
+  builds about 7 min faster but not the final ThinLTO step, and the `.dmg` grew from 87 to
+  104 MB.
 - Small, stable caches only: the xtask build for `plan` and `finalize` (`shared-key: xtask`) and
   the pinned `cargo-deb`/`cargo-generate-rpm` binaries of the Linux release build.
 - macOS builds arm64 and x86_64 in two parallel jobs and joins them in a third
   (`packaging/macos/build-app.sh` with `DIDDY_BINARY_ARM64`/`DIDDY_BINARY_X86_64`).
-- The Flatpak packs the Linux release binary instead of compiling it a second time.
+- The Flatpak packs the Linux release binary instead of compiling it a second time. It runs
+  `flatpak-builder` in the `freedesktop-26.08` container without `--install-deps-from`: the
+  container has the runtime and SDK, and updating them there fails.
 
 `gh cache list` shows what is stored; `gh api repos/DiddyDevs/diddy/actions/cache/usage` the total.
 
