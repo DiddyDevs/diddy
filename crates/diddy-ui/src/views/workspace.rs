@@ -796,16 +796,7 @@ impl Workspace {
     fn render_room(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(room) = self.state.read(cx).selected_room().cloned() else {
-            return v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Select a room."),
-                )
-                .into_any_element();
+            return super::welcome::welcome_page(cx);
         };
 
         let (call_view, chat) = {
@@ -924,8 +915,10 @@ impl Render for Workspace {
                 .text_color(theme.danger_foreground)
                 .child("Your session has expired. Sign out and sign in again.")
         });
-        let notices = expired
+        let sync = super::sync_banner::render(&self.state.read(cx).sync, cx);
+        let notices = sync
             .into_iter()
+            .chain(expired)
             .chain(super::update_banner::render(&self.state, cx));
         let verify_banner = self.security.update(cx, |security, cx| security.banner(cx));
         let page = self.page_view(cx);
@@ -956,13 +949,7 @@ impl Render for Workspace {
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.background)
-                            .shadow(vec![gpui::BoxShadow {
-                                color: theme.shadow,
-                                offset: gpui::point(px(0.), px(4.)),
-                                blur_radius: px(12.),
-                                spread_radius: px(0.),
-                                inset: false,
-                            }])
+                            .shadow(theme.shadow_2())
                             .child(self.sidebar.clone())
                             .map(|row| match page {
                                 Some(page) => row.child(page),

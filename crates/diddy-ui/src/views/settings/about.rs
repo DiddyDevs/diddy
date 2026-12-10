@@ -10,9 +10,7 @@ use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 
-/// Project home, linked from the About section.
-const REPO_URL: &str = "https://github.com/DiddyDevs/diddy";
-const CINNY_URL: &str = "https://github.com/cinnyapp/cinny";
+use crate::views::welcome::{CINNY_URL, REPO_URL};
 
 #[derive(Default)]
 pub struct AboutState {

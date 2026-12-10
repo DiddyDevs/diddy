@@ -9,6 +9,7 @@ use gpui::{AnyElement, ElementId, Entity, FontWeight, MouseButton, Pixels, Point
 
 use super::Sidebar;
 use crate::components::{Avatar, Button, ContextMenu, h_flex, v_flex};
+use crate::icons::Icon;
 use crate::membership_model::{InviteRow, invite_description, invite_rows, inviter};
 use crate::theme::ActiveTheme as _;
 use crate::views::room_dialogs::RoomDialogs;
@@ -348,11 +349,12 @@ impl Sidebar {
                     });
                 room_menu::settings_item(context, &self.room_menu, &room_id)
                     .separator()
-                    .item("Leave room…", None, false, move |_, _, cx| {
+                    .item_with_icon("Leave room…", Icon::ArrowGoLeft, move |_, _, cx| {
                         dialogs.update(cx, |dialogs, cx| {
                             dialogs.open_leave(room_id.clone(), name.clone(), cx)
                         });
                     })
+                    .danger()
             }
             Menu::Invite(invite) => {
                 let busy = self.membership.busy_invites.contains(&invite.room_id);

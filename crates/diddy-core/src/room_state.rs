@@ -1,9 +1,11 @@
 //! Reads rooms and spaces from the local store into plain data.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
+use matrix_sdk::ruma::{OwnedRoomId, RoomId};
 use matrix_sdk::{Client, Room, RoomState as Membership};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use tracing::trace;
@@ -22,7 +24,11 @@ pub(crate) struct RoomState {
 }
 
 /// `show_options_rooms` keeps the rooms that only carry profile data.
-pub(crate) async fn load(client: &Client, show_options_rooms: bool) -> RoomState {
+pub(crate) async fn load(
+    client: &Client,
+    show_options_rooms: bool,
+    stale: &StaleServerCounts,
+) -> RoomState {
     let mut raw_spaces = Vec::new();
     let mut rooms = Vec::new();
     for room in client.joined_rooms() {
@@ -43,14 +49,8 @@ pub(crate) async fn load(client: &Client, show_options_rooms: bool) -> RoomState
         }
         let counts = select_counts(
             room.encryption_state().is_encrypted(),
-            ServerCounts {
-                notifications: room.unread_notification_counts().notification_count,
-                highlights: room.unread_notification_counts().highlight_count,
-            },
-            ClientCounts {
-                notifications: room.num_unread_notifications(),
-                mentions: room.num_unread_mentions(),
-            },
+            stale.in_force(room.room_id(), server_counts(&room)),
+            client_counts(&room),
         );
         let (dm_user_id, dm_display_name) = dm_partner(&room).await;
         rooms.push(RoomSummary {
@@ -98,6 +98,85 @@ pub(crate) struct ServerCounts {
     pub highlights: u64,
 }
 
+impl ServerCounts {
+    const NONE: Self = Self {
+        notifications: 0,
+        highlights: 0,
+    };
+}
+
+pub(crate) fn server_counts(room: &Room) -> ServerCounts {
+    let counts = room.unread_notification_counts();
+    ServerCounts {
+        notifications: counts.notification_count,
+        highlights: counts.highlight_count,
+    }
+}
+
+pub(crate) fn client_counts(room: &Room) -> ClientCounts {
+    ClientCounts {
+        notifications: room.num_unread_notifications(),
+        mentions: room.num_unread_mentions(),
+    }
+}
+
+/// Server counts of rooms in the clear that are known to be out of date, see
+/// [`stale_after_reading`]. Each entry holds until the server sends other
+/// counts for its room.
+#[derive(Default)]
+pub(crate) struct StaleServerCounts(Mutex<HashMap<OwnedRoomId, ServerCounts>>);
+
+impl StaleServerCounts {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OwnedRoomId, ServerCounts>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remembers that the server's current counts of a room are out of date.
+    pub(crate) fn mark(&self, room_id: &RoomId, counts: ServerCounts) {
+        self.lock().insert(room_id.to_owned(), counts);
+    }
+
+    /// The server's counts of a room as far as they can be trusted.
+    pub(crate) fn in_force(&self, room_id: &RoomId, server: ServerCounts) -> ServerCounts {
+        let mut stale = self.lock();
+        let Some(&known) = stale.get(room_id) else {
+            return server;
+        };
+        if server_counts_are_stale(server, known) {
+            return ServerCounts::NONE;
+        }
+        stale.remove(room_id);
+        server
+    }
+
+    pub(crate) fn clear(&self) {
+        self.lock().clear();
+    }
+}
+
+/// Whether a room in the clear that was just read entirely, threads included,
+/// still has counts from the server that say otherwise, and which.
+///
+/// Reading a thread sends a receipt for that thread only. Synapse sends the
+/// room's new counts after it, but tuwunel's sliding sync sends nothing for a
+/// change that is only a receipt, so its last counts stay with the room until
+/// the next event arrives. The client's own counts are up to date then, and
+/// they are zero.
+pub(crate) fn stale_after_reading(
+    server: ServerCounts,
+    client: ClientCounts,
+) -> Option<ServerCounts> {
+    let read = client.notifications == 0 && client.mentions == 0;
+    let server_unread = server != ServerCounts::NONE;
+    (read && server_unread).then_some(server)
+}
+
+/// Counts from the server stay out of date as long as they are the ones that
+/// were out of date: any other counts are newer, sent after something changed.
+pub(crate) fn server_counts_are_stale(server: ServerCounts, stale: ServerCounts) -> bool {
+    server == stale
+}
+
 /// What the SDK counted itself from the decrypted events, the push rules in
 /// force when they arrived and the read receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,8 +202,10 @@ pub(crate) struct BadgeCounts {
 /// client counts from the decrypted events with the push rules, which also
 /// puts the room's own level into the count: a muted room counts nothing, a
 /// room on "Mentions and keywords" only its mentions and keywords. Rooms in
-/// the clear keep the server's counts, which are exact and available before
-/// the SDK has loaded any events.
+/// the clear take the larger of the server's and the client's counts: the
+/// server's are exact and available before the SDK has loaded any events,
+/// but Synapse's simplified sliding sync (MSC4186) reports 0 for every room,
+/// so on Synapse only the client's count shows the badge.
 pub(crate) fn select_counts(
     encrypted: bool,
     server: ServerCounts,
@@ -133,7 +214,10 @@ pub(crate) fn select_counts(
     let (notifications, highlights) = if encrypted {
         (client.notifications, client.mentions)
     } else {
-        (server.notifications, server.highlights)
+        (
+            server.notifications.max(client.notifications),
+            server.highlights.max(client.mentions),
+        )
     };
     BadgeCounts {
         // A mention always notifies, even when a custom rule only highlights.
@@ -290,9 +374,52 @@ mod tests {
     }
 
     #[test]
+    fn server_counts_go_stale_only_when_the_client_counts_nothing() {
+        assert_eq!(stale_after_reading(SERVER, client(0, 0)), Some(SERVER));
+        assert_eq!(stale_after_reading(SERVER, client(1, 0)), None);
+        assert_eq!(stale_after_reading(SERVER, client(0, 1)), None);
+        // Synapse's simplified sliding sync sends no counts: nothing to hide.
+        assert_eq!(stale_after_reading(ServerCounts::NONE, client(0, 0)), None);
+    }
+
+    #[test]
+    fn stale_server_counts_hold_until_the_server_sends_others() {
+        let room = matrix_sdk::ruma::room_id!("!room:example.org");
+        let other = matrix_sdk::ruma::room_id!("!other:example.org");
+        let stale = StaleServerCounts::default();
+        stale.mark(room, SERVER);
+        assert_eq!(stale.in_force(room, SERVER), ServerCounts::NONE);
+        assert_eq!(stale.in_force(other, SERVER), SERVER);
+        // The badge of the read room goes away.
+        assert_eq!(
+            select_counts(false, stale.in_force(room, SERVER), client(0, 0)),
+            badge(0, 0)
+        );
+        // A new message: the server's counts are trusted again, also if they
+        // later come back to the old values.
+        let newer = ServerCounts {
+            notifications: 1,
+            highlights: 0,
+        };
+        assert_eq!(stale.in_force(room, newer), newer);
+        assert_eq!(stale.in_force(room, SERVER), SERVER);
+    }
+
+    #[test]
     fn rooms_in_the_clear_keep_the_servers_counts() {
         assert_eq!(select_counts(false, SERVER, client(0, 0)), badge(5, 1));
-        assert_eq!(select_counts(false, SERVER, client(9, 4)), badge(5, 1));
+        assert_eq!(select_counts(false, SERVER, client(2, 0)), badge(5, 1));
+    }
+
+    #[test]
+    fn rooms_in_the_clear_fall_back_to_the_clients_counts() {
+        // Synapse's simplified sliding sync reports no counts at all.
+        let none = ServerCounts {
+            notifications: 0,
+            highlights: 0,
+        };
+        assert_eq!(select_counts(false, none, client(9, 4)), badge(9, 4));
+        assert_eq!(select_counts(false, SERVER, client(9, 4)), badge(9, 4));
     }
 
     #[test]

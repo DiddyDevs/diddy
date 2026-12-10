@@ -1,5 +1,6 @@
 mod attachments;
 mod auth;
+mod backdrop;
 mod call;
 mod call_devices;
 mod connections;
@@ -23,15 +24,17 @@ mod root;
 mod security;
 pub mod settings;
 mod sidebar;
+mod sync_banner;
 mod thread_list;
 mod thread_panel;
 mod timeline;
 pub(crate) mod update_banner;
 mod voice_recorder;
+mod welcome;
 mod workspace;
 
 pub use call::{CallHeaderButton, CallView, call_panel};
-pub use connections::OpenConnections;
+pub use connections::{OpenConnections, row_hint as connection_hint};
 pub use login::LoginView;
 pub use root::DiddyRoot;
 pub use security::SecurityCenter;

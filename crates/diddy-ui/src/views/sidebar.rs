@@ -3,22 +3,25 @@
 mod lobby;
 mod membership;
 
-use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
+use diddy_core::settings::CallDeviceKind;
+use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary};
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
-    ElementId, Entity, FocusHandle, FontWeight, MouseButton, SharedString, Window, div, px,
+    Anchor, ElementId, Entity, FocusHandle, FontWeight, MouseButton, SharedString, Window,
+    anchored, deferred, div, point, px,
 };
 
 use self::membership::{Menu, SidebarMembership};
 use super::SecurityCenter;
+use super::call_devices::DevicePicker;
 use super::connections::OpenConnections;
 use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
 use super::settings::OpenSettings;
 use crate::components::{
-    self, Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex,
-    icon, icon_20, v_flex,
+    self, Account, Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip,
+    h_flex, icon, icon_20, v_flex,
 };
 use crate::icons::Icon;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
@@ -49,6 +52,13 @@ pub struct Sidebar {
     status_menu: Option<Entity<StatusMenu>>,
     /// Typed but not yet sent; applied when the menu closes or a state is picked.
     pending_status: Option<String>,
+    /// The device menu opened by a chevron of the user panel.
+    device_menu: Option<(CallDeviceKind, Entity<DevicePicker>)>,
+    /// The pointer is over the user panel: its device chevrons show.
+    panel_hovered: bool,
+    /// The pointer is over a button that opens one of the panel's menus, so a
+    /// click there toggles the menu instead of closing it as a click outside.
+    over_menu_button: bool,
     /// Invites, left rooms and the room menus.
     membership: SidebarMembership,
     /// Provides the notification and settings entries of a room's menu.
@@ -92,6 +102,9 @@ impl Sidebar {
             rooms_folded: false,
             status_menu: None,
             pending_status: None,
+            device_menu: None,
+            panel_hovered: false,
+            over_menu_button: false,
             membership: SidebarMembership::new(dialogs),
             room_menu,
             focus_handle: cx.focus_handle(),
@@ -104,16 +117,37 @@ impl Sidebar {
             cx.notify();
             return;
         }
-        let own = self.state.read(cx).own_presence.clone();
+        let state = self.state.read(cx);
+        let own = state.own_presence.clone();
+        let user_id = match &state.session {
+            SessionState::LoggedIn { user_id, .. } => user_id.clone(),
+            _ => String::new(),
+        };
+        let account = Account {
+            name: own_display_name(state, &user_id),
+            avatar: state.own_avatar_url.clone(),
+            user_id,
+        };
         self.pending_status = None;
-        let menu =
-            cx.new(|cx| StatusMenu::new(window, cx, own.presence, own.status_message.as_deref()));
+        self.device_menu = None;
+        let menu = cx.new(|cx| {
+            StatusMenu::new(
+                window,
+                cx,
+                account,
+                own.presence,
+                own.status_message.as_deref(),
+            )
+        });
         cx.subscribe_in(
             &menu,
             window,
             |this, _, event: &StatusMenuEvent, window, cx| match event {
+                // Picking a status closes the menu, as in the previous client.
                 StatusMenuEvent::PresenceSelected(presence) => {
-                    this.apply_status(Some(*presence), cx)
+                    this.apply_status(Some(*presence), cx);
+                    this.status_menu = None;
+                    cx.notify();
                 }
                 // Sending on every keystroke would spam the server.
                 StatusMenuEvent::StatusMessageChanged(text) => {
@@ -133,10 +167,54 @@ impl Sidebar {
                     window.dispatch_action(OpenConnections.boxed_clone(), cx);
                     cx.notify();
                 }
+                StatusMenuEvent::SwitchAccount(id) => {
+                    this.close_status_menu(cx);
+                    this.switch_account(id.clone(), cx);
+                }
+                StatusMenuEvent::Close => this.close_status_menu(cx),
             },
         )
         .detach();
         self.status_menu = Some(menu);
+        cx.notify();
+    }
+
+    /// Closes the account menu, sending a status message typed in it.
+    fn close_status_menu(&mut self, cx: &mut Context<Self>) {
+        if self.status_menu.take().is_some() {
+            self.apply_status(None, cx);
+            cx.notify();
+        }
+    }
+
+    /// Opens account `id` in place of the current one, as the connections
+    /// dialog does.
+    fn switch_account(&mut self, id: String, cx: &mut Context<Self>) {
+        let switch = self.state.read(cx).core().switch_account(id);
+        cx.spawn(async move |this, cx| {
+            let result = switch.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(switched) => this
+                        .state
+                        .update(cx, |state, cx| state.switch_account(switched, cx)),
+                    Err(err) => this.notice = Some(format!("{err:#}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens the device menu of `kind` above its chevron, or closes it.
+    fn toggle_device_menu(&mut self, kind: CallDeviceKind, cx: &mut Context<Self>) {
+        let open = self.device_menu.as_ref().map(|(open, _)| *open);
+        self.device_menu = None;
+        if open != Some(kind) {
+            self.close_status_menu(cx);
+            self.device_menu = Some((kind, cx.new(|cx| DevicePicker::for_menu(kind, cx))));
+        }
         cx.notify();
     }
 
@@ -518,7 +596,6 @@ impl Sidebar {
         let spaces = state.spaces.clone();
         let collapsed = state.collapsed_spaces.clone();
         let title = rail::title(&selection, &spaces).to_owned();
-        let sync = state.sync.clone();
 
         let entries = rail::room_list(&selection, &rooms, &spaces, &collapsed);
         let in_invites = selection == RailSelection::Invites;
@@ -643,7 +720,6 @@ impl Sidebar {
                             .child(title),
                     )
                     .child(div().flex_1())
-                    .child(sync_badge(&sync, &theme))
                     .child(
                         div()
                             .id("list-menu")
@@ -859,7 +935,8 @@ impl Sidebar {
     }
 
     /// The user panel: avatar with name and status, then the call controls and
-    /// the settings button.
+    /// the settings button, as in the previous client
+    /// (`app/components/user-panel/UserPanel.tsx`).
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
@@ -869,46 +946,37 @@ impl Sidebar {
         };
         let own = state.own_presence.clone();
         let own_avatar = state.own_avatar_url.clone();
-        let own_name = state.profile(&user_id).map_or_else(
-            || state_display_name(&user_id),
-            |profile| profile.name().to_owned(),
-        );
-        let status = own.status_message.clone().unwrap_or_else(|| {
-            match own.presence {
-                Presence::Online => "Online",
-                Presence::Idle => "Idle",
-                Presence::DoNotDisturb => "Do Not Disturb",
-                Presence::Invisible => "Invisible",
-            }
-            .to_owned()
-        });
+        let own_name = own_display_name(state, &user_id);
+        let status = components::panel_status(own.presence, own.status_message.as_deref());
+        let panel = theme.foreground.opacity(0.05);
         let hover = theme.list_hover;
-        let dim = theme.foreground.opacity(0.5);
         let control = |id: &'static str, glyph: Icon, color: gpui::Hsla| {
             div()
                 .id(id)
                 .size(px(28.))
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_center()
                 .rounded(radius::CONTROL)
                 .text_color(color)
-                .hover(move |el| el.bg(hover))
                 .child(icon(glyph, px(16.)))
         };
         let call_panel = super::call_panel(&self.state, cx);
         let audio = state.calls.live_audio();
-        // Mute and deafen act on the call we are in; they are shown dimmed
-        // outside one.
+        // Mute and deafen act on the call we are in; outside one they are
+        // shown at the disabled opacity and only explain themselves.
         let audio_button =
             |id: &'static str,
              on: Icon,
              off: Icon,
              switched_off: Option<bool>,
-             tips: [&'static str; 2],
+             tips: AudioTips,
              press: fn(&Entity<AppState>, &mut gpui::App)| {
                 let Some(is_off) = switched_off else {
-                    return control(id, on, dim);
+                    return control(id, on, theme.foreground)
+                        .opacity(0.5)
+                        .tooltip(move |_, cx| Tooltip::text(tips.idle, cx));
                 };
                 let color = if is_off {
                     theme.danger
@@ -916,9 +984,11 @@ impl Sidebar {
                     theme.foreground
                 };
                 let state = self.state.clone();
+                let tip = if is_off { tips.off } else { tips.on };
                 control(id, if is_off { off } else { on }, color)
                     .cursor_pointer()
-                    .tooltip(move |_, cx| Tooltip::text(tips[usize::from(is_off)], cx))
+                    .hover(move |el| el.bg(hover))
+                    .tooltip(move |_, cx| Tooltip::text(tip, cx))
                     .on_click(move |_, _, cx| press(&state, cx))
             };
         let mic = audio_button(
@@ -926,7 +996,7 @@ impl Sidebar {
             Icon::Mic,
             Icon::MicMute,
             audio.map(|audio| audio.muted),
-            ["Turn off microphone", "Turn on microphone"],
+            MIC_TIPS,
             super::call::press_microphone,
         );
         let sound = audio_button(
@@ -934,15 +1004,88 @@ impl Sidebar {
             Icon::Headphone,
             Icon::HeadphoneMute,
             audio.map(|audio| audio.deafened),
-            ["Turn Off Sound", "Turn On Sound"],
+            SOUND_TIPS,
             super::call::press_sound,
         );
+        // The device chevrons only show while the pointer is on the panel, so
+        // the name keeps its room.
+        let open_device = self.device_menu.as_ref().map(|(kind, _)| *kind);
+        let show_chevrons = self.panel_hovered || open_device.is_some();
+        let chevron =
+            |kind: CallDeviceKind, cx: &mut Context<Self>| {
+                show_chevrons.then(|| {
+                    let open = open_device == Some(kind);
+                    let menu = self
+                        .device_menu
+                        .as_ref()
+                        .filter(|_| open)
+                        .map(|(_, picker)| picker.clone());
+                    let tip = super::call_devices::menu_title(kind).unwrap_or_default();
+                    div()
+                        .relative()
+                        .flex_none()
+                        .ml(px(-4.))
+                        .child(
+                            div()
+                                .id(match kind {
+                                    CallDeviceKind::Microphone => "footer-mic-devices",
+                                    _ => "footer-sound-devices",
+                                })
+                                .w(px(16.))
+                                .h(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(radius::CONTROL)
+                                .cursor_pointer()
+                                .when(open, |el| el.bg(hover))
+                                .hover(move |el| el.bg(hover))
+                                .tooltip(move |_, cx| Tooltip::text(tip, cx))
+                                .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                                    this.over_menu_button = *hovered;
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_device_menu(kind, cx)
+                                }))
+                                .child(icon(Icon::ChevronBottom, px(12.))),
+                        )
+                        .children(menu.map(|menu| {
+                            above(
+                                menu,
+                                cx.listener(|this, _, _, cx| {
+                                    if !this.over_menu_button {
+                                        this.device_menu = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                        }))
+                })
+            };
+        let mic_devices = chevron(CallDeviceKind::Microphone, cx);
+        let sound_devices = chevron(CallDeviceKind::Speakers, cx);
+        let status_menu = self.status_menu.clone().map(|menu| {
+            above(
+                menu,
+                cx.listener(|this, _, _, cx| {
+                    if !this.over_menu_button {
+                        this.close_status_menu(cx);
+                    }
+                }),
+            )
+        });
+        let menu_open = self.status_menu.is_some();
         div().flex_none().p(px(8.)).child(
             v_flex()
+                .id("user-panel")
                 .w_full()
                 .rounded(radius::ROW)
-                .bg(theme.foreground.opacity(0.05))
+                .bg(panel)
                 .overflow_hidden()
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.panel_hovered = *hovered;
+                    cx.notify();
+                }))
                 .children(call_panel)
                 .child(
                     h_flex()
@@ -952,61 +1095,133 @@ impl Sidebar {
                         .py(px(6.))
                         .gap(px(4.))
                         .child(
-                            h_flex()
-                                .id("own-status")
+                            div()
+                                .relative()
                                 .flex_1()
                                 .min_w_0()
-                                .h(px(44.))
-                                .pl(px(4.))
-                                .pr(px(6.))
-                                .gap(px(8.))
-                                .rounded(radius::CONTROL)
-                                .cursor_pointer()
-                                .hover(move |el| el.bg(hover))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_status_menu(window, cx)
-                                }))
                                 .child(
-                                    Avatar::new(user_id.clone())
-                                        .seed(user_id.clone())
-                                        .image(own_avatar)
-                                        .size(px(36.))
-                                        .presence(own.presence),
-                                )
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .gap(px(1.))
+                                    h_flex()
+                                        .id("own-status")
+                                        .w_full()
+                                        .h(px(44.))
+                                        .pl(px(4.))
+                                        .pr(px(6.))
+                                        .gap(px(8.))
+                                        .rounded(radius::CONTROL)
+                                        .cursor_pointer()
+                                        .when(menu_open, |el| el.bg(hover))
+                                        .hover(move |el| el.bg(hover))
+                                        .tooltip(|_, cx| Tooltip::text("Account and status", cx))
+                                        .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                                            this.over_menu_button = *hovered;
+                                        }))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_status_menu(window, cx)
+                                        }))
                                         .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(font_size::BODY))
-                                                .line_height(px(18.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .child(own_name),
+                                            Avatar::new(own_name.clone())
+                                                .seed(user_id.clone())
+                                                .image(own_avatar)
+                                                .size(px(36.))
+                                                .presence(own.presence)
+                                                .presence_ring(theme.sidebar.blend(panel)),
                                         )
                                         .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(font_size::CAPTION))
-                                                .line_height(px(16.))
-                                                .child(status),
+                                            v_flex()
+                                                .min_w_0()
+                                                .gap(px(1.))
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(px(font_size::BODY))
+                                                        .line_height(px(18.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .child(own_name),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(px(font_size::CAPTION))
+                                                        .line_height(px(16.))
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(status),
+                                                ),
                                         ),
-                                ),
+                                )
+                                .children(status_menu),
                         )
-                        .child(mic)
-                        .child(sound)
                         .child(
-                            control("footer-settings", Icon::Setting, theme.foreground)
-                                .cursor_pointer()
-                                .tooltip(|_, cx| Tooltip::text("Settings", cx))
-                                .on_click(cx.listener(|_, _, window, cx| {
-                                    window.dispatch_action(OpenSettings.boxed_clone(), cx);
-                                })),
+                            h_flex()
+                                .flex_none()
+                                .gap(px(2.))
+                                .child(mic)
+                                .children(mic_devices)
+                                .child(sound)
+                                .children(sound_devices)
+                                .child(
+                                    control("footer-settings", Icon::Setting, theme.foreground)
+                                        .cursor_pointer()
+                                        .hover(move |el| el.bg(hover))
+                                        .tooltip(|_, cx| Tooltip::text("User settings", cx))
+                                        .on_click(cx.listener(|_, _, window, cx| {
+                                            window.dispatch_action(OpenSettings.boxed_clone(), cx);
+                                        })),
+                                ),
                         ),
                 ),
         )
     }
+}
+
+/// Tooltips of the microphone or headphones button of the user panel.
+#[derive(Clone, Copy)]
+struct AudioTips {
+    /// Outside a call.
+    idle: &'static str,
+    /// In a call, while it is on.
+    on: &'static str,
+    /// In a call, while it is muted.
+    off: &'static str,
+}
+
+/// The previous client's wording (`common.userPanel.*`).
+const MIC_TIPS: AudioTips = AudioTips {
+    idle: "Join a call to use the microphone",
+    on: "Mute microphone",
+    off: "Unmute microphone",
+};
+const SOUND_TIPS: AudioTips = AudioTips {
+    idle: "Join a call to use the headphones",
+    on: "Deafen",
+    off: "Undeafen",
+};
+
+/// `menu` floating 8 px above the top left corner of the element it is put
+/// into, over everything else; `on_click_outside` runs on a mouse down
+/// outside it.
+fn above(
+    menu: impl IntoElement,
+    on_click_outside: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div().absolute().top_0().left_0().child(
+        deferred(
+            anchored()
+                .anchor(Anchor::BottomLeft)
+                .offset(point(px(0.), px(-8.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(div().on_mouse_down_out(on_click_outside).child(menu)),
+        )
+        .with_priority(1),
+    )
+}
+
+/// The own display name, or the Matrix ID's local part until the profile has
+/// loaded.
+fn own_display_name(state: &AppState, user_id: &str) -> String {
+    state.profile(user_id).map_or_else(
+        || state_display_name(user_id),
+        |profile| profile.name().to_owned(),
+    )
 }
 
 /// The part before the colon of a Matrix ID, without the `@`, as the name
@@ -1035,11 +1250,6 @@ impl Render for Sidebar {
             .text_color(theme.sidebar_foreground)
             .child(self.render_list(cx))
             .child(self.render_footer(cx))
-            .children(
-                self.status_menu
-                    .clone()
-                    .map(|menu| div().absolute().bottom(px(72.)).left(px(8.)).child(menu)),
-            )
             .children(self.render_menu(cx))
     }
 }
@@ -1067,18 +1277,4 @@ impl Render for SpaceRail {
 fn room_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<'_> {
     let count = unread.notifications.to_string();
     components::unread_badge(Some(count.into()), unread.highlights > 0, theme)
-}
-
-fn sync_badge(sync: &SyncState, theme: &Theme) -> impl IntoElement {
-    let (text, color) = match sync {
-        SyncState::Running => return div().into_any_element(),
-        SyncState::Idle => ("connecting…", theme.muted_foreground),
-        SyncState::Offline => ("offline", theme.warning),
-        SyncState::Error(_) => ("error", theme.danger),
-    };
-    div()
-        .text_size(px(font_size::CAPTION))
-        .text_color(color)
-        .child(text)
-        .into_any_element()
 }

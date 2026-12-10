@@ -252,3 +252,238 @@ pub const THEMES: [ThemeDef; 15] = [
         ],
     },
 ];
+
+/// One soft radial glow behind the window: an ellipse around `at` (fractions of the window's
+/// width and height, `(0, 0)` is the top left corner) with radii `radii` (fractions of the width
+/// and height), filled with `color` at the alphas of `stops` (offset along the radius, alpha),
+/// transparent after the last one. The previous client's `radial-gradient(ellipse …)`.
+pub struct Glow {
+    pub at: (f32, f32),
+    pub radii: (f32, f32),
+    pub color: u32,
+    pub stops: &'static [(f32, f32)],
+}
+
+/// A small shape of an occasion theme's moving layer, drawn around the origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// The previous client's heart path, `scale` px from the centre to the tips.
+    Heart { scale: f32 },
+    /// A dot of `radius` px with a soft edge out to `edge` px.
+    Dot { radius: f32, edge: f32 },
+    /// A four-pointed star, `scale` px to the points.
+    Star { scale: f32 },
+    /// A 4 × 10 px confetti strip turned by `angle` degrees.
+    Confetti { angle: f32 },
+}
+
+/// One layer of shapes: `shape` at `at` (px) in a `tile` px square that repeats across the
+/// window.
+pub struct ShapeLayer {
+    pub tile: u32,
+    pub at: (f32, f32),
+    pub shape: Shape,
+    pub color: u32,
+    pub alpha: f32,
+}
+
+/// How the shapes move: snow, petals and confetti fall, hearts rise, Halloween's stars stand still.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    Fall,
+    Rise,
+    Still,
+}
+
+/// What a theme shows behind the card and the space rail instead of its plain background
+/// colour (`cinny/src/index.css`, `body.<theme>-theme`).
+pub struct Backdrop {
+    pub theme: &'static str,
+    pub window: u32,
+    pub glows: [Glow; 2],
+    pub shapes: &'static [ShapeLayer],
+    pub motion: Motion,
+}
+
+/// Glow around the top left corner, 60 % of the window wide and 55 % high.
+const fn corner_glow(color: u32, alpha_stops: &'static [(f32, f32)]) -> Glow {
+    Glow {
+        at: (0., 0.),
+        radii: (0.60, 0.55),
+        color,
+        stops: alpha_stops,
+    }
+}
+
+/// Glow around the bottom right corner, 45 % of the window wide and 40 % high.
+const fn far_glow(color: u32, alpha_stops: &'static [(f32, f32)]) -> Glow {
+    Glow {
+        at: (1., 1.),
+        radii: (0.45, 0.40),
+        color,
+        stops: alpha_stops,
+    }
+}
+
+/// A dot layer. The occasion themes put their four layers at 22 % 31 % of a 240 px tile,
+/// 71 % 64 % of 180 px, 46 % 83 % of 360 px and 84 % 17 % of 120 px (whole pixels where the
+/// previous client drew SVG shapes).
+const fn dot(tile: u32, at: (f32, f32), radius: f32, color: u32, alpha: f32) -> ShapeLayer {
+    ShapeLayer {
+        tile,
+        at,
+        shape: Shape::Dot {
+            radius,
+            edge: radius + 1.,
+        },
+        color,
+        alpha,
+    }
+}
+
+pub const BACKDROPS: [Backdrop; 6] = [
+    Backdrop {
+        theme: "diddy",
+        window: 0x140916,
+        glows: [
+            corner_glow(0x872d50, &[(0., 0.62), (0.45, 0.22), (0.75, 0.)]),
+            far_glow(0x872d50, &[(0., 0.30), (0.50, 0.10), (0.78, 0.)]),
+        ],
+        shapes: &[],
+        motion: Motion::Still,
+    },
+    Backdrop {
+        theme: "valentine",
+        window: 0xf3dce5,
+        glows: [
+            corner_glow(0xff78a5, &[(0., 0.35), (0.75, 0.)]),
+            far_glow(0xffaac3, &[(0., 0.35), (0.78, 0.)]),
+        ],
+        shapes: &[
+            ShapeLayer {
+                tile: 240,
+                at: (53., 74.),
+                shape: Shape::Heart { scale: 7. },
+                color: 0xe0457a,
+                alpha: 0.4,
+            },
+            ShapeLayer {
+                tile: 180,
+                at: (128., 115.),
+                shape: Shape::Heart { scale: 5. },
+                color: 0xe0457a,
+                alpha: 0.3,
+            },
+            ShapeLayer {
+                tile: 360,
+                at: (166., 299.),
+                shape: Shape::Heart { scale: 9. },
+                color: 0xe0457a,
+                alpha: 0.35,
+            },
+            ShapeLayer {
+                tile: 120,
+                at: (101., 20.),
+                shape: Shape::Heart { scale: 4. },
+                color: 0xe0457a,
+                alpha: 0.25,
+            },
+        ],
+        motion: Motion::Rise,
+    },
+    Backdrop {
+        theme: "easter",
+        window: 0xe3f0d6,
+        glows: [
+            corner_glow(0xffdc6e, &[(0., 0.40), (0.75, 0.)]),
+            far_glow(0xbea0ff, &[(0., 0.35), (0.78, 0.)]),
+        ],
+        shapes: &[
+            dot(240, (52.8, 74.4), 2.5, 0xf5c542, 0.7),
+            dot(180, (127.8, 115.2), 2., 0xff8fb1, 0.6),
+            dot(360, (165.6, 298.8), 3., 0x6fb8f5, 0.6),
+            dot(120, (100.8, 20.4), 1.5, 0xb08cf5, 0.6),
+        ],
+        motion: Motion::Fall,
+    },
+    Backdrop {
+        theme: "halloween",
+        window: 0x0e0912,
+        glows: [
+            corner_glow(0x6e3296, &[(0., 0.50), (0.75, 0.)]),
+            far_glow(0xff781e, &[(0., 0.28), (0.78, 0.)]),
+        ],
+        shapes: &[
+            dot(240, (52.8, 74.4), 1.5, 0xffe9b8, 0.6),
+            dot(180, (127.8, 115.2), 1., 0xffe9b8, 0.45),
+            ShapeLayer {
+                tile: 360,
+                at: (166., 299.),
+                shape: Shape::Star { scale: 5. },
+                color: 0xffe9b8,
+                alpha: 0.55,
+            },
+            dot(120, (100.8, 20.4), 1., 0xffe9b8, 0.35),
+        ],
+        motion: Motion::Still,
+    },
+    Backdrop {
+        theme: "christmas",
+        window: 0x12070a,
+        glows: [
+            corner_glow(0x961c34, &[(0., 0.60), (0.75, 0.)]),
+            far_glow(0x185c38, &[(0., 0.34), (0.78, 0.)]),
+        ],
+        shapes: &[
+            dot(240, (52.8, 74.4), 1.5, 0xffffff, 0.55),
+            dot(180, (127.8, 115.2), 1., 0xffffff, 0.4),
+            dot(360, (165.6, 298.8), 2., 0xffffff, 0.5),
+            dot(120, (100.8, 20.4), 1., 0xffffff, 0.35),
+        ],
+        motion: Motion::Fall,
+    },
+    Backdrop {
+        theme: "newyear",
+        window: 0x070a18,
+        glows: [
+            corner_glow(0xf2c24e, &[(0., 0.22), (0.75, 0.)]),
+            far_glow(0x3c50c8, &[(0., 0.35), (0.78, 0.)]),
+        ],
+        shapes: &[
+            ShapeLayer {
+                tile: 240,
+                at: (53., 74.),
+                shape: Shape::Confetti { angle: 20. },
+                color: 0xffd66b,
+                alpha: 0.7,
+            },
+            ShapeLayer {
+                tile: 180,
+                at: (128., 115.),
+                shape: Shape::Confetti { angle: -35. },
+                color: 0xff6fae,
+                alpha: 0.7,
+            },
+            ShapeLayer {
+                tile: 360,
+                at: (166., 299.),
+                shape: Shape::Confetti { angle: 60. },
+                color: 0x6fe3ff,
+                alpha: 0.7,
+            },
+            ShapeLayer {
+                tile: 120,
+                at: (101., 20.),
+                shape: Shape::Confetti { angle: -10. },
+                color: 0xffffff,
+                alpha: 0.7,
+            },
+        ],
+        motion: Motion::Fall,
+    },
+];
+
+/// The backdrop of the theme with this id, if it has one.
+pub fn backdrop(theme: &str) -> Option<&'static Backdrop> {
+    BACKDROPS.iter().find(|backdrop| backdrop.theme == theme)
+}
