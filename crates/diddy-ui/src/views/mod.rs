@@ -23,6 +23,7 @@ mod root;
 mod security;
 pub mod settings;
 mod sidebar;
+mod thread_list;
 mod thread_panel;
 mod timeline;
 pub(crate) mod update_banner;

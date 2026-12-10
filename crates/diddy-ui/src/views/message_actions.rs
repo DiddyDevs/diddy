@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use diddy_core::{EventItem, ReactionGroup, ReplyPreview, ReplyState, ThreadSummary, UserRef};
+use diddy_core::{
+    EventItem, ReactionGroup, ReplyPreview, ReplyState, ThreadSummary, ThreadUnread, UserRef,
+};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
@@ -14,10 +16,12 @@ use gpui::{
     deferred, div, px,
 };
 
-use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon};
+use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon, unread_badge};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
-use crate::message_model::{Available, reaction_tooltip, thread_reply_label};
+use crate::message_model::{
+    Available, reaction_tooltip, thread_reply_label, thread_unread_count_label,
+};
 use crate::profile_model::name_color;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
@@ -405,10 +409,18 @@ pub fn reply_quote(
         .into_any_element()
 }
 
+/// The marker of a thread with unread replies: the number of them, or a dot if
+/// it is not known.
+pub fn thread_unread_badge(unread: ThreadUnread, theme: &Theme) -> AnyElement {
+    let label = thread_unread_count_label(unread.count).map(SharedString::from);
+    unread_badge(label, unread.highlight, theme).into_any_element()
+}
+
 /// The line under a thread's root message: reply count and latest reply.
 pub fn thread_summary(
     row: usize,
     summary: &ThreadSummary,
+    unread: Option<ThreadUnread>,
     handler: &ActionHandler,
     theme: &Theme,
 ) -> AnyElement {
@@ -431,11 +443,12 @@ pub fn thread_summary(
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(format!("🧵 {}", thread_reply_label(summary))),
         )
+        .children(unread.map(|unread| thread_unread_badge(unread, theme)))
         .children(summary.latest.as_ref().map(|latest| {
             div()
                 .min_w_0()
                 .overflow_hidden()
-                .text_color(theme.muted_foreground)
+                .when(unread.is_none(), |el| el.text_color(theme.muted_foreground))
                 .child(format!("{}: {}", latest.sender, latest.snippet))
         }))
         .into_any_element()

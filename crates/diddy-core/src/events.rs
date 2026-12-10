@@ -1,5 +1,6 @@
 use crate::membership::{InviteSummary, LeftRoomSummary, RoomMembers};
 use crate::room_notifications::{NotificationDefaults, NotificationLevel};
+use crate::threads::RoomThreads;
 use crate::timeline::TimelineUpdate;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +163,12 @@ pub enum CoreEvent {
     NotificationDefaults(NotificationDefaults),
     /// The settings of a room watched with `Core::watch_room_settings`.
     RoomSettings(crate::room_settings::RoomSettings),
+    /// The threads of an open room: which are unread, and the thread list.
+    /// Sent after `Core::open_room` and whenever it changes.
+    RoomThreads {
+        room_id: String,
+        threads: RoomThreads,
+    },
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
     /// badges). Sent in answer to `Core::request_profile`.
     Profile {

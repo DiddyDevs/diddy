@@ -17,8 +17,8 @@ use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
 use super::settings::OpenSettings;
 use crate::components::{
-    Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex, icon,
-    icon_20, v_flex,
+    self, Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex,
+    icon, icon_20, v_flex,
 };
 use crate::icons::Icon;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
@@ -424,7 +424,7 @@ impl Sidebar {
                             .absolute()
                             .top(px(-5.))
                             .right(px(-5.))
-                            .child(unread_badge(unread, theme))
+                            .child(room_badge(unread, theme))
                     }))
                     .on_click(on_click),
             )
@@ -774,7 +774,7 @@ impl Sidebar {
                     .child(space.name.clone()),
             )
             // Folded sections keep their unread count visible.
-            .children((collapsed && !unread.is_empty()).then(|| unread_badge(unread, &theme)))
+            .children((collapsed && !unread.is_empty()).then(|| room_badge(unread, &theme)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.state
                     .update(cx, |state, cx| state.toggle_space_collapsed(&space_id, cx));
@@ -844,7 +844,7 @@ impl Sidebar {
             .child(leading)
             .child(div().flex_1().min_w_0().truncate().child(title))
             .children(muted.then(|| icon(Icon::BellMute, px(14.)).color(theme.muted_foreground)))
-            .children((unread.notifications > 0).then(|| unread_badge(unread, &theme)))
+            .children((unread.notifications > 0).then(|| room_badge(unread, &theme)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
                 this.state
@@ -1064,26 +1064,9 @@ impl Render for SpaceRail {
     }
 }
 
-/// Mentions are loud (primary colour), plain unread counts are quiet (soft
-/// grey): the previous client's one rule for badges.
-fn unread_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<> {
-    let (fill, text) = if unread.highlights > 0 {
-        (theme.primary, theme.primary_foreground)
-    } else {
-        (theme.foreground.opacity(0.14), theme.foreground)
-    };
-    h_flex()
-        .h(px(16.))
-        .min_w(px(16.))
-        .px(px(4.))
-        .flex_none()
-        .justify_center()
-        .rounded_full()
-        .bg(fill)
-        .text_color(text)
-        .text_size(px(font_size::CAPTION2))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(unread.notifications.to_string())
+fn room_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<'_> {
+    let count = unread.notifications.to_string();
+    components::unread_badge(Some(count.into()), unread.highlights > 0, theme)
 }
 
 fn sync_badge(sync: &SyncState, theme: &Theme) -> impl IntoElement {

@@ -163,9 +163,22 @@ pub fn reaction_tooltip(group: &ReactionGroup) -> String {
 
 /// "1 reply" / "n replies".
 pub fn thread_reply_label(summary: &ThreadSummary) -> String {
-    match summary.reply_count {
+    thread_reply_count_label(summary.reply_count)
+}
+
+pub fn thread_reply_count_label(replies: u32) -> String {
+    match replies {
         1 => "1 reply".to_owned(),
         n => format!("{n} replies"),
+    }
+}
+
+/// What a thread's unread badge says; `None` for a plain dot.
+pub fn thread_unread_count_label(count: u64) -> Option<String> {
+    match count {
+        0 => None,
+        1..=99 => Some(count.to_string()),
+        _ => Some("99+".to_owned()),
     }
 }
 
@@ -395,6 +408,14 @@ mod tests {
         assert_eq!(thread_reply_label(&summary(1)), "1 reply");
         assert_eq!(thread_reply_label(&summary(0)), "0 replies");
         assert_eq!(thread_reply_label(&summary(7)), "7 replies");
+    }
+
+    #[test]
+    fn thread_unread_badge_shows_a_dot_without_a_count() {
+        assert_eq!(thread_unread_count_label(0), None);
+        assert_eq!(thread_unread_count_label(3), Some("3".into()));
+        assert_eq!(thread_unread_count_label(99), Some("99".into()));
+        assert_eq!(thread_unread_count_label(100), Some("99+".into()));
     }
 
     #[test]

@@ -296,9 +296,10 @@ impl Core {
         })
     }
 
-    /// Sends a read receipt for the newest event of the open thread. The room's
-    /// own receipt stops at the last message outside of threads, so without
-    /// this a room with a new thread reply would stay unread.
+    /// Sends a read receipt for the newest event of the open thread, with the
+    /// thread's `thread_id`. The room's own receipt covers only messages
+    /// outside of threads, so without this a room with a new thread reply
+    /// would stay unread.
     pub fn mark_thread_read(&self, room_id: String, root_event_id: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
@@ -309,6 +310,7 @@ impl Core {
                 ReceiptType::ReadPrivate
             };
             timeline.mark_as_read(kind).await?;
+            core.thread_marked_read(&room_id, &root_event_id);
             Ok(())
         })
     }

@@ -193,7 +193,12 @@ pub fn quote_snippet(body: &str, max_chars: usize) -> String {
 }
 
 fn embedded_snippet(event: &EmbeddedEvent) -> String {
-    match &event.content {
+    content_snippet(&event.content)
+}
+
+/// One-line preview of a message, for quotes and threads.
+pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
+    match content {
         TimelineItemContent::MsgLike(msg) => match &msg.kind {
             MsgLikeKind::Message(message) => {
                 match map_message_type(message.msgtype(), message.is_edited()) {

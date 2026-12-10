@@ -14,6 +14,7 @@ mod text_input;
 mod toggle;
 mod tooltip;
 mod undo;
+mod unread_badge;
 
 pub use avatar::Avatar;
 pub use button::{Button, ButtonVariant};
@@ -27,6 +28,7 @@ pub use status_menu::{IdleTracker, StatusMenu, StatusMenuEvent};
 pub use text_input::{InputEvent, TextInput};
 pub use toggle::Toggle;
 pub use tooltip::Tooltip;
+pub use unread_badge::unread_badge;
 
 use gpui::{App, Div, Styled, div};
 
