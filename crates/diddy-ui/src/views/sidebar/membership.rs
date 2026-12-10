@@ -8,15 +8,17 @@ use std::rc::Rc;
 use diddy_core::{InviteSummary, LeftRoomSummary};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, ClipboardItem, ElementId, Entity, FontWeight, MouseButton, Pixels, Point,
-    canvas, div, point, px,
+    AnyElement, Bounds, ClipboardItem, ElementId, Entity, MouseButton, Pixels, Point, canvas, div,
+    point, px,
 };
 
 use super::Sidebar;
 use crate::components::{Avatar, Button, ContextMenu, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::list_menu::{self, JoinAllState, ListMenu, SpaceEntry};
-use crate::membership_model::{InviteRow, invite_description, invite_rows, inviter};
+use crate::membership_model::{
+    InviteRow, invite_description, invite_rows, inviter, unfolded_invite_rows,
+};
 use crate::rail::{self, RailSelection};
 use crate::settings as prefs;
 use crate::space_auto_join::SpaceAutoJoin;
@@ -29,7 +31,6 @@ pub(super) struct SidebarMembership {
     menu: Option<(Point<Pixels>, Menu)>,
     /// Invites being accepted or declined.
     busy_invites: HashSet<String>,
-    left_rooms_open: bool,
     /// Where the header's ⋮ button was drawn last; its menu hangs below it.
     menu_button: Rc<Cell<Bounds<Pixels>>>,
     /// The header's menu was open when its ⋮ was pressed: the click closes it.
@@ -80,7 +81,6 @@ impl SidebarMembership {
             dialogs,
             menu: None,
             busy_invites: HashSet::new(),
-            left_rooms_open: false,
             menu_button: Rc::default(),
             menu_was_open: false,
             join_all: HashMap::new(),
@@ -402,19 +402,25 @@ impl Sidebar {
 
     pub(super) fn render_invites(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
-        let invites = self.state.read(cx).invites.clone();
-        invite_rows(&invites)
+        let state = self.state.read(cx);
+        let invites = state.invites.clone();
+        let toggled = state.toggled_categories(cx);
+        let folded = |group: &str| rail::is_folded(&toggled, &rail::invite_category(group));
+        unfolded_invite_rows(invite_rows(&invites), folded)
             .into_iter()
             .map(|row| match row {
-                InviteRow::Header(label) => div()
-                    .px_2()
-                    .pt_2()
-                    .pb_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child(label.to_uppercase())
-                    .into_any_element(),
+                InviteRow::Header(label) => {
+                    let category = rail::invite_category(label);
+                    self.category_header(
+                        format!("invite-group-{label}").into(),
+                        label.into(),
+                        folded(label),
+                        0.,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| this.toggle_category(&category, cx)),
+                    )
+                    .into_any_element()
+                }
                 InviteRow::Invite(invite) => self.render_invite(invite, cx),
             })
             .collect()
@@ -498,31 +504,28 @@ impl Sidebar {
     /// The collapsible list of left rooms at the end of Home.
     pub(super) fn render_left_rooms(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
-        let left = self.state.read(cx).left_rooms.clone();
+        let state = self.state.read(cx);
+        let left = state.left_rooms.clone();
         if left.is_empty() {
             return Vec::new();
         }
-        let open = self.membership.left_rooms_open;
-        let header = h_flex()
-            .id("left-rooms")
-            .px_2()
-            .pt_3()
-            .pb_1()
-            .gap_1()
-            .cursor_pointer()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.muted_foreground)
-            .hover(|el| el.text_color(theme.foreground))
-            .child(if open { "▾" } else { "▸" })
-            .child(format!("LEFT ROOMS ({})", left.len()))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.membership.left_rooms_open = !this.membership.left_rooms_open;
-                cx.notify();
-            }))
+        let folded = rail::is_folded(&state.toggled_categories(cx), rail::HOME_LEFT_ROOMS);
+        // Set apart from the rooms above, like a category of the previous
+        // client (`config.space.S400`).
+        let header = div()
+            .pt(px(16.))
+            .flex_none()
+            .child(self.category_header(
+                "left-rooms".into(),
+                format!("Left rooms ({})", left.len()).into(),
+                folded,
+                0.,
+                &theme,
+                cx.listener(|this, _, _, cx| this.toggle_category(rail::HOME_LEFT_ROOMS, cx)),
+            ))
             .into_any_element();
         let mut rows = vec![header];
-        if open {
+        if !folded {
             rows.extend(left.iter().map(|room| self.render_left_room(room, cx)));
         }
         rows
