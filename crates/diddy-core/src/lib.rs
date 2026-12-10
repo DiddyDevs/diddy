@@ -19,6 +19,7 @@ pub mod media;
 pub mod media_message;
 pub mod membership;
 pub mod message_actions;
+pub mod moderation;
 mod notifications;
 pub mod oauth;
 pub mod outgoing;
@@ -74,6 +75,9 @@ pub use membership::{
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
     ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
+};
+pub use moderation::{
+    MemberModeration, MemberNotice, ModerationAction, PowerChange, PowerTag, PowerTags, Standing,
 };
 pub use oauth::LoginOptions;
 pub use outgoing::{Mention, Outgoing, TextKind, link_mentions};

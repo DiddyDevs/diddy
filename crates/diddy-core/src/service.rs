@@ -46,6 +46,7 @@ pub use accounts::SwitchedAccount;
 mod members;
 mod membership;
 mod message_actions;
+mod moderation;
 mod oauth;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;

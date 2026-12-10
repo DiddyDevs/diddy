@@ -25,7 +25,6 @@ pub mod issue {
     /// WebAssembly plugins (draft PR #8), later than 0.1.0.
     pub const PLUGINS: u32 = 107;
     pub const DEVICES: u32 = 75;
-    pub const IGNORED_USERS: u32 = 76;
     pub const CONTACT_INFO: u32 = 77;
     pub const ACCOUNT_DATA: u32 = 78;
     pub const SILENT_NOTIFICATIONS: u32 = 79;
@@ -116,19 +115,6 @@ impl Core {
         _password: Option<String>,
     ) -> CoreFuture<()> {
         planned("Signing out devices", issue::DEVICES)
-    }
-
-    /// Matrix IDs on the account's ignore list (#76).
-    pub fn ignored_users(&self) -> CoreFuture<Vec<String>> {
-        planned("The list of blocked users", issue::IGNORED_USERS)
-    }
-
-    pub fn ignore_user(&self, _user_id: String) -> CoreFuture<()> {
-        planned("Blocking users", issue::IGNORED_USERS)
-    }
-
-    pub fn unignore_user(&self, _user_id: String) -> CoreFuture<()> {
-        planned("Unblocking users", issue::IGNORED_USERS)
     }
 
     /// The account's email addresses and phone numbers (#77).
