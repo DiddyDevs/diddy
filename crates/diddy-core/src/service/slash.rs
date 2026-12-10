@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, TimelineEvent};
 use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::api::client::membership::invite_user::{self, v3::InviteUserId};
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::direct::DirectEventContent;
 use matrix_sdk::ruma::events::room::member::{MembershipState, RoomMemberEventContent};
@@ -107,7 +108,7 @@ impl Core {
             }
             room.set_own_member_display_name(Some(name))
                 .await
-                .map_err(|err| anyhow!(failure_text(&err.into())))
+                .map_err(|err| anyhow!(failure_text(&err)))
                 .context("Could not change your name in this room")?;
             core.reload_members(&room_id);
             Ok(())
@@ -172,7 +173,7 @@ impl Core {
                     .map(|member| MemberFacts {
                         user_id: member.user_id().to_string(),
                         joined: *member.membership() == MembershipState::Join,
-                        since: member.event().timestamp().map(|ts| u64::from(ts)),
+                        since: member.event().timestamp().map(u64::from),
                     })
                     .collect();
                 let Some(partner) = direct::guess_partner(&facts, &own) else {
@@ -191,6 +192,41 @@ impl Core {
             wait_for_direct(&room, direct).await;
             core.emit_room_state(&client).await;
             Ok(partner)
+        })
+    }
+
+    /// `/startdm`: opens the direct chat with one person, creating it if
+    /// needed, or starts a new group chat with several. Resolves to the room id.
+    pub fn start_direct_chat(&self, users: Vec<String>) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let own = client
+                .user_id()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            let invitees = direct::dm_invitees(&users, &own)
+                .iter()
+                .map(|user| {
+                    UserId::parse(user.as_str())
+                        .map_err(|_| anyhow!("{user} is not a valid Matrix ID."))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let existing = match invitees.as_slice() {
+                [] => bail!("You cannot start a chat with yourself."),
+                [user] => client.get_dm_room(user),
+                _ => None,
+            };
+            let room = match existing {
+                Some(room) => room,
+                None => super::membership::create_dm(&client, invitees)
+                    .await
+                    .context("Could not create the chat.")?,
+            };
+            // The room list only refreshes on the next sync; the UI wants to
+            // select the room right away.
+            core.emit_room_state(&client).await;
+            Ok(room.room_id().to_string())
         })
     }
 
@@ -298,7 +334,7 @@ impl Core {
             );
             room.send_state_event(content)
                 .await
-                .map_err(|err| anyhow!(failure_text(&err.into())))
+                .map_err(|err| anyhow!(failure_text(&err)))
                 .context("Could not change the server list")?;
             Ok(acl)
         })
@@ -358,8 +394,14 @@ async fn apply(
     })?;
     match action {
         ModerationAction::Invite => {
-            // The invite request of this ruma version has no reason field.
-            room.invite_user_by_id(&user_id).await
+            // `Room::invite_user_by_id` takes no reason, so send the request
+            // itself; the reason goes in the invite like in the previous client.
+            let mut recipient = InviteUserId::new(user_id);
+            recipient.reason = reason.map(str::to_owned);
+            let request =
+                invite_user::v3::Request::new(room.room_id().to_owned(), recipient.into());
+            room.client().send(request).await?;
+            Ok(())
         }
         // Taking back an invite is a kick.
         ModerationAction::Disinvite | ModerationAction::Kick => {
@@ -534,9 +576,7 @@ where
 /// What to tell the user about a failed request.
 fn failure_text(err: &matrix_sdk::Error) -> String {
     match err.client_api_error_kind() {
-        Some(ErrorKind::Forbidden { .. }) => {
-            "You are not allowed to do that in this room.".to_owned()
-        }
+        Some(ErrorKind::Forbidden) => "You are not allowed to do that in this room.".to_owned(),
         Some(ErrorKind::LimitExceeded(_)) => {
             "The server is limiting requests; try again in a moment.".to_owned()
         }

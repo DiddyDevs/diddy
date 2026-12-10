@@ -55,9 +55,32 @@ pub fn guess_partner(members: &[MemberFacts], own: &str) -> Option<String> {
     oldest(true).or_else(|| oldest(false))
 }
 
+/// Who `/startdm` invites: the people named, in order, without the user
+/// themselves and without repeats. One person reuses an existing direct chat;
+/// several start a new group chat, like the previous client.
+pub fn dm_invitees(users: &[String], own: &str) -> Vec<String> {
+    let mut invitees: Vec<String> = Vec::new();
+    for user in users {
+        if user != own && !invitees.contains(user) {
+            invitees.push(user.clone());
+        }
+    }
+    invitees
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dm_invitees_drop_the_user_and_repeats() {
+        let users: Vec<String> = ["@b:x.org", "@me:x.org", "@a:x.org", "@b:x.org"]
+            .iter()
+            .map(|user| (*user).to_owned())
+            .collect();
+        assert_eq!(dm_invitees(&users, "@me:x.org"), ["@b:x.org", "@a:x.org"]);
+        assert!(dm_invitees(&["@me:x.org".to_owned()], "@me:x.org").is_empty());
+    }
 
     fn map(entries: &[(&str, &[&str])]) -> DirectMap {
         entries

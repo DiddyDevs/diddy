@@ -277,16 +277,7 @@ impl Workspace {
                 return;
             }
             SlashCommand::StartDm { users } => {
-                let [user] = users.as_slice() else {
-                    self.set_notice(
-                        "Direct messages with several people are not supported yet. Use /startdm with one person."
-                            .to_owned(),
-                        false,
-                        cx,
-                    );
-                    return;
-                };
-                self.start_dm_from_command(user.clone(), cx);
+                self.start_dm_from_command(users, cx);
                 return;
             }
             SlashCommand::ConvertToDm => Box::pin(async move {
@@ -380,9 +371,10 @@ impl Workspace {
         .detach();
     }
 
-    /// `/startdm`: opens the direct chat with the person, creating it if needed.
-    fn start_dm_from_command(&mut self, user: String, cx: &mut Context<Self>) {
-        let start = self.state.read(cx).core().start_dm(user);
+    /// `/startdm`: opens the direct chat with the person, creating it if
+    /// needed, or a new group chat with several people.
+    fn start_dm_from_command(&mut self, users: Vec<String>, cx: &mut Context<Self>) {
+        let start = self.state.read(cx).core().start_direct_chat(users);
         cx.spawn(async move |this, cx| {
             let result = start.await;
             this.update(cx, |this, cx| match result {

@@ -98,7 +98,7 @@ impl RedactFilter {
         !event.is_state
             && !event.is_redacted
             && event.timestamp >= self.since
-            && self.users.iter().any(|user| *user == event.sender)
+            && self.users.contains(&event.sender)
             && (self.event_types.is_empty() || self.event_types.contains(&event.event_type))
     }
 }
