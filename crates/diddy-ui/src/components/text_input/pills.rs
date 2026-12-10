@@ -57,6 +57,7 @@ pub fn segments(len: usize, pills: &[Range<usize>]) -> Vec<(Range<usize>, bool)>
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)] // One pill is a real case, not a mistyped range.
 mod tests {
     use super::*;
 

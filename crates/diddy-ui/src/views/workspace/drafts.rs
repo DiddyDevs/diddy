@@ -99,7 +99,7 @@ impl Drafts {
     }
 
     /// The file content, and marks the drafts as written.
-    pub fn to_json(&mut self) -> Option<String> {
+    pub fn take_json(&mut self) -> Option<String> {
         self.dirty = false;
         let mut ordered: Vec<_> = self.map.iter().collect();
         ordered.sort_by_key(|(_, (age, _))| *age);
@@ -200,7 +200,7 @@ impl Workspace {
         if !self.drafts.is_dirty() {
             return;
         }
-        let Some(json) = self.drafts.to_json() else {
+        let Some(json) = self.drafts.take_json() else {
             return;
         };
         let path = self.drafts_path(cx);
@@ -359,7 +359,7 @@ mod tests {
     fn the_same_draft_is_not_a_change() {
         let mut drafts = Drafts::default();
         drafts.set("!a:x", draft("hello"));
-        drafts.to_json();
+        drafts.take_json();
         assert!(!drafts.is_dirty());
         assert!(!drafts.set("!a:x", draft("hello")));
         assert!(!drafts.is_dirty());
@@ -383,7 +383,7 @@ mod tests {
                 }),
             },
         );
-        let json = drafts.to_json().expect("serialises");
+        let json = drafts.take_json().expect("serialises");
         let again = Drafts::from_json(&json);
         assert_eq!(again.get("!a:x"), drafts.get("!a:x"));
         assert!(!again.is_dirty());
