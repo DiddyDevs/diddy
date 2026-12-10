@@ -1,6 +1,8 @@
 mod attachments;
+mod auth;
 mod call;
 mod call_devices;
+mod connections;
 mod explore;
 mod image_viewer;
 mod incoming_call;
@@ -12,6 +14,7 @@ mod message_actions;
 mod notification_settings;
 mod oauth;
 mod register;
+mod reset_password;
 mod room_dialogs;
 mod room_menu;
 mod room_settings;
@@ -22,9 +25,11 @@ mod sidebar;
 mod thread_panel;
 mod timeline;
 pub(crate) mod update_banner;
+mod voice_recorder;
 mod workspace;
 
 pub use call::CallPanel;
+pub use connections::OpenConnections;
 pub use login::LoginView;
 pub use root::DiddyRoot;
 pub use security::SecurityCenter;

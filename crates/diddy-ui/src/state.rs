@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
-    Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind, InviteSummary,
-    LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary, SessionState,
-    SpaceSummary, SyncState, UserPresence, VerificationFlow, VerificationStage,
+    ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
+    InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary,
+    SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, VerificationFlow,
+    VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -63,6 +64,11 @@ pub struct AppState {
     pub calls: CallUiState,
     /// The account's notification rules; `None` until the core reports them.
     pub notification_defaults: Option<NotificationDefaults>,
+    /// Counts account switches; the event pump of a replaced core stops, and
+    /// views that keep per-account state start over when it changes.
+    core_generation: u64,
+    /// The account switched to last; `None` for the one opened on start.
+    pub switched_account: Option<ConnectionProfile>,
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -76,21 +82,8 @@ impl AppState {
         events: async_channel::Receiver<CoreEvent>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                if this.update(cx, |state, cx| state.apply(event, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-
-        // Failures arrive as `SessionState::LoggedOut`.
-        let restore = core.restore();
-        cx.background_spawn(async move {
-            let _ = restore.await;
-        })
-        .detach();
+        Self::pump_events(events, 0, cx);
+        Self::restore(&core, cx);
 
         Self {
             core,
@@ -118,7 +111,69 @@ impl AppState {
             updates: Updates::default(),
             calls: CallUiState::default(),
             notification_defaults: None,
+            core_generation: 0,
+            switched_account: None,
         }
+    }
+
+    /// Applies the core's events until the core is replaced.
+    fn pump_events(
+        events: async_channel::Receiver<CoreEvent>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                let current = this.update(cx, |state, cx| {
+                    let current = state.core_generation == generation;
+                    if current {
+                        state.apply(event, cx);
+                    }
+                    current
+                });
+                if !matches!(current, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn restore(core: &Core, cx: &mut Context<Self>) {
+        // Failures arrive as `SessionState::LoggedOut`.
+        let restore = core.restore();
+        cx.background_spawn(async move {
+            let _ = restore.await;
+        })
+        .detach();
+    }
+
+    /// Replaces the core with the one of another account (see
+    /// [`Core::switch_account`], which already stopped the old one) and
+    /// restores that account's session. Everything of the old account is
+    /// cleared the way signing out clears it.
+    pub fn switch_account(&mut self, switched: SwitchedAccount, cx: &mut Context<Self>) {
+        let SwitchedAccount {
+            core,
+            events,
+            profile,
+        } = switched;
+        self.core_generation += 1;
+        self.core = core;
+        self.switched_account = Some(profile);
+        self.rooms.clear();
+        self.session_expired = false;
+        self.apply(CoreEvent::Session(SessionState::Restoring), cx);
+        crate::apply_settings_to_core(&self.core, &crate::settings::current(cx));
+        self.core
+            .initialize_call_devices(crate::settings::current(cx).call_devices);
+        Self::pump_events(events, self.core_generation, cx);
+        Self::restore(&self.core, cx);
+    }
+
+    /// Changes with every account switch.
+    pub fn core_generation(&self) -> u64 {
+        self.core_generation
     }
 
     pub fn global(cx: &App) -> Entity<Self> {

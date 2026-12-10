@@ -2,10 +2,10 @@
 //! the workspace, which lays them out.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Entity, Pixels, Point, Window};
+use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
 use super::Workspace;
-use crate::components::{Button, ContextMenu, h_flex};
+use crate::components::ContextMenu;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
@@ -86,27 +86,16 @@ impl Workspace {
         }
     }
 
-    fn toggle_members(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_members(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             state.set_show_members(!state.show_members, cx)
         });
     }
 
     /// "Members" and the "⋯" menu in the room header.
-    pub(super) fn render_room_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
-            .gap_1()
-            .child(
-                Button::new("room-members", "Members")
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx))),
-            )
-            .child(Button::new("room-menu", "⋯").ghost().on_click(cx.listener(
-                |this, event: &ClickEvent, _, cx| {
-                    this.membership.menu = Some(event.position());
-                    cx.notify();
-                },
-            )))
+    pub(super) fn open_room_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.membership.menu = Some(position);
+        cx.notify();
     }
 
     pub(super) fn render_room_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
