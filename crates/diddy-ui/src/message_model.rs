@@ -137,6 +137,29 @@ pub fn newest_reply<'a>(items: &'a [TimelineItem], root_event_id: &str) -> Optio
         .filter(|id| *id != root_event_id)
 }
 
+/// What the "N replies" label under a thread panel's root counts: the
+/// server's count on the root, or the replies loaded so far when there are
+/// more of those (a reply just sent shows before the root's count catches up).
+pub fn thread_panel_reply_count(items: &[TimelineItem], root_event_id: &str) -> u32 {
+    let mut summary = 0;
+    let mut loaded = 0_u32;
+    for item in items {
+        let ItemKind::Event(event) = &item.kind else {
+            continue;
+        };
+        if event.event_id.as_deref() == Some(root_event_id) {
+            summary = event
+                .relations
+                .thread_summary
+                .as_ref()
+                .map_or(0, |summary| summary.reply_count);
+        } else if !matches!(event.content, EventContent::State(_)) {
+            loaded = loaded.saturating_add(1);
+        }
+    }
+    summary.max(loaded)
+}
+
 /// Row of the message with this event id.
 pub fn index_of_event(items: &[TimelineItem], event_id: &str) -> Option<usize> {
     items.iter().position(|item| {
@@ -286,6 +309,27 @@ mod tests {
         assert_eq!(newest_reply(&items, "$root"), Some("$a"));
         assert_eq!(newest_reply(&items[..1], "$root"), None);
         assert_eq!(newest_reply(&[], "$root"), None);
+    }
+
+    #[test]
+    fn thread_panel_counts_replies_without_the_root() {
+        let mut items = vec![event("root", false, false)];
+        assert_eq!(thread_panel_reply_count(&items, "$root"), 0);
+        items.push(event("a", false, false));
+        items.push(event("b", false, false));
+        assert_eq!(thread_panel_reply_count(&items, "$root"), 2);
+        // Older replies not loaded yet: the root's count wins.
+        if let ItemKind::Event(root) = &mut items[0].kind {
+            root.relations.thread_summary = Some(ThreadSummary {
+                reply_count: 9,
+                latest: None,
+            });
+        }
+        assert_eq!(thread_panel_reply_count(&items, "$root"), 9);
+        assert_eq!(
+            thread_reply_count_label(thread_panel_reply_count(&items[..1], "$root")),
+            "9 replies"
+        );
     }
 
     #[test]
