@@ -23,6 +23,7 @@ mod root;
 mod security;
 pub mod settings;
 mod sidebar;
+mod sync_banner;
 mod thread_list;
 mod thread_panel;
 mod timeline;

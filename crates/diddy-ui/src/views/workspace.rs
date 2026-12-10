@@ -924,8 +924,10 @@ impl Render for Workspace {
                 .text_color(theme.danger_foreground)
                 .child("Your session has expired. Sign out and sign in again.")
         });
-        let notices = expired
+        let sync = super::sync_banner::render(&self.state.read(cx).sync, cx);
+        let notices = sync
             .into_iter()
+            .chain(expired)
             .chain(super::update_banner::render(&self.state, cx));
         let verify_banner = self.security.update(cx, |security, cx| security.banner(cx));
         let page = self.page_view(cx);

@@ -3,7 +3,7 @@
 mod lobby;
 mod membership;
 
-use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
+use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary};
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
@@ -518,7 +518,6 @@ impl Sidebar {
         let spaces = state.spaces.clone();
         let collapsed = state.collapsed_spaces.clone();
         let title = rail::title(&selection, &spaces).to_owned();
-        let sync = state.sync.clone();
 
         let entries = rail::room_list(&selection, &rooms, &spaces, &collapsed);
         let in_invites = selection == RailSelection::Invites;
@@ -643,7 +642,6 @@ impl Sidebar {
                             .child(title),
                     )
                     .child(div().flex_1())
-                    .child(sync_badge(&sync, &theme))
                     .child(
                         div()
                             .id("list-menu")
@@ -1067,18 +1065,4 @@ impl Render for SpaceRail {
 fn room_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<'_> {
     let count = unread.notifications.to_string();
     components::unread_badge(Some(count.into()), unread.highlights > 0, theme)
-}
-
-fn sync_badge(sync: &SyncState, theme: &Theme) -> impl IntoElement {
-    let (text, color) = match sync {
-        SyncState::Running => return div().into_any_element(),
-        SyncState::Idle => ("connecting…", theme.muted_foreground),
-        SyncState::Offline => ("offline", theme.warning),
-        SyncState::Error(_) => ("error", theme.danger),
-    };
-    div()
-        .text_size(px(font_size::CAPTION))
-        .text_color(color)
-        .child(text)
-        .into_any_element()
 }
