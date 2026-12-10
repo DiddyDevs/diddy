@@ -15,6 +15,7 @@ pub mod ignored_users;
 pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
+pub mod key_export;
 mod keychain;
 pub mod media;
 pub mod media_message;
@@ -66,6 +67,7 @@ pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
 pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
+pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,

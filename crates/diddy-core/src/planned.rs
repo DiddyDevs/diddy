@@ -28,7 +28,6 @@ pub mod issue {
     pub const CONTACT_INFO: u32 = 77;
     pub const ACCOUNT_DATA: u32 = 78;
     pub const EMOJI_PACKS: u32 = 80;
-    pub const KEY_EXPORT: u32 = 81;
     pub const TRANSLATIONS: u32 = 82;
     pub const AGENT_WATCH: u32 = 83;
     pub const PUSH_TO_TALK: u32 = 84;
@@ -128,24 +127,6 @@ impl Core {
         _content: String,
     ) -> CoreFuture<()> {
         planned("The account data editor", issue::ACCOUNT_DATA)
-    }
-
-    /// Writes the room keys to an encrypted file (#81).
-    pub fn export_room_keys(
-        &self,
-        _path: std::path::PathBuf,
-        _passphrase: String,
-    ) -> CoreFuture<()> {
-        planned("Exporting encryption keys", issue::KEY_EXPORT)
-    }
-
-    /// Reads room keys from a file; returns how many were imported (#81).
-    pub fn import_room_keys(
-        &self,
-        _path: std::path::PathBuf,
-        _passphrase: String,
-    ) -> CoreFuture<u64> {
-        planned("Importing encryption keys", issue::KEY_EXPORT)
     }
 
     /// Adds an image to the user's own emoji pack (#80).
