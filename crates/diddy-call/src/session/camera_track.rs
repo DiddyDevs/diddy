@@ -70,7 +70,7 @@ async fn publish(
             height: first.buffer.height,
         }))
         .await
-        .context("Could not publish camera video.")?;
+        .context("Could not publish camera video")?;
     Ok((track, first))
 }
 
@@ -92,7 +92,7 @@ async fn pump(
         }
         track
             .capture_video(frame)
-            .context("Could not send camera video.")?;
+            .context("Could not send camera video")?;
         frame = tokio::select! {
             biased;
             _ = &mut cancelled => return Ok(()),

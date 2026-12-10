@@ -14,6 +14,9 @@ use crate::components::{Button, InputEvent, TextInput, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
+/// The height of a [`Button`]; the browser row reserves it while discovery runs.
+const BROWSER_ROW_HEIGHT: f32 = 32.;
+
 pub struct LoginView {
     homeserver: Entity<TextInput>,
     username: Entity<TextInput>,
@@ -267,7 +270,9 @@ impl Render for LoginView {
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     )
                 })
-                .children(browser)
+                // Always keeps the height of a button: whether the browser row
+                // appears (discovery finishes) must not move the form below it.
+                .child(div().min_h(px(BROWSER_ROW_HEIGHT)).children(browser))
                 .child(
                     account_link("create-account", "Create account", self.busy || waiting)
                         .on_click(cx.listener(|this, _, _, cx| {

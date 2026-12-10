@@ -6,19 +6,14 @@ use anyhow::Result;
 use diddy_core::{AppPaths, Core};
 use diddy_ui::OpenSettings;
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
-use tracing_subscriber::EnvFilter;
 
 mod desktop;
+mod logging;
 
 actions!(diddy, [Quit]);
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_env("DIDDY_LOG")
-                .unwrap_or_else(|_| EnvFilter::new("info,matrix_sdk=warn,matrix_sdk_ui=warn")),
-        )
-        .init();
+    logging::init();
 
     // A separate profile, e.g. to run two accounts side by side.
     let paths = match std::env::var_os("DIDDY_PROFILE_DIR") {

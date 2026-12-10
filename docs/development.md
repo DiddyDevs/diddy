@@ -92,7 +92,7 @@ Environment variables (all read once at start-up):
 
 | Variable | Effect |
 |---|---|
-| `DIDDY_LOG` | `tracing` env-filter, e.g. `DIDDY_LOG=debug,matrix_sdk=info`. Default: `info,matrix_sdk=warn,matrix_sdk_ui=warn`. |
+| `DIDDY_LOG` | `tracing` env-filter, e.g. `DIDDY_LOG=debug,matrix_sdk=info`. Default: `info,matrix_sdk=warn,matrix_sdk_ui=warn,matrix_sdk::http_client=info`, plus the expected-404 filter described in [architecture.md](architecture.md#log-filtering). Setting `DIDDY_LOG` replaces both: nothing is filtered but what your directives drop. |
 | `DIDDY_PROFILE_DIR` | Use this directory instead of the system data directory — run two accounts side by side, or test against a clean profile: `DIDDY_PROFILE_DIR=/tmp/diddy-test cargo run`. |
 | `DIDDY_NO_UPDATE_CHECK` | `1` disables the GitHub release check (see [auto-update.md](auto-update.md)). |
 
