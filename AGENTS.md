@@ -9,3 +9,5 @@ The `ci` profile is what CI runs: unoptimised dependencies and no debug info, so
 Every feature ships on Linux, macOS and Windows. If one platform is missing, say which and why in the commit.
 
 Keep `diddy-core` platform-neutral (later mobile clients reuse it): no desktop-only code or `cfg(target_os)` there; see "Dependency rules" in docs/architecture.md.
+
+Work is tracked in GitHub issues. Before you start, check the issue: if it has an assignee, a linked PR or a branch, someone is on it, so leave it or ask. Otherwise assign it to whoever you work for, comment that work has started and on which branch, and open a draft PR with `Closes #N` early. No issue for the work yet: create one first.
