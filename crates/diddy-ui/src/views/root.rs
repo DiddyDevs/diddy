@@ -111,8 +111,9 @@ impl Render for DiddyRoot {
         };
         div()
             .size_full()
-            .bg(theme.background)
+            .bg(theme.window)
             .text_color(theme.foreground)
+            .font_family(theme::ui_font())
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.settings_open = true;
                 this.settings

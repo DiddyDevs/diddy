@@ -7,6 +7,7 @@ mod call_state;
 pub mod components;
 mod desktop;
 pub mod emoji;
+pub mod icons;
 mod images;
 mod media_cache;
 pub mod media_model;
@@ -78,7 +79,7 @@ pub fn open_main_window(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1100.), px(720.)),
+            size(px(1280.), px(800.)),
             cx,
         ))),
         window_min_size: Some(size(px(720.), px(480.))),

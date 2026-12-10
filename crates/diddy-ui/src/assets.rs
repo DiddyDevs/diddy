@@ -25,24 +25,31 @@ const FILES: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// Every bundled file: the app's own SVGs and the old client's icon set.
+fn all_files() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+    FILES.iter().chain(crate::icons::ICON_FILES)
+}
+
 /// Family of the bundled monospace font (code, device ids, recovery keys).
 /// `"monospace"` is not a family name GPUI can resolve.
 pub const MONO_FONT: &str = "IBM Plex Mono";
 
-/// Fonts compiled in, all SIL OFL 1.1 (`assets/fonts/LICENSE.txt`).
+/// Fonts compiled in, all SIL OFL 1.1 (`assets/fonts/LICENSE-*.txt`).
 ///
-/// GPUI's Linux text system maps the system UI font to "IBM Plex Sans" and
-/// has no generic family fallback: without it installed every bold, italic
-/// and semibold run silently drew as regular text. Registering the family
-/// makes the look the same on every machine. macOS and Windows use their own
-/// system UI font and only take the monospace family from here.
+/// Inter is the previous client's UI font on Linux and Windows. GPUI has no
+/// system UI font to rely on there: without a registered family every bold,
+/// italic and semibold run silently draws as regular text. Registering the
+/// family makes the look the same on every machine. macOS uses its own system
+/// font (as the previous client did) and only takes the monospace family from
+/// here. IBM Plex Mono stays for code until the old client's monospace
+/// fallback chain is matched.
 const FONTS: &[&[u8]] = &[
-    include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-Italic.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-Medium.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-Bold.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-BoldItalic.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-Italic.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-BoldItalic.ttf"),
     include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf"),
     include_bytes!("../../../assets/fonts/IBMPlexMono-Bold.ttf"),
 ];
@@ -61,15 +68,13 @@ pub struct DiddyAssets;
 
 impl AssetSource for DiddyAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(FILES
-            .iter()
+        Ok(all_files()
             .find(|(name, _)| *name == path)
             .map(|(_, data)| Cow::Borrowed(*data)))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(FILES
-            .iter()
+        Ok(all_files()
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect())
@@ -94,7 +99,7 @@ mod tests {
 
     #[test]
     fn assets_are_svgs() {
-        for (path, _) in FILES {
+        for (path, _) in all_files() {
             let data = DiddyAssets.load(path).unwrap().expect(path);
             assert!(data.starts_with(b"<svg"), "{path}");
         }

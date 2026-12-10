@@ -43,19 +43,22 @@ pub enum ThemeMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Accent {
+    Pink,
     Blue,
     Green,
     Violet,
     Orange,
-    /// The Diddy brand colour. Last, because `serde(other)` must be; unknown
-    /// values map here.
+    /// The theme's own primary colour, as in the previous client (blue in
+    /// light mode, lavender in dark mode). Last, because `serde(other)` must
+    /// be; unknown values map here.
     #[default]
     #[serde(other)]
-    Pink,
+    Default,
 }
 
 impl Accent {
-    pub const ALL: [Accent; 5] = [
+    pub const ALL: [Accent; 6] = [
+        Accent::Default,
         Accent::Pink,
         Accent::Blue,
         Accent::Green,
@@ -182,7 +185,7 @@ mod tests {
     fn defaults_match_the_documented_values() {
         let settings = Settings::default();
         assert_eq!(settings.theme_mode, ThemeMode::System);
-        assert_eq!(settings.accent, Accent::Pink);
+        assert_eq!(settings.accent, Accent::Default);
         assert_eq!(settings.font_scale, 100);
         assert!(!settings.compact_layout);
         assert!(settings.send_typing_notifications);
@@ -224,7 +227,7 @@ mod tests {
         let settings: Settings =
             serde_json::from_str(r#"{"theme_mode":"light","from_the_future":{"a":1}}"#).unwrap();
         assert_eq!(settings.theme_mode, ThemeMode::Light);
-        assert_eq!(settings.accent, Accent::Pink);
+        assert_eq!(settings.accent, Accent::Default);
     }
 
     #[test]
@@ -260,7 +263,7 @@ mod tests {
         let settings: Settings =
             serde_json::from_str(r#"{"theme_mode":"sepia","accent":"teal"}"#).unwrap();
         assert_eq!(settings.theme_mode, ThemeMode::System);
-        assert_eq!(settings.accent, Accent::Pink);
+        assert_eq!(settings.accent, Accent::Default);
     }
 
     #[test]

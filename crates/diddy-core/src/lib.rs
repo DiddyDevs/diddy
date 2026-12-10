@@ -17,6 +17,7 @@ pub mod message_actions;
 mod notifications;
 pub mod oauth;
 pub mod paths;
+pub mod planned;
 pub mod presence;
 pub mod room_address;
 pub mod room_notifications;
@@ -58,6 +59,9 @@ pub use message_actions::{
 };
 pub use oauth::LoginOptions;
 pub use paths::AppPaths;
+pub use planned::{
+    CreateSpaceRequest, PublicRoom, PublicRooms, SearchHit, SearchResults, not_implemented,
+};
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{
