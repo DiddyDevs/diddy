@@ -1,8 +1,7 @@
 //! User preferences, stored as `settings.json` in the data directory.
 //!
-//! The UI applies the theme mode, accent and text size; the core enforces the
-//! privacy and notification switches. Only the compact layout is stored
-//! without effect so far.
+//! The UI applies the theme, text size, sounds and the timeline options; the
+//! core enforces the privacy and notification switches.
 //!
 //! Loading is forward compatible: unknown keys are ignored, missing keys take
 //! their defaults, and unknown enum values fall back to the default variant, so
@@ -15,8 +14,9 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 
-pub const FONT_SCALE_MIN: u16 = 90;
-pub const FONT_SCALE_MAX: u16 = 130;
+/// The previous client's "Page Zoom": between 75 % and 150 %.
+pub const FONT_SCALE_MIN: u16 = 75;
+pub const FONT_SCALE_MAX: u16 = 150;
 pub const FONT_SCALE_DEFAULT: u16 = 100;
 /// Step of the font size buttons, in percent.
 pub const FONT_SCALE_STEP: u16 = 5;
@@ -67,6 +67,103 @@ impl Accent {
     ];
 }
 
+/// How messages are laid out in the timeline (previous client: "Message Layout").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageLayout {
+    Compact,
+    Bubble,
+    /// Last, because `serde(other)` must be; unknown values map here.
+    #[default]
+    #[serde(other)]
+    Modern,
+}
+
+impl MessageLayout {
+    pub const ALL: [MessageLayout; 3] = [Self::Modern, Self::Compact, Self::Bubble];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modern => "Modern",
+            Self::Compact => "Compact",
+            Self::Bubble => "Bubble",
+        }
+    }
+}
+
+/// Space between messages (previous client: "Message Spacing").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageSpacing {
+    None,
+    UltraSmall,
+    ExtraSmall,
+    Normal,
+    Large,
+    /// Last, because `serde(other)` must be; unknown values map here.
+    #[default]
+    #[serde(other)]
+    Small,
+}
+
+impl MessageSpacing {
+    pub const ALL: [MessageSpacing; 6] = [
+        Self::None,
+        Self::UltraSmall,
+        Self::ExtraSmall,
+        Self::Small,
+        Self::Normal,
+        Self::Large,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::UltraSmall => "Ultra Small",
+            Self::ExtraSmall => "Extra Small",
+            Self::Small => "Small",
+            Self::Normal => "Normal",
+            Self::Large => "Large",
+        }
+    }
+
+    /// Gap between two messages in px, the previous client's `config.space`
+    /// steps `S0`..`S500` (0, 2, 4, 6, 8, 12 at the default text size).
+    pub fn pixels(self) -> f32 {
+        match self {
+            Self::None => 0.,
+            Self::UltraSmall => 1.,
+            Self::ExtraSmall => 2.,
+            Self::Small => 4.,
+            Self::Normal => 6.,
+            Self::Large => 8.,
+        }
+    }
+}
+
+/// What the call does while the user talks to an agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMute {
+    Mute,
+    FullMute,
+    /// Last, because `serde(other)` must be; unknown values map here.
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
+/// Which microphone mode calls start in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    PushToTalk,
+    /// Last, because `serde(other)` must be; unknown values map here.
+    #[default]
+    #[serde(other)]
+    VoiceActivity,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallDeviceKind {
     Microphone,
@@ -102,39 +199,184 @@ impl CallDevicePreferences {
     }
 }
 
+/// Id of the previous client's default dark theme.
+pub const THEME_DARK: &str = "dark";
+/// Id of the previous client's default light theme.
+pub const THEME_LIGHT: &str = "light";
+/// Date format of the previous client, shown as `10 Dec 2026`.
+pub const DATE_FORMAT_DEFAULT: &str = "D MMM YYYY";
+/// Places where animated profile pictures can play, as stored.
+pub const ANIMATED_AVATAR_PLACES: [&str; 5] =
+    ["profile-card", "chat", "member-list", "account", "calls"];
+/// The language that follows the operating system.
+pub const LANGUAGE_SYSTEM: &str = "system";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// `System`: "Match System Appearance" is on and `light_theme` / `dark_theme`
+    /// apply. Otherwise `theme` is used, whatever its brightness.
     pub theme_mode: ThemeMode,
+    /// The theme used when the system appearance is not followed.
+    pub theme: String,
+    pub light_theme: String,
+    pub dark_theme: String,
     pub accent: Accent,
-    /// Text size in percent of the default size.
+    /// Text size in percent of the default size ("Page Zoom").
     #[serde(deserialize_with = "deserialize_font_scale")]
     pub font_scale: u16,
-    /// Denser message rows. Stored only, the timeline does not read it yet.
-    pub compact_layout: bool,
+    /// Interface language: `system` or a language code.
+    pub language: String,
+    pub monochrome_mode: bool,
+    pub gradient_background: bool,
+    /// Image, GIF or video shown behind the app, as a path on this device.
+    pub background_file: Option<String>,
+    /// The window title names the open room and space.
+    pub dynamic_page_title: bool,
+    /// A collapsible "Direct Messages" section in every space's room list.
+    pub direct_messages_in_spaces: bool,
+    /// Where animated profile pictures play: `profile-card`, `chat`,
+    /// `member-list`, `account` and `calls`; elsewhere they stand still.
+    pub animated_avatars: Vec<String>,
+    /// In calls, pictures move only while the person speaks.
+    pub avatars_only_while_speaking: bool,
+    pub show_nameplates: bool,
+    pub show_profile_effects: bool,
+    pub show_profile_frames: bool,
+
+    // Chat
+    pub message_layout: MessageLayout,
+    pub message_spacing: MessageSpacing,
+    pub legacy_username_color: bool,
+    pub hide_membership_events: bool,
+    pub hide_profile_events: bool,
+    pub show_hidden_events: bool,
+    pub media_auto_load: bool,
+    pub url_preview: bool,
+    pub url_preview_encrypted: bool,
+    /// Enter inserts a newline, Ctrl+Enter sends.
+    pub enter_for_newline: bool,
+    pub markdown_formatting: bool,
     /// Off: only "stopped typing" is sent.
     pub send_typing_notifications: bool,
     /// Off: rooms are marked read with a private receipt.
     pub send_read_receipts: bool,
     /// Times on a 24-hour clock instead of `9:05 AM`.
     pub hour24_clock: bool,
-    /// Desktop notifications and their sounds.
+    /// Date pattern with the previous client's tokens (`D MMM YYYY`).
+    pub date_format: String,
+
+    // Notifications and sounds
+    /// Desktop notifications.
     pub show_notifications: bool,
+    /// Play a sound when messages arrive.
+    pub notification_sounds: bool,
+    /// Ids of the app sounds that are off (`AppSound::id` in diddy-audio).
+    pub disabled_sounds: Vec<String>,
+
+    // Calls
+    pub noise_suppression: bool,
+    pub voice_processing: bool,
+    pub automatic_mic_volume: bool,
+    pub input_mode: InputMode,
+    /// Push-to-talk key as `ctrl+shift+space`; empty while none is set.
+    pub push_to_talk_key: String,
+    /// How long the microphone stays open after the key is released.
+    pub push_to_talk_release_ms: u16,
+    /// "Talking to an agent": holding the dictation tool's hotkey shows the
+    /// user as talking to an agent.
+    pub agent_voice_detect: bool,
+    pub agent_voice_hotkey: String,
+    /// Press to start and stop instead of holding.
+    pub agent_voice_toggle: bool,
+    /// Reserve the hotkey system-wide.
+    pub agent_voice_background: bool,
+    pub agent_voice_mute: AgentMute,
+    pub agent_voice_show_others: bool,
+    /// Watch together: skip sponsor segments.
+    pub watch_together_sponsorblock: bool,
     pub call_devices: CallDevicePreferences,
+
+    // Developer and updates
+    pub developer_tools: bool,
+    pub check_updates_at_start: bool,
+    /// Share theme, layout and similar settings between devices through
+    /// account data.
+    pub sync_settings: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             theme_mode: ThemeMode::default(),
+            theme: THEME_DARK.into(),
+            light_theme: THEME_LIGHT.into(),
+            dark_theme: THEME_DARK.into(),
             accent: Accent::default(),
             font_scale: FONT_SCALE_DEFAULT,
-            compact_layout: false,
+            language: LANGUAGE_SYSTEM.into(),
+            monochrome_mode: false,
+            gradient_background: false,
+            background_file: None,
+            dynamic_page_title: false,
+            direct_messages_in_spaces: false,
+            animated_avatars: ANIMATED_AVATAR_PLACES
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+            avatars_only_while_speaking: true,
+            show_nameplates: true,
+            show_profile_effects: true,
+            show_profile_frames: true,
+            message_layout: MessageLayout::default(),
+            message_spacing: MessageSpacing::default(),
+            legacy_username_color: false,
+            hide_membership_events: false,
+            hide_profile_events: true,
+            show_hidden_events: false,
+            media_auto_load: true,
+            url_preview: true,
+            url_preview_encrypted: true,
+            enter_for_newline: false,
+            markdown_formatting: true,
             send_typing_notifications: true,
             send_read_receipts: true,
             hour24_clock: false,
+            date_format: DATE_FORMAT_DEFAULT.into(),
             show_notifications: true,
+            notification_sounds: true,
+            // The previous client starts with the invitation sound off.
+            disabled_sounds: vec!["invitation".into()],
+            noise_suppression: true,
+            voice_processing: false,
+            automatic_mic_volume: true,
+            input_mode: InputMode::default(),
+            push_to_talk_key: String::new(),
+            push_to_talk_release_ms: 250,
+            agent_voice_detect: false,
+            agent_voice_hotkey: String::new(),
+            agent_voice_toggle: false,
+            agent_voice_background: false,
+            agent_voice_mute: AgentMute::default(),
+            agent_voice_show_others: true,
+            watch_together_sponsorblock: false,
             call_devices: CallDevicePreferences::default(),
+            developer_tools: false,
+            check_updates_at_start: true,
+            sync_settings: false,
+        }
+    }
+}
+
+impl Settings {
+    pub fn sound_enabled(&self, id: &str) -> bool {
+        !self.disabled_sounds.iter().any(|sound| sound == id)
+    }
+
+    pub fn set_sound_enabled(&mut self, id: &str, enabled: bool) {
+        self.disabled_sounds.retain(|sound| sound != id);
+        if !enabled {
+            self.disabled_sounds.push(id.to_owned());
         }
     }
 }
@@ -153,8 +395,31 @@ pub fn load(path: &Path) -> Result<Settings> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(err) => return Err(err).with_context(|| format!("failed to read {}", path.display())),
     };
-    serde_json::from_slice(&data)
-        .with_context(|| format!("{} is not valid settings", path.display()))
+    parse(&data).with_context(|| format!("{} is not valid settings", path.display()))
+}
+
+/// Reads the JSON text, carrying over what older versions stored: a forced
+/// light or dark mode without a theme becomes that theme, and the "compact
+/// messages" switch becomes the compact message layout.
+fn parse(data: &[u8]) -> Result<Settings> {
+    let mut value: serde_json::Value = serde_json::from_slice(data)?;
+    if let Some(object) = value.as_object_mut() {
+        if !object.contains_key("theme") {
+            let legacy = match object.get("theme_mode").and_then(|mode| mode.as_str()) {
+                Some("light") => Some(THEME_LIGHT),
+                Some("dark") => Some(THEME_DARK),
+                _ => None,
+            };
+            if let Some(theme) = legacy {
+                object.insert("theme".into(), theme.into());
+            }
+        }
+        let compact = object.get("compact_layout").and_then(|on| on.as_bool());
+        if compact == Some(true) && !object.contains_key("message_layout") {
+            object.insert("message_layout".into(), "compact".into());
+        }
+    }
+    Ok(serde_json::from_value(value)?)
 }
 
 /// Writes atomically, like the session file, so a crash never leaves a
@@ -174,10 +439,112 @@ pub fn save(path: &Path, settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// Formats a date with the previous client's day.js tokens: `YY`, `YYYY`,
+/// `M`, `MM`, `MMM`, `MMMM`, `D`, `DD`, `d` (Sunday = 0), `dd`, `ddd`, `dddd`.
+/// Text in `[brackets]` is kept as written. `weekday` counts from Sunday.
+pub fn format_date(pattern: &str, year: i32, month: u32, day: u32, weekday: u32) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    let month_name = MONTHS[(month.clamp(1, 12) - 1) as usize];
+    let day_name = DAYS[(weekday % 7) as usize];
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '['
+            && let Some(end) = chars[i + 1..].iter().position(|c| *c == ']')
+        {
+            out.extend(&chars[i + 1..i + 1 + end]);
+            i += end + 2;
+            continue;
+        }
+        if matches!(c, 'Y' | 'M' | 'D' | 'd') {
+            let run = chars[i..].iter().take_while(|x| **x == c).count();
+            let text = match (c, run) {
+                ('Y', 2) => Some(format!("{:02}", year.rem_euclid(100))),
+                ('Y', 4) => Some(format!("{year:04}")),
+                ('M', 1) => Some(month.to_string()),
+                ('M', 2) => Some(format!("{month:02}")),
+                ('M', 3) => Some(month_name[..3].to_owned()),
+                ('M', 4) => Some(month_name.to_owned()),
+                ('D', 1) => Some(day.to_string()),
+                ('D', 2) => Some(format!("{day:02}")),
+                ('d', 1) => Some((weekday % 7).to_string()),
+                ('d', 2) => Some(day_name[..2].to_owned()),
+                ('d', 3) => Some(day_name[..3].to_owned()),
+                ('d', 4) => Some(day_name.to_owned()),
+                _ => None,
+            };
+            match text {
+                Some(text) => {
+                    out.push_str(&text);
+                    i += run;
+                }
+                // A run that is no token (`YYY`): keep the letters.
+                None => {
+                    out.extend(&chars[i..i + run]);
+                    i += run;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session::random_string;
+
+    #[test]
+    fn dates_follow_the_previous_clients_tokens() {
+        // Thursday 10 December 2026.
+        let f = |pattern: &str| format_date(pattern, 2026, 12, 10, 4);
+        assert_eq!(f("D MMM YYYY"), "10 Dec 2026");
+        assert_eq!(f("DD/MM/YYYY"), "10/12/2026");
+        assert_eq!(f("MM/DD/YYYY"), "12/10/2026");
+        assert_eq!(f("YYYY-MM-DD"), "2026-12-10");
+        assert_eq!(f("dddd, D MMMM YY"), "Thursday, 10 December 26");
+        assert_eq!(f("ddd dd d"), "Thu Th 4");
+        assert_eq!(f("[Day] D"), "Day 10");
+        assert_eq!(format_date("D.M.", 2026, 3, 5, 4), "5.3.");
+    }
+
+    #[test]
+    fn sounds_are_switched_by_id() {
+        let mut settings = Settings::default();
+        assert!(settings.sound_enabled("message"));
+        settings.set_sound_enabled("message", false);
+        settings.set_sound_enabled("message", false);
+        assert_eq!(settings.disabled_sounds, ["invitation", "message"]);
+        settings.set_sound_enabled("invitation", true);
+        assert_eq!(settings.disabled_sounds, ["message"]);
+    }
 
     fn temp_path() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("diddy-settings-{}", random_string(8)));
@@ -190,7 +557,10 @@ mod tests {
         assert_eq!(settings.theme_mode, ThemeMode::System);
         assert_eq!(settings.accent, Accent::Default);
         assert_eq!(settings.font_scale, 100);
-        assert!(!settings.compact_layout);
+        assert_eq!(settings.message_layout, MessageLayout::Modern);
+        assert_eq!(settings.message_spacing, MessageSpacing::Small);
+        assert_eq!(settings.date_format, "D MMM YYYY");
+        assert!(!settings.sound_enabled("invitation"));
         assert!(settings.send_typing_notifications);
         assert!(settings.send_read_receipts);
         assert!(settings.show_notifications);
@@ -209,7 +579,10 @@ mod tests {
             theme_mode: ThemeMode::Dark,
             accent: Accent::Violet,
             font_scale: 120,
-            compact_layout: true,
+            message_layout: MessageLayout::Bubble,
+            message_spacing: MessageSpacing::Large,
+            theme: "butter".into(),
+            date_format: "YYYY-MM-DD".into(),
             send_typing_notifications: false,
             send_read_receipts: false,
             hour24_clock: true,
@@ -219,6 +592,14 @@ mod tests {
                 speakers: Some("Headphones".into()),
                 camera: Some("v4l2|63616d657261".into()),
             },
+            animated_avatars: vec!["chat".into()],
+            disabled_sounds: vec!["message".into()],
+            input_mode: InputMode::PushToTalk,
+            push_to_talk_key: "ctrl+shift+space".into(),
+            agent_voice_mute: AgentMute::FullMute,
+            background_file: Some("/pictures/wall.png".into()),
+            check_updates_at_start: false,
+            ..Settings::default()
         };
         save(&path, &settings).unwrap();
         assert_eq!(load(&path).unwrap(), settings);
@@ -273,10 +654,10 @@ mod tests {
     #[test]
     fn font_scale_is_clamped() {
         for (input, expected) in [
-            (500, 130),
-            (131, 130),
-            (10, 90),
-            (-5, 90),
+            (500, 150),
+            (151, 150),
+            (10, 75),
+            (-5, 75),
             (90, 90),
             (100, 100),
         ] {
@@ -286,6 +667,76 @@ mod tests {
         }
         assert_eq!(clamp_font_scale(i32::MAX), FONT_SCALE_MAX);
         assert_eq!(clamp_font_scale(i32::MIN), FONT_SCALE_MIN);
+    }
+
+    #[test]
+    fn a_forced_mode_of_an_older_version_keeps_its_look() {
+        let settings = parse(br#"{"theme_mode":"light"}"#).unwrap();
+        assert_eq!(settings.theme, "light");
+        let settings = parse(br#"{"theme_mode":"dark","theme":"butter"}"#).unwrap();
+        assert_eq!(settings.theme, "butter");
+        assert_eq!(parse(b"{}").unwrap().theme, "dark");
+    }
+
+    /// `settings.json` exactly as the previous version wrote it.
+    const WRITTEN_BEFORE_THE_REDESIGN: &str = r#"{
+        "theme_mode": "light",
+        "accent": "violet",
+        "font_scale": 115,
+        "compact_layout": true,
+        "send_typing_notifications": false,
+        "send_read_receipts": true,
+        "hour24_clock": true,
+        "show_notifications": false,
+        "call_devices": { "microphone": "mic", "speakers": null, "camera": "cam" }
+    }"#;
+
+    #[test]
+    fn an_existing_settings_file_keeps_every_choice() {
+        let settings = parse(WRITTEN_BEFORE_THE_REDESIGN.as_bytes()).unwrap();
+        assert_eq!(
+            settings,
+            Settings {
+                theme_mode: ThemeMode::Light,
+                theme: THEME_LIGHT.into(),
+                accent: Accent::Violet,
+                font_scale: 115,
+                message_layout: MessageLayout::Compact,
+                send_typing_notifications: false,
+                send_read_receipts: true,
+                hour24_clock: true,
+                show_notifications: false,
+                call_devices: CallDevicePreferences {
+                    microphone: Some("mic".into()),
+                    speakers: None,
+                    camera: Some("cam".into()),
+                },
+                ..Settings::default()
+            }
+        );
+    }
+
+    /// An older version has to read what this one writes: the keys it knows
+    /// keep their names and shapes.
+    #[test]
+    fn older_versions_find_their_keys_unchanged() {
+        let before: serde_json::Value = serde_json::from_str(WRITTEN_BEFORE_THE_REDESIGN).unwrap();
+        let settings = parse(WRITTEN_BEFORE_THE_REDESIGN.as_bytes()).unwrap();
+        let after = serde_json::to_value(&settings).unwrap();
+        for (key, value) in before.as_object().unwrap() {
+            // Replaced by `message_layout`.
+            if key != "compact_layout" {
+                assert_eq!(&after[key], value, "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_old_compact_switch_does_not_override_a_chosen_layout() {
+        let settings = parse(br#"{"compact_layout":true,"message_layout":"bubble"}"#).unwrap();
+        assert_eq!(settings.message_layout, MessageLayout::Bubble);
+        let settings = parse(br#"{"compact_layout":false}"#).unwrap();
+        assert_eq!(settings.message_layout, MessageLayout::Modern);
     }
 
     #[test]

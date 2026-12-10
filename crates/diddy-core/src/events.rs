@@ -169,5 +169,11 @@ pub enum CoreEvent {
         room_id: String,
         threads: RoomThreads,
     },
+    /// A user's profile was loaded or changed (name, avatar, Diddy extras,
+    /// badges). Sent in answer to `Core::request_profile`.
+    Profile {
+        user_id: String,
+        profile: std::sync::Arc<crate::profile::UserProfile>,
+    },
 }
 use crate::presence::Presence;

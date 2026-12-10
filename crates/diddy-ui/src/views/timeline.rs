@@ -558,14 +558,21 @@ impl TimelineView {
         let sending = event.send_state == SendState::Sending;
         let time = model::local_clock_label(event.timestamp_ms);
 
-        let sender_color = theme.user_color(&event.sender.id);
         let gutter = if group_start {
             div().w(GUTTER).flex_none().pt(px(2.)).child(
-                Avatar::new(event.sender.name.clone())
-                    .seed(event.sender.id.clone())
-                    .image(event.sender.avatar_url.clone())
-                    .person()
-                    .size(AVATAR_SIZE),
+                actions::sender_link(
+                    ElementId::named_usize("sender-avatar", ix),
+                    &event.sender,
+                    cx,
+                )
+                .size(AVATAR_SIZE)
+                .child(
+                    Avatar::new(event.sender.name.clone())
+                        .seed(event.sender.id.clone())
+                        .image(event.sender.avatar_url.clone())
+                        .person()
+                        .size(AVATAR_SIZE),
+                ),
             )
         } else {
             // Follow-up messages show their time in the avatar column while hovered.
@@ -588,11 +595,8 @@ impl TimelineView {
                 .gap(px(8.))
                 .h(px(22.))
                 .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(sender_color)
-                        .child(event.sender.name.clone()),
+                    actions::sender_name(ElementId::named_usize("sender", ix), &event.sender, cx)
+                        .text_size(px(15.)),
                 )
                 .child(
                     div()
@@ -639,7 +643,7 @@ impl TimelineView {
             .relations
             .in_reply_to
             .as_ref()
-            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme));
+            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme, cx));
         let chips = actions::reaction_chips(
             ix,
             &event.relations.reactions,
@@ -753,8 +757,8 @@ fn render_content(
             let content = match rich {
                 Some(rich) => {
                     let emoji_only = rich.emoji_only();
-                    // Mentions only render as pills for now; opening profiles
-                    // and rooms from them comes with the profile card.
+                    // Mentions only render as pills for now; clicking one
+                    // does not open the profile or room yet.
                     div()
                         .when(emoji_only, |el| el.text_size(px(32.)))
                         .child(if *edited {

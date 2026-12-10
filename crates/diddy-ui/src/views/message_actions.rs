@@ -1,25 +1,30 @@
 //! Building blocks shared by the room timeline and the thread panel for
-//! working with a message: the hover bar, the context menu, reaction chips,
-//! the quote of a replied-to message, the thread summary and the emoji picker
-//! for reactions.
+//! working with a message: the sender link, the hover bar, the context menu,
+//! reaction chips, the quote of a replied-to message, the thread summary and
+//! the emoji picker for reactions.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use diddy_core::{EventItem, ReactionGroup, ReplyPreview, ReplyState, ThreadSummary, ThreadUnread};
+use diddy_core::{
+    EventItem, ReactionGroup, ReplyPreview, ReplyState, ThreadSummary, ThreadUnread, UserRef,
+};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, Hsla, Pixels, Point,
-    SharedString, Subscription, Window, anchored, deferred, div, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
+    FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Subscription, Window, anchored,
+    deferred, div, px,
 };
 
-use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon, unread_badge, v_flex};
+use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon, unread_badge};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::message_model::{
     Available, reaction_tooltip, thread_reply_label, thread_unread_count_label,
 };
-use crate::theme::{Theme, font_size};
+use crate::profile_model::name_color;
+use crate::state::AppState;
+use crate::theme::{ActiveTheme as _, Theme, font_size};
 
 /// What the user asked for on one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +59,42 @@ pub enum MessageIntent {
     OpenThread {
         root_event_id: String,
     },
+    /// A sender's name or avatar was clicked.
+    OpenProfile(UserRef),
+}
+
+/// Something that stands for a sender (their avatar or name): clicking it
+/// opens their profile card.
+pub fn sender_link<V: EventEmitter<MessageIntent>>(
+    id: ElementId,
+    sender: &UserRef,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let sender = sender.clone();
+    div()
+        .id(id)
+        .cursor_pointer()
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(MessageIntent::OpenProfile(sender.clone()));
+        }))
+}
+
+/// The sender's name above their messages, in the colour of their profile.
+pub fn sender_name<V: EventEmitter<MessageIntent>>(
+    id: ElementId,
+    sender: &UserRef,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let state = AppState::global(cx);
+    state.update(cx, |state, cx| state.ensure_profile(&sender.id, cx));
+    let color = name_color(&sender.id, state.read(cx).profile(&sender.id), cx.theme());
+    sender_link(id, sender, cx)
+        .min_w_0()
+        .truncate()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .hover(|style| style.underline())
+        .child(sender.name.clone())
 }
 
 pub fn copy_text(text: String, cx: &mut App) {
@@ -304,6 +345,7 @@ pub fn reply_quote(
     reply: &ReplyPreview,
     handler: &ActionHandler,
     theme: &Theme,
+    cx: &App,
 ) -> AnyElement {
     let (who, who_id, text) = match &reply.state {
         ReplyState::Ready {
@@ -320,7 +362,8 @@ pub fn reply_quote(
     };
     let event_id = reply.event_id.clone();
     let handler = handler.clone();
-    let color = theme.user_color(&who_id);
+    let profile = AppState::global(cx).read(cx).profile(&who_id);
+    let color = name_color(&who_id, profile, theme);
     h_flex()
         .id(ElementId::NamedInteger("reply-quote".into(), row as u64))
         .relative()
@@ -465,47 +508,89 @@ impl ReactionPicker {
     }
 }
 
-/// A tinted banner line used for the quote bar above a composer.
+/// What the chip above a composer says.
+pub enum ComposerChip {
+    /// Answering a message: the sender in their colour and what they wrote.
+    Reply {
+        name: String,
+        color: Hsla,
+        text: String,
+    },
+    /// Changing a message the user wrote.
+    Edit,
+}
+
+/// The reply/edit preview of the previous client: an inset row with a cancel
+/// button, the sender in bold and the quoted text, no accent bar.
 pub fn composer_bar(
-    label: String,
-    detail: Option<String>,
+    chip: ComposerChip,
     on_cancel: impl Fn(&mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> AnyElement {
-    let (muted, hover): (Hsla, Hsla) = (theme.muted_foreground, theme.list_hover);
+    let hover = theme.list_hover;
+    let muted = theme.foreground.opacity(0.75);
+    let content = match chip {
+        ComposerChip::Reply { name, color, text } => h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(160.))
+                    .truncate()
+                    .text_size(px(font_size::BODY))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(color)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(font_size::BODY))
+                    .text_color(muted)
+                    .child(text),
+            ),
+        ComposerChip::Edit => h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(8.))
+            .child(icon(Icon::Pencil, px(16.)))
+            .child(
+                div()
+                    .text_size(px(font_size::BODY))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Editing message"),
+            ),
+    };
     h_flex()
-        .gap_2()
-        .mx_3()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_l_2()
-        .border_color(theme.primary)
-        .bg(theme.list_hover)
-        .text_sm()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(label))
-                .children(detail.map(|detail| {
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .overflow_hidden()
-                        .child(detail)
-                })),
-        )
+        .mt(px(8.))
+        .mx(px(8.))
+        .px(px(8.))
+        .py(px(4.))
+        .gap(px(12.))
+        .min_w_0()
+        .rounded(crate::theme::radius::ROW)
+        .bg(theme.foreground.opacity(0.05))
+        .border_1()
+        .border_color(theme.foreground.opacity(0.08))
         .child(
             div()
                 .id("composer-bar-cancel")
-                .px_1p5()
-                .rounded_sm()
+                .size(px(24.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .tooltip(|_, cx| Tooltip::text("Cancel (Esc)", cx))
                 .on_click(move |_, window, cx| on_cancel(window, cx))
-                .child("✕"),
+                .child(icon(Icon::Cross, px(14.))),
         )
+        .child(content)
         .into_any_element()
 }
