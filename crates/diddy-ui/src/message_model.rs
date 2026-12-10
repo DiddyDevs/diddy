@@ -66,6 +66,9 @@ pub struct Available {
     pub edit: bool,
     pub delete: bool,
     pub copy: bool,
+    /// The poll is open and we started it or may delete other people's
+    /// messages, as the previous client allows.
+    pub end_poll: bool,
 }
 
 impl Available {
@@ -89,11 +92,21 @@ impl Available {
             edit: present && event.relations.can_edit,
             delete: present && can_delete_message(event.is_own, permissions),
             copy: is_message,
+            end_poll: present
+                && !in_thread
+                && matches!(&event.content, EventContent::Poll(poll) if !poll.ended)
+                && (event.is_own || permissions.can_redact_other),
         }
     }
 
     pub fn any(&self) -> bool {
-        self.react || self.reply || self.thread || self.edit || self.delete || self.copy
+        self.react
+            || self.reply
+            || self.thread
+            || self.edit
+            || self.delete
+            || self.copy
+            || self.end_poll
     }
 }
 
@@ -111,6 +124,8 @@ pub fn message_text(event: &EventItem) -> Option<String> {
 pub fn preview_text(event: &EventItem) -> Option<String> {
     match &event.content {
         EventContent::Media(media) => Some(media_summary(media)),
+        // The previous client's `pollPreview`.
+        EventContent::Poll(poll) => Some(format!("📊 {}", poll.question)),
         _ => message_text(event),
     }
 }

@@ -20,6 +20,7 @@ use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::poll_card::PollCard;
 use super::thread_list::drawer_header;
 use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
@@ -443,6 +444,8 @@ impl ThreadPanel {
             MessageAction::Reply => self.begin_reply(event, window, cx),
             // Everything here is in the thread already.
             MessageAction::ReplyInThread | MessageAction::OpenThread => {}
+            // Polls in threads are shown but not voted on yet.
+            MessageAction::Vote(_) | MessageAction::EndPoll => {}
             MessageAction::Edit => self.begin_edit(event, window, cx),
             MessageAction::Delete => cx.emit(MessageIntent::Delete {
                 event: Box::new(event.clone()),
@@ -590,6 +593,14 @@ impl ThreadPanel {
                     .into_any_element()
             }
             EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),
+            EventContent::Poll(poll) => PollCard {
+                id: ElementId::named_usize("thread-poll", ix),
+                poll,
+                me: crate::state::AppState::global(cx).read(cx).own_user_id(),
+                can_vote: false,
+                failed: false,
+            }
+            .render(&theme, handler.clone()),
             EventContent::Placeholder(text) => div()
                 .italic()
                 .text_color(muted)

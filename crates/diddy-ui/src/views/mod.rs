@@ -14,6 +14,8 @@ mod media_message;
 mod member_panel;
 mod message_actions;
 mod oauth;
+mod poll_card;
+mod poll_dialog;
 mod profile_card;
 mod register;
 mod reset_password;
