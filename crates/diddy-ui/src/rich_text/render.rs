@@ -196,11 +196,7 @@ fn inline_row(
             run.text.clone()
         };
         let range = 0..visible_text.len();
-        let highlight = make_highlight(
-            &run.style,
-            theme,
-            matches!(run.link, Some(LinkTarget::Mention(_))),
-        );
+        let highlight = make_highlight(&run.style, theme, run.link.as_ref());
         let mut styled =
             StyledText::new(visible_text.clone()).with_highlights([(range.clone(), highlight)]);
         if run.style.code {
@@ -254,13 +250,21 @@ fn inline_row(
     row.into_any_element()
 }
 
-fn make_highlight(style: &RunStyle, theme: &Theme, mention: bool) -> gpui::HighlightStyle {
+/// Links stand out in the accent colour and underlined; mentions are only
+/// coloured (they get a pill around them).
+fn make_highlight(
+    style: &RunStyle,
+    theme: &Theme,
+    link: Option<&LinkTarget>,
+) -> gpui::HighlightStyle {
+    let linked = link.is_some();
+    let underlined = style.underline || matches!(link, Some(LinkTarget::Url(_)));
     let foreground = style
         .foreground
         .as_deref()
         .and_then(parse_color)
         .unwrap_or({
-            if mention {
+            if linked {
                 theme.primary
             } else {
                 theme.foreground
@@ -280,7 +284,7 @@ fn make_highlight(style: &RunStyle, theme: &Theme, mention: bool) -> gpui::Highl
         background_color: background,
         font_weight: style.bold.then_some(FontWeight::BOLD),
         font_style: style.italic.then_some(FontStyle::Italic),
-        underline: style.underline.then_some(gpui::UnderlineStyle {
+        underline: underlined.then_some(gpui::UnderlineStyle {
             color: Some(foreground),
             thickness: px(1.),
             wavy: false,
