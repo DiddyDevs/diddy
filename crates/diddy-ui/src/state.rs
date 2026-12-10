@@ -19,6 +19,7 @@ use crate::components::IdleTracker;
 use crate::desktop;
 use crate::idle;
 use crate::rail::{self, RailSelection, RailView};
+use crate::search_model::SearchScope;
 use crate::views::update_banner::Updates;
 
 /// A page shown in place of the selected room.
@@ -32,6 +33,8 @@ pub enum Page {
     Notifications,
     Invites,
     Saved,
+    /// Message search, over the rooms the scope stands for.
+    MessageSearch(SearchScope),
 }
 
 pub struct GlobalAppState(pub Entity<AppState>);
@@ -349,7 +352,8 @@ impl AppState {
             event_id,
             seq,
         });
-        self.select_room(room_id, cx);
+        // Moves the rail to where the room is listed, as for the switcher.
+        self.reveal_room(room_id, cx);
     }
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {

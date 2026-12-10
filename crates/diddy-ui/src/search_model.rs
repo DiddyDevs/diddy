@@ -1,0 +1,1031 @@
+//! The rules of the quick switcher (Ctrl/⌘+K) and of the message search page,
+//! as plain data and functions so they can be tested without GPUI.
+
+use std::collections::HashSet;
+use std::ops::Range;
+
+use diddy_core::{
+    MessageSearchQuery, RoomSummary, SearchHit, SearchOrder, SearchResults, SpaceSummary,
+};
+
+use crate::rail::{self, ListEntry, RailSelection, Unread};
+
+/// The key that opens the quick switcher, as the header field shows it.
+pub fn shortcut_label(mac: bool) -> &'static str {
+    if mac { "⌘K" } else { "Ctrl K" }
+}
+
+/// What a quick switcher entry opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchKind {
+    Room,
+    Direct,
+    Space,
+}
+
+impl SwitchKind {
+    /// `#` rooms, `@` direct chats, `*` spaces, as in the previous client.
+    fn from_prefix(prefix: char) -> Option<Self> {
+        match prefix {
+            '#' => Some(Self::Room),
+            '@' => Some(Self::Direct),
+            '*' => Some(Self::Space),
+            _ => None,
+        }
+    }
+}
+
+/// What was typed into the quick switcher: the kind a prefix asks for, and
+/// the text to look for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitchQuery {
+    pub kind: Option<SwitchKind>,
+    /// Trimmed and lowercased; empty lists the recent entries.
+    pub text: String,
+}
+
+pub fn parse_switch_query(input: &str) -> SwitchQuery {
+    let input = input.trim();
+    let mut chars = input.chars();
+    let kind = chars.next().and_then(SwitchKind::from_prefix);
+    let text = if kind.is_some() {
+        chars.as_str()
+    } else {
+        input
+    };
+    SwitchQuery {
+        kind,
+        text: text.trim().to_lowercase(),
+    }
+}
+
+/// One room, direct chat or space the quick switcher can open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitchItem {
+    pub id: String,
+    pub kind: SwitchKind,
+    pub name: String,
+    /// The other person's localpart in a direct chat (shown as `@name`).
+    pub username: Option<String>,
+    /// Their server, shown at the end of the row.
+    pub server: Option<String>,
+    /// The space that lists the room, shown after its name.
+    pub parent: Option<String>,
+    pub avatar_url: Option<String>,
+    /// Seeds the avatar colour.
+    pub avatar_seed: String,
+    pub unread: Unread,
+    pub is_encrypted: bool,
+    pub is_public: bool,
+}
+
+/// `@alice:example.org` → (`alice`, `example.org`).
+fn split_user_id(user_id: &str) -> (&str, Option<&str>) {
+    let rest = user_id.strip_prefix('@').unwrap_or(user_id);
+    match rest.split_once(':') {
+        Some((local, server)) => (local, Some(server)),
+        None => (rest, None),
+    }
+}
+
+/// Everything the quick switcher can open: rooms and direct chats in the
+/// order of `rooms` (most recent first), then the spaces.
+pub fn switch_items(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> Vec<SwitchItem> {
+    let space_name = |id: &str| {
+        spaces
+            .iter()
+            .find(|space| space.id == id)
+            .map(|space| space.name.clone())
+    };
+    let rooms = rooms.iter().map(|room| {
+        let (username, server) = match room.dm_user_id.as_deref() {
+            Some(user_id) if room.is_direct => {
+                let (local, server) = split_user_id(user_id);
+                (Some(local.to_owned()), server.map(str::to_owned))
+            }
+            _ => (None, None),
+        };
+        SwitchItem {
+            id: room.id.clone(),
+            kind: if room.is_direct {
+                SwitchKind::Direct
+            } else {
+                SwitchKind::Room
+            },
+            name: room.title().to_owned(),
+            username,
+            server,
+            parent: if room.is_direct {
+                None
+            } else {
+                room.parent_space_ids.iter().find_map(|id| space_name(id))
+            },
+            avatar_url: room.avatar_url.clone(),
+            avatar_seed: room.dm_user_id.clone().unwrap_or_else(|| room.id.clone()),
+            unread: Unread::of(room),
+            is_encrypted: room.is_encrypted,
+            is_public: room.is_public,
+        }
+    });
+    let spaces = spaces.iter().map(|space| SwitchItem {
+        id: space.id.clone(),
+        kind: SwitchKind::Space,
+        name: space.name.clone(),
+        username: None,
+        server: None,
+        parent: space.parent_ids.iter().find_map(|id| space_name(id)),
+        avatar_url: space.avatar_url.clone(),
+        avatar_seed: space.id.clone(),
+        unread: Unread::default(),
+        is_encrypted: false,
+        is_public: false,
+    });
+    rooms.chain(spaces).collect()
+}
+
+/// Recent entries shown before anything is typed: at most this many.
+const RECENT_LIMIT: usize = 20;
+/// Matches shown at most; a few letters match nearly everything.
+const RESULT_LIMIT: usize = 50;
+
+/// What the switcher lists for `query`: with no text the most recent rooms
+/// and chats (all spaces with `*`), else the matches, best first. Entries keep
+/// their order from [`switch_items`] when they score the same.
+pub fn switch_results<'a>(items: &'a [SwitchItem], query: &SwitchQuery) -> Vec<&'a SwitchItem> {
+    let wanted = |item: &&SwitchItem| match query.kind {
+        Some(kind) => item.kind == kind,
+        None => true,
+    };
+    if query.text.is_empty() {
+        let recent = items.iter().filter(wanted);
+        return if query.kind == Some(SwitchKind::Space) {
+            recent.collect()
+        } else {
+            recent
+                .filter(|item| item.kind != SwitchKind::Space)
+                .take(RECENT_LIMIT)
+                .collect()
+        };
+    }
+    let mut scored: Vec<(MatchScore, usize, &SwitchItem)> = items
+        .iter()
+        .filter(wanted)
+        .enumerate()
+        .filter_map(|(order, item)| {
+            let best = std::iter::once(item.name.as_str())
+                .chain(item.username.as_deref())
+                .filter_map(|target| match_score(target, &query.text))
+                .max()?;
+            Some((best, order, item))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored
+        .into_iter()
+        .take(RESULT_LIMIT)
+        .map(|(_, _, item)| item)
+        .collect()
+}
+
+/// How well a name matches, higher is better; compared field by field: whole
+/// word, start of a word, earlier, shorter (the previous client's ranking).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct MatchScore {
+    whole_word: bool,
+    word_start: bool,
+    earlier: std::cmp::Reverse<usize>,
+    shorter: std::cmp::Reverse<usize>,
+}
+
+/// `None` if `target` does not contain `query` (lowercase).
+fn match_score(target: &str, query: &str) -> Option<MatchScore> {
+    let target = target.to_lowercase();
+    let mut best: Option<MatchScore> = None;
+    for (at, _) in target.match_indices(query) {
+        let before = target[..at].chars().next_back();
+        let after = target[at + query.len()..].chars().next();
+        let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() || c == '_');
+        let score = MatchScore {
+            whole_word: boundary(before) && boundary(after),
+            word_start: boundary(before),
+            earlier: std::cmp::Reverse(target[..at].chars().count()),
+            shorter: std::cmp::Reverse(target.chars().count()),
+        };
+        best = best.max(Some(score));
+    }
+    best
+}
+
+/// Byte ranges of `text` that contain one of `needles`, case-insensitively,
+/// sorted and merged, for marking matches.
+pub fn match_ranges<'a>(
+    text: &str,
+    needles: impl IntoIterator<Item = &'a str>,
+) -> Vec<Range<usize>> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let folded: Vec<char> = chars.iter().map(|(_, c)| fold(*c)).collect();
+    let mut ranges = Vec::new();
+    for needle in needles {
+        let needle: Vec<char> = needle.chars().map(fold).collect();
+        if needle.is_empty() || needle.len() > folded.len() {
+            continue;
+        }
+        for start in 0..=folded.len() - needle.len() {
+            if folded[start..start + needle.len()] == needle[..] {
+                let end = start + needle.len();
+                let from = chars[start].0;
+                let to = chars.get(end).map_or(text.len(), |(at, _)| *at);
+                ranges.push(from..to);
+            }
+        }
+    }
+    ranges.sort_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+/// Lowercases one character to one character, so indices stay aligned.
+fn fold(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(single), None) => single,
+        _ => c,
+    }
+}
+
+/// Moves the keyboard selection of a list of `len` entries by `delta`,
+/// wrapping around at both ends.
+pub fn step_selection(selected: usize, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (selected as isize + delta).rem_euclid(len as isize) as usize
+}
+
+// --- Message search ---------------------------------------------------------
+
+/// Where the message search page was opened from; it decides the rooms that
+/// are searched until the user picks others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SearchScope {
+    /// The rooms of Home.
+    #[default]
+    Home,
+    /// The rooms of a space (its ID), sub-spaces included.
+    Space(String),
+    /// One room (its ID), from its menu.
+    Room(String),
+}
+
+/// The rooms a search covers before any are picked: those of Home or of a
+/// space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchBase {
+    Home,
+    Space(String),
+}
+
+/// The filter row of the message search page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchFilter {
+    pub base: SearchBase,
+    /// "Global": every joined room instead of the base's.
+    pub global: bool,
+    /// Picked rooms; they replace the base or global set.
+    pub rooms: Vec<String>,
+    pub order: SearchOrder,
+}
+
+impl SearchFilter {
+    /// The filter a page opened for `scope` starts with. A room is searched
+    /// on its own, with the space it is listed in (or Home) as the base;
+    /// `rail` is the rail entry open at the time, kept if it lists the room.
+    pub fn for_scope(
+        scope: &SearchScope,
+        rail: &RailSelection,
+        rooms: &[RoomSummary],
+        spaces: &[SpaceSummary],
+    ) -> Self {
+        let (base, picked) = match scope {
+            SearchScope::Home => (SearchBase::Home, Vec::new()),
+            SearchScope::Space(id) => (SearchBase::Space(id.clone()), Vec::new()),
+            SearchScope::Room(id) => {
+                let base = match rooms.iter().find(|room| &room.id == id) {
+                    Some(room) => match rail::selection_showing(room, rail, spaces) {
+                        RailSelection::Space(space) => SearchBase::Space(space),
+                        _ => SearchBase::Home,
+                    },
+                    None => SearchBase::Home,
+                };
+                (base, vec![id.clone()])
+            }
+        };
+        Self {
+            base,
+            global: false,
+            rooms: picked,
+            order: SearchOrder::Recent,
+        }
+    }
+
+    /// Adds a room to the picked ones, or takes it out again.
+    pub fn toggle_room(&mut self, room_id: &str) {
+        if let Some(at) = self.rooms.iter().position(|id| id == room_id) {
+            self.rooms.remove(at);
+        } else {
+            self.rooms.push(room_id.to_owned());
+        }
+    }
+}
+
+/// The name of the base in the filter row: "Home" or the space's name.
+pub fn base_label<'a>(base: &SearchBase, spaces: &'a [SpaceSummary]) -> &'a str {
+    match base {
+        SearchBase::Home => "Home",
+        SearchBase::Space(id) => rail::title(&RailSelection::Space(id.clone()), spaces),
+    }
+}
+
+pub fn order_label(order: SearchOrder) -> &'static str {
+    match order {
+        SearchOrder::Recent => "Recent",
+        SearchOrder::Relevance => "Relevance",
+    }
+}
+
+/// The rooms of the base, in room list order.
+fn base_rooms<'a>(
+    base: &SearchBase,
+    rooms: &'a [RoomSummary],
+    spaces: &'a [SpaceSummary],
+) -> Vec<&'a RoomSummary> {
+    let selection = match base {
+        SearchBase::Home => RailSelection::Home,
+        SearchBase::Space(id) => RailSelection::Space(id.clone()),
+    };
+    let mut seen = HashSet::new();
+    rail::room_list(&selection, rooms, spaces, &HashSet::new())
+        .into_iter()
+        .filter_map(|entry| match entry {
+            ListEntry::Room { room, .. } => seen.insert(room.id.as_str()).then_some(room),
+            ListEntry::Header { .. } => None,
+        })
+        .collect()
+}
+
+/// The rooms "Select Rooms" offers: every joined room with Global on, else
+/// those of the base.
+pub fn room_choices<'a>(
+    filter: &SearchFilter,
+    rooms: &'a [RoomSummary],
+    spaces: &'a [SpaceSummary],
+) -> Vec<&'a RoomSummary> {
+    if filter.global {
+        rooms.iter().collect()
+    } else {
+        base_rooms(&filter.base, rooms, spaces)
+    }
+}
+
+/// The room IDs to send with the search: the picked rooms that are still
+/// joined, else everything (an empty list) with Global on, else the base's
+/// rooms. `None` when the base has no rooms: an empty list would search every
+/// room instead.
+pub fn rooms_to_search(
+    filter: &SearchFilter,
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+) -> Option<Vec<String>> {
+    let picked: Vec<String> = filter
+        .rooms
+        .iter()
+        .filter(|id| rooms.iter().any(|room| &&room.id == id))
+        .cloned()
+        .collect();
+    if !picked.is_empty() {
+        return Some(picked);
+    }
+    if filter.global {
+        return Some(Vec::new());
+    }
+    let base: Vec<String> = base_rooms(&filter.base, rooms, spaces)
+        .into_iter()
+        .map(|room| room.id.clone())
+        .collect();
+    (!base.is_empty()).then_some(base)
+}
+
+/// Where a list of search results stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SearchStatus {
+    /// Nothing searched for yet.
+    #[default]
+    Idle,
+    Loading,
+    /// There is another page to ask for.
+    More,
+    End,
+    Failed(String),
+}
+
+/// A query to send, and the number to hand its answer back with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchRequest {
+    pub generation: u64,
+    pub query: MessageSearchQuery,
+}
+
+/// Results of consecutive hits in the same room, shown under one header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultGroup {
+    pub room_id: String,
+    /// Indices into [`SearchList::hits`].
+    pub hits: Range<usize>,
+}
+
+/// A server that keeps answering with nothing new, but says there is more, is
+/// not asked forever.
+const MAX_EMPTY_PAGES: u32 = 5;
+
+/// The results of one search, as far as they have been loaded.
+#[derive(Debug, Default)]
+pub struct SearchList {
+    hits: Vec<SearchHit>,
+    /// Event IDs in `hits`: the server can list a message again on a later
+    /// page (an edit and its original).
+    seen: HashSet<String>,
+    highlights: Vec<String>,
+    query: MessageSearchQuery,
+    status: SearchStatus,
+    empty_pages: u32,
+    /// Changes with every search, so answers to an older one are dropped.
+    generation: u64,
+}
+
+impl SearchList {
+    pub fn hits(&self) -> &[SearchHit] {
+        &self.hits
+    }
+
+    pub fn status(&self) -> &SearchStatus {
+        &self.status
+    }
+
+    /// The term the results are for.
+    pub fn term(&self) -> &str {
+        &self.query.term
+    }
+
+    /// Words to mark in the snippets: what the server matched, else the
+    /// words of the term.
+    pub fn marks(&self) -> Vec<&str> {
+        if self.highlights.iter().any(|word| !word.trim().is_empty()) {
+            self.highlights.iter().map(String::as_str).collect()
+        } else {
+            self.query.term.split_whitespace().collect()
+        }
+    }
+
+    /// Starts over. An empty term clears the list instead; `rooms` of `None`
+    /// means there is nothing to search in.
+    pub fn search(
+        &mut self,
+        term: &str,
+        rooms: Option<Vec<String>>,
+        order: SearchOrder,
+    ) -> Option<SearchRequest> {
+        self.hits.clear();
+        self.seen.clear();
+        self.highlights.clear();
+        self.empty_pages = 0;
+        self.generation += 1;
+        self.query = MessageSearchQuery {
+            term: term.trim().to_owned(),
+            rooms: rooms.clone().unwrap_or_default(),
+            order,
+            next_batch: None,
+        };
+        if self.query.term.is_empty() {
+            self.status = SearchStatus::Idle;
+            return None;
+        }
+        if rooms.is_none() {
+            self.status = SearchStatus::End;
+            return None;
+        }
+        Some(self.request())
+    }
+
+    /// The next page, if there is one and none is on its way.
+    pub fn load_more(&mut self) -> Option<SearchRequest> {
+        (self.status == SearchStatus::More).then(|| self.request())
+    }
+
+    /// Asks again for the page that failed.
+    pub fn retry(&mut self) -> Option<SearchRequest> {
+        matches!(self.status, SearchStatus::Failed(_)).then(|| self.request())
+    }
+
+    fn request(&mut self) -> SearchRequest {
+        self.status = SearchStatus::Loading;
+        SearchRequest {
+            generation: self.generation,
+            query: self.query.clone(),
+        }
+    }
+
+    /// Takes the answer to a request. Returns whether it was still wanted.
+    pub fn apply(&mut self, generation: u64, result: Result<SearchResults, String>) -> bool {
+        if generation != self.generation || self.status != SearchStatus::Loading {
+            return false;
+        }
+        let page = match result {
+            Ok(page) => page,
+            Err(error) => {
+                self.status = SearchStatus::Failed(error);
+                return true;
+            }
+        };
+        let before = self.hits.len();
+        for hit in page.hits {
+            if self.seen.insert(hit.event_id.clone()) {
+                self.hits.push(hit);
+            }
+        }
+        for word in page.highlights {
+            if !self.highlights.contains(&word) {
+                self.highlights.push(word);
+            }
+        }
+        self.empty_pages = if self.hits.len() == before {
+            self.empty_pages + 1
+        } else {
+            0
+        };
+        let stuck = page.next_batch == self.query.next_batch || self.empty_pages >= MAX_EMPTY_PAGES;
+        self.status = match page.next_batch {
+            Some(next) if !stuck => {
+                self.query.next_batch = Some(next);
+                SearchStatus::More
+            }
+            _ => SearchStatus::End,
+        };
+        true
+    }
+
+    /// Whether to ask for the next page by itself: a page whose hits were all
+    /// seen before shows nothing new, so scrolling would never reach the end.
+    pub fn wants_more_now(&self) -> bool {
+        self.status == SearchStatus::More && self.empty_pages > 0
+    }
+
+    /// The hits in runs of the same room, as the previous client groups them.
+    pub fn groups(&self) -> Vec<ResultGroup> {
+        let mut groups: Vec<ResultGroup> = Vec::new();
+        for (index, hit) in self.hits.iter().enumerate() {
+            match groups.last_mut() {
+                Some(group) if group.room_id == hit.room_id => group.hits.end = index + 1,
+                _ => groups.push(ResultGroup {
+                    room_id: hit.room_id.clone(),
+                    hits: index..index + 1,
+                }),
+            }
+        }
+        groups
+    }
+}
+
+/// Above the results: what was searched for.
+pub fn results_title(term: &str) -> String {
+    format!("Results for \"{term}\"")
+}
+
+/// Shown when a search found nothing.
+pub fn no_results_text(term: &str) -> String {
+    format!("No results found for \"{term}\"")
+}
+
+/// Why nothing is searched although a term was given.
+pub const NO_ROOMS_TEXT: &str = "There are no rooms to search here. Pick rooms or search globally.";
+
+/// The server cannot read end-to-end encrypted messages.
+pub const ENCRYPTED_NOTE: &str =
+    "Messages in encrypted rooms are not found: your homeserver cannot read them.";
+
+#[cfg(test)]
+mod tests {
+    use diddy_core::NotificationLevel;
+
+    use super::*;
+
+    fn room(id: &str, name: &str) -> RoomSummary {
+        RoomSummary {
+            id: id.into(),
+            name: name.into(),
+            is_direct: false,
+            unread_notifications: 0,
+            unread_highlights: 0,
+            recency: None,
+            parent_space_ids: Vec::new(),
+            dm_user_id: None,
+            dm_display_name: None,
+            avatar_url: None,
+            notification_level: NotificationLevel::default(),
+            topic: None,
+            member_count: 0,
+            is_encrypted: false,
+            is_public: false,
+        }
+    }
+
+    fn dm(id: &str, name: &str, user: &str) -> RoomSummary {
+        RoomSummary {
+            is_direct: true,
+            dm_user_id: Some(user.into()),
+            dm_display_name: Some(name.into()),
+            ..room(id, "ignored")
+        }
+    }
+
+    fn in_space(mut room: RoomSummary, space: &str) -> RoomSummary {
+        room.parent_space_ids = vec![space.into()];
+        room
+    }
+
+    fn space(id: &str, name: &str, children: &[&str]) -> SpaceSummary {
+        SpaceSummary {
+            id: id.into(),
+            name: name.into(),
+            avatar_url: None,
+            parent_ids: Vec::new(),
+            children: children.iter().map(|c| (*c).to_owned()).collect(),
+        }
+    }
+
+    fn names(results: &[&SwitchItem]) -> Vec<String> {
+        results.iter().map(|item| item.name.clone()).collect()
+    }
+
+    #[test]
+    fn the_shortcut_reads_like_the_platform() {
+        assert_eq!(shortcut_label(true), "⌘K");
+        assert_eq!(shortcut_label(false), "Ctrl K");
+    }
+
+    #[test]
+    fn prefixes_pick_a_kind() {
+        let q = parse_switch_query("  #Rust ");
+        assert_eq!(q.kind, Some(SwitchKind::Room));
+        assert_eq!(q.text, "rust");
+        assert_eq!(parse_switch_query("@ al").kind, Some(SwitchKind::Direct));
+        assert_eq!(parse_switch_query("@ al").text, "al");
+        assert_eq!(parse_switch_query("*").kind, Some(SwitchKind::Space));
+        assert_eq!(parse_switch_query("*").text, "");
+        let plain = parse_switch_query("Hello");
+        assert_eq!(plain.kind, None);
+        assert_eq!(plain.text, "hello");
+    }
+
+    #[test]
+    fn items_describe_rooms_chats_and_spaces() {
+        let spaces = [space("!s", "Rust Space", &["!r"])];
+        let rooms = [
+            in_space(room("!r", "General"), "!s"),
+            dm("!d", "Alice", "@alice:example.org"),
+        ];
+        let items = switch_items(&rooms, &spaces);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].kind, SwitchKind::Room);
+        assert_eq!(items[0].parent.as_deref(), Some("Rust Space"));
+        assert_eq!(items[1].kind, SwitchKind::Direct);
+        assert_eq!(items[1].name, "Alice");
+        assert_eq!(items[1].username.as_deref(), Some("alice"));
+        assert_eq!(items[1].server.as_deref(), Some("example.org"));
+        assert_eq!(items[1].avatar_seed, "@alice:example.org");
+        assert_eq!(items[2].kind, SwitchKind::Space);
+    }
+
+    #[test]
+    fn recent_lists_rooms_and_chats_but_spaces_only_on_request() {
+        let mut rooms: Vec<RoomSummary> = (0..25)
+            .map(|n| room(&format!("!{n}"), &format!("Room {n}")))
+            .collect();
+        rooms.insert(1, dm("!d", "Alice", "@alice:x"));
+        let spaces = [space("!s", "Space", &[])];
+        let items = switch_items(&rooms, &spaces);
+
+        let recent = switch_results(&items, &parse_switch_query(""));
+        assert_eq!(recent.len(), 20);
+        assert_eq!(recent[0].name, "Room 0");
+        assert_eq!(recent[1].name, "Alice");
+        assert!(recent.iter().all(|item| item.kind != SwitchKind::Space));
+
+        assert_eq!(
+            names(&switch_results(&items, &parse_switch_query("@"))),
+            ["Alice"]
+        );
+        assert_eq!(
+            names(&switch_results(&items, &parse_switch_query("*"))),
+            ["Space"]
+        );
+        let rooms_only = switch_results(&items, &parse_switch_query("#"));
+        assert!(rooms_only.iter().all(|item| item.kind == SwitchKind::Room));
+    }
+
+    #[test]
+    fn matches_are_ranked_like_the_previous_client() {
+        let rooms = [
+            room("!1", "Rustaceans"),
+            room("!2", "Trust and safety"),
+            room("!3", "rust"),
+            room("!4", "The Rust room"),
+            room("!5", "Python"),
+        ];
+        let items = switch_items(&rooms, &[]);
+        let results = switch_results(&items, &parse_switch_query("RUST"));
+        // Whole words first (shorter first), then word starts, then the rest.
+        assert_eq!(
+            names(&results),
+            ["rust", "The Rust room", "Rustaceans", "Trust and safety"]
+        );
+    }
+
+    #[test]
+    fn chats_match_the_username_too() {
+        let rooms = [dm("!d", "Bob", "@builder:example.org"), room("!r", "Bobs")];
+        let items = switch_items(&rooms, &[]);
+        assert_eq!(
+            names(&switch_results(&items, &parse_switch_query("build"))),
+            ["Bob"]
+        );
+        // Prefixes restrict what is searched.
+        assert_eq!(
+            names(&switch_results(&items, &parse_switch_query("#bob"))),
+            ["Bobs"]
+        );
+        assert!(switch_results(&items, &parse_switch_query("*bob")).is_empty());
+    }
+
+    #[test]
+    fn ranges_mark_every_match_case_insensitively() {
+        assert_eq!(match_ranges("Rust is rusty", ["rust"]), [0..4, 8..12]);
+        assert_eq!(match_ranges("abc", ["ab", "bc"]), vec![0..3]);
+        assert_eq!(match_ranges("Grüße GRÜSSE", ["grü"]), [0..4, 8..12]);
+        assert!(match_ranges("abc", ["", "abcd"]).is_empty());
+    }
+
+    #[test]
+    fn selection_wraps_around() {
+        assert_eq!(step_selection(0, -1, 3), 2);
+        assert_eq!(step_selection(2, 1, 3), 0);
+        assert_eq!(step_selection(1, 1, 3), 2);
+        assert_eq!(step_selection(0, 1, 0), 0);
+    }
+
+    #[test]
+    fn scopes_set_up_the_filter() {
+        let spaces = [space("!s", "Space", &["!a"])];
+        let rooms = [
+            in_space(room("!a", "A"), "!s"),
+            room("!h", "Home room"),
+            dm("!d", "Dee", "@dee:x"),
+        ];
+        let home =
+            SearchFilter::for_scope(&SearchScope::Home, &RailSelection::Home, &rooms, &spaces);
+        assert_eq!(home.base, SearchBase::Home);
+        assert!(home.rooms.is_empty());
+        assert!(!home.global);
+        assert_eq!(home.order, SearchOrder::Recent);
+
+        let in_space = SearchFilter::for_scope(
+            &SearchScope::Room("!a".into()),
+            &RailSelection::Home,
+            &rooms,
+            &spaces,
+        );
+        assert_eq!(in_space.base, SearchBase::Space("!s".into()));
+        assert_eq!(in_space.rooms, ["!a"]);
+
+        let chat = SearchFilter::for_scope(
+            &SearchScope::Room("!d".into()),
+            &RailSelection::Home,
+            &rooms,
+            &spaces,
+        );
+        assert_eq!(chat.base, SearchBase::Home);
+        assert_eq!(chat.rooms, ["!d"]);
+
+        let space_scope = SearchFilter::for_scope(
+            &SearchScope::Space("!s".into()),
+            &RailSelection::Home,
+            &rooms,
+            &spaces,
+        );
+        assert_eq!(base_label(&space_scope.base, &spaces), "Space");
+        assert_eq!(base_label(&home.base, &spaces), "Home");
+    }
+
+    #[test]
+    fn the_rooms_to_search_follow_the_filter() {
+        let spaces = [space("!s", "Space", &["!a", "!sub"]), {
+            let mut sub = space("!sub", "Sub", &["!b"]);
+            sub.parent_ids = vec!["!s".into()];
+            sub
+        }];
+        let rooms = [
+            in_space(room("!a", "A"), "!s"),
+            in_space(room("!b", "B"), "!sub"),
+            room("!h", "Home room"),
+            dm("!d", "Dee", "@dee:x"),
+        ];
+        let mut filter = SearchFilter::for_scope(
+            &SearchScope::Space("!s".into()),
+            &RailSelection::Home,
+            &rooms,
+            &spaces,
+        );
+        // Sub-spaces count.
+        assert_eq!(
+            rooms_to_search(&filter, &rooms, &spaces),
+            Some(vec!["!a".to_owned(), "!b".to_owned()])
+        );
+        assert_eq!(room_choices(&filter, &rooms, &spaces).len(), 2);
+
+        filter.global = true;
+        assert_eq!(rooms_to_search(&filter, &rooms, &spaces), Some(Vec::new()));
+        assert_eq!(room_choices(&filter, &rooms, &spaces).len(), 4);
+
+        // Picked rooms win; rooms left since are dropped.
+        filter.toggle_room("!h");
+        filter.toggle_room("!gone");
+        assert_eq!(
+            rooms_to_search(&filter, &rooms, &spaces),
+            Some(vec!["!h".to_owned()])
+        );
+        filter.toggle_room("!h");
+        filter.toggle_room("!gone");
+        assert!(filter.rooms.is_empty());
+
+        // Home without rooms has nothing to search; an empty list would mean
+        // every room.
+        let home = SearchFilter::for_scope(
+            &SearchScope::Home,
+            &RailSelection::Home,
+            &rooms[..2],
+            &spaces,
+        );
+        assert_eq!(rooms_to_search(&home, &rooms[..2], &spaces), None);
+    }
+
+    fn hit(room: &str, event: &str) -> SearchHit {
+        SearchHit {
+            room_id: room.into(),
+            event_id: event.into(),
+            sender_id: "@a:x".into(),
+            sender_name: "A".into(),
+            timestamp_ms: 0,
+            snippet: "text".into(),
+        }
+    }
+
+    fn page(hits: &[(&str, &str)], next: Option<&str>) -> Result<SearchResults, String> {
+        Ok(SearchResults {
+            hits: hits.iter().map(|(room, event)| hit(room, event)).collect(),
+            next_batch: next.map(str::to_owned),
+            highlights: vec!["text".into()],
+        })
+    }
+
+    #[test]
+    fn an_empty_term_or_no_rooms_send_nothing() {
+        let mut list = SearchList::default();
+        assert_eq!(
+            list.search("  ", Some(Vec::new()), SearchOrder::Recent),
+            None
+        );
+        assert_eq!(*list.status(), SearchStatus::Idle);
+        assert_eq!(list.search("hi", None, SearchOrder::Recent), None);
+        assert_eq!(*list.status(), SearchStatus::End);
+    }
+
+    #[test]
+    fn pages_are_appended_grouped_and_deduped() {
+        let mut list = SearchList::default();
+        let first = list
+            .search(" text ", Some(vec!["!r".into()]), SearchOrder::Relevance)
+            .unwrap();
+        assert_eq!(first.query.term, "text");
+        assert_eq!(first.query.rooms, ["!r"]);
+        assert_eq!(first.query.order, SearchOrder::Relevance);
+        assert_eq!(list.load_more(), None);
+
+        assert!(list.apply(
+            first.generation,
+            page(&[("!a", "$1"), ("!a", "$2"), ("!b", "$3")], Some("t1"))
+        ));
+        let second = list.load_more().unwrap();
+        assert_eq!(second.query.next_batch.as_deref(), Some("t1"));
+        assert!(list.apply(
+            second.generation,
+            page(&[("!b", "$2"), ("!b", "$4"), ("!a", "$5")], None)
+        ));
+        assert_eq!(*list.status(), SearchStatus::End);
+        let groups = list.groups();
+        assert_eq!(
+            groups,
+            [
+                ResultGroup {
+                    room_id: "!a".into(),
+                    hits: 0..2
+                },
+                ResultGroup {
+                    room_id: "!b".into(),
+                    hits: 2..4
+                },
+                ResultGroup {
+                    room_id: "!a".into(),
+                    hits: 4..5
+                },
+            ]
+        );
+        assert_eq!(list.marks(), ["text"]);
+    }
+
+    #[test]
+    fn stale_answers_are_dropped() {
+        let mut list = SearchList::default();
+        let old = list
+            .search("a", Some(Vec::new()), SearchOrder::Recent)
+            .unwrap();
+        let new = list
+            .search("b", Some(Vec::new()), SearchOrder::Recent)
+            .unwrap();
+        assert!(!list.apply(old.generation, page(&[("!r", "$old")], None)));
+        assert!(list.hits().is_empty());
+        assert!(list.apply(new.generation, page(&[("!r", "$new")], None)));
+        assert!(!list.apply(new.generation, page(&[("!r", "$again")], None)));
+        assert_eq!(list.hits().len(), 1);
+        assert_eq!(list.term(), "b");
+    }
+
+    #[test]
+    fn failures_can_be_retried_and_empty_pages_load_on() {
+        let mut list = SearchList::default();
+        let first = list
+            .search("a", Some(Vec::new()), SearchOrder::Recent)
+            .unwrap();
+        list.apply(first.generation, Err("offline".into()));
+        assert_eq!(*list.status(), SearchStatus::Failed("offline".into()));
+        assert_eq!(list.load_more(), None);
+        let again = list.retry().unwrap();
+        list.apply(again.generation, page(&[("!r", "$1")], Some("t1")));
+        assert!(!list.wants_more_now());
+        let next = list.load_more().unwrap();
+        // Only repeats: nothing new to scroll to, so the next page comes by
+        // itself.
+        list.apply(next.generation, page(&[("!r", "$1")], Some("t2")));
+        assert!(list.wants_more_now());
+        // Until the server has gone in circles for too long.
+        let mut request = list.load_more().unwrap();
+        for token in 3.. {
+            list.apply(request.generation, page(&[], Some(&format!("t{token}"))));
+            match list.load_more() {
+                Some(next) => request = next,
+                None => break,
+            }
+        }
+        assert_eq!(*list.status(), SearchStatus::End);
+    }
+
+    #[test]
+    fn marks_fall_back_to_the_term() {
+        let mut list = SearchList::default();
+        let request = list
+            .search("two words", Some(Vec::new()), SearchOrder::Recent)
+            .unwrap();
+        assert_eq!(list.marks(), ["two", "words"]);
+        list.apply(
+            request.generation,
+            Ok(SearchResults {
+                hits: Vec::new(),
+                next_batch: None,
+                highlights: vec!["word".into()],
+            }),
+        );
+        assert_eq!(list.marks(), ["word"]);
+    }
+
+    #[test]
+    fn wording() {
+        assert_eq!(results_title("cat"), "Results for \"cat\"");
+        assert_eq!(no_results_text("cat"), "No results found for \"cat\"");
+        assert_eq!(order_label(SearchOrder::Recent), "Recent");
+        assert_eq!(order_label(SearchOrder::Relevance), "Relevance");
+    }
+}

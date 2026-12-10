@@ -5,6 +5,7 @@ use gpui::{Entity, Window, div};
 use super::backdrop::BackdropView;
 use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
 use super::login::{CreateAccount, ResetPassword};
+use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
 use super::settings::{
@@ -238,6 +239,15 @@ impl Render for DiddyRoot {
             }))
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
                 this.open_connections(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleQuickSearch, window, cx| {
+                let signed_in =
+                    matches!(this.state.read(cx).session, SessionState::LoggedIn { .. });
+                if signed_in && !this.settings_open {
+                    this.workspace.update(cx, |workspace, cx| {
+                        workspace.toggle_quick_search(window, cx)
+                    });
+                }
             }))
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))

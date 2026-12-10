@@ -30,6 +30,7 @@ mod autocomplete;
 mod membership;
 mod pages;
 mod profiles;
+mod search;
 mod threads;
 
 pub struct Workspace {
@@ -82,6 +83,8 @@ pub struct Workspace {
     profile_card: Option<Entity<ProfileCard>>,
     /// The "Welcome to Diddy" guide of a new account.
     onboarding: Entity<OnboardingGuide>,
+    /// The quick switcher (Ctrl/⌘+K), while open.
+    quick_search: Option<Entity<super::quick_search::QuickSearch>>,
 }
 
 impl Workspace {
@@ -282,6 +285,7 @@ impl Workspace {
             mentions: Vec::new(),
             profile_card: None,
             onboarding: cx.new(|cx| OnboardingGuide::new(window, cx)),
+            quick_search: None,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -626,21 +630,13 @@ impl Workspace {
                             .text_size(px(font_size::CAPTION2))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground.opacity(0.75))
-                            .child(if cfg!(target_os = "macos") {
-                                "⌘ K"
-                            } else {
-                                "Ctrl K"
-                            }),
+                            .child(crate::search_model::shortcut_label(cfg!(
+                                target_os = "macos"
+                            ))),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let room_id = this.state.read(cx).selected_room.clone();
-                        let request = this.state.read(cx).core().search_messages(
-                            String::new(),
-                            room_id,
-                            None,
-                        );
-                        this.show_notice_on_error(request, cx);
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
+                    ),
             )
     }
 
@@ -1007,6 +1003,7 @@ impl Render for Workspace {
             .children(self.render_delete_dialog(cx))
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
+            .children(self.quick_search_view())
             // Over everything, like the previous client's guide; the settings
             // it opens cover it until they close.
             .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
