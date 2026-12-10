@@ -2,10 +2,14 @@
 
 use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
 use gpui::prelude::*;
-use gpui::{ElementId, Entity, FontWeight, SharedString, Window, div, px, svg};
+use gpui::{
+    ElementId, Entity, EventEmitter, FontWeight, MouseButton, MouseDownEvent, SharedString, Window,
+    div, px, svg,
+};
 
 use super::SecurityCenter;
-use crate::assets::LOGO_MARK;
+use super::room_menu::RoomMenuRequest;
+use crate::assets::{BELL_OFF, LOGO_MARK};
 use crate::components::{
     Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex, v_flex,
 };
@@ -30,6 +34,8 @@ pub struct Sidebar {
     /// Typed but not yet sent; applied when the menu closes or a state is picked.
     pending_status: Option<String>,
 }
+
+impl EventEmitter<RoomMenuRequest> for Sidebar {}
 
 impl Sidebar {
     pub fn new(
@@ -459,10 +465,9 @@ impl Sidebar {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let room_id = room.id.clone();
-        let unread = Unread {
-            notifications: room.unread_notifications,
-            highlights: room.unread_highlights,
-        };
+        let unread = Unread::of(room);
+        let muted = room.is_muted();
+        let menu_room_id = room.id.clone();
         let title = room.title().to_owned();
 
         h_flex()
@@ -481,7 +486,23 @@ impl Sidebar {
                     .size(px(28.)),
             )
             .child(div().flex_1().min_w_0().truncate().child(title))
+            .children(muted.then(|| {
+                svg()
+                    .path(BELL_OFF)
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+            }))
             .children((unread.notifications > 0).then(|| unread_badge(unread, &theme)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                    cx.emit(RoomMenuRequest {
+                        room_id: menu_room_id.clone(),
+                        position: event.position,
+                    });
+                }),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
                 this.state

@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
-    Core, CoreEvent, EncryptionStatus, PresenceSettings, RoomSummary, SessionState, SpaceSummary,
-    SyncState, UserPresence, VerificationFlow, VerificationStage,
+    Core, CoreEvent, EncryptionStatus, NotificationDefaults, PresenceSettings, RoomSummary,
+    SessionState, SpaceSummary, SyncState, UserPresence, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -43,6 +43,8 @@ pub struct AppState {
     window_focused: bool,
     pub(crate) updates: Updates,
     pub calls: CallUiState,
+    /// The account's notification rules; `None` until the core reports them.
+    pub notification_defaults: Option<NotificationDefaults>,
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -91,6 +93,7 @@ impl AppState {
             window_focused: false,
             updates: Updates::default(),
             calls: CallUiState::default(),
+            notification_defaults: None,
         }
     }
 
@@ -178,6 +181,7 @@ impl AppState {
                     self.own_presence = PresenceSettings::default();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
+                    self.notification_defaults = None;
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {
                     self.session_expired = false;
@@ -265,6 +269,9 @@ impl AppState {
                 self.updates.announce(version, notes_url, asset);
             }
             CoreEvent::OwnPresence(settings) => self.own_presence = settings,
+            CoreEvent::NotificationDefaults(defaults) => {
+                self.notification_defaults = Some(defaults);
+            }
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }

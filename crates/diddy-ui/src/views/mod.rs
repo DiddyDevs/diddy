@@ -6,6 +6,7 @@ mod login;
 mod media_message;
 mod message_actions;
 mod register;
+mod room_menu;
 mod root;
 mod security;
 pub mod settings;

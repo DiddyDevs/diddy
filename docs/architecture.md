@@ -81,6 +81,7 @@ plain data — `String`s, `Vec`s, small enums — never matrix-sdk types:
 - `Call(diddy_call::CallEvent)`
 - `OwnPresence(PresenceSettings)`, `Presence(UserPresence)`
 - `UpdateAvailable { version, notes_url, asset }`
+- `NotificationDefaults(NotificationDefaults)`
 
 **Why matrix-sdk never reaches the UI.** Three reasons, all visible in the
 code:
@@ -236,6 +237,21 @@ the [`Audio`](../crates/diddy-ui/src/audio.rs) global. The room in the focused
 window is suppressed through `Core::set_focused_room`, which the UI keeps up
 to date on selection and window activation.
 
+How much a room notifies is not a local setting but the account's push rules,
+so it follows the user to other clients.
+[`room_notifications.rs`](../crates/diddy-core/src/room_notifications.rs)
+maps a `NotificationLevel` (default, all messages, mentions and keywords, mute)
+to the SDK's `NotificationSettings`. The menu in
+[`views/room_menu.rs`](../crates/diddy-ui/src/views/room_menu.rs) calls
+`Core::set_room_notification_level`; the core writes the rule, then re-emits
+`Rooms` with each `RoomSummary::notification_level` filled in. It keeps one
+`NotificationSettings` per session because that instance applies its own writes
+at once, while the store only learns of them with the next sync. A watcher
+re-emits `NotificationDefaults` and the room list when sync brings rules changed
+elsewhere. Muted rooms show an icon in the sidebar and add only their mentions
+to badges, the window title and the tray count
+([`Unread::of`](../crates/diddy-ui/src/rail.rs)).
+
 ### Encryption and verification
 
 [`encryption.rs`](../crates/diddy-core/src/encryption.rs) is the plain-data
@@ -355,6 +371,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/timeline.rs`](../crates/diddy-core/src/timeline.rs) — Plain-data timeline DTOs and the SDK→DTO conversion (`NameCache`, message/state wording, receipt ordering).
 - [`src/message_actions.rs`](../crates/diddy-core/src/message_actions.rs) — Plain-data `MessageRelations` on each event: grouped reactions, reply previews, thread summaries, edit/delete eligibility and power-level checks.
 - [`src/notifications.rs`](../crates/diddy-core/src/notifications.rs) — Push-rule notification handler: live/own/dedup/focus filters, title/body building.
+- [`src/room_notifications.rs`](../crates/diddy-core/src/room_notifications.rs) — Notification levels per room, account defaults, `@room` and keywords, all as Matrix push rules through the SDK's `NotificationSettings` (`CoreEvent::NotificationDefaults`).
 - [`src/presence.rs`](../crates/diddy-core/src/presence.rs) — Presence presets ↔ Matrix states (DND as `unavailable` + account-data marker), persisted settings.
 - [`src/media.rs`](../crates/diddy-core/src/media.rs) — Authenticated media/thumbnail fetches with a 64 MiB process-wide LRU byte cache.
 - [`src/media_message.rs`](../crates/diddy-core/src/media_message.rs) — Images, stickers, video, audio and files: SDK→DTO conversion, preview choice, upload preparation (size limit, thumbnail, blurhash), `fetch_media_source` and `send_attachment`.
@@ -404,6 +421,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/login.rs`](../crates/diddy-ui/src/views/login.rs) — Password login form.
 - [`src/views/register.rs`](../crates/diddy-ui/src/views/register.rs) — Registration wizard UI driven by `RegistrationStep`s.
 - [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, security, sign out).
+- [`src/views/room_menu.rs`](../crates/diddy-ui/src/views/room_menu.rs) — The menu of one room (sidebar right-click, header button): notification level.
 - [`src/views/timeline.rs`](../crates/diddy-ui/src/views/timeline.rs) — The message list: virtual list, snapshot/diff application, pagination, read receipts, typing line, rich text.
 - [`src/views/workspace.rs`](../crates/diddy-ui/src/views/workspace.rs) — Sidebar + timeline + composer layout; sending, typing notices, emoji picker, banners.
 - [`src/views/workspace/actions.rs`](../crates/diddy-ui/src/views/workspace/actions.rs) — Reply/edit composer modes, Up to edit the last message, delete confirmation, opening the thread panel.

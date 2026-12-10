@@ -22,6 +22,7 @@ use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState, UserPresenc
 use crate::notifications::Notifications;
 use crate::paths::AppPaths;
 use crate::presence::{Presence, PresenceSettings};
+use crate::room_notifications::NotificationRules;
 use crate::room_state;
 use crate::session::{self, StoredSession};
 use crate::update::{self, UpdateAsset, UpdateOutcome};
@@ -74,6 +75,7 @@ struct Inner {
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
     calls: crate::call::Calls,
+    notification_rules: NotificationRules,
 }
 
 impl Drop for Inner {
@@ -123,6 +125,7 @@ impl Core {
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 calls: Default::default(),
+                notification_rules: Default::default(),
             }),
         };
         Ok((core, receiver))
@@ -300,6 +303,10 @@ impl Core {
         &self.inner.calls
     }
 
+    pub(crate) fn notification_rules(&self) -> &NotificationRules {
+        &self.inner.notification_rules
+    }
+
     pub(crate) fn encryption_runtime(&self) -> &EncryptionRuntime {
         &self.inner.encryption
     }
@@ -425,12 +432,14 @@ impl Core {
             .notifications
             .register(&client, self.inner.events.clone())
             .await;
+        self.inner.notification_rules.attach(&client).await;
         let tasks = vec![
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(self.clone().watch_sync(sync.clone())),
             self.spawn(self.clone().watch_session(client.clone(), stored.clone())),
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
+            self.spawn(self.clone().watch_notification_rules(client.clone())),
         ];
         // Before the first sync, so no incoming verification request is missed.
         self.register_verification_handlers(&client);
@@ -461,8 +470,9 @@ impl Core {
     }
 
     /// Spaces first, so the UI never sees rooms that point to unknown spaces.
-    async fn emit_room_state(&self, client: &Client) {
-        let state = room_state::load(client).await;
+    pub(crate) async fn emit_room_state(&self, client: &Client) {
+        let mut state = room_state::load(client).await;
+        self.apply_notification_levels(&mut state.rooms).await;
         self.emit(CoreEvent::Spaces(state.spaces));
         self.emit(CoreEvent::Rooms(state.rooms));
     }
@@ -512,6 +522,7 @@ impl Core {
             task.abort();
         }
         self.reset_encryption();
+        self.inner.notification_rules.detach();
         if let Err(err) = active.client.logout().await {
             // Log out locally anyway; the device stays listed on the server.
             warn!("server-side logout failed: {err:#}");
@@ -605,6 +616,7 @@ mod tests {
             dm_user_id: None,
             dm_display_name: None,
             avatar_url: None,
+            notification_level: Default::default(),
         }
     }
 

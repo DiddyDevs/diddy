@@ -43,6 +43,8 @@ pub(crate) async fn load(client: &Client) -> RoomState {
             dm_user_id,
             dm_display_name,
             avatar_url: room.avatar_url().map(|url| url.to_string()),
+            // Filled in by the core, which holds the push rules.
+            notification_level: Default::default(),
         });
     }
 

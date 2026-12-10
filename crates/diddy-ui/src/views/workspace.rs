@@ -7,6 +7,7 @@ use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
+use super::room_menu::{self, RoomMenu, RoomMenuRequest};
 use super::timeline::TimelineView;
 use super::{CallPanel, SecurityCenter, Sidebar, call};
 use crate::components::{Avatar, Button, InputEvent, TextInput, h_flex, v_flex};
@@ -35,6 +36,8 @@ pub struct Workspace {
     attachments: Entity<Attachments>,
     /// The full-size picture overlay, open while the user looks at one.
     viewer: Option<Entity<ImageViewer>>,
+    /// The context menu of a room.
+    room_menu: Entity<RoomMenu>,
 }
 
 impl Workspace {
@@ -71,6 +74,14 @@ impl Workspace {
         cx.observe(&security, |_, _, cx| cx.notify()).detach();
         let timeline = cx.new(|cx| TimelineView::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(security.clone(), window, cx));
+
+        let room_menu = cx.new(RoomMenu::new);
+        cx.subscribe(&sidebar, |this, _, request: &RoomMenuRequest, cx| {
+            this.room_menu.update(cx, |menu, cx| {
+                menu.open(request.room_id.clone(), request.position, cx)
+            });
+        })
+        .detach();
 
         let call_panel = cx.new(CallPanel::new);
         cx.subscribe_in(
@@ -123,6 +134,7 @@ impl Workspace {
             message_ui: Default::default(),
             attachments,
             viewer: None,
+            room_menu,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -276,7 +288,8 @@ impl Workspace {
                             .child(room.name.clone()),
                     )
                     .child(div().flex_1())
-                    .child(call::header_controls(&self.state, &room.id, cx)),
+                    .child(call::header_controls(&self.state, &room.id, cx))
+                    .child(room_menu::header_button(&self.room_menu, &room.id)),
             )
             .child(self.call_panel.clone())
             .child(self.timeline.clone())
@@ -340,6 +353,7 @@ impl Render for Workspace {
                     .children(self.thread_panel()),
             )
             // Dialogs fill the whole workspace, so they come last.
+            .child(self.room_menu.clone())
             .child(self.security.clone())
             .children(self.render_delete_dialog(cx))
             .children(self.viewer.clone())
