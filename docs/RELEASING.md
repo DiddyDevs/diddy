@@ -151,6 +151,11 @@ How each one is built locally is in [packaging.md](packaging.md) (Linux) and
 | Windows x86_64 | `Diddy-<version>-windows-x64-setup.exe` |
 | all | `SHA256SUMS` |
 
+Nightlies and previews: the package version inside the `.deb` and `.rpm` is
+`0.2.1~nightly.…` (sorts before `0.2.1`), and GitHub stores the `~` in asset names as `.`, so
+the files are called `diddy_0.2.1.nightly.…`. The publish job renames them before writing
+`SHA256SUMS`, so the checksum file matches the downloads.
+
 The updater built into the app (docs/auto-update.md) recognises the AppImage, the `.dmg` and the
 `-setup.exe` by their suffixes and verifies them against `SHA256SUMS`, so keep those names.
 It follows GitHub's "latest" release: stable releases only, never a nightly.

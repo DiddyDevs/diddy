@@ -211,6 +211,12 @@ jobs:
         working-directory: dist
         run: |
           rm -f -- *.sha256
+          # GitHub stores "~" in asset names as "." (the .deb and .rpm of nightlies and previews:
+          # diddy_0.2.1~nightly.… becomes diddy_0.2.1.nightly.…). Rename first, so SHA256SUMS
+          # names the files as they are downloaded and `sha256sum -c` finds them.
+          for file in *~*; do
+            if [ -e "$file" ]; then mv -- "$file" "${file//\~/.}"; fi
+          done
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
