@@ -257,11 +257,15 @@ impl Core {
 
     /// Listens for requests from the account's other sessions and other users.
     pub(crate) fn register_verification_handlers(&self, client: &Client) {
-        let core = self.clone();
+        // Weak: the client stores its handlers (see `WeakCore`).
+        let core = self.downgrade();
         client.add_event_handler(
             move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
                 let core = core.clone();
                 async move {
+                    let Some(core) = core.upgrade() else {
+                        return;
+                    };
                     let sent = u64::from(event.content.timestamp.get());
                     if !is_request_fresh(sent, now_ms()) {
                         return;
@@ -277,10 +281,13 @@ impl Core {
             },
         );
 
-        let core = self.clone();
+        let core = self.downgrade();
         client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
             let core = core.clone();
             async move {
+                let Some(core) = core.upgrade() else {
+                    return;
+                };
                 if !matches!(event.content.msgtype, MessageType::VerificationRequest(_)) {
                     return;
                 }

@@ -65,6 +65,22 @@ pub struct Core {
     inner: Arc<Inner>,
 }
 
+/// A `Core` that does not keep it alive. Anything the matrix-sdk `Client`
+/// stores (event handlers, callbacks) must hold this rather than a `Core`:
+/// the client lives in the core, so a strong reference closes a cycle that
+/// keeps the runtime and the old client running after logout or shutdown.
+/// Such a zombie client goes on talking to the server, refreshes with a
+/// rotated-out token, and keeps its store open (Windows then cannot delete
+/// it).
+#[derive(Clone)]
+pub(crate) struct WeakCore(std::sync::Weak<Inner>);
+
+impl WeakCore {
+    pub(crate) fn upgrade(&self) -> Option<Core> {
+        self.0.upgrade().map(|inner| Core { inner })
+    }
+}
+
 struct Inner {
     /// `None` only while dropping.
     runtime: Option<Runtime>,
@@ -111,6 +127,10 @@ struct Active {
 pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
 impl Core {
+    pub(crate) fn downgrade(&self) -> WeakCore {
+        WeakCore(Arc::downgrade(&self.inner))
+    }
+
     /// The receiver must be drained by the UI for as long as the app runs.
     pub fn new(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
         crate::call::install_tls_provider();

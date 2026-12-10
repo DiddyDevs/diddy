@@ -118,8 +118,14 @@ fn declined_and_cancelled_logins_leave_nothing_behind() {
     assert!(!wait(complete).unwrap());
 
     assert!(!paths.session_file().exists());
-    let stores = std::fs::read_dir(paths.stores_dir()).unwrap().count();
-    assert_eq!(stores, 0, "abandoned logins delete their stores");
+    // Removal retries in the background until the dropped clients have let go
+    // of their files (Windows cannot delete open files).
+    let count = || std::fs::read_dir(paths.stores_dir()).unwrap().count();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while count() > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(count(), 0, "abandoned logins delete their stores");
 }
 
 #[test]

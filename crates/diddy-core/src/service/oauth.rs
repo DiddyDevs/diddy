@@ -8,13 +8,14 @@
 //! button.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::Client;
 use matrix_sdk::authentication::oauth::{ClientId, ClientRegistrationData, CsrfToken};
 use matrix_sdk::ruma::api::client::discovery::get_authorization_server_metadata::v1::Prompt;
 use matrix_sdk::utils::UrlOrQuery;
-use tempfile::TempDir;
 use tracing::{info, warn};
 
 use super::{Core, CoreFuture};
@@ -42,7 +43,7 @@ pub(super) struct PendingOAuth {
     // The client goes first: it must release the store before the directory
     // is removed (Windows cannot delete open files).
     client: Client,
-    store: TempDir,
+    store: LoginStore,
     passphrase: String,
     listener: LoopbackListener,
     state: CsrfToken,
@@ -172,9 +173,7 @@ impl Core {
         self.inner.oauth.lock().await.take();
         self.inner.registration.lock().await.take();
 
-        let stores_dir = self.inner.paths.stores_dir();
-        tokio::fs::create_dir_all(&stores_dir).await?;
-        let store = tempfile::tempdir_in(&stores_dir)?;
+        let store = LoginStore::create(&self.inner.paths.stores_dir())?;
         let passphrase = session::random_string(32);
         let client = Client::builder()
             .server_name_or_homeserver_url(homeserver)
@@ -327,6 +326,57 @@ impl Core {
         {
             warn!("failed to forget the OAuth client id: {err:#}");
         }
+    }
+}
+
+/// The store directory of a login in progress, removed when the login is
+/// abandoned (dropped) unless [`LoginStore::keep`] handed it to the session.
+///
+/// Removal runs on a helper thread and retries for a while: tasks of the
+/// dropped client can keep its SQLite files open a little longer, and Windows
+/// cannot delete open files. It also works when the login future is dropped
+/// mid-way, where nothing async can run.
+pub(super) struct LoginStore {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl LoginStore {
+    pub(super) fn create(stores_dir: &Path) -> Result<Self> {
+        let path = stores_dir.join(session::random_string(16));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self { path, keep: false })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn keep(mut self) -> PathBuf {
+        self.keep = true;
+        std::mem::take(&mut self.path)
+    }
+}
+
+impl Drop for LoginStore {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        let path = std::mem::take(&mut self.path);
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                match std::fs::remove_dir_all(&path) {
+                    Ok(()) => return,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+            warn!(
+                "could not remove the store of an abandoned login: {}",
+                path.display()
+            );
+        });
     }
 }
 

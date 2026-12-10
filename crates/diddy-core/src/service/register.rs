@@ -1,3 +1,4 @@
+use super::oauth::LoginStore;
 use anyhow::{Context, Result, bail};
 use matrix_sdk::{
     Client,
@@ -15,7 +16,6 @@ use matrix_sdk::{
     },
 };
 use serde::Deserialize;
-use tempfile::TempDir;
 use tracing::warn;
 
 use super::{Core, CoreFuture};
@@ -182,7 +182,7 @@ impl Core {
 pub(super) struct PendingRegistration {
     client: Client,
     // Clean up the unused store on cancellation or when the homeserver declines registration.
-    store: TempDir,
+    store: LoginStore,
     passphrase: String,
     request: register::v3::Request,
     flow: Flow,
@@ -202,8 +202,7 @@ impl PendingRegistration {
             bail!("Enter a homeserver and password.");
         }
         let username = normalize_registration_username(&username)?;
-        tokio::fs::create_dir_all(stores_dir).await?;
-        let store = tempfile::tempdir_in(stores_dir)?;
+        let store = LoginStore::create(stores_dir)?;
         let passphrase = session::random_string(32);
         let client = Client::builder()
             .server_name_or_homeserver_url(homeserver)
