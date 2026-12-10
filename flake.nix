@@ -114,7 +114,7 @@
                 # ruma/ruma (all ruma* crates)
                 "ruma-0.17.2" = "sha256-UYt5NBV6elBcObGI4ywX3CfFlbH5iuHLPAmE8TJzY1M=";
                 # element-hq/matrix-rust-rtc (all matrix-rtc* crates)
-                "matrix-rtc-call-sdk-0.6.1" = nixpkgs.lib.fakeHash;
+                "matrix-rtc-call-sdk-0.6.1" = "sha256-tAL64tu9G6YmbpS/OA700DPM6FXqgX79j4XD54edadQ=";
               };
             };
 
