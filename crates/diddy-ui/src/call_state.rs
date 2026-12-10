@@ -111,6 +111,30 @@ impl CallUiState {
     }
 }
 
+/// The line under the call panel's header while our call is running.
+pub fn status_text(session: &CallSessionView) -> String {
+    match &session.status {
+        CallStatus::Connecting => "Connecting…".to_owned(),
+        CallStatus::Ringing => "Calling…".to_owned(),
+        CallStatus::Connected => {
+            let n = session.participants.len();
+            format!("In call · {n} participant{}", if n == 1 { "" } else { "s" })
+        }
+        CallStatus::Reconnecting => "Connection lost, reconnecting…".to_owned(),
+        CallStatus::Ended(Some(reason)) => reason.clone(),
+        CallStatus::Ended(None) => "The call ended.".to_owned(),
+    }
+}
+
+/// The button that leaves the call. While a ring is out, leaving withdraws it,
+/// so it reads "Cancel".
+pub fn leave_label(status: &CallStatus) -> &'static str {
+    match status {
+        CallStatus::Ringing => "Cancel",
+        _ => "Leave",
+    }
+}
+
 /// What the banner says about an incoming call.
 pub fn incoming_headline(call: &IncomingCall) -> String {
     match (call.kind, &call.room_name) {
@@ -248,6 +272,25 @@ mod tests {
             incoming_notification(&group),
             ("Alice — Design".into(), "Started a call".into())
         );
+    }
+
+    #[test]
+    fn a_ringing_call_reads_calling_and_cancels() {
+        let ringing = session("!a:x", CallStatus::Ringing);
+        assert_eq!(status_text(&ringing), "Calling…");
+        assert_eq!(leave_label(&ringing.status), "Cancel");
+        assert_eq!(leave_label(&CallStatus::Connected), "Leave");
+        let mut state = CallUiState::default();
+        state.apply(CallEvent::Session(Some(ringing)));
+        assert!(state.in_call("!a:x"), "a ring is a call we are in");
+    }
+
+    #[test]
+    fn ended_calls_show_their_reason_or_a_plain_ending() {
+        let mut call = session("!a:x", CallStatus::Ended(None));
+        assert_eq!(status_text(&call), "The call ended.");
+        call.status = CallStatus::Ended(Some("The call was declined.".into()));
+        assert_eq!(status_text(&call), "The call was declined.");
     }
 
     #[test]

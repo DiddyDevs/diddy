@@ -24,9 +24,9 @@ use crate::media_model::IMAGE_MAX;
 use crate::message_model::{Available, index_of_event, last_editable, message_text};
 
 use crate::components::{Avatar, Button, Spinner, h_flex, v_flex};
-use crate::rich_text::{RichText, rich_text_element};
+use crate::rich_text::{EDITED_NOTE, RichText, rich_text_element, text_with_note};
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
     self as model, MAX_RECEIPT_AVATARS, RowChange, apply_diff, is_group_start, neighbours,
     summarise_receipts, typing_text,
@@ -43,7 +43,8 @@ const MIN_EVENTS_ON_OPEN: usize = 25;
 const OVERDRAW: Pixels = px(600.);
 
 const AVATAR_SIZE: Pixels = px(36.);
-const GUTTER: Pixels = px(44.);
+/// The avatar column of the previous client's Modern layout: 42 px, 12 px gap.
+const GUTTER: Pixels = px(54.);
 
 pub struct TimelineView {
     state: Entity<AppState>,
@@ -70,6 +71,8 @@ pub struct TimelineView {
     /// The right-click menu: where it opened and for which message.
     menu: Option<(Point<Pixels>, Box<EventItem>)>,
     picker: Option<ReactionPicker>,
+    /// Whether a page hides the room.
+    covered: bool,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -77,8 +80,15 @@ impl EventEmitter<MessageIntent> for TimelineView {}
 impl TimelineView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |this, _, cx| this.sync_room(cx))
-            .detach();
+        cx.observe_in(&state, window, |this, state, window, cx| {
+            this.sync_room(cx);
+            // Messages that arrived behind a page count as read once it closes.
+            let covered = state.read(cx).page.is_some();
+            if std::mem::replace(&mut this.covered, covered) && !covered {
+                this.mark_read(window.is_window_active(), cx);
+            }
+        })
+        .detach();
         cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
             this.on_core_event(event, window, cx)
         })
@@ -113,6 +123,7 @@ impl TimelineView {
             permissions: RoomPermissions::default(),
             menu: None,
             picker: None,
+            covered: false,
         }
     }
 
@@ -393,7 +404,8 @@ impl TimelineView {
     /// debounces; the check against the last marked event avoids even asking
     /// again while nothing new arrived.
     fn mark_read(&mut self, window_active: bool, cx: &mut Context<Self>) {
-        if !(self.at_bottom && window_active && self.loaded) {
+        let covered = self.state.read(cx).page.is_some();
+        if !(self.at_bottom && window_active && self.loaded) || covered {
             return;
         }
         let Some(room_id) = self.room_id.clone() else {
@@ -446,14 +458,25 @@ impl TimelineView {
                 self.render_event(ix, &event, group_start, rich, cx)
             }
             ItemKind::DateDivider { timestamp_ms } => h_flex()
-                .px_4()
-                .py_2()
-                .gap_3()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(div().flex_1().h(px(1.)).bg(theme.border))
-                .child(model::local_day_label(*timestamp_ms))
-                .child(div().flex_1().h(px(1.)).bg(theme.border))
+                .w_full()
+                .justify_center()
+                .pt(px(12.))
+                .pb(px(4.))
+                .child(
+                    div()
+                        .px(px(12.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .text_size(px(font_size::CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted_foreground)
+                        .child(model::local_day_label(*timestamp_ms)),
+                )
                 .into_any_element(),
             ItemKind::ReadMarker => h_flex()
                 .px_4()
@@ -529,33 +552,45 @@ impl TimelineView {
         let sending = event.send_state == SendState::Sending;
         let time = model::local_clock_label(event.timestamp_ms);
 
+        let sender_color = theme.user_color(&event.sender.id);
         let gutter = if group_start {
-            div().w(GUTTER).flex_none().child(
+            div().w(GUTTER).flex_none().pt(px(2.)).child(
                 Avatar::new(event.sender.name.clone())
+                    .seed(event.sender.id.clone())
                     .image(event.sender.avatar_url.clone())
+                    .person()
                     .size(AVATAR_SIZE),
             )
         } else {
+            // Follow-up messages show their time in the avatar column while hovered.
             div()
                 .w(GUTTER)
                 .flex_none()
-                .pt_0p5()
-                .text_xs()
+                .pt(px(3.))
+                .pr(px(12.))
+                .text_size(px(font_size::CAPTION2))
                 .text_color(theme.muted_foreground)
+                .invisible()
+                .group_hover(SharedString::from(format!("message-{ix}")), |style| {
+                    style.visible()
+                })
                 .child(time.clone())
         };
 
         let header = group_start.then(|| {
             h_flex()
-                .gap_2()
+                .gap(px(8.))
+                .h(px(22.))
                 .child(
                     div()
+                        .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(sender_color)
                         .child(event.sender.name.clone()),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .child(time),
                 )
@@ -613,16 +648,33 @@ impl TimelineView {
             .map(|summary| actions::thread_summary(ix, summary, &handler, &theme));
         let group = SharedString::from(format!("message-{ix}"));
         let context_event = event.clone();
+        let hover_bg = theme.list_hover;
+        let more: actions::MoreHandler = {
+            let view = cx.weak_entity();
+            let event = event.clone();
+            Rc::new(move |position, _, cx| {
+                view.update(cx, |this, cx| this.open_menu(position, &event, cx))
+                    .ok();
+            })
+        };
 
-        h_flex()
+        let row = h_flex()
             .id(ElementId::named_usize("event", ix))
             .group(group.clone())
             .relative()
             .items_start()
             .w_full()
-            .px_4()
-            .pt(if group_start { px(10.) } else { px(0.) })
-            .gap_0()
+            .flex_none()
+            // The previous client's rows: 12 px radius, 4/8/4/12 padding, soft
+            // fill under the pointer; the 8 px margin and the 12 px between
+            // groups are the padding of the wrapper below.
+            .pl(px(12.))
+            .pr(px(8.))
+            .py(px(4.))
+            .rounded(radius::ROW)
+            .text_size(px(15.))
+            .line_height(px(22.))
+            .hover(|style| style.bg(hover_bg))
             .when(sending, |row| row.opacity(0.6))
             .when(available.any(), |row| {
                 row.on_mouse_down(
@@ -649,13 +701,24 @@ impl TimelineView {
                 row.child(
                     div()
                         .absolute()
-                        .top(px(-8.))
-                        .right_4()
+                        .top(px(-16.))
+                        .right(px(8.))
                         .invisible()
                         .group_hover(group, |style| style.visible())
-                        .child(actions::hover_bar(ix, available, &handler, &theme)),
+                        .child(actions::hover_bar_with_more(
+                            ix,
+                            available,
+                            &handler,
+                            Some(more),
+                            &theme,
+                        )),
                 )
-            })
+            });
+        div()
+            .w_full()
+            .px(px(8.))
+            .pt(if group_start { px(12.) } else { px(0.) })
+            .child(row)
             .into_any_element()
     }
 }
@@ -689,22 +752,34 @@ fn render_content(
                     // and rooms from them comes with the profile card.
                     div()
                         .when(emoji_only, |el| el.text_size(px(32.)))
-                        .child(rich_text_element(&rich, &theme, |_| {}))
+                        .child(if *edited {
+                            rich_text_element(
+                                &(*rich).clone().with_note(EDITED_NOTE),
+                                &theme,
+                                |_| {},
+                            )
+                            .into_any_element()
+                        } else {
+                            rich_text_element(&rich, &theme, |_| {}).into_any_element()
+                        })
                         .into_any_element()
                 }
-                None => match style {
-                    MessageStyle::Emote => format!("* {} {body}", event.sender.name),
-                    _ => body.clone(),
+                None => {
+                    let text = match style {
+                        MessageStyle::Emote => format!("* {} {body}", event.sender.name),
+                        _ => body.clone(),
+                    };
+                    if *edited {
+                        text_with_note(&text, EDITED_NOTE, muted)
+                    } else {
+                        text.into_any_element()
+                    }
                 }
-                .into_any_element(),
             };
             div()
                 .when(*style == MessageStyle::Notice, |el| el.text_color(muted))
                 .when(*style == MessageStyle::Emote, |el| el.italic())
                 .child(content)
-                .when(*edited, |el| {
-                    el.child(div().text_xs().text_color(muted).child(" (edited)"))
-                })
                 .into_any_element()
         }
         EventContent::Media(media) => render_media(event, media, IMAGE_MAX.0, cx),

@@ -106,6 +106,9 @@ pub struct CallParticipant {
 pub enum CallStatus {
     /// Fetching credentials and connecting to the media server.
     Connecting,
+    /// A one-to-one call we started, still waiting for the other person to
+    /// pick up. Leaving cancels the ring.
+    Ringing,
     Connected,
     /// Signalling or media is down and being restored.
     Reconnecting,

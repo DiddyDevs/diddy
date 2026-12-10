@@ -12,6 +12,9 @@ use super::parse::{
     Block, Document, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
 };
 
+/// The note after an edited message's text.
+pub const EDITED_NOTE: &str = " (edited)";
+
 /// A parsed Matrix message body. Parsing is pure and can be done away from the UI thread.
 #[derive(Clone, Debug, Default)]
 pub struct RichText {
@@ -35,6 +38,40 @@ impl RichText {
     pub fn emoji_only(&self) -> bool {
         self.document.emoji_only
     }
+
+    /// Appends a muted `note` to the last paragraph, so it sits on the text's
+    /// last line. Without a paragraph to end on, the note becomes one.
+    pub fn with_note(mut self, note: &str) -> Self {
+        let run = InlineRun {
+            text: note.to_owned(),
+            style: RunStyle {
+                muted: true,
+                ..RunStyle::default()
+            },
+            link: None,
+            spoiler_revealed: false,
+        };
+        match self.document.blocks.last_mut() {
+            Some(Block::Paragraph(runs)) => runs.push(run),
+            _ => self.document.blocks.push(Block::Paragraph(vec![run])),
+        }
+        self
+    }
+}
+
+/// Plain `text` followed by a muted `note` in one text run, so the note sits on
+/// the text's last line.
+pub fn text_with_note(text: &str, note: &str, muted: Hsla) -> gpui::AnyElement {
+    let start = text.len();
+    StyledText::new(format!("{text}{note}"))
+        .with_highlights([(
+            start..start + note.len(),
+            gpui::HighlightStyle {
+                color: Some(muted),
+                ..Default::default()
+            },
+        )])
+        .into_any_element()
 }
 
 /// Build GPUI elements from a parsed message. Mention targets are passed to the caller.
@@ -82,27 +119,68 @@ fn render_block(
                 .child(inline_row(content, index, theme, on_mention, revealed))
                 .into_any_element()
         }
-        Block::CodeBlock { language: _, text } => div()
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_md()
-            .p_2()
-            .child(
-                StyledText::new(text.clone()).with_font_family_overrides(vec![(
-                    0..text.len(),
-                    SharedString::from("monospace"),
-                )]),
-            )
-            .into_any_element(),
+        Block::CodeBlock { language: _, text } => {
+            let copied = text.clone();
+            let hover = theme.list_hover;
+            div()
+                .flex()
+                .flex_col()
+                .my(px(4.))
+                .max_w(px(640.))
+                .overflow_hidden()
+                .bg(theme.surface_variant)
+                .border_1()
+                .border_color(theme.surface_variant_line)
+                .rounded(px(8.))
+                // Header: "Code" and a copy button, like the previous client.
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .h(px(40.))
+                        .pl(px(12.))
+                        .pr(px(8.))
+                        .bg(theme.background)
+                        .border_b_1()
+                        .border_color(theme.surface_variant_line)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Code")
+                        .child(
+                            div()
+                                .id(("copy-code", index))
+                                .px(px(8.))
+                                .h(px(28.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(8.))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        copied.clone(),
+                                    ))
+                                })
+                                .child("Copy"),
+                        ),
+                )
+                .child(div().p(px(8.)).text_size(px(13.)).child(
+                    StyledText::new(text.trim_end().to_owned()).with_font_family_overrides(vec![(
+                        0..text.trim_end().len(),
+                        SharedString::from(crate::assets::MONO_FONT),
+                    )]),
+                ))
+                .into_any_element()
+        }
         Block::BlockQuote(blocks) => {
             let mut quoted = div()
                 .flex()
                 .flex_col()
-                .border_l_2()
-                .border_color(theme.border)
-                .pl_3()
-                .text_color(theme.muted_foreground);
+                .border_l_4()
+                .border_color(theme.surface_variant_line)
+                .pl(px(8.))
+                .italic();
             for (child_index, child) in blocks.iter().enumerate() {
                 quoted = quoted.child(render_block(
                     child,
@@ -196,17 +274,13 @@ fn inline_row(
             run.text.clone()
         };
         let range = 0..visible_text.len();
-        let highlight = make_highlight(
-            &run.style,
-            theme,
-            matches!(run.link, Some(LinkTarget::Mention(_))),
-        );
+        let highlight = make_highlight(&run.style, theme, run.link.as_ref());
         let mut styled =
             StyledText::new(visible_text.clone()).with_highlights([(range.clone(), highlight)]);
         if run.style.code {
             styled = styled.with_font_family_overrides([(
                 0..visible_text.len(),
-                SharedString::from("monospace"),
+                SharedString::from(crate::assets::MONO_FONT),
             )]);
         }
         let clickable = run.link.is_some() || run.style.spoiler;
@@ -254,14 +328,24 @@ fn inline_row(
     row.into_any_element()
 }
 
-fn make_highlight(style: &RunStyle, theme: &Theme, mention: bool) -> gpui::HighlightStyle {
+/// Links stand out in the accent colour and underlined; mentions are only
+/// coloured (they get a pill around them).
+fn make_highlight(
+    style: &RunStyle,
+    theme: &Theme,
+    link: Option<&LinkTarget>,
+) -> gpui::HighlightStyle {
+    let linked = link.is_some();
+    let underlined = style.underline;
     let foreground = style
         .foreground
         .as_deref()
         .and_then(parse_color)
         .unwrap_or({
-            if mention {
-                theme.primary
+            if linked {
+                theme.link
+            } else if style.muted {
+                theme.muted_foreground
             } else {
                 theme.foreground
             }
@@ -272,6 +356,9 @@ fn make_highlight(style: &RunStyle, theme: &Theme, mention: bool) -> gpui::Highl
         } else {
             theme.border
         })
+    } else if style.code {
+        // Inline code sits on a grey chip.
+        Some(theme.surface_variant_line.opacity(0.45))
     } else {
         style.background.as_deref().and_then(parse_color)
     };
@@ -280,7 +367,7 @@ fn make_highlight(style: &RunStyle, theme: &Theme, mention: bool) -> gpui::Highl
         background_color: background,
         font_weight: style.bold.then_some(FontWeight::BOLD),
         font_style: style.italic.then_some(FontStyle::Italic),
-        underline: style.underline.then_some(gpui::UnderlineStyle {
+        underline: underlined.then_some(gpui::UnderlineStyle {
             color: Some(foreground),
             thickness: px(1.),
             wavy: false,
@@ -306,4 +393,32 @@ fn parse_color(value: &str) -> Option<Hsla> {
     u32::from_str_radix(&expanded, 16)
         .ok()
         .map(|value| rgb(value).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_joins_the_last_paragraph() {
+        let rich = RichText::from_plain("see you").with_note(EDITED_NOTE);
+        let [Block::Paragraph(runs)] = rich.document.blocks.as_slice() else {
+            panic!("expected one paragraph");
+        };
+        let note = runs.last().expect("a note run");
+        assert_eq!(note.text, EDITED_NOTE);
+        assert!(note.style.muted);
+        assert_eq!(runs[0].text, "see you");
+        assert!(!runs[0].style.muted);
+    }
+
+    #[test]
+    fn note_without_text_becomes_its_own_paragraph() {
+        let rich = RichText::from_plain("").with_note(EDITED_NOTE);
+        let [Block::Paragraph(runs)] = rich.document.blocks.as_slice() else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, EDITED_NOTE);
+    }
 }

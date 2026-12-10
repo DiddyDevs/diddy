@@ -414,7 +414,7 @@ impl Render for Attachments {
                         .gap_2()
                         .text_sm()
                         .text_color(theme.danger)
-                        .child(div().flex_1().child(SharedString::from(notice)))
+                        .child(div().flex_1().min_w_0().child(SharedString::from(notice)))
                         .child(
                             Button::new("dismiss-attachment-notice", "Dismiss")
                                 .ghost()

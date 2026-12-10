@@ -7,6 +7,8 @@ mod call_state;
 pub mod components;
 mod desktop;
 pub mod emoji;
+pub mod explore_model;
+pub mod icons;
 mod images;
 mod media_cache;
 pub mod media_model;
@@ -15,6 +17,7 @@ pub mod message_model;
 pub mod rail;
 pub mod rich_text;
 pub mod settings;
+pub mod space_model;
 pub mod state;
 pub mod theme;
 pub mod timeline_model;
@@ -28,7 +31,7 @@ use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 pub use assets::DiddyAssets;
 pub use state::AppState;
-pub use views::OpenSettings;
+pub use views::{OpenConnections, OpenSettings};
 
 /// Wayland `app_id`, desktop file name and bundle identifier.
 pub const APP_ID: &str = "app.diddy.Diddy";
@@ -41,17 +44,21 @@ pub fn init(
     settings_file: PathBuf,
     cx: &mut App,
 ) {
+    assets::register_fonts(cx);
     settings::init(settings_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
     components::init(cx);
     apply_settings_to_core(&core, &settings::current(cx));
-    let settings_core = core.clone();
+    timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
     cx.observe(&settings::store(cx), move |store, cx| {
-        apply_settings_to_core(&settings_core, store.read(cx).settings());
-        // Turning notifications off silences a call that is ringing.
+        timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
+        // The core of the account on screen, which changes on switching.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {
-            state.0.read(cx).sync_ringing(cx);
+            let state = state.0.read(cx);
+            apply_settings_to_core(state.core(), store.read(cx).settings());
+            // Turning notifications off silences a call that is ringing.
+            state.sync_ringing(cx);
         }
     })
     .detach();
@@ -77,7 +84,7 @@ pub fn open_main_window(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1100.), px(720.)),
+            size(px(1280.), px(800.)),
             cx,
         ))),
         window_min_size: Some(size(px(720.), px(480.))),
@@ -104,8 +111,9 @@ pub fn show_main_window(cx: &mut App) {
     cx.activate(true);
 }
 
-/// Settings the core enforces itself, pushed again after every change.
-fn apply_settings_to_core(core: &Core, settings: &diddy_core::settings::Settings) {
+/// Settings the core enforces itself, pushed again after every change and to
+/// the core of every account switched to.
+pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::settings::Settings) {
     core.set_notifications_enabled(settings.show_notifications);
     core.set_privacy(
         settings.send_typing_notifications,

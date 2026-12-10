@@ -18,7 +18,7 @@ use matrix_rtc_call_sdk::{
     CallEvent as SdkEvent, LiveKitCall, LiveKitCallError, LiveKitCallOptions, SdkMatrixBackend,
 };
 use matrix_rtc_core::compat::MembershipFormat;
-use matrix_rtc_core::{RoomOptions, SlotEncryption};
+use matrix_rtc_core::{RoomOptions, SlotEncryption, SlotState};
 use matrix_rtc_transport::{
     I420Buffer, LocalTrackHandle, MediaStreamKind, PublishOptions, VideoSourceConfig,
 };
@@ -42,8 +42,10 @@ use camera_track::CameraTrack;
 /// Where [`CallEvent`]s go.
 pub type EventSink = async_channel::Sender<CallEvent>;
 
-/// The slot of the room-wide call, as Element Call names it.
-pub(crate) const SLOT_ID: &str = "m.call#ROOM";
+/// The slot of the room-wide call. MSC4143 slot ids are lowercase and the SDK
+/// refuses anything else; in the pre-2026 format it sends this slot as Element
+/// Call's `m.call#ROOM` by itself.
+pub(crate) const SLOT_ID: &str = "m.call#room";
 const APPLICATION: &str = "m.call";
 
 #[derive(Clone, Debug, Default)]
@@ -320,7 +322,7 @@ async fn ensure_slot(room: &matrix_sdk::Room, format: MembershipFormat) -> Resul
         .await
         .map_err(|err| anyhow!("could not read the room's call state: {err}"))?;
     rtc_room.seeded().await;
-    let result = if rtc_room.slot_state(SLOT_ID).await.is_none() {
+    let result = if slot_needs_opening(rtc_room.slot_state(SLOT_ID).await.as_ref()) {
         let encrypted = room
             .latest_encryption_state()
             .await
@@ -342,6 +344,13 @@ async fn ensure_slot(room: &matrix_sdk::Room, format: MembershipFormat) -> Resul
     // Detach this temporary view of the room; the call opens its own.
     rtc_room.close().await;
     result
+}
+
+/// Whether the slot has to be opened before joining. The SDK reports a slot
+/// nobody ever opened as `Closed`, not as unknown, so only an open one can be
+/// left alone.
+fn slot_needs_opening(state: Option<&SlotState>) -> bool {
+    !state.is_some_and(|state| state.open().is_some())
 }
 
 fn describe_join_error(error: LiveKitCallError) -> anyhow::Error {
@@ -773,6 +782,7 @@ impl Actor {
                     .find(|p| p.member_id == member)
                     .map(|p| p.user_id)
                     .unwrap_or_default();
+                call.set_constraints(member, kind, model::remote_video_constraints());
                 let slot = FrameSlot::new();
                 let task_slot = slot.clone();
                 let task = tokio::spawn(async move {
@@ -924,4 +934,25 @@ fn convert(buffer: &I420Buffer) -> Option<crate::view::VideoFrame> {
         },
         MAX_FRAME_WIDTH,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Joining fails before anything else happens when the SDK does not
+    /// accept the slot id, which made every call fail.
+    #[test]
+    fn the_room_slot_id_is_one_the_sdk_accepts() {
+        matrix_rtc_core::validate_slot_id(SLOT_ID, APPLICATION).unwrap();
+    }
+
+    #[test]
+    fn a_slot_nobody_opened_is_opened_before_joining() {
+        // The SDK answers `Closed` for an unknown slot once the room's slot
+        // state is known; treating that as "exists" meant nobody could start
+        // a call.
+        assert!(slot_needs_opening(Some(&SlotState::Closed)));
+        assert!(slot_needs_opening(None));
+    }
 }

@@ -36,6 +36,10 @@ pub(super) enum Menu {
 }
 
 impl SidebarMembership {
+    pub(super) fn dialogs(&self) -> Entity<RoomDialogs> {
+        self.dialogs.clone()
+    }
+
     pub(super) fn new(dialogs: Entity<RoomDialogs>) -> Self {
         Self {
             dialogs,
@@ -313,12 +317,22 @@ impl Sidebar {
         Some(match menu {
             Menu::Add => {
                 let create = dialogs.clone();
+                let security = self.security.clone();
+                let sign_out = self.security.clone();
                 context
                     .item("Create room…", None, false, move |_, window, cx| {
                         create.update(cx, |dialogs, cx| dialogs.open_create(window, cx));
                     })
                     .item("Join room…", None, false, move |_, window, cx| {
                         dialogs.update(cx, |dialogs, cx| dialogs.open_join(window, cx));
+                    })
+                    .separator()
+                    // Until the settings view carries the account section.
+                    .item("Security…", None, false, move |_, window, cx| {
+                        security.update(cx, |security, cx| security.open_panel(window, cx));
+                    })
+                    .item("Sign out…", None, false, move |_, _, cx| {
+                        sign_out.update(cx, |security, cx| security.request_logout(cx));
                     })
             }
             Menu::Room { room_id, name } => {

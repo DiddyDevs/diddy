@@ -20,7 +20,7 @@ const MONO_FONT: &str = "Menlo";
 #[cfg(target_os = "windows")]
 const MONO_FONT: &str = "Consolas";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const MONO_FONT: &str = "monospace";
+const MONO_FONT: &str = crate::assets::MONO_FONT;
 
 /// Edge of one QR module in pixels; 5 keeps a typical code near 300 px.
 const QR_MODULE: f32 = 5.;
@@ -777,8 +777,8 @@ impl SecurityCenter {
         let core = self.state.read(cx).core().clone();
         let other = if flow.is_self_verification {
             match &flow.other_device {
-                Some(device) => format!("your session {device}"),
-                None => "another session of yours".to_owned(),
+                Some(device) => format!("Your session {device}"),
+                None => "Another session of yours".to_owned(),
             }
         } else {
             flow.other_user_id.clone()

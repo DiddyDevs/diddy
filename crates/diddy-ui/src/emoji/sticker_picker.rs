@@ -1,0 +1,209 @@
+//! The sticker board of the composer: one tab per pack, a grid of its
+//! stickers, click sends. Sizes follow the previous client's board (112 px
+//! cells with a 96 px picture).
+
+use diddy_core::{StickerPack, StickerRef};
+use gpui::prelude::*;
+use gpui::{
+    Context, EventEmitter, ImageSource, MouseButton, Render, ScrollHandle, Window, div, img, px,
+};
+
+use crate::components::{Tooltip, h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::theme::ActiveTheme;
+
+const COLUMNS: usize = 3;
+const CELL: f32 = 112.;
+const PICTURE: f32 = 96.;
+const PACK_ICON: f32 = 28.;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StickerPickerEvent {
+    Picked(StickerRef),
+}
+
+pub struct StickerPicker {
+    packs: Vec<StickerPack>,
+    selected: usize,
+    scroll: ScrollHandle,
+}
+
+impl EventEmitter<StickerPickerEvent> for StickerPicker {}
+
+/// The packs the sticker board shows: those with at least one sticker (the
+/// core also lists packs that only hold custom emoji).
+pub fn sticker_board_packs(packs: Vec<StickerPack>) -> Vec<StickerPack> {
+    packs
+        .into_iter()
+        .filter(|pack| !pack.stickers.is_empty())
+        .collect()
+}
+
+impl StickerPicker {
+    pub fn new(packs: Vec<StickerPack>) -> Self {
+        Self {
+            packs: sticker_board_packs(packs),
+            selected: 0,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .py(px(60.))
+            .px_4()
+            .gap_3()
+            .items_center()
+            .justify_center()
+            .text_color(theme.foreground)
+            .child(icon(Icon::Sticker, px(32.)))
+            .child(div().child("No Sticker Packs!"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .text_center()
+                    .child("Add stickers from user, room or space settings."),
+            )
+    }
+}
+
+impl Render for StickerPicker {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let frame = v_flex()
+            .w(px(CELL * COLUMNS as f32 + 24.))
+            .p_3()
+            .gap_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover);
+        if self.packs.is_empty() {
+            return frame.child(self.render_empty(cx)).into_any_element();
+        }
+        let selected = self.selected.min(self.packs.len() - 1);
+        let owner = cx.entity();
+
+        let tabs = self
+            .packs
+            .iter()
+            .enumerate()
+            .map(|(index, pack)| {
+                let owner = owner.clone();
+                let picture = pack
+                    .avatar_for_stickers()
+                    .and_then(|uri| crate::images::thumbnail(uri, PACK_ICON as u32, cx));
+                let name = pack.name.clone();
+                div()
+                    .id(("sticker-pack", index))
+                    .size(px(PACK_ICON + 8.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(index == selected, |el| el.bg(theme.list_active))
+                    .hover(|el| el.bg(theme.list_hover))
+                    .tooltip(move |_, cx| Tooltip::text(name.clone(), cx))
+                    .child(match picture {
+                        Some(image) => img(ImageSource::from(image))
+                            .size(px(PACK_ICON))
+                            .into_any_element(),
+                        None => icon(Icon::Sticker, px(20.)).into_any_element(),
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        owner.update(cx, |this, cx| {
+                            this.selected = index;
+                            this.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                            cx.notify();
+                        });
+                    })
+            })
+            .collect::<Vec<_>>();
+
+        let pack = &self.packs[selected];
+        let rows = pack
+            .stickers
+            .chunks(COLUMNS)
+            .enumerate()
+            .map(|(row, chunk)| {
+                h_flex().children(chunk.iter().enumerate().map(|(column, sticker)| {
+                    let owner = owner.clone();
+                    let picked = sticker.clone();
+                    let label = sticker.body.clone();
+                    let picture = crate::images::thumbnail(&sticker.mxc_uri, PICTURE as u32, cx);
+                    div()
+                        .id(("sticker", row * COLUMNS + column))
+                        .size(px(CELL))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme.list_hover))
+                        .tooltip(move |_, cx| Tooltip::text(label.clone(), cx))
+                        .children(
+                            picture.map(|image| img(ImageSource::from(image)).size(px(PICTURE))),
+                        )
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            let picked = picked.clone();
+                            owner.update(cx, |_, cx| cx.emit(StickerPickerEvent::Picked(picked)));
+                        })
+                }))
+            })
+            .collect::<Vec<_>>();
+
+        frame
+            .child(
+                h_flex()
+                    .id("sticker-packs")
+                    .gap_1()
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(pack.name.clone()),
+            )
+            .child(
+                v_flex()
+                    .id("sticker-grid")
+                    .h(px(CELL * 2.5))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack(id: &str, stickers: usize, emoticons: usize) -> StickerPack {
+        let image = StickerRef {
+            mxc_uri: "mxc://s/x".into(),
+            ..StickerRef::default()
+        };
+        StickerPack {
+            id: id.into(),
+            stickers: vec![image.clone(); stickers],
+            emoticons: vec![image; emoticons],
+            ..StickerPack::default()
+        }
+    }
+
+    #[test]
+    fn board_shows_only_packs_with_stickers() {
+        let packs = sticker_board_packs(vec![pack("a", 1, 0), pack("b", 0, 3), pack("c", 2, 2)]);
+        let ids: Vec<_> = packs.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["a", "c"]);
+    }
+}

@@ -25,7 +25,7 @@ use crate::membership::{
     CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning, NewRoom,
     OtherMember, alias_local_part, leave_warning,
 };
-use crate::room_address::parse_room_address;
+use crate::room_address::{RoomAddress, parse_room_address};
 
 /// How long a command waits for sync to describe a room we just entered.
 const SYNC_WAIT: Duration = Duration::from_secs(10);
@@ -86,9 +86,17 @@ impl Core {
     /// Joins the room at `address` (alias, ID or `matrix.to` link) and returns
     /// its ID. Resolves right away for a room the user is already in.
     pub fn join_room(&self, address: String) -> CoreFuture<String> {
+        match parse_room_address(&address) {
+            Ok(address) => self.join_room_at(address),
+            Err(err) => self.run(async move { Err(err.into()) }),
+        }
+    }
+
+    /// [`Core::join_room`] for an address that is already taken apart, as
+    /// the room directory and space listings hand it out.
+    pub fn join_room_at(&self, address: RoomAddress) -> CoreFuture<String> {
         let core = self.clone();
         self.run(async move {
-            let address = parse_room_address(&address)?;
             let client = core.client().await?;
             let target = RoomOrAliasId::parse(&address.target)?;
             if let Some(room) = joined_room(&client, &target) {
@@ -325,7 +333,7 @@ pub(super) fn power_level(level: UserPowerLevel) -> i64 {
 /// waits until the room is marked as one, which the SDK does through account
 /// data that has to come back from the server. Gives up quietly: the room then
 /// fills in with a later sync.
-async fn wait_for_room(client: &Client, room_id: &RoomId, direct: bool) {
+pub(super) async fn wait_for_room(client: &Client, room_id: &RoomId, direct: bool) {
     let described = async {
         while !client.get_room(room_id).is_some_and(|room| {
             room.create_content().is_some() && (!direct || room.direct_targets_length() > 0)

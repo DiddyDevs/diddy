@@ -5,6 +5,15 @@
 //! The protocol and media work is in `diddy-call` on top of Element's
 //! MatrixRTC SDK; this module only connects it to the logged-in client and the
 //! event channel.
+//!
+//! What a call needs outside this code, the usual answers to "nobody shows up"
+//! or "nobody hears me":
+//! - the homeserver advertises a LiveKit transport (`/_matrix/client/v1/rtc/transports`
+//!   or `rtc_foci` in `.well-known`) and supports MSC4195 `get_token`;
+//! - the device is cross-signed: media keys are accepted only from verified
+//!   devices (MSC4153), both ways;
+//! - sliding sync delivers sticky events (`matrix-sdk-ui/unstable-msc4354`),
+//!   which carry the current-format memberships.
 
 use std::sync::Mutex as StdMutex;
 
@@ -18,6 +27,7 @@ use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::{Client, Room};
 use std::collections::HashMap;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinHandle;
 #[cfg(not(feature = "livekit"))]
 use tracing::{debug, warn};
 
@@ -38,6 +48,17 @@ pub(crate) struct Calls {
     /// The running call, readable while another join is still in flight.
     #[cfg(feature = "livekit")]
     current: StdMutex<Option<CallHandle>>,
+    /// Who is in each room's call in the current format, which matrix-sdk
+    /// cannot read; the MatrixRTC SDK feeds it.
+    current_members: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
+    /// The last participants published per room, so only changes go out.
+    published: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
+    /// Each room's current-format observation, while one runs.
+    #[cfg(feature = "livekit")]
+    call_watchers: StdMutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
+    /// The one MatrixRTC client every room's observation shares.
+    #[cfg(feature = "livekit")]
+    observer: StdMutex<Option<diddy_call::observe::CallObserver>>,
     devices: StdMutex<CallDevicePreferences>,
     pub(crate) incoming: IncomingCalls,
 }
@@ -200,26 +221,31 @@ impl Core {
         self.run(async move { blocking_share_sources().await })
     }
 
-    /// Publishes which rooms have a call and who is in it.
+    /// Publishes which rooms have a call and who is in it, in the format
+    /// matrix-sdk reads and, with call support, in the current one too.
     pub(crate) async fn watch_room_calls(self, client: Client) {
+        // This runs once per login, on a client of its own.
+        self.reset_call_observation();
         let mut updates = client.subscribe_to_all_room_updates();
-        let mut known: HashMap<OwnedRoomId, Vec<String>> = HashMap::new();
         loop {
             match updates.recv().await {
                 Ok(update) => {
                     // A room we left cannot be calling us any more.
                     for room_id in update.left.keys() {
                         self.dismiss_incoming_call(room_id.as_str());
+                        self.forget_room_call(room_id);
                     }
                     for room_id in update.joined.keys() {
                         if let Some(room) = client.get_room(room_id) {
-                            self.refresh_room_call(&room, &mut known);
+                            self.watch_call(&room);
+                            self.refresh_room_call(&room);
                         }
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
                     for room in client.joined_rooms() {
-                        self.refresh_room_call(&room, &mut known);
+                        self.watch_call(&room);
+                        self.refresh_room_call(&room);
                     }
                 }
                 Err(RecvError::Closed) => break,
@@ -227,18 +253,188 @@ impl Core {
         }
     }
 
-    fn refresh_room_call(&self, room: &Room, known: &mut HashMap<OwnedRoomId, Vec<String>>) {
-        let participants = room_call_participants(room);
-        let previous = known.get(room.room_id());
+    /// Publishes who is in `room`'s call when that changes, from the format
+    /// matrix-sdk reads and the current one the MatrixRTC SDK feeds.
+    fn refresh_room_call(&self, room: &Room) {
+        let mut participants = room_call_participants(room);
+        if let Some(members) = self
+            .calls()
+            .current_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(room.room_id())
+        {
+            participants.extend(members.iter().cloned());
+        }
+        participants.sort();
+        participants.dedup();
+
+        let mut published = self
+            .calls()
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = published.get(room.room_id());
         if previous == Some(&participants) || (previous.is_none() && participants.is_empty()) {
             return;
         }
-        known.insert(room.room_id().to_owned(), participants.clone());
+        published.insert(room.room_id().to_owned(), participants.clone());
+        drop(published);
         self.emit(CoreEvent::Call(CallEvent::RoomCall {
             room_id: room.room_id().to_string(),
             participants,
         }));
         self.follow_legacy_call_members(room);
+    }
+
+    /// Stops following `room_id`'s call and clears what was published for it,
+    /// so a room we left stops showing a call.
+    fn forget_room_call(&self, room_id: &OwnedRoomId) {
+        self.calls()
+            .current_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id);
+        #[cfg(feature = "livekit")]
+        if let Some(watcher) = self
+            .calls()
+            .call_watchers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id)
+        {
+            watcher.abort();
+        }
+        let published = self
+            .calls()
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id)
+            .is_some();
+        if published {
+            self.emit(CoreEvent::Call(CallEvent::RoomCall {
+                room_id: room_id.to_string(),
+                participants: Vec::new(),
+            }));
+        }
+    }
+
+    /// Follows `room`'s call in the current format, which matrix-sdk cannot
+    /// read, unless that already runs.
+    fn watch_call(&self, room: &Room) {
+        #[cfg(feature = "livekit")]
+        self.watch_current_call(room);
+        #[cfg(not(feature = "livekit"))]
+        let _ = room;
+    }
+
+    /// Starts the room-call observation over. A new login brings a new client,
+    /// so what the last one observed and published is dropped; the watchers
+    /// of it are not in the session's task list, so they are stopped here.
+    fn reset_call_observation(&self) {
+        self.reset_call_watchers();
+        let calls = self.calls();
+        calls
+            .current_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        calls
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    #[cfg(feature = "livekit")]
+    fn reset_call_watchers(&self) {
+        for (_, watcher) in self
+            .calls()
+            .call_watchers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
+            watcher.abort();
+        }
+        *self
+            .calls()
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    #[cfg(not(feature = "livekit"))]
+    fn reset_call_watchers(&self) {}
+
+    #[cfg(feature = "livekit")]
+    fn watch_current_call(&self, room: &Room) {
+        let mut watchers = self
+            .calls()
+            .call_watchers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if watchers
+            .get(room.room_id())
+            .is_some_and(|watcher| !watcher.is_finished())
+        {
+            return;
+        }
+        watchers.remove(room.room_id());
+        let observer = self
+            .calls()
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(|| diddy_call::observe::CallObserver::new(room.client()))
+            .clone();
+        let room_id = room.room_id().to_owned();
+        let core = self.clone();
+        let room = room.clone();
+        let handle = self.spawn(async move {
+            core.watch_room_call(room, observer).await;
+        });
+        watchers.insert(room_id, handle);
+    }
+
+    /// Sends who joins and leaves `room`'s current-format call into the
+    /// core's state, republishing the room every time.
+    #[cfg(feature = "livekit")]
+    async fn watch_room_call(&self, room: Room, observer: diddy_call::observe::CallObserver) {
+        let (sender, receiver) = async_channel::unbounded();
+        let watch = observer.observe(room.clone(), sender);
+        let forward = async {
+            while let Ok(members) = receiver.recv().await {
+                self.set_current_members(&room, &members);
+            }
+        };
+        let (watched, ()) = tokio::join!(watch, forward);
+        if let Err(err) = watched {
+            tracing::warn!("watching the call in {} failed: {err:#}", room.room_id());
+        }
+    }
+
+    #[cfg(feature = "livekit")]
+    fn set_current_members(&self, room: &Room, members: &[diddy_call::CallMember]) {
+        let mut ids: Vec<String> = members
+            .iter()
+            .map(|member| member.user_id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        {
+            let mut current = self
+                .calls()
+                .current_members
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if current.get(room.room_id()) == Some(&ids) {
+                return;
+            }
+            current.insert(room.room_id().to_owned(), ids);
+        }
+        self.refresh_room_call(room);
     }
 }
 
@@ -272,8 +468,10 @@ pub(crate) struct JoinPlan {
 ///   ring and show the call (membership in `org.matrix.msc3401.call.member`,
 ///   notification with `notification_type`) in that format, so a call started
 ///   in the current one is silent there and cannot be joined from there.
-///   Diddy reads both formats, so nothing is lost on our side. See
-///   `docs/calls.md`.
+///   Diddy reads both formats, so nothing is lost on our side. Start in the
+///   current format again once Element's clients read it (Element X's ruma
+///   requires `notification_type`, Element Web reads no `m.rtc.invite` yet).
+///   The research is in #21 and #24.
 ///
 /// `answering` is whether the invitation being answered is in the legacy format.
 #[cfg_attr(not(feature = "livekit"), allow(dead_code))]

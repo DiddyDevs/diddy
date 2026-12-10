@@ -1,8 +1,8 @@
 name: Release Windows
 
 # Builds diddy.exe and the Inno Setup installer. Called by release.yml, which publishes it; run
-# by hand it builds the commit as it is and keeps the installer as a workflow artifact. The
-# installer is signed when the certificate secrets are set (see docs/packaging-macos-windows.md).
+# by hand it builds the commit as it is and keeps the installer as a workflow artifact. Not
+# code-signed: SmartScreen warns on first start.
 on:
   workflow_call:
     inputs:
@@ -85,13 +85,6 @@ jobs:
       - name: Build diddy.exe
         run: cargo build --locked --release -p diddy
 
-      - name: Sign diddy.exe
-        shell: pwsh
-        env:
-          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: packaging/windows/sign.ps1 target/release/diddy.exe
-
       - name: Install Inno Setup
         shell: pwsh
         # The runner images come with Inno Setup; install it only when an image does not.
@@ -111,13 +104,6 @@ jobs:
           $exe = (Resolve-Path 'target\release\diddy.exe').Path
           & $iscc "/DAppVersion=$env:VERSION" "/DAppNumericVersion=$env:NUMERIC_VERSION" "/DSourceExe=$exe" packaging\windows\diddy.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
-
-      - name: Sign the installer
-        shell: pwsh
-        env:
-          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: packaging/windows/sign.ps1 "dist/Diddy-${{ steps.version.outputs.value }}-windows-x64-setup.exe"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use anyhow::Result;
-use gpui::{AssetSource, SharedString};
+use gpui::{App, AssetSource, SharedString};
 
 /// Monochrome mark, drawn with `currentColor`.
 pub const LOGO_MARK: &str = "brand/diddy-mark.svg";
@@ -25,20 +25,56 @@ const FILES: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// Every bundled file: the app's own SVGs and the old client's icon set.
+fn all_files() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+    FILES.iter().chain(crate::icons::ICON_FILES)
+}
+
+/// Family of the bundled monospace font (code, device ids, recovery keys).
+/// `"monospace"` is not a family name GPUI can resolve.
+pub const MONO_FONT: &str = "IBM Plex Mono";
+
+/// Fonts compiled in, all SIL OFL 1.1 (`assets/fonts/LICENSE-*.txt`).
+///
+/// Inter is the previous client's UI font on Linux and Windows. GPUI has no
+/// system UI font to rely on there: without a registered family every bold,
+/// italic and semibold run silently draws as regular text. Registering the
+/// family makes the look the same on every machine. macOS uses its own system
+/// font (as the previous client did) and only takes the monospace family from
+/// here. IBM Plex Mono stays for code until the old client's monospace
+/// fallback chain is matched.
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-Italic.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/Inter-BoldItalic.ttf"),
+    include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/IBMPlexMono-Bold.ttf"),
+];
+
+/// Makes the bundled fonts available to the text system. Call before the
+/// first window is opened.
+pub fn register_fonts(cx: &App) {
+    let fonts = FONTS.iter().map(|data| Cow::Borrowed(*data)).collect();
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        tracing::warn!("registering the bundled fonts failed: {err:#}");
+    }
+}
+
 /// Everything is compiled in, so the binary runs without an assets folder.
 pub struct DiddyAssets;
 
 impl AssetSource for DiddyAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(FILES
-            .iter()
+        Ok(all_files()
             .find(|(name, _)| *name == path)
             .map(|(_, data)| Cow::Borrowed(*data)))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(FILES
-            .iter()
+        Ok(all_files()
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect())
@@ -50,8 +86,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_fonts_are_truetype_and_include_the_monospace_family() {
+        for data in FONTS {
+            assert_eq!(data[..4], [0, 1, 0, 0], "not a TrueType font");
+        }
+        let mono = FONTS.iter().filter(|data| {
+            data.windows(MONO_FONT.len())
+                .any(|window| window == MONO_FONT.as_bytes())
+        });
+        assert_eq!(mono.count(), 2);
+    }
+
+    #[test]
     fn assets_are_svgs() {
-        for (path, _) in FILES {
+        for (path, _) in all_files() {
             let data = DiddyAssets.load(path).unwrap().expect(path);
             assert!(data.starts_with(b"<svg"), "{path}");
         }

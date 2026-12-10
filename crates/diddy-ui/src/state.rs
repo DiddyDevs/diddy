@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
-    Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind, InviteSummary,
-    LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary, SessionState,
-    SpaceSummary, SyncState, UserPresence, VerificationFlow, VerificationStage,
+    ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
+    InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary,
+    SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, VerificationFlow,
+    VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -13,6 +14,15 @@ use crate::call_state::{self, CallUiState};
 use crate::desktop;
 use crate::rail::{self, RailSelection};
 use crate::views::update_banner::Updates;
+
+/// A page shown in place of the selected room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// The public room directory.
+    Explore,
+    /// Everything a space lists, joined or not (its ID).
+    Lobby(String),
+}
 
 pub struct GlobalAppState(pub Entity<AppState>);
 
@@ -42,6 +52,9 @@ pub struct AppState {
     pub left_rooms: Vec<LeftRoomSummary>,
     /// Whether the member panel is shown next to the room.
     pub show_members: bool,
+    /// What covers the room, if anything. Selecting a room or a rail entry
+    /// closes it.
+    pub page: Option<Page>,
     pub encryption: EncryptionStatus,
     /// Verification flows in the order they started, finished ones included
     /// until the user closes their dialog.
@@ -53,6 +66,11 @@ pub struct AppState {
     pub calls: CallUiState,
     /// The account's notification rules; `None` until the core reports them.
     pub notification_defaults: Option<NotificationDefaults>,
+    /// Counts account switches; the event pump of a replaced core stops, and
+    /// views that keep per-account state start over when it changes.
+    core_generation: u64,
+    /// The account switched to last; `None` for the one opened on start.
+    pub switched_account: Option<ConnectionProfile>,
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -66,21 +84,8 @@ impl AppState {
         events: async_channel::Receiver<CoreEvent>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                if this.update(cx, |state, cx| state.apply(event, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-
-        // Failures arrive as `SessionState::LoggedOut`.
-        let restore = core.restore();
-        cx.background_spawn(async move {
-            let _ = restore.await;
-        })
-        .detach();
+        Self::pump_events(events, 0, cx);
+        Self::restore(&core, cx);
 
         Self {
             core,
@@ -100,6 +105,7 @@ impl AppState {
             invites: Vec::new(),
             left_rooms: Vec::new(),
             show_members: false,
+            page: None,
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
@@ -107,7 +113,69 @@ impl AppState {
             updates: Updates::default(),
             calls: CallUiState::default(),
             notification_defaults: None,
+            core_generation: 0,
+            switched_account: None,
         }
+    }
+
+    /// Applies the core's events until the core is replaced.
+    fn pump_events(
+        events: async_channel::Receiver<CoreEvent>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                let current = this.update(cx, |state, cx| {
+                    let current = state.core_generation == generation;
+                    if current {
+                        state.apply(event, cx);
+                    }
+                    current
+                });
+                if !matches!(current, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn restore(core: &Core, cx: &mut Context<Self>) {
+        // Failures arrive as `SessionState::LoggedOut`.
+        let restore = core.restore();
+        cx.background_spawn(async move {
+            let _ = restore.await;
+        })
+        .detach();
+    }
+
+    /// Replaces the core with the one of another account (see
+    /// [`Core::switch_account`], which already stopped the old one) and
+    /// restores that account's session. Everything of the old account is
+    /// cleared the way signing out clears it.
+    pub fn switch_account(&mut self, switched: SwitchedAccount, cx: &mut Context<Self>) {
+        let SwitchedAccount {
+            core,
+            events,
+            profile,
+        } = switched;
+        self.core_generation += 1;
+        self.core = core;
+        self.switched_account = Some(profile);
+        self.rooms.clear();
+        self.session_expired = false;
+        self.apply(CoreEvent::Session(SessionState::Restoring), cx);
+        crate::apply_settings_to_core(&self.core, &crate::settings::current(cx));
+        self.core
+            .initialize_call_devices(crate::settings::current(cx).call_devices);
+        Self::pump_events(events, self.core_generation, cx);
+        Self::restore(&self.core, cx);
+    }
+
+    /// Changes with every account switch.
+    pub fn core_generation(&self) -> u64 {
+        self.core_generation
     }
 
     pub fn global(cx: &App) -> Entity<Self> {
@@ -125,13 +193,34 @@ impl AppState {
 
     pub fn select_room(&mut self, room_id: String, cx: &mut Context<Self>) {
         self.selected_room = Some(room_id);
+        self.page = None;
         self.update_focused_room();
         cx.notify();
     }
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.rail = selection;
+        self.page = None;
+        self.update_focused_room();
         cx.notify();
+    }
+
+    pub fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = Some(page);
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    pub fn close_page(&mut self, cx: &mut Context<Self>) {
+        self.page = None;
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    /// Whether the user is in the room or space.
+    pub fn is_joined(&self, room_id: &str) -> bool {
+        self.rooms.iter().any(|room| room.id == room_id)
+            || self.spaces.iter().any(|space| space.id == room_id)
     }
 
     pub fn toggle_space_collapsed(&mut self, space_id: &str, cx: &mut Context<Self>) {
@@ -227,11 +316,13 @@ impl AppState {
     }
 
     fn update_focused_room(&self) {
-        self.core.set_focused_room(if self.window_focused {
-            self.selected_room.clone()
-        } else {
-            None
-        });
+        // Behind a page the room is not being looked at.
+        self.core
+            .set_focused_room(if self.window_focused && self.page.is_none() {
+                self.selected_room.clone()
+            } else {
+                None
+            });
     }
 
     fn apply(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
@@ -248,6 +339,7 @@ impl AppState {
                     self.invites.clear();
                     self.left_rooms.clear();
                     self.show_members = false;
+                    self.page = None;
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
@@ -307,6 +399,7 @@ impl AppState {
                         self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
                     }
                     self.selected_room = Some(id);
+                    self.page = None;
                     self.update_focused_room();
                 }
                 if let Some(id) = &self.selected_room

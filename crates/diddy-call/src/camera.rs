@@ -4,10 +4,11 @@
 use std::io::Cursor;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use camera::{
-    CameraSystem, Capture, CaptureFormat, CaptureRequest, ColorInfo, ColorMatrix, ColorRange,
-    ConversionRequest, DeviceId, DeviceSelector, FrameLayout, PixelFormat, RgbConverter,
+    CameraError, CameraErrorKind, CameraSystem, Capture, CaptureFormat, CaptureRequest, ColorInfo,
+    ColorMatrix, ColorRange, ConversionRequest, DeviceId, DeviceSelector, FrameLayout, PixelFormat,
+    RgbConverter,
 };
 use image::{ImageFormat, ImageReader, Limits};
 use livekit::webrtc::native::yuv_helper;
@@ -17,12 +18,14 @@ use crate::view::MediaDevice;
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SOURCE_DIMENSION: u32 = 4096;
+/// What the user sees when there is no camera to turn on.
+const NO_CAMERA: &str = "No camera found.";
 
 pub async fn list_devices() -> Result<Vec<MediaDevice>> {
     Ok(CameraSystem::new()
         .devices()
         .await
-        .context("Could not list cameras.")?
+        .context("Could not list cameras")?
         .into_iter()
         .map(|device| MediaDevice {
             id: device.id.to_persistent_string(),
@@ -52,6 +55,16 @@ pub async fn request_permission() -> Result<()> {
     Ok(())
 }
 
+/// The message for a camera that would not start. A missing camera gets its
+/// own wording; other failures keep the backend's reason after the prefix.
+fn start_error(error: CameraError) -> anyhow::Error {
+    if error.kind() == CameraErrorKind::DeviceNotFound {
+        anyhow!(NO_CAMERA)
+    } else {
+        anyhow::Error::new(error).context("Could not start the camera")
+    }
+}
+
 pub struct CameraInput {
     capture: Capture,
     converter: Converter,
@@ -62,7 +75,7 @@ impl CameraInput {
     pub async fn open(id: Option<&str>) -> Result<Self> {
         let selector = match id {
             Some(id) => {
-                DeviceSelector::Id(DeviceId::parse(id).context("Invalid camera selection.")?)
+                DeviceSelector::Id(DeviceId::parse(id).context("Invalid camera selection")?)
             }
             None => DeviceSelector::Default,
         };
@@ -83,7 +96,7 @@ impl CameraInput {
             .request(request)
             .start()
             .await
-            .context("Could not start the camera.")?;
+            .map_err(start_error)?;
         Ok(Self {
             capture,
             converter: Converter::default(),
@@ -105,7 +118,7 @@ impl CameraInput {
             }
         })
         .await
-        .context("The camera stopped delivering usable video.")?
+        .context("The camera stopped delivering usable video")?
     }
 
     pub async fn close(&self) {
@@ -243,6 +256,17 @@ fn rgba_to_i420(rgba: &[u8], width: u32, height: u32) -> Result<VideoFrame> {
 mod tests {
     use super::*;
     use camera::{Orientation, PlaneLayout};
+
+    #[test]
+    fn a_missing_camera_says_so_and_other_failures_keep_their_reason() {
+        let missing = start_error(CameraError::device_not_found("Default".into()));
+        assert_eq!(format!("{missing:#}"), "No camera found.");
+
+        let busy = start_error(CameraError::device_busy("in use".into()));
+        let text = format!("{busy:#}");
+        assert!(text.starts_with("Could not start the camera: "), "{text}");
+        assert!(!text.contains(".:"), "{text}");
+    }
 
     #[test]
     fn converts_odd_sized_rgba_without_swapping_red_and_blue() {

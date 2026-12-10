@@ -10,8 +10,7 @@
 #
 # Flathub only accepts builds from source. That needs a different module: the crates vendored
 # with flatpak-cargo-generator, libwebrtc as a source (its build script downloads it, and
-# flatpak-builder has no network) and clang 21 from the llvm21 SDK extension. See
-# docs/packaging.md.
+# flatpak-builder has no network) and clang 21 from the llvm21 SDK extension.
 app-id: app.diddy.Diddy
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'

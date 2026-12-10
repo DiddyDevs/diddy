@@ -11,21 +11,25 @@ use matrix_sdk::ruma::{
     serde::Raw,
 };
 use matrix_sdk::{Client, SessionChange};
-use matrix_sdk_ui::sync_service::{self, SyncService};
+use matrix_sdk_ui::sync_service::SyncService;
 use tokio::runtime::Runtime;
-use tokio::sync::{Mutex, broadcast::error::RecvError};
+use tokio::sync::{
+    Mutex,
+    broadcast::error::{RecvError, TryRecvError},
+};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::encryption;
 use crate::encryption_service::EncryptionRuntime;
-use crate::events::{CoreEvent, RoomSummary, SessionState, SyncState, UserPresence};
+use crate::events::{CoreEvent, RoomSummary, SessionState, UserPresence};
 use crate::notifications::Notifications;
 use crate::paths::AppPaths;
 use crate::presence::{Presence, PresenceSettings};
 use crate::room_notifications::NotificationRules;
 use crate::room_state;
 use crate::session::{self, StoredAuth, StoredSession};
+use crate::space_hierarchy::SpaceListings;
 use crate::update::{self, UpdateAsset, UpdateOutcome};
 
 mod register;
@@ -35,17 +39,26 @@ pub use register::{
     normalize_registration_username,
 };
 
+mod accounts;
+mod create_space;
+pub use accounts::SwitchedAccount;
+
 mod members;
 mod membership;
 mod message_actions;
 mod oauth;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
+mod password_reset;
 
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
 
 /// How long logging out of an OAuth session waits for a fresh access token.
 const REFRESH_BEFORE_LOGOUT: Duration = Duration::from_secs(10);
+
+/// How long the room list waits after new unread counts before it is rebuilt,
+/// so that the counts of one sync response are shown together.
+const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -106,7 +119,12 @@ struct Inner {
     public_receipts: AtomicBool,
     calls: crate::call::Calls,
     members: members::MemberWatch,
+    /// Pages of `/hierarchy` the space browser has opened; see
+    /// [`Core::load_space_children`].
+    space_listings: SpaceListings,
     notification_rules: NotificationRules,
+    /// A password reset whose mail is out, see [`Core::request_password_reset`].
+    password_reset: Mutex<Option<password_reset::PendingReset>>,
 }
 
 impl Drop for Inner {
@@ -163,7 +181,9 @@ impl Core {
                 public_receipts: AtomicBool::new(true),
                 calls: Default::default(),
                 members: Default::default(),
+                space_listings: Default::default(),
                 notification_rules: Default::default(),
+                password_reset: Mutex::new(None),
             }),
         };
         Ok((core, receiver))
@@ -356,6 +376,10 @@ impl Core {
         &self.inner.encryption
     }
 
+    pub(crate) fn space_listings(&self) -> &SpaceListings {
+        &self.inner.space_listings
+    }
+
     pub(crate) async fn client(&self) -> Result<Client> {
         let active = self.inner.active.lock().await;
         Ok(active.as_ref().context("not logged in")?.client.clone())
@@ -537,13 +561,37 @@ impl Core {
         // Only now: the UI issues commands as soon as it sees this, and they
         // need the active client.
         self.emit(CoreEvent::Session(logged_in));
+        self.record_account_login().await;
         Ok(())
     }
 
     async fn watch_rooms(self, client: Client) {
         let mut updates = client.subscribe_to_all_room_updates();
+        // The SDK counts unread messages itself (see `room_state::select_counts`)
+        // once the event cache has processed a sync response, which is after
+        // the response went out as a room update.
+        let mut infos = client.room_info_notable_update_receiver();
         self.emit_room_state(&client).await;
-        while let Ok(_) | Err(RecvError::Lagged(_)) = updates.recv().await {
+        loop {
+            tokio::select! {
+                update = updates.recv() => match update {
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                },
+                info = infos.recv() => match info {
+                    Ok(info) if !room_state::counts_may_have_changed(info.reasons) => continue,
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        // A sync response changes the counts of many rooms in a
+                        // row; show them once.
+                        tokio::time::sleep(COUNT_UPDATE_DELAY).await;
+                        while !matches!(
+                            infos.try_recv(),
+                            Err(TryRecvError::Empty | TryRecvError::Closed)
+                        ) {}
+                    }
+                    Err(RecvError::Closed) => break,
+                },
+            }
             self.emit_room_state(&client).await;
         }
     }
@@ -559,15 +607,11 @@ impl Core {
     }
 
     async fn watch_sync(self, sync: Arc<SyncService>) {
-        let mut states = sync.state();
-        while let Some(state) = states.next().await {
-            self.emit(CoreEvent::Sync(match state {
-                sync_service::State::Idle | sync_service::State::Terminated => SyncState::Idle,
-                sync_service::State::Running => SyncState::Running,
-                sync_service::State::Offline => SyncState::Offline,
-                sync_service::State::Error(err) => SyncState::Error(err.to_string()),
-            }));
-        }
+        // Subscribe first, then read: a change in between is still delivered.
+        let states = sync.state();
+        let current = states.get();
+        crate::sync_state::forward(current, states, |state| self.emit(CoreEvent::Sync(state)))
+            .await;
     }
 
     /// Reports an expired session. Refreshed tokens are saved by
@@ -583,14 +627,16 @@ impl Core {
         }
     }
 
-    async fn logout_inner(&self) -> Result<()> {
+    /// Leaves the call and stops sync, the watchers and everything else that
+    /// uses the session, then hands it over. Shared by logging out and by
+    /// switching to another account, which keeps the session.
+    async fn stop_session(&self) -> Option<Active> {
         self.leave_call_inner().await;
-        let Some(active) = self.inner.active.lock().await.take() else {
-            return Ok(());
-        };
+        let active = self.inner.active.lock().await.take()?;
         self.inner.timelines.clear();
         self.inner.threads.close();
         self.inner.members.close();
+        self.inner.space_listings.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();
@@ -598,6 +644,13 @@ impl Core {
         self.reset_encryption();
         self.clear_incoming_calls();
         self.inner.notification_rules.detach();
+        Some(active)
+    }
+
+    async fn logout_inner(&self) -> Result<()> {
+        let Some(active) = self.stop_session().await else {
+            return Ok(());
+        };
         if active.stored.session.is_oauth() {
             // Logging out revokes the access token, and issuers ignore the
             // revocation of an expired one. Any request refreshes it first.
@@ -704,6 +757,10 @@ mod tests {
             dm_display_name: None,
             avatar_url: None,
             notification_level: Default::default(),
+            topic: None,
+            member_count: 0,
+            is_encrypted: false,
+            is_public: false,
         }
     }
 

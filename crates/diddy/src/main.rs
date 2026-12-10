@@ -6,29 +6,31 @@ use anyhow::Result;
 use diddy_core::{AppPaths, Core};
 use diddy_ui::OpenSettings;
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
-use tracing_subscriber::EnvFilter;
 
 mod desktop;
+mod logging;
 
 actions!(diddy, [Quit]);
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_env("DIDDY_LOG")
-                .unwrap_or_else(|_| EnvFilter::new("info,matrix_sdk=warn,matrix_sdk_ui=warn")),
-        )
-        .init();
+    logging::init();
 
-    // A separate profile, e.g. to run two accounts side by side.
-    let paths = match std::env::var_os("DIDDY_PROFILE_DIR") {
+    // A separate profile, e.g. to run two instances side by side.
+    let root = match std::env::var_os("DIDDY_PROFILE_DIR") {
         Some(dir) => AppPaths::in_dir(dir),
         None => AppPaths::from_system()?,
     };
-    tracing::info!(data = %paths.data_dir().display(), "starting Diddy");
+    // The account that was open last; see `diddy_core::accounts`.
+    let paths = diddy_core::accounts::startup_paths(&root);
+    tracing::info!(
+        data = %root.data_dir().display(),
+        account = paths.account_id(),
+        "starting Diddy"
+    );
 
-    let settings_file = paths.settings_file();
-    let audio = diddy_ui::audio::Audio::new(paths.data_dir());
+    // Settings and the soundboard are app-wide, not per account.
+    let settings_file = root.settings_file();
+    let audio = diddy_ui::audio::Audio::new(root.data_dir());
     let (core, events) = Core::new(paths)?;
 
     let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
