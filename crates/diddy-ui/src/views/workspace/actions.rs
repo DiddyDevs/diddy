@@ -36,27 +36,53 @@ pub(super) struct MessageUi {
 }
 
 impl Workspace {
+    /// The room the composer's text belongs to.
+    pub(super) fn composer_room(&self) -> Option<&str> {
+        self.message_ui.room.as_deref()
+    }
+
+    pub(super) fn composer_mode(&self) -> &ComposerMode {
+        &self.message_ui.mode
+    }
+
+    pub(super) fn set_composer_mode(&mut self, mode: ComposerMode) {
+        self.message_ui.mode = mode;
+    }
+
+    /// A dialog or picture covers the room, so keys are not for the composer.
+    pub(super) fn overlay_open(&self, cx: &Context<Self>) -> bool {
+        self.settings_open
+            || self.viewer.is_some()
+            || self.profile_card.is_some()
+            || self.message_ui.delete.is_some()
+            || self.board.is_some()
+            || self.autocomplete.is_some()
+            || self.membership.dialogs.read(cx).is_open()
+            || self.state.read(cx).page.is_some()
+    }
+
     /// Drops reply/edit state, the thread panel and dialogs of another room.
     pub(super) fn sync_message_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.state.read(cx).selected_room.clone();
         if self.message_ui.room == selected {
             return;
         }
+        // What was typed in the old room stays there as its draft.
+        self.sync_draft(cx);
         // What was offered for the old room: its members and sticker packs.
         self.close_autocomplete(cx);
         self.members = None;
         self.members_room = None;
+        self.custom_emoji.clear();
+        self.custom_emoji_room = None;
         self.board = None;
-        let was_editing = matches!(self.message_ui.mode, ComposerMode::Edit { .. });
         self.message_ui = MessageUi {
-            room: selected,
+            room: selected.clone(),
             ..MessageUi::default()
         };
-        // The text of an edit must not end up as a new message in another room.
-        if was_editing {
-            self.composer
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        }
+        // The new room's draft (an edit's text never is one, so it does not
+        // end up as a new message in another room).
+        self.restore_draft(selected.as_deref(), window, cx);
         cx.notify();
     }
 
@@ -74,6 +100,10 @@ impl Workspace {
                         self.begin_edit(&event, window, cx);
                     }
                 }
+            }
+            // With nothing to cancel, Escape marks the room read.
+            InputEvent::PressEscape if self.message_ui.mode.is_send() => {
+                self.mark_open_room_read(cx)
             }
             InputEvent::PressEscape => self.cancel_mode(window, cx),
             _ => {}
@@ -349,6 +379,7 @@ impl Workspace {
                 name: sender.clone(),
                 color: theme.user_color(sender_id),
                 text: snippet.clone(),
+                in_thread: false,
             },
             ComposerMode::Edit { .. } => bars::ComposerChip::Edit,
         };

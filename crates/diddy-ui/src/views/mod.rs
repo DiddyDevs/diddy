@@ -41,3 +41,4 @@ pub use security::SecurityCenter;
 pub use settings::{OpenProfileSettings, OpenSettings};
 pub use sidebar::{Sidebar, SpaceRail};
 pub use workspace::Workspace;
+pub(crate) use workspace::bind_composer_keys;

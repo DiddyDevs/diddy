@@ -243,6 +243,7 @@ impl Core {
                     me,
                     matrix_sdk::ruma::events::MessageLikeEventType::RoomMessage,
                 ),
+                can_notify_room: levels.user_can_trigger_room_notification(me),
             })
         })
     }

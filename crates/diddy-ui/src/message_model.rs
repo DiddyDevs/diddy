@@ -390,6 +390,7 @@ mod tests {
             can_redact_own: true,
             can_redact_other: true,
             can_send_message: true,
+            can_notify_room: true,
         };
         let actions = Available::for_event(&pending, all, false);
         assert!(!actions.react && !actions.edit && !actions.delete);

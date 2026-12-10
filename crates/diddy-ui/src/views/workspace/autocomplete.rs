@@ -4,12 +4,12 @@
 
 use std::ops::Range;
 
-use diddy_core::{Mention, Outgoing, TextKind};
+use diddy_core::{Mention, Outgoing, ROOM_MENTION, TextKind};
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, ScrollHandle, Window, div, px, relative};
 
-use super::Workspace;
+use super::{Workspace, custom_emoji};
 use crate::components::{Avatar, h_flex, v_flex};
 use crate::emoji;
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -142,6 +142,12 @@ pub(super) fn outgoing(text: String, mentions: Vec<Mention>) -> Outgoing {
     }
 }
 
+/// Whether `@room` is offered for what was typed after the `@`: part of the
+/// word "room", and only to people who may notify the room.
+pub(super) fn offers_room_mention(typed: &str, can_notify_room: bool) -> bool {
+    can_notify_room && !typed.is_empty() && "room".starts_with(&typed.to_lowercase())
+}
+
 /// How an entry is drawn on the left.
 #[derive(Clone)]
 pub(super) enum Visual {
@@ -156,6 +162,8 @@ pub(super) enum Visual {
         avatar: Option<String>,
     },
     Glyph(String),
+    /// A custom emoji, by its `mxc://` URI.
+    Image(String),
 }
 
 #[derive(Clone)]
@@ -228,6 +236,9 @@ impl Workspace {
         if query.trigger == Trigger::Mention {
             self.load_members_for_autocomplete(window, cx);
         }
+        if query.trigger == Trigger::Emoji {
+            self.load_custom_emoji(window, cx);
+        }
         let items = self.candidates(&query, cx);
         if items.is_empty() {
             self.close_autocomplete(cx);
@@ -269,6 +280,25 @@ impl Workspace {
                 };
                 if state.selected_room.as_ref() != Some(room) {
                     return Vec::new();
+                }
+                let can_notify = matches!(
+                    &self.room_permissions,
+                    Some((room_id, permissions)) if room_id == room && permissions.can_notify_room
+                );
+                if offers_room_mention(&query.text, can_notify) {
+                    items.push((
+                        0,
+                        Candidate {
+                            label: ROOM_MENTION.to_owned(),
+                            detail: Some("Notify the whole room".to_owned()),
+                            insert: format!("{ROOM_MENTION} "),
+                            mention: Some(Mention {
+                                label: ROOM_MENTION.to_owned(),
+                                target: ROOM_MENTION.to_owned(),
+                            }),
+                            visual: Visual::Glyph("@".to_owned()),
+                        },
+                    ));
                 }
                 for member in members.iter().filter(|member| !member.invited) {
                     let name = member.name().to_owned();
@@ -321,6 +351,18 @@ impl Workspace {
                 }
             }
             Trigger::Emoji => {
+                for emoji in custom_emoji::search(&self.custom_emoji, &query.text, MAX_ITEMS) {
+                    items.push((
+                        0,
+                        Candidate {
+                            label: emoji.label(),
+                            detail: Some(emoji.pack.clone()),
+                            insert: format!("{} ", emoji.label()),
+                            mention: Some(emoji.mention()),
+                            visual: Visual::Image(emoji.mxc_uri.clone()),
+                        },
+                    ));
+                }
                 for hit in emoji::search(&query.text, MAX_ITEMS) {
                     items.push((
                         0,
@@ -368,6 +410,19 @@ impl Workspace {
             return;
         }
         self.members_room = Some(room_id.clone());
+        // Whether `@room` may be offered.
+        let permissions = self.state.read(cx).core().room_permissions(room_id.clone());
+        let permissions_room = room_id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(permissions) = permissions.await {
+                this.update_in(cx, |this, window, cx| {
+                    this.room_permissions = Some((permissions_room, permissions));
+                    this.update_autocomplete(window, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
         let request = self.state.read(cx).core().room_members(room_id.clone());
         cx.spawn_in(window, async move |this, cx| {
             let members = request.await;
@@ -430,75 +485,94 @@ impl Workspace {
         true
     }
 
+    /// Shows the mentions and links in the text as pills.
+    pub(super) fn sync_pills(&mut self, cx: &mut Context<Self>) {
+        let spans = diddy_core::mention_spans(self.composer.read(cx).value(), &self.mentions);
+        self.composer
+            .update(cx, |input, cx| input.set_pills(spans, cx));
+    }
+
     /// The menu above the composer card.
     pub(super) fn render_autocomplete(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.autocomplete.as_ref()?;
         let theme = cx.theme().clone();
-        let rows = menu.items.iter().enumerate().map(|(index, item)| {
-            let selected = index == menu.selected;
-            let hover = theme.list_hover;
-            let visual = match &item.visual {
-                Visual::Person { name, id, avatar } => Avatar::new(name.clone())
-                    .seed(id.clone())
-                    .image(avatar.clone())
-                    .person()
-                    .size(px(24.))
-                    .into_any_element(),
-                Visual::Room { name, id, avatar } => Avatar::new(name.clone())
-                    .seed(id.clone())
-                    .image(avatar.clone())
-                    .tinted()
-                    .radius(px(6.))
-                    .size(px(24.))
-                    .into_any_element(),
-                Visual::Glyph(glyph) => div()
-                    .w(px(24.))
-                    .flex()
-                    .justify_center()
-                    .text_size(px(16.))
-                    .child(glyph.clone())
-                    .into_any_element(),
-            };
-            h_flex()
-                .id(("autocomplete", index))
-                .h(px(36.))
-                .px(px(8.))
-                .gap(px(8.))
-                .flex_none()
-                .rounded(radius::CONTROL)
-                .cursor_pointer()
-                .when(selected, |el| el.bg(hover))
-                .hover(move |el| el.bg(hover))
-                .child(visual)
-                .child(
-                    div()
+        let rows =
+            menu.items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let selected = index == menu.selected;
+                    let hover = theme.list_hover;
+                    let visual = match &item.visual {
+                        Visual::Person { name, id, avatar } => Avatar::new(name.clone())
+                            .seed(id.clone())
+                            .image(avatar.clone())
+                            .person()
+                            .size(px(24.))
+                            .into_any_element(),
+                        Visual::Room { name, id, avatar } => Avatar::new(name.clone())
+                            .seed(id.clone())
+                            .image(avatar.clone())
+                            .tinted()
+                            .radius(px(6.))
+                            .size(px(24.))
+                            .into_any_element(),
+                        Visual::Image(mxc) => div()
+                            .size(px(24.))
+                            .flex_none()
+                            .children(crate::images::thumbnail(mxc, 24, cx).map(|image| {
+                                gpui::img(gpui::ImageSource::from(image)).size(px(24.))
+                            }))
+                            .into_any_element(),
+                        Visual::Glyph(glyph) => div()
+                            .w(px(24.))
+                            .flex()
+                            .justify_center()
+                            .text_size(px(16.))
+                            .child(glyph.clone())
+                            .into_any_element(),
+                    };
+                    h_flex()
+                        .id(("autocomplete", index))
+                        .h(px(36.))
+                        .px(px(8.))
+                        .gap(px(8.))
                         .flex_none()
-                        .max_w(px(260.))
-                        .truncate()
-                        .text_size(px(font_size::BODY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(item.label.clone()),
-                )
-                .when_some(item.detail.clone(), |el, detail| {
-                    el.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_right()
-                            .text_size(px(font_size::CAPTION))
-                            .text_color(theme.foreground.opacity(0.65))
-                            .child(detail),
-                    )
+                        .rounded(radius::CONTROL)
+                        .cursor_pointer()
+                        .when(selected, |el| el.bg(hover))
+                        .hover(move |el| el.bg(hover))
+                        .child(visual)
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(260.))
+                                .truncate()
+                                .text_size(px(font_size::BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(item.label.clone()),
+                        )
+                        .when_some(item.detail.clone(), |el, detail| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_right()
+                                    .text_size(px(font_size::CAPTION))
+                                    .text_color(theme.foreground.opacity(0.65))
+                                    .child(detail),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(menu) = &mut this.autocomplete {
+                                menu.selected = index;
+                            }
+                            this.accept_autocomplete(window, cx);
+                            this.composer.focus_handle(cx).focus(window, cx);
+                        }))
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(menu) = &mut this.autocomplete {
-                        menu.selected = index;
-                    }
-                    this.accept_autocomplete(window, cx);
-                    this.composer.focus_handle(cx).focus(window, cx);
-                }))
-        });
+                .collect::<Vec<_>>();
         Some(
             v_flex()
                 // Clicks and scrolling stay off the timeline underneath.
@@ -506,8 +580,8 @@ impl Workspace {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_autocomplete(cx)))
                 .absolute()
                 .bottom(relative(1.))
-                .left(px(32.))
-                .right(px(32.))
+                .left(px(16.))
+                .right(px(16.))
                 .mb(px(8.))
                 .max_h(px(240.))
                 .rounded(radius::PANEL)
@@ -628,6 +702,17 @@ mod tests {
             (message.kind, message.body.as_str()),
             (TextKind::Text, "/unknown")
         );
+    }
+
+    #[test]
+    fn at_room_is_offered_for_a_prefix_of_room_to_those_who_may() {
+        assert!(offers_room_mention("ro", true));
+        assert!(offers_room_mention("ROOM", true));
+        assert!(offers_room_mention("r", true));
+        assert!(!offers_room_mention("ro", false));
+        assert!(!offers_room_mention("", true));
+        assert!(!offers_room_mention("roomy", true));
+        assert!(!offers_room_mention("al", true));
     }
 
     #[test]

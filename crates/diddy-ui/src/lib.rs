@@ -53,6 +53,7 @@ pub fn init(
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
     components::init(cx);
+    views::bind_composer_keys(cx);
     apply_settings_to_core(&core, &settings::current(cx));
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);

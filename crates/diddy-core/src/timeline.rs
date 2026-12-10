@@ -141,6 +141,8 @@ pub(crate) struct NameCache {
     room: Room,
     own_user_id: OwnedUserId,
     names: HashMap<OwnedUserId, String>,
+    /// MXC avatars of those users, where they have one.
+    avatars: HashMap<OwnedUserId, String>,
     /// Events whose replied-to message still has to be fetched, and those that
     /// were already asked for, so each is requested once. An event leaves the
     /// second set when its quote has arrived, so it is requested again if the
@@ -155,6 +157,7 @@ impl NameCache {
             own_user_id: room.own_user_id().to_owned(),
             room,
             names: HashMap::new(),
+            avatars: HashMap::new(),
             wanted_replies: Vec::new(),
             requested_replies: HashSet::new(),
         }
@@ -171,10 +174,15 @@ impl NameCache {
             return name.clone();
         }
         let name = match self.room.get_member_no_sync(user_id).await {
-            Ok(Some(member)) => member
-                .display_name()
-                .map(str::to_owned)
-                .unwrap_or_else(|| fallback_name(user_id.as_str())),
+            Ok(Some(member)) => {
+                if let Some(avatar) = member.avatar_url() {
+                    self.avatars.insert(user_id.to_owned(), avatar.to_string());
+                }
+                member
+                    .display_name()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| fallback_name(user_id.as_str()))
+            }
             _ => fallback_name(user_id.as_str()),
         };
         self.names.insert(user_id.to_owned(), name.clone());
@@ -214,7 +222,7 @@ impl NameCache {
                 .get(user_id)
                 .cloned()
                 .unwrap_or_else(|| fallback_name(user_id.as_str())),
-            avatar_url: None,
+            avatar_url: self.avatars.get(user_id).cloned(),
         }
     }
 

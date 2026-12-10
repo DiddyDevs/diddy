@@ -4,6 +4,7 @@
 //! Built on GPUI's `EntityInputHandler`, following GPUI's `input` example.
 
 mod layout;
+mod pills;
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -204,6 +205,8 @@ pub struct TextInput {
     goal_x: Option<Pixels>,
     /// From the last paint of a multi-line field.
     last_multi: Option<Rc<TextLayout>>,
+    /// Stretches drawn as chips and edited as one unit, set by the owner.
+    pills: Vec<Range<usize>>,
     undo: UndoStack<Snapshot>,
     /// Whether the last typed text was whitespace, to undo word by word.
     typed_whitespace: bool,
@@ -262,6 +265,7 @@ impl TextInput {
             intercept: false,
             goal_x: None,
             last_multi: None,
+            pills: Vec::new(),
             undo: UndoStack::new(UNDO_STEPS),
             typed_whitespace: false,
             blink,
@@ -361,6 +365,38 @@ impl TextInput {
         self.cursor_offset()
     }
 
+    /// Draws these stretches (byte offsets, in order) as chips. Backspace and
+    /// Delete remove one whole, and the cursor does not stop inside one.
+    pub fn set_pills(&mut self, pills: Vec<Range<usize>>, cx: &mut Context<Self>) {
+        if self.pills != pills {
+            self.pills = pills;
+            cx.notify();
+        }
+    }
+
+    /// The selection as byte offsets; empty at the cursor if nothing is selected.
+    pub fn selection(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    /// Selects `range` (byte offsets on character boundaries).
+    pub fn select_range(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let len = self.content.len();
+        let range = range.start.min(len)..range.end.min(len);
+        self.selected_range = range;
+        self.selection_reversed = false;
+        self.goal_x = None;
+        self.undo.close_group();
+        window.notify_text_selection_changed(&self.focus_handle);
+        self.activity(window, cx);
+        cx.notify();
+    }
+
     /// Replaces `range` with `text` as one undo step and puts the cursor after it.
     pub fn replace_range(
         &mut self,
@@ -376,6 +412,11 @@ impl TextInput {
     pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let range = self.selected_range.clone();
         self.edit(range, text, EditKind::Atomic, window, cx);
+    }
+
+    /// Pastes the clipboard, as Ctrl/⌘+V in the field does.
+    pub fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste(&Paste, window, cx);
     }
 
     fn cursor_offset(&self) -> usize {
@@ -521,6 +562,7 @@ impl TextInput {
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let offset = grapheme_before(&self.content, self.cursor_offset());
+            let offset = pills::snap(&self.pills, offset, false);
             self.move_to(offset, window, cx);
         } else {
             self.move_to(self.selected_range.start, window, cx);
@@ -530,6 +572,7 @@ impl TextInput {
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let offset = grapheme_after(&self.content, self.cursor_offset());
+            let offset = pills::snap(&self.pills, offset, true);
             self.move_to(offset, window, cx);
         } else {
             self.move_to(self.selected_range.end, window, cx);
@@ -619,12 +662,24 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty()
+            && let Some(pill) = pills::deletion_before(&self.pills, self.cursor_offset())
+        {
+            self.edit(pill, "", EditKind::Atomic, window, cx);
+            return;
+        }
         let offset = grapheme_before(&self.content, self.cursor_offset());
         let (range, kind) = self.deletion(offset, EditKind::Backspace);
         self.edit(range, "", kind, window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty()
+            && let Some(pill) = pills::deletion_after(&self.pills, self.cursor_offset())
+        {
+            self.edit(pill, "", EditKind::Atomic, window, cx);
+            return;
+        }
         let offset = grapheme_after(&self.content, self.cursor_offset());
         let (range, kind) = self.deletion(offset, EditKind::Delete);
         self.edit(range, "", kind, window, cx);
@@ -1295,6 +1350,7 @@ struct PrepaintState {
     origin: Point<Pixels>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
+    pills: Vec<PaintQuad>,
 }
 
 impl TextInput {
@@ -1343,6 +1399,22 @@ impl TextInput {
                 .into_iter()
                 .filter(|run| run.len > 0)
                 .collect()
+            }
+            // Pills are set in medium weight, like the previous client's.
+            _ if !self.pills.is_empty() && !self.content.is_empty() && !self.masked => {
+                pills::segments(text.len(), &self.pills)
+                    .into_iter()
+                    .map(|(range, pill)| {
+                        let mut run = TextRun {
+                            len: range.len(),
+                            ..run.clone()
+                        };
+                        if pill {
+                            run.font.weight = gpui::FontWeight::MEDIUM;
+                        }
+                        run
+                    })
+                    .collect()
             }
             _ => vec![run],
         };
@@ -1455,6 +1527,27 @@ impl Element for TextElement {
                     })
                     .collect()
             };
+            let pill_quads: Vec<PaintQuad> = input
+                .pills
+                .iter()
+                .filter(|pill| pill.end <= text_len && !empty)
+                .flat_map(|pill| layout.selection_rects(pill.clone(), text_len))
+                .map(|rect| {
+                    // A little wider than the text and a little lower than the line.
+                    let bounds = Bounds::new(
+                        origin + point(rect.origin.x - px(2.), rect.origin.y + px(2.)),
+                        size(rect.size.width + px(4.), rect.size.height - px(4.)),
+                    );
+                    gpui::quad(
+                        bounds,
+                        px(6.),
+                        theme.surface_variant,
+                        px(1.),
+                        theme.surface_variant_line,
+                        gpui::BorderStyle::default(),
+                    )
+                })
+                .collect();
             let cursor = (selections.is_empty()).then(|| {
                 fill(
                     Bounds::new(origin + cursor_point, size(cursor_width, line_height)),
@@ -1472,6 +1565,7 @@ impl Element for TextElement {
                 origin,
                 cursor,
                 selections,
+                pills: pill_quads,
             };
         }
 
@@ -1528,6 +1622,7 @@ impl Element for TextElement {
             origin,
             cursor,
             selections: selection.into_iter().collect(),
+            pills: Vec::new(),
         }
     }
 
@@ -1550,6 +1645,9 @@ impl Element for TextElement {
 
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for pill in prepaint.pills.drain(..) {
+                window.paint_quad(pill);
+            }
             for selection in prepaint.selections.drain(..) {
                 window.paint_quad(selection);
             }

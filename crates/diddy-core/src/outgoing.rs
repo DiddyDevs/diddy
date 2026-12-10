@@ -21,6 +21,10 @@ pub struct Mention {
     pub target: String,
 }
 
+/// The target of the `@room` mention: it notifies everyone instead of linking
+/// a person (`m.mentions.room`).
+pub const ROOM_MENTION: &str = "@room";
+
 /// How a text message is sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextKind {
@@ -98,12 +102,39 @@ fn code_len(text: &str) -> usize {
     open
 }
 
-/// Replaces each mention label in `body` with a Markdown link to its target.
+/// The inline image of a custom emoji: `:party:` and the image's `mxc://` URI.
+fn emoticon_html(shortcode: &str, mxc: &str) -> String {
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    format!(
+        "<img data-mx-emoticon src=\"{}\" alt=\"{}\" title=\"{}\" height=\"32\" />",
+        escape(mxc),
+        escape(shortcode),
+        escape(shortcode)
+    )
+}
+
+/// Replaces each mention label in `body` with a Markdown link to its target
+/// (or, for a custom emoji, its image).
 pub fn link_mentions(body: &str, mentions: &[Mention]) -> String {
     let mut out = String::with_capacity(body.len());
     let mut copied = 0;
     for (at, mention) in find_mentions(body, mentions) {
+        // `@room` stays plain text: nobody to link to.
+        if mention.target == ROOM_MENTION {
+            continue;
+        }
         out.push_str(&body[copied..at]);
+        // A custom emoji is an image, not a link.
+        if mention.target.starts_with("mxc://") {
+            out.push_str(&emoticon_html(&mention.label, &mention.target));
+            copied = at + mention.label.len();
+            continue;
+        }
         out.push('[');
         for ch in mention.label.chars() {
             if matches!(ch, '[' | ']' | '\\') {
@@ -120,6 +151,38 @@ pub fn link_mentions(body: &str, mentions: &[Mention]) -> String {
     out
 }
 
+/// Turns `||hidden||` into a spoiler span, which Markdown does not know. Code
+/// spans stay as they are, and so does a pair with nothing or a line break
+/// between the bars.
+pub fn spoiler_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(ch) = text[at..].chars().next() {
+        let rest = &text[at..];
+        if ch == '`' {
+            let len = code_len(rest);
+            out.push_str(&rest[..len]);
+            at += len;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("||")
+            && let Some(end) = after.find("||")
+            && end > 0
+            && !after[..end].contains('\n')
+            && !after[..end].starts_with('|')
+        {
+            out.push_str("<span data-mx-spoiler>");
+            out.push_str(&after[..end]);
+            out.push_str("</span>");
+            at += 2 + end + 2;
+            continue;
+        }
+        out.push(ch);
+        at += ch.len_utf8();
+    }
+    out
+}
+
 /// The users among `mentions` that are still named in `body`.
 pub fn mentioned_users(body: &str, mentions: &[Mention]) -> Vec<OwnedUserId> {
     let mut users = Vec::new();
@@ -133,6 +196,34 @@ pub fn mentioned_users(body: &str, mentions: &[Mention]) -> Vec<OwnedUserId> {
     users
 }
 
+/// Where the labels of `mentions` stand in `body`, as byte ranges in order:
+/// the stretches the composer shows as pills.
+pub fn mention_spans(body: &str, mentions: &[Mention]) -> Vec<std::ops::Range<usize>> {
+    find_mentions(body, mentions)
+        .into_iter()
+        .map(|(at, mention)| at..at + mention.label.len())
+        .collect()
+}
+
+/// Whether `@room` is still named in `body`.
+pub fn mentions_room(body: &str, mentions: &[Mention]) -> bool {
+    find_mentions(body, mentions)
+        .iter()
+        .any(|(_, mention)| mention.target == ROOM_MENTION)
+}
+
+/// What `m.mentions` says for `body`: the people named, and the room if `@room` is.
+fn mentions_of(body: &str, mentions: &[Mention]) -> Option<Mentions> {
+    let users = mentioned_users(body, mentions);
+    let room = mentions_room(body, mentions);
+    if users.is_empty() && !room {
+        return None;
+    }
+    let mut result = Mentions::with_user_ids(users);
+    result.room = room;
+    Some(result)
+}
+
 /// The event content for a text message.
 pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
     let Outgoing {
@@ -140,7 +231,7 @@ pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
         kind,
         mentions,
     } = message;
-    let linked = link_mentions(&body, &mentions);
+    let linked = spoiler_markup(&link_mentions(&body, &mentions));
     let mut content = match kind {
         TextKind::Text => RoomMessageEventContent::text_markdown(linked),
         TextKind::Plain => RoomMessageEventContent::text_plain(body.clone()),
@@ -156,11 +247,9 @@ pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
             _ => {}
         }
     }
-    let users = mentioned_users(&body, &mentions);
-    if users.is_empty() {
-        content
-    } else {
-        content.add_mentions(Mentions::with_user_ids(users))
+    match mentions_of(&body, &mentions) {
+        Some(mentions) => content.add_mentions(mentions),
+        None => content,
     }
 }
 
@@ -169,13 +258,13 @@ pub(crate) fn caption_content(
     caption: String,
     mentions: &[Mention],
 ) -> (TextMessageEventContent, Option<Mentions>) {
-    let mut content = TextMessageEventContent::markdown(link_mentions(&caption, mentions));
-    let users = mentioned_users(&caption, mentions);
+    let mut content =
+        TextMessageEventContent::markdown(spoiler_markup(&link_mentions(&caption, mentions)));
+    let named = mentions_of(&caption, mentions);
     if !mentions.is_empty() {
         content.body = caption;
     }
-    let mentions = (!users.is_empty()).then(|| Mentions::with_user_ids(users));
-    (content, mentions)
+    (content, named)
 }
 
 impl Core {
@@ -199,6 +288,67 @@ mod tests {
             label: label.into(),
             target: target.into(),
         }
+    }
+
+    #[test]
+    fn spans_follow_the_labels() {
+        let mentions = [mention("@Al", "@al:x"), mention("#dev", "!d:x")];
+        assert_eq!(
+            mention_spans("hi @Al in #dev, @Alice", &mentions),
+            vec![3..6, 10..14]
+        );
+        assert!(mention_spans("nobody", &mentions).is_empty());
+    }
+
+    #[test]
+    fn custom_emoji_become_images_and_notify_nobody() {
+        let party = mention(":party:", "mxc://example.org/abc");
+        let html = link_mentions("go :party: now", std::slice::from_ref(&party));
+        assert_eq!(
+            html,
+            "go <img data-mx-emoticon src=\"mxc://example.org/abc\" alt=\":party:\" title=\":party:\" height=\"32\" /> now"
+        );
+        assert!(mentioned_users("go :party:", &[party]).is_empty());
+    }
+
+    #[test]
+    fn at_room_notifies_the_room_and_is_not_linked() {
+        let room = mention(ROOM_MENTION, ROOM_MENTION);
+        assert_eq!(
+            link_mentions("hi @room!", std::slice::from_ref(&room)),
+            "hi @room!"
+        );
+        assert!(mentions_room("hi @room!", std::slice::from_ref(&room)));
+        // Deleted from the text: nobody is notified.
+        assert!(!mentions_room("hi", std::slice::from_ref(&room)));
+        let content = text_content(Outgoing {
+            body: "@room hello".into(),
+            kind: TextKind::Text,
+            mentions: vec![room],
+        });
+        let mentions = content.mentions.expect("m.mentions is set");
+        assert!(mentions.room);
+        assert!(mentions.user_ids.is_empty());
+    }
+
+    #[test]
+    fn bars_around_text_make_a_spoiler() {
+        assert_eq!(
+            spoiler_markup("a ||secret|| b"),
+            "a <span data-mx-spoiler>secret</span> b"
+        );
+        assert_eq!(
+            spoiler_markup("||a|| and ||b||")
+                .matches("data-mx-spoiler")
+                .count(),
+            2
+        );
+        // Not closed, empty, over two lines or inside code: left alone.
+        assert_eq!(spoiler_markup("a || b"), "a || b");
+        assert_eq!(spoiler_markup("||||"), "||||");
+        assert_eq!(spoiler_markup("||a\nb||"), "||a\nb||");
+        assert_eq!(spoiler_markup("`||x||`"), "`||x||`");
+        assert_eq!(spoiler_markup("```\n||x||\n```"), "```\n||x||\n```");
     }
 
     #[test]

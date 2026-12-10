@@ -123,6 +123,8 @@ pub struct RoomPermissions {
     pub can_redact_own: bool,
     pub can_redact_other: bool,
     pub can_send_message: bool,
+    /// May use `@room`: the power level for room notifications.
+    pub can_notify_room: bool,
 }
 
 /// Whether the delete action is offered: own messages need the permission to
@@ -459,6 +461,7 @@ mod tests {
             can_redact_own: true,
             can_redact_other: false,
             can_send_message: true,
+            can_notify_room: false,
         };
         let moderator = RoomPermissions {
             can_redact_other: true,
