@@ -78,7 +78,16 @@ Xvfb :99 -screen 0 1280x800x24 &
 DISPLAY=:99 target/ci/diddy &
 ```
 
-Log in with homeserver `http://localhost:8008`, user `ava`, password `diddy-test-pw`. The theme is
+Log in with homeserver `http://localhost:8008`, user `ava`, password `diddy-test-pw`. With
+`xdotool` on the 1280×800 display:
+
+```sh
+export DISPLAY=:99
+xdotool mousemove 600 179 click 1 key ctrl+a type "http://localhost:8008"; xdotool key Return; sleep 3
+xdotool mousemove 600 350 click 1 type ava; xdotool mousemove 600 437 click 1 type diddy-test-pw
+xdotool key Return
+```
+ The theme is
 `theme_mode` and `theme` (`light` or `dark`) in `~/.local/share/diddy/settings.json`; restart
 Diddy after changing it.
 
