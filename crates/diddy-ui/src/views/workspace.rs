@@ -470,14 +470,19 @@ impl Workspace {
             .child(tile)
             .child(
                 v_flex()
-                    .min_w_0()
+                    .min_w(px(96.))
                     .gap(px(1.))
                     .child(
                         h_flex()
+                            .min_w_0()
                             .gap(px(8.))
                             .child(
+                                // The name keeps its room; the member count
+                                // and topic give way when a drawer is open.
                                 div()
                                     .truncate()
+                                    .flex_shrink_0()
+                                    .max_w(px(280.))
                                     .text_size(px(font_size::CALLOUT))
                                     .line_height(px(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -486,7 +491,8 @@ impl Workspace {
                             .when(members > 0, |el| {
                                 el.child(
                                     div()
-                                        .flex_none()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(px(font_size::CAPTION))
                                         .text_color(theme.foreground.opacity(0.75))
                                         .child(format!(
@@ -527,8 +533,10 @@ impl Workspace {
                 h_flex()
                     .id("room-search")
                     .w(px(220.))
+                    .min_w(px(128.))
                     .h(px(32.))
-                    .flex_none()
+                    .flex_shrink_1()
+                    .overflow_hidden()
                     .pl(px(12.))
                     .pr(px(8.))
                     .gap(px(8.))

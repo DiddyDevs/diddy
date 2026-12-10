@@ -6,17 +6,21 @@ use std::rc::Rc;
 use diddy_core::{Core, RoomThreads, ThreadListEntry, ThreadListState};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Entity, EventEmitter, FontWeight, Pixels, SharedString, div, px, uniform_list,
+    AnyElement, App, ClickEvent, Entity, EventEmitter, FontWeight, Pixels, SharedString, Window,
+    div, px, uniform_list,
 };
 
 use super::message_actions::thread_unread_badge;
-use crate::components::{Button, Spinner, h_flex, v_flex};
+use crate::components::{Button, Spinner, Tooltip, h_flex, icon_20, v_flex};
+use crate::icons::Icon;
 use crate::message_model::thread_reply_count_label;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 use crate::timeline_model::local_day_label;
 
-const PANEL_WIDTH: Pixels = px(320.);
+/// The previous client's thread drawer is 400 px wide; the thread panel next to
+/// this list is too, so opening a thread does not move the room.
+const PANEL_WIDTH: Pixels = px(400.);
 /// Every row has the same three lines, so the list can be virtualised.
 const ROW_HEIGHT: Pixels = px(72.);
 
@@ -88,6 +92,46 @@ impl ThreadList {
     }
 }
 
+/// The header of a side panel next to the room, the previous client's drawer
+/// header: as tall as the room's own, a title and a close button.
+pub fn drawer_header(
+    title: &'static str,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    theme: &Theme,
+) -> impl IntoElement {
+    let hover = theme.list_hover;
+    h_flex()
+        .h(px(54.))
+        .flex_none()
+        .pl(px(16.))
+        .pr(px(8.))
+        .gap(px(8.))
+        .bg(theme.background.opacity(0.78))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(font_size::CALLOUT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .id("drawer-close")
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius::CONTROL)
+                .cursor_pointer()
+                .hover(move |el| el.bg(hover))
+                .tooltip(|_, cx| Tooltip::text("Close", cx))
+                .child(icon_20(Icon::Cross))
+                .on_click(on_close),
+        )
+}
+
 fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use<> {
     let line = |text: String| div().min_w_0().truncate().child(text);
     let latest = match &thread.latest {
@@ -96,7 +140,7 @@ fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use
     };
     v_flex()
         .h_full()
-        .px_3()
+        .px(px(16.))
         .justify_center()
         .border_b_1()
         .border_color(theme.border)
@@ -138,6 +182,7 @@ fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use
 impl Render for ThreadList {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let close = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ThreadListEvent::Close));
         let threads = self.state.read(cx).threads_of(&self.room_id);
         let list_state = threads
             .as_ref()
@@ -146,7 +191,7 @@ impl Render for ThreadList {
             });
         let note = |text: SharedString| {
             div()
-                .px_3()
+                .px(px(16.))
                 .py_2()
                 .text_sm()
                 .text_color(theme.muted_foreground)
@@ -201,22 +246,7 @@ impl Render for ThreadList {
             .flex_none()
             .border_l_1()
             .border_color(theme.border)
-            .child(
-                h_flex()
-                    .h(px(52.))
-                    .flex_none()
-                    .px_3()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Threads"))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("threads-close", "✕")
-                            .ghost()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ThreadListEvent::Close))),
-                    ),
-            )
+            .child(drawer_header("Threads", close, &theme))
             .child(body)
             .children(footer)
     }

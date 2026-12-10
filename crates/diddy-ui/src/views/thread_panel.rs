@@ -11,11 +11,12 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight, ListAlignment,
+    AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, ListAlignment,
     ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
     div, list, px,
 };
 
+use super::thread_list::drawer_header;
 use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
@@ -31,7 +32,7 @@ use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{self as model, RowChange, apply_diff, is_group_start, neighbours};
 
-const PANEL_WIDTH: Pixels = px(380.);
+const PANEL_WIDTH: Pixels = px(400.);
 const OVERDRAW: Pixels = px(400.);
 const AVATAR_SIZE: Pixels = px(28.);
 /// Widest picture or file card that fits beside the avatar in the panel.
@@ -797,24 +798,14 @@ impl Render for ThreadPanel {
             .h_full()
             .border_l_1()
             .border_color(theme.border)
-            .child(
-                h_flex()
-                    .h(px(52.))
-                    .px_3()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Thread"))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("thread-close", "✕")
-                            .ghost()
-                            .on_click(move |_, _, cx| {
-                                view.update(cx, |_, cx| cx.emit(ThreadPanelEvent::Close))
-                                    .ok();
-                            }),
-                    ),
-            )
+            .child(drawer_header(
+                "Thread",
+                move |_, _, cx| {
+                    view.update(cx, |_, cx| cx.emit(ThreadPanelEvent::Close))
+                        .ok();
+                },
+                &theme,
+            ))
             .child(
                 div()
                     .relative()
