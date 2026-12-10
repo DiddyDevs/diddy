@@ -13,9 +13,7 @@ use futures_util::StreamExt as _;
 use matrix_sdk::Room;
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
-use matrix_sdk::ruma::events::room::message::{
-    RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
-};
+use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
 use matrix_sdk_ui::timeline::{RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus};
 use tokio::task::JoinHandle;
@@ -330,12 +328,12 @@ impl Core {
         })
     }
 
-    /// Sends `body` (Markdown) into the open thread.
+    /// Sends `message` into the open thread.
     pub fn send_in_thread(
         &self,
         room_id: String,
         root_event_id: String,
-        body: String,
+        message: Outgoing,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
@@ -344,9 +342,7 @@ impl Core {
                 bail!("not a thread timeline");
             }
             // A threaded timeline adds the thread relation itself.
-            timeline
-                .send(RoomMessageEventContent::text_markdown(body).into())
-                .await?;
+            timeline.send(text_content(message).into()).await?;
             Ok(())
         })
     }

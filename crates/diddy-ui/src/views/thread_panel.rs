@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use diddy_core::{
-    Core, CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, RoomPermissions, SendState,
-    TimelineItem, TimelineUpdate,
+    Core, CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, Outgoing, RoomPermissions,
+    SendState, TimelineItem, TimelineUpdate,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -119,7 +119,17 @@ impl ThreadPanel {
             &composer,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false } => this.submit(window, cx),
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => {
+                    if crate::settings::current(cx).enter_sends(*secondary) {
+                        this.submit(window, cx)
+                    } else {
+                        this.composer
+                            .update(cx, |input, cx| input.insert("\n", window, cx));
+                    }
+                }
                 InputEvent::PressUp => this.edit_last(window, cx),
                 InputEvent::PressEscape => this.cancel_mode(window, cx),
                 _ => {}
@@ -332,22 +342,24 @@ impl ThreadPanel {
             }
             return;
         };
-        let body = emoji::replace_shortcodes(&text);
+        let message = Outgoing {
+            body: emoji::replace_shortcodes(&text),
+            plain: !crate::settings::current(cx).markdown_formatting,
+            ..Outgoing::default()
+        };
         let (room, root) = (self.room_id.clone(), self.root_event_id.clone());
         match self.mode.clone() {
             ComposerMode::Send => {
-                Self::detach(cx, self.core.send_in_thread(room, root, body), "sending");
+                Self::detach(cx, self.core.send_in_thread(room, root, message), "sending");
             }
             ComposerMode::Reply { event_id, .. } => Self::detach(
                 cx,
-                self.core
-                    .send_reply(room, Some(root), event_id, body.into()),
+                self.core.send_reply(room, Some(root), event_id, message),
                 "sending the reply",
             ),
             ComposerMode::Edit { event_id, .. } => Self::detach(
                 cx,
-                self.core
-                    .edit_message(room, Some(root), event_id, body.into()),
+                self.core.edit_message(room, Some(root), event_id, message),
                 "editing the message",
             ),
         }
