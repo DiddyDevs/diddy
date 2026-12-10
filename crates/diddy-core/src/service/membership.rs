@@ -175,6 +175,20 @@ impl Core {
         })
     }
 
+    /// Adds or removes the `m.favourite` tag. The room list follows with the
+    /// sync that carries the tag back, as for a change made elsewhere.
+    pub fn set_favourite(&self, room_id: String, favourite: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = find_room(&client, &room_id)?;
+            room.set_is_favourite(favourite, None)
+                .await
+                .context("Could not change the favourites.")?;
+            Ok(())
+        })
+    }
+
     /// Removes a left room from the account, history included.
     pub fn forget_room(&self, room_id: String) -> CoreFuture<()> {
         let core = self.clone();

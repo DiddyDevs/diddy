@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use chrono::{DateTime, Local, TimeZone};
 use diddy_core::state_text::{StateContent, StateKind, StateSpan};
-use diddy_core::{EventContent, ItemKind, TimelineItem};
+use diddy_core::{EventContent, ItemKind, TimelineFilter, TimelineItem};
 
 use crate::icons::Icon;
 use crate::timeline_model::clock_label;
@@ -66,23 +66,36 @@ pub struct UpdateRun {
     pub summary: String,
 }
 
-fn update_kind(item: &TimelineItem) -> Option<StateKind> {
+/// What an item means for folding: an update of this kind, an event the
+/// settings hide (skipped, it neither counts nor ends a run) or anything else
+/// (ends a run).
+enum Fold {
+    Update(StateKind),
+    Hidden,
+    Break,
+}
+
+fn fold_of(item: &TimelineItem, filter: &TimelineFilter) -> Fold {
     match &item.kind {
+        ItemKind::Event(event) if !filter.shows(event) => Fold::Hidden,
         ItemKind::Event(event) => match &event.content {
-            EventContent::State(content) if is_update(content.kind) => Some(content.kind),
-            _ => None,
+            EventContent::State(content) if is_update(content.kind) => Fold::Update(content.kind),
+            _ => Fold::Break,
         },
-        _ => None,
+        _ => Fold::Break,
     }
 }
 
-/// Finds runs of at least [`MIN_UPDATE_RUN`] consecutive updates. A message, a
-/// call, a day divider or the read marker ends a run, so runs never cross them.
-pub fn find_update_runs(items: &[TimelineItem]) -> Vec<UpdateRun> {
+/// Finds runs of at least [`MIN_UPDATE_RUN`] consecutive updates among the
+/// events `filter` shows. A message, a call, a day divider or the read marker
+/// ends a run, so runs never cross them; hidden events in between are skipped.
+/// A run starts and ends at an update it counts.
+pub fn find_update_runs(items: &[TimelineItem], filter: &TimelineFilter) -> Vec<UpdateRun> {
     let mut runs = Vec::new();
     let mut start = 0;
+    let mut end = 0;
     let mut kinds: Vec<StateKind> = Vec::new();
-    let mut close = |start: usize, kinds: &mut Vec<StateKind>, end: usize| {
+    let mut close = |start: usize, end: usize, kinds: &mut Vec<StateKind>| {
         if kinds.len() >= MIN_UPDATE_RUN {
             runs.push(UpdateRun {
                 range: start..end,
@@ -93,17 +106,19 @@ pub fn find_update_runs(items: &[TimelineItem]) -> Vec<UpdateRun> {
         kinds.clear();
     };
     for (ix, item) in items.iter().enumerate() {
-        match update_kind(item) {
-            Some(kind) => {
+        match fold_of(item, filter) {
+            Fold::Update(kind) => {
                 if kinds.is_empty() {
                     start = ix;
                 }
                 kinds.push(kind);
+                end = ix + 1;
             }
-            None => close(start, &mut kinds, ix),
+            Fold::Hidden => {}
+            Fold::Break => close(start, end, &mut kinds),
         }
     }
-    close(start, &mut kinds, items.len());
+    close(start, end, &mut kinds);
     runs
 }
 
@@ -217,6 +232,7 @@ mod tests {
             send_state: SendState::Sent,
             read_receipts: Vec::new(),
             content,
+            category: Default::default(),
             relations: Default::default(),
         }
     }
@@ -236,7 +252,7 @@ mod tests {
     #[test]
     fn two_updates_stay_as_they_are() {
         let items = [state("1", StateKind::Join), state("2", StateKind::Join)];
-        assert!(find_update_runs(&items).is_empty());
+        assert!(find_update_runs(&items, &TimelineFilter::SHOW_ALL).is_empty());
     }
 
     #[test]
@@ -247,7 +263,7 @@ mod tests {
             state("3", StateKind::RoomName),
             message("4"),
         ];
-        let runs = find_update_runs(&items);
+        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 0..3);
         assert_eq!(runs[0].key, "1");
@@ -268,9 +284,43 @@ mod tests {
             state("7", StateKind::Join),
             state("8", StateKind::Join),
         ];
-        let runs = find_update_runs(&items);
+        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 6..9);
+    }
+
+    #[test]
+    fn hidden_events_neither_count_nor_end_a_run() {
+        let hidden = |id: &str, kind| {
+            let mut item = state(id, kind);
+            if let ItemKind::Event(event) = &mut item.kind {
+                event.category = diddy_core::EventCategory::Profile;
+            }
+            item
+        };
+        let filter = TimelineFilter {
+            hide_profile: true,
+            ..TimelineFilter::SHOW_ALL
+        };
+        let items = [
+            hidden("0", StateKind::NameChange),
+            state("1", StateKind::Join),
+            hidden("2", StateKind::NameChange),
+            state("3", StateKind::Join),
+            state("4", StateKind::Invite),
+            hidden("5", StateKind::NameChange),
+        ];
+        let runs = find_update_runs(&items, &filter);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].range, 1..5);
+        assert_eq!(runs[0].key, "1");
+        assert_eq!(runs[0].summary, "2 joined · 1 invited");
+
+        // Two shown updates are no run, whatever hides between them.
+        assert!(find_update_runs(&items[..4], &filter).is_empty());
+        // With everything shown the name changes count too.
+        let all = find_update_runs(&items, &TimelineFilter::SHOW_ALL);
+        assert_eq!(all[0].range, 0..6);
     }
 
     #[test]

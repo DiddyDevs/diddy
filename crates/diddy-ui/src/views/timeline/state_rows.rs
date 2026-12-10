@@ -21,7 +21,7 @@ impl TimelineView {
     /// Finds the runs of updates again after the items changed and tells the
     /// list which rows now look different.
     pub(super) fn refresh_runs(&mut self) {
-        let runs = rows::find_update_runs(&self.items);
+        let runs = rows::find_update_runs(&self.items, &self.filter);
         if runs == self.runs {
             return;
         }

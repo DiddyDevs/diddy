@@ -943,13 +943,11 @@ impl Render for Workspace {
             .into_iter()
             .chain(expired)
             .chain(super::update_banner::render(&self.state, cx));
-        let verify_banner = self.security.update(cx, |security, cx| security.banner(cx));
         let page = self.page_view(cx);
         v_flex()
             .size_full()
             .relative()
             .children(notices)
-            .children(verify_banner)
             .child(
                 h_flex()
                     .flex_1()
