@@ -803,6 +803,7 @@ mod tests {
             member_count: 0,
             is_encrypted: false,
             is_public: false,
+            is_favourite: false,
         }
     }
 

@@ -47,6 +47,8 @@ pub struct RoomSummary {
     pub is_encrypted: bool,
     /// Anyone can join (shown as a globe on the room icon).
     pub is_public: bool,
+    /// Tagged `m.favourite`, so it shows under "Favourites" in Home.
+    pub is_favourite: bool,
 }
 
 impl RoomSummary {
