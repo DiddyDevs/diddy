@@ -9,9 +9,8 @@ use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, Window, div, px, relative};
 
 use super::Workspace;
-use crate::components::{Avatar, h_flex, icon, v_flex};
+use crate::components::{Avatar, h_flex, v_flex};
 use crate::emoji;
-use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
 /// Most entries shown; the list scrolls inside.
@@ -452,6 +451,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .text_right()
                             .text_size(px(font_size::CAPTION))
                             .text_color(theme.foreground.opacity(0.65))
                             .child(detail),
@@ -472,7 +472,7 @@ impl Workspace {
                 .left(px(32.))
                 .right(px(32.))
                 .mb(px(8.))
-                .max_h(px(260.))
+                .max_h(px(240.))
                 .rounded(radius::PANEL)
                 .overflow_hidden()
                 .bg(theme.background)
@@ -491,15 +491,6 @@ impl Workspace {
                         .flex_none()
                         .px(px(12.))
                         .gap(px(6.))
-                        .child(icon(
-                            match menu.query.trigger {
-                                Trigger::Mention => Icon::Mention,
-                                Trigger::Room => Icon::Hash,
-                                Trigger::Emoji => Icon::Smile,
-                                Trigger::Command => Icon::Terminal,
-                            },
-                            px(14.),
-                        ))
                         .child(
                             div()
                                 .text_size(px(font_size::CAPTION))
