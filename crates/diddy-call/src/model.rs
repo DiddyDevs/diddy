@@ -8,8 +8,7 @@
 use std::collections::HashSet;
 
 use matrix_rtc_call::{
-    CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, MediaPhase,
-    RingConfig,
+    CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, RingConfig,
 };
 use matrix_rtc_call_sdk::Participant;
 use matrix_rtc_transport::{ConnectionState, MediaConstraints, MediaStreamKind, VideoDetail};
@@ -52,16 +51,11 @@ pub fn call_kind(direct: bool, announce: bool) -> CallKind {
 /// Maps the SDK's call status to the phases the UI shows.
 pub fn status(status: &RtcStatus) -> CallStatus {
     match status {
-        RtcStatus::Connecting
-        | RtcStatus::Calling {
-            media: MediaPhase::Connecting,
-            ..
-        } => CallStatus::Connecting,
-        RtcStatus::Calling {
-            media: MediaPhase::Connected { degraded },
-            ..
-        }
-        | RtcStatus::Connected { degraded, .. } => {
+        RtcStatus::Connecting => CallStatus::Connecting,
+        // Our media may already be up, but until the callee picks up the call
+        // is only ringing; the SDK says so whatever our own media is doing.
+        RtcStatus::Calling { .. } => CallStatus::Ringing,
+        RtcStatus::Connected { degraded, .. } => {
             if *degraded {
                 CallStatus::Reconnecting
             } else {
@@ -168,6 +162,7 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
 
 #[cfg(test)]
 mod tests {
+    use matrix_rtc_call::{MediaPhase, RingPhase};
     use matrix_rtc_call_sdk::StreamState;
 
     use super::*;
@@ -294,6 +289,32 @@ mod tests {
             }),
             CallStatus::Reconnecting
         );
+    }
+
+    #[test]
+    fn a_dm_call_waiting_for_the_callee_is_ringing_whatever_our_media_does() {
+        let ringing = |media| RtcStatus::Calling {
+            callee: "@bob:x".to_owned(),
+            ring: RingPhase::Ringing {
+                sent_at_ms: 1,
+                lifetime_ms: 90_000,
+            },
+            media,
+        };
+        assert_eq!(
+            status(&ringing(MediaPhase::Connecting)),
+            CallStatus::Ringing
+        );
+        assert_eq!(
+            status(&ringing(MediaPhase::Connected { degraded: false })),
+            CallStatus::Ringing
+        );
+        let sending = RtcStatus::Calling {
+            callee: "@bob:x".to_owned(),
+            ring: RingPhase::Sending,
+            media: MediaPhase::Connecting,
+        };
+        assert_eq!(status(&sending), CallStatus::Ringing);
     }
 
     #[test]
