@@ -8,6 +8,7 @@ use gpui::prelude::*;
 use gpui::{Anchor, AnyElement, ClickEvent, Div, FontWeight, Stateful, div, px};
 
 use super::devices::DeviceMenu;
+use super::soundboard::SoundboardMenu;
 use super::widgets::{
     Tone, chevron, control_button, control_card, divider, menu_row, popover, shadow, split,
 };
@@ -59,12 +60,39 @@ impl CallView {
                 // Centred above the chevron: the menu is 280 px wide.
                 position.x -= px(140.);
             }
+            this.close_menu(cx);
             this.menu = Some((menu, position));
             this.device_menu = match menu {
                 BarMenu::Devices(kind) => Some(cx.new(|cx| DeviceMenu::new(kind, cx))),
                 _ => None,
             };
             cx.notify();
+        }))
+    }
+
+    /// Opens the soundboard above itself.
+    fn soundboard_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self
+            .menu
+            .is_some_and(|(menu, _)| menu == BarMenu::Soundboard);
+        control_button(
+            "bar-soundboard",
+            Icon::Play,
+            open,
+            if open { Tone::Primary } else { Tone::Neutral },
+            "Soundboard",
+            cx,
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if open {
+                this.close_menu(cx);
+                return;
+            }
+            let mut position = event.position();
+            position.y -= px(26.);
+            this.close_menu(cx);
+            this.menu = Some((BarMenu::Soundboard, position));
+            this.soundboard_menu = Some(cx.new(SoundboardMenu::new));
         }))
     }
 
@@ -272,9 +300,8 @@ impl CallView {
             }
             let mut position = event.position();
             position.y -= px(26.);
+            this.close_menu(cx);
             this.menu = Some((BarMenu::More, position));
-            this.device_menu = None;
-            cx.notify();
         }));
 
         let leave = h_flex()
@@ -388,13 +415,7 @@ impl CallView {
                         cx,
                         |core| core.send_call_reaction("👍".to_owned()),
                     ))
-                    .child(self.stub_button(
-                        "bar-soundboard",
-                        Icon::Play,
-                        "Soundboard",
-                        cx,
-                        |core| core.play_soundboard_clip(String::new()),
-                    ))
+                    .child(self.soundboard_button(cx))
                     .child(self.stub_button(
                         "bar-watch",
                         Icon::Play,
@@ -431,6 +452,15 @@ impl CallView {
                     device_menu,
                 )
             }
+            BarMenu::Soundboard => popover(
+                "call-soundboard-menu",
+                position,
+                Anchor::BottomCenter,
+                px(340.),
+                cx,
+                dismiss,
+                self.soundboard_menu.clone()?,
+            ),
             BarMenu::Share => popover(
                 "call-share-menu",
                 position,

@@ -18,6 +18,13 @@ pub struct PcmClip {
     pub samples: Vec<f32>,
 }
 
+impl PcmClip {
+    pub(crate) fn duration_ms(&self) -> u64 {
+        let frames = self.samples.len() as u64 / u64::from(self.channels);
+        (frames * 1000).div_ceil(u64::from(self.sample_rate))
+    }
+}
+
 pub(crate) fn decode(bytes: Vec<u8>, extension: &str) -> Result<PcmClip> {
     let input = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();

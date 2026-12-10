@@ -2,11 +2,14 @@
 //! session and who is calling us. Plain data, updated from [`CallEvent`]s and
 //! the incoming-call events.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
-    CallAudio, CallEvent, CallSessionView, CallStatus, IncomingCall, IncomingCallKind,
+    CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallSessionView, CallStatus,
+    IncomingCall, IncomingCallKind,
 };
+
+use crate::audio::AppSound;
 
 /// What the prescreen switches mean for the next join, as the previous
 /// client's call preferences: microphone, camera and sound start on or off.
@@ -159,7 +162,9 @@ impl CallUiState {
         }
     }
 
-    pub fn apply(&mut self, event: CallEvent) {
+    /// Takes in what the core reports and returns the sounds that tell what
+    /// changed in our call.
+    pub fn apply(&mut self, event: CallEvent) -> Vec<AppSound> {
         match event {
             CallEvent::RoomCall {
                 room_id,
@@ -170,16 +175,21 @@ impl CallUiState {
                 } else {
                     self.room_calls.insert(room_id, participants);
                 }
+                Vec::new()
             }
-            CallEvent::RoomCallAccess { room_id, blocked } => match blocked {
-                Some(reason) => {
-                    self.blocked.insert(room_id, reason);
+            CallEvent::RoomCallAccess { room_id, blocked } => {
+                match blocked {
+                    Some(reason) => {
+                        self.blocked.insert(room_id, reason);
+                    }
+                    None => {
+                        self.blocked.remove(&room_id);
+                    }
                 }
-                None => {
-                    self.blocked.remove(&room_id);
-                }
-            },
+                Vec::new()
+            }
             CallEvent::Session(session) => {
+                let sounds = session_sounds(self.session.as_ref(), session.as_ref());
                 if session.as_ref().is_some_and(|new| {
                     self.session
                         .as_ref()
@@ -192,8 +202,16 @@ impl CallUiState {
                 if let Some(room_id) = self.active_room().map(str::to_owned) {
                     self.end_incoming(&room_id);
                 }
+                sounds
             }
         }
+    }
+
+    /// Whether we are ringing somebody, so the ringback should be playing.
+    pub fn rings_out(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.status == CallStatus::Ringing)
     }
 
     /// People currently in `room_id`'s call.
@@ -282,6 +300,115 @@ impl CallUiState {
     }
 }
 
+/// The sound of a press on the microphone or sound button. Deafening mutes the
+/// microphone too, and one sound says both. It belongs to the press, not to the
+/// session, which reports the two switches one after the other.
+pub fn switch_sound(now: CallAudio, next: CallAudio) -> Option<AppSound> {
+    if now.deafened != next.deafened {
+        Some(if next.deafened {
+            AppSound::Deafen
+        } else {
+            AppSound::Undeafen
+        })
+    } else if now.muted != next.muted {
+        Some(if next.muted {
+            AppSound::Mute
+        } else {
+            AppSound::Unmute
+        })
+    } else {
+        None
+    }
+}
+
+/// The app sounds for the step from `old` to `new` of our call, as the
+/// previous client plays them. Pure, so every rule is tested.
+fn session_sounds(old: Option<&CallSessionView>, new: Option<&CallSessionView>) -> Vec<AppSound> {
+    // A session of another room is a different call.
+    let same = old
+        .zip(new)
+        .is_some_and(|(old, new)| old.room_id == new.room_id);
+    let old_status = old.map(|s| &s.status);
+    let was_up = matches!(
+        old_status,
+        Some(CallStatus::Connected | CallStatus::Reconnecting)
+    );
+    let was_in = was_up || old_status == Some(&CallStatus::Ringing);
+    let new_status = new.map(|s| &s.status);
+    let now_in = same
+        && matches!(
+            new_status,
+            Some(CallStatus::Ringing | CallStatus::Connected | CallStatus::Reconnecting)
+        );
+
+    let mut sounds = Vec::new();
+    if was_in && !now_in {
+        sounds.extend(match new_status {
+            Some(CallStatus::Ended(Some(reason))) if reason == CALL_DECLINED => {
+                Some(AppSound::CallDeclined)
+            }
+            Some(CallStatus::Ended(Some(reason))) if reason == CONNECTION_LOST => {
+                // Already told when the connection started to fail.
+                (old_status != Some(&CallStatus::Reconnecting)).then_some(AppSound::ConnectionLost)
+            }
+            _ => Some(AppSound::CallLeave),
+        });
+    }
+    if new_status == Some(&CallStatus::Connected) && !(same && was_up) {
+        sounds.push(AppSound::CallJoin);
+    }
+
+    let (Some(old), Some(new)) = (old, new) else {
+        return sounds;
+    };
+    if !(was_in && now_in) {
+        return sounds;
+    }
+    if new.status == CallStatus::Reconnecting && old.status == CallStatus::Connected {
+        sounds.push(AppSound::ConnectionLost);
+    }
+    if old.camera_on != new.camera_on {
+        sounds.push(if new.camera_on {
+            AppSound::CameraOn
+        } else {
+            AppSound::CameraOff
+        });
+    }
+    if old.screen_sharing != new.screen_sharing {
+        sounds.push(if new.screen_sharing {
+            AppSound::ScreenShareOn
+        } else {
+            AppSound::ScreenShareOff
+        });
+    }
+    // The list fills while connecting and drops out while reconnecting; only
+    // changes of a call that is up are somebody coming or going.
+    if old.status == CallStatus::Connected && new.status == CallStatus::Connected {
+        let (before, after) = (other_users(old), other_users(new));
+        if !after.is_subset(&before) {
+            sounds.push(AppSound::ParticipantJoin);
+        } else if !before.is_subset(&after) {
+            sounds.push(AppSound::ParticipantLeave);
+        }
+    }
+    sounds
+}
+
+/// Everybody else in the call; our own other devices do not count.
+fn other_users(session: &CallSessionView) -> HashSet<&str> {
+    let own = session
+        .participants
+        .iter()
+        .find(|p| p.is_local)
+        .map(|p| p.user_id.as_str());
+    session
+        .participants
+        .iter()
+        .map(|p| p.user_id.as_str())
+        .filter(|user| Some(*user) != own)
+        .collect()
+}
+
 /// The button that leaves the call. While a ring is out, leaving withdraws it,
 /// so it reads "Cancel".
 pub fn leave_label(status: &CallStatus) -> &'static str {
@@ -318,6 +445,8 @@ pub fn incoming_notification(call: &IncomingCall) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    use diddy_core::CallParticipant;
+
     use super::*;
 
     fn session(room: &str, status: CallStatus) -> CallSessionView {
@@ -576,5 +705,125 @@ mod tests {
             CallStatus::Connecting,
         ))));
         assert_eq!(state.error_in("!a:x"), None);
+    }
+
+    fn person(user_id: &str, is_local: bool) -> CallParticipant {
+        CallParticipant {
+            member_id: format!("{user_id}:{is_local}"),
+            user_id: user_id.to_owned(),
+            device_id: None,
+            is_local,
+            connected: true,
+            speaking: false,
+            mic_muted: false,
+            camera_on: false,
+            screen_sharing: false,
+            hand_raised: false,
+            undecryptable: false,
+        }
+    }
+
+    #[test]
+    fn joining_and_leaving_sound_once() {
+        let at = |status| session("!a:x", status);
+        let mut state = CallUiState::default();
+        let mut step = |status| state.apply(CallEvent::Session(Some(at(status))));
+        assert_eq!(step(CallStatus::Connecting), []);
+        assert_eq!(step(CallStatus::Connected), [AppSound::CallJoin]);
+        assert_eq!(step(CallStatus::Connected), []);
+        assert_eq!(step(CallStatus::Reconnecting), [AppSound::ConnectionLost]);
+        assert_eq!(step(CallStatus::Connected), []);
+        assert_eq!(state.apply(CallEvent::Session(None)), [AppSound::CallLeave]);
+        assert_eq!(state.apply(CallEvent::Session(None)), []);
+    }
+
+    #[test]
+    fn a_call_that_ends_by_itself_says_why() {
+        let up = session("!a:x", CallStatus::Connected);
+        let lost = session("!a:x", CallStatus::Reconnecting);
+        let ringing = session("!a:x", CallStatus::Ringing);
+        let ended = |reason: &str| session("!a:x", CallStatus::Ended(Some(reason.to_owned())));
+        let sounds =
+            |old: &CallSessionView, new: &CallSessionView| session_sounds(Some(old), Some(new));
+        assert_eq!(
+            sounds(&ringing, &ended(CALL_DECLINED)),
+            [AppSound::CallDeclined]
+        );
+        assert_eq!(
+            sounds(&up, &ended(CONNECTION_LOST)),
+            [AppSound::ConnectionLost]
+        );
+        assert_eq!(sounds(&lost, &ended(CONNECTION_LOST)), []);
+        assert_eq!(
+            sounds(&up, &ended("Everybody left.")),
+            [AppSound::CallLeave]
+        );
+        assert_eq!(sounds(&ringing, &up), [AppSound::CallJoin]);
+        // A join that failed never was a call.
+        assert_eq!(
+            sounds(&session("!a:x", CallStatus::Connecting), &ended("no")),
+            []
+        );
+    }
+
+    #[test]
+    fn one_sound_per_press_and_deafen_speaks_for_the_microphone() {
+        let audio = |muted, deafened| CallAudio { muted, deafened };
+        let (on, muted, deaf) = (audio(false, false), audio(true, false), audio(true, true));
+        assert_eq!(switch_sound(on, muted), Some(AppSound::Mute));
+        assert_eq!(switch_sound(muted, on), Some(AppSound::Unmute));
+        assert_eq!(switch_sound(on, deaf), Some(AppSound::Deafen));
+        assert_eq!(switch_sound(deaf, on), Some(AppSound::Undeafen));
+        assert_eq!(switch_sound(deaf, muted), Some(AppSound::Undeafen));
+        assert_eq!(switch_sound(on, on), None);
+    }
+
+    #[test]
+    fn camera_and_screen_share_sound_when_they_change() {
+        let up = session("!a:x", CallStatus::Connected);
+        let mut on = up.clone();
+        (on.camera_on, on.screen_sharing) = (true, true);
+        assert_eq!(
+            session_sounds(Some(&up), Some(&on)),
+            [AppSound::CameraOn, AppSound::ScreenShareOn]
+        );
+        assert_eq!(
+            session_sounds(Some(&on), Some(&up)),
+            [AppSound::CameraOff, AppSound::ScreenShareOff]
+        );
+    }
+
+    #[test]
+    fn others_coming_and_going_sound_but_our_own_devices_do_not() {
+        let call = |users: &[(&str, bool)]| {
+            let mut call = session("!a:x", CallStatus::Connected);
+            call.participants = users.iter().map(|(id, local)| person(id, *local)).collect();
+            call
+        };
+        let alone = call(&[("@me:x", true)]);
+        let two = call(&[("@me:x", true), ("@bob:x", false)]);
+        let phone = call(&[("@me:x", true), ("@me:x", false)]);
+        let sounds =
+            |old: &CallSessionView, new: &CallSessionView| session_sounds(Some(old), Some(new));
+        assert_eq!(sounds(&alone, &two), [AppSound::ParticipantJoin]);
+        assert_eq!(sounds(&two, &alone), [AppSound::ParticipantLeave]);
+        assert_eq!(sounds(&alone, &phone), []);
+        // The list filling up as the call connects is nobody joining.
+        let mut connecting = alone.clone();
+        connecting.status = CallStatus::Connecting;
+        assert_eq!(sounds(&connecting, &two), [AppSound::CallJoin]);
+    }
+
+    #[test]
+    fn the_ringback_plays_while_we_ring_somebody() {
+        let mut state = CallUiState::default();
+        for (status, rings) in [
+            (CallStatus::Connecting, false),
+            (CallStatus::Ringing, true),
+            (CallStatus::Connected, false),
+        ] {
+            state.apply(CallEvent::Session(Some(session("!a:x", status))));
+            assert_eq!(state.rings_out(), rings);
+        }
     }
 }

@@ -42,7 +42,7 @@ pub const INDEX: [Entry; 11] = [
     },
     Entry {
         page: Page::Calls,
-        keywords: "call voice audio sound microphone quiet loud gain agc agent dictation watch together video camera webcam ptt push to talk voice activity hold key",
+        keywords: "call voice audio sound microphone quiet loud gain agc agent dictation watch together video camera webcam ptt push to talk voice activity hold key soundboard clip",
         titles: &[
             "Calls & Audio",
             "Calls",
@@ -55,7 +55,9 @@ pub const INDEX: [Entry; 11] = [
             "Input mode",
             "Push-to-talk key",
             "Release delay",
+            "Soundboard",
             "Sounds",
+            "Sound volume",
             "New message",
             "Mention",
             "Invitation",

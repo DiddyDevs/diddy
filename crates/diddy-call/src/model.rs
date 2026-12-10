@@ -13,7 +13,9 @@ use matrix_rtc_call::{
 use matrix_rtc_call_sdk::Participant;
 use matrix_rtc_transport::{ConnectionState, MediaConstraints, MediaStreamKind, VideoDetail};
 
-use crate::view::{CallParticipant, CallSessionView, CallStatus, VideoStream};
+use crate::view::{
+    CALL_DECLINED, CONNECTION_LOST, CallParticipant, CallSessionView, CallStatus, VideoStream,
+};
 
 /// State that lives in the adapter, not in the SDK.
 #[derive(Clone, Debug, Default)]
@@ -70,13 +72,13 @@ pub fn status(status: &RtcStatus) -> CallStatus {
 pub fn end_reason(end: &CallEnd) -> Option<String> {
     let text = match end {
         CallEnd::Left => return None,
-        CallEnd::Declined => "The call was declined.",
+        CallEnd::Declined => CALL_DECLINED,
         CallEnd::Unanswered => "Nobody answered.",
         CallEnd::RingNotSent => "The call could not be started.",
         CallEnd::OthersLeft | CallEnd::Empty => "The call is over: everybody left.",
         CallEnd::SlotClosed => "The call was closed by a room admin.",
         CallEnd::ConnectionClosed { reason, .. } => match reason {
-            ConnectionLossReason::Budget => "The connection to the call server was lost.",
+            ConnectionLossReason::Budget => CONNECTION_LOST,
             ConnectionLossReason::Refused => "The call server refused the connection.",
             ConnectionLossReason::NeverConnected => "Could not connect to the call server.",
             ConnectionLossReason::TokenEndpointUnsupported => {

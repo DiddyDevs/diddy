@@ -47,8 +47,9 @@ pub use accounts::ConnectionProfile;
 pub use create_space::{CreateSpaceRequest, check_space_request};
 pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
-    AudioDevice, AudioDevices, CallAudio, CallEvent, CallParticipant, CallSessionView, CallStatus,
-    FrameSlot, MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
+    AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent,
+    CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, ShareSource,
+    VideoFrame, VideoSource, VideoStream,
 };
 pub use directory::{DirectoryPage, DirectoryQuery, PublicRoom};
 pub use encryption::{
