@@ -11,7 +11,6 @@ use crate::service::{Core, CoreFuture};
 
 /// Issue numbers of the open backends.
 pub mod issue {
-    pub const MESSAGE_SEARCH: u32 = 46;
     pub const EXPLORE_ROOMS: u32 = 47;
     pub const CREATE_SPACE: u32 = 48;
     pub const NOTIFICATIONS_INBOX: u32 = 49;
@@ -24,26 +23,6 @@ pub fn not_implemented(feature: &str, issue: u32) -> anyhow::Error {
 
 fn planned<T: Send + 'static>(feature: &'static str, issue: u32) -> CoreFuture<T> {
     Box::pin(async move { Err(not_implemented(feature, issue)) })
-}
-
-/// One message found by [`Core::search_messages`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SearchHit {
-    pub room_id: String,
-    pub event_id: String,
-    pub sender_id: String,
-    pub sender_name: String,
-    /// Milliseconds since the epoch.
-    pub timestamp_ms: u64,
-    /// Plain text around the match.
-    pub snippet: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SearchResults {
-    pub hits: Vec<SearchHit>,
-    /// Pass back to load the next page; `None` at the end.
-    pub next_batch: Option<String>,
 }
 
 /// One entry of the public room directory.
@@ -74,16 +53,6 @@ pub struct CreateSpaceRequest {
 }
 
 impl Core {
-    /// Searches message text, in one room or in all rooms (#46).
-    pub fn search_messages(
-        &self,
-        _query: String,
-        _room_id: Option<String>,
-        _next_batch: Option<String>,
-    ) -> CoreFuture<SearchResults> {
-        planned("Message search", issue::MESSAGE_SEARCH)
-    }
-
     /// Lists public rooms and spaces of `server` (the own server when `None`) (#47).
     pub fn public_rooms(
         &self,
@@ -106,10 +75,10 @@ mod tests {
 
     #[test]
     fn errors_name_the_feature_and_the_issue() {
-        let err = not_implemented("Message search", issue::MESSAGE_SEARCH);
+        let err = not_implemented("Creating a space", issue::CREATE_SPACE);
         assert_eq!(
             err.to_string(),
-            "Message search is not implemented yet (#46)."
+            "Creating a space is not implemented yet (#48)."
         );
     }
 }
