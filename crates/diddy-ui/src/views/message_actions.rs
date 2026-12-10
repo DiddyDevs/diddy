@@ -61,6 +61,8 @@ pub enum MessageIntent {
     },
     /// A sender's name or avatar was clicked.
     OpenProfile(UserRef),
+    /// "Invite Member" in the room intro.
+    InviteToRoom(String),
 }
 
 /// Something that stands for a sender (their avatar or name): clicking it

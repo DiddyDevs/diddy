@@ -28,6 +28,7 @@ pub mod planned;
 pub mod presence;
 pub mod profile;
 pub mod room_address;
+pub mod room_intro;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
@@ -37,6 +38,7 @@ mod session;
 pub mod settings;
 pub mod space_hierarchy;
 mod spaces;
+pub mod state_text;
 pub mod stickers;
 mod sync_state;
 pub mod threads;
@@ -88,6 +90,7 @@ pub use profile::{
     SaveOutcome, UserProfile,
 };
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
+pub use room_intro::RoomIntroInfo;
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
 };

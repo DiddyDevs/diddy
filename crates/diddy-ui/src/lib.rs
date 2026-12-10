@@ -22,6 +22,7 @@ pub mod rich_text;
 pub mod settings;
 pub mod space_model;
 pub mod state;
+pub mod state_rows_model;
 pub mod theme;
 mod theme_data;
 pub mod timeline_model;
