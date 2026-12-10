@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use diddy_core::slash_commands::{COMMANDS, SHRUG, TABLEFLIP, UNFLIP};
 use diddy_core::{Mention, Outgoing, TextKind};
 use gpui::Focusable as _;
 use gpui::prelude::*;
@@ -23,6 +24,10 @@ pub(super) enum Trigger {
     Room,
     Emoji,
     Command,
+    /// `!` and what a bot announced for it.
+    BotCommand,
+    /// The argument after a bot command.
+    BotArgument,
 }
 
 impl Trigger {
@@ -32,8 +37,36 @@ impl Trigger {
             Self::Room => "Rooms",
             Self::Emoji => "Emojis",
             Self::Command => "Commands",
+            Self::BotCommand => "Bot commands",
+            Self::BotArgument => "Arguments",
         }
     }
+}
+
+/// Characters a bot's command prefix is made of.
+const BOT_PREFIX_CHARS: &str = "!%$.,;~?+*-";
+
+/// The argument after a bot command (`!mode o`): the first word starts with
+/// one or two prefix characters and is finished, and the text is one line.
+/// Whether a bot announced the command is for the candidates to say.
+fn bot_argument(before_cursor: &str, word_start: usize) -> Option<Query> {
+    if before_cursor.contains('\n') {
+        return None;
+    }
+    let (first, _) = before_cursor.split_once(char::is_whitespace)?;
+    let starts_with_prefix = first
+        .chars()
+        .next()
+        .is_some_and(|ch| BOT_PREFIX_CHARS.contains(ch));
+    if !starts_with_prefix || first.chars().count() < 2 {
+        return None;
+    }
+    Some(Query {
+        trigger: Trigger::BotArgument,
+        range: word_start..before_cursor.len(),
+        // The whole message so far: the command decides what the word is.
+        text: before_cursor.to_owned(),
+    })
 }
 
 /// What the cursor is in the middle of typing.
@@ -54,7 +87,9 @@ pub(super) fn detect(before_cursor: &str) -> Option<Query> {
         .find(|(_, ch)| ch.is_whitespace())
         .map_or(0, |(i, ch)| i + ch.len_utf8());
     let word = &before_cursor[start..];
-    let rest = word.get(1..)?;
+    let Some(rest) = word.get(1..) else {
+        return bot_argument(before_cursor, start);
+    };
     let (trigger, text) = match word.chars().next()? {
         '@' => (Trigger::Mention, rest.to_owned()),
         '#' => (Trigger::Room, rest.to_owned()),
@@ -63,7 +98,8 @@ pub(super) fn detect(before_cursor: &str) -> Option<Query> {
             (Trigger::Emoji, query)
         }
         '/' if start == 0 && !rest.contains('/') => (Trigger::Command, rest.to_owned()),
-        _ => return None,
+        '!' if start == 0 => (Trigger::BotCommand, word.to_owned()),
+        _ => return bot_argument(before_cursor, start),
     };
     Some(Query {
         trigger,
@@ -71,39 +107,6 @@ pub(super) fn detect(before_cursor: &str) -> Option<Query> {
         text,
     })
 }
-
-/// A slash command. Those that act on the room (join, kick, …) are not here.
-pub(super) struct CommandDef {
-    pub name: &'static str,
-    pub description: &'static str,
-}
-
-pub(super) const COMMANDS: [CommandDef; 5] = [
-    CommandDef {
-        name: "me",
-        description: "Send action message",
-    },
-    CommandDef {
-        name: "notice",
-        description: "Send notice",
-    },
-    CommandDef {
-        name: "shrug",
-        description: "Send ¯\\_(ツ)_/¯ as a plain-text message",
-    },
-    CommandDef {
-        name: "tableflip",
-        description: "Send (╯°□°)╯︵ ┻━┻ as a plain-text message",
-    },
-    CommandDef {
-        name: "unflip",
-        description: "Send ┬─┬ ノ( ゜-゜ノ) as a plain-text message",
-    },
-];
-
-const SHRUG: &str = "¯\\_(ツ)_/¯";
-const TABLEFLIP: &str = "(╯°□°)╯︵ ┻━┻";
-const UNFLIP: &str = "┬─┬ ノ( ゜-゜ノ)";
 
 /// Turns `/shrug hello` and the like into the message to send. `None` if the
 /// text is not one of the commands, so it goes out as typed.
@@ -173,6 +176,8 @@ pub(super) struct Menu {
     pub query: Query,
     pub items: Vec<Candidate>,
     pub selected: usize,
+    /// Replaces the trigger's title (a bot command's usage).
+    pub header: Option<String>,
     scroll: ScrollHandle,
 }
 
@@ -229,6 +234,9 @@ impl Workspace {
         if query.trigger == Trigger::Mention {
             self.load_members_for_autocomplete(window, cx);
         }
+        if matches!(query.trigger, Trigger::BotCommand | Trigger::BotArgument) {
+            self.load_bot_commands(window, cx);
+        }
         let items = self.candidates(&query, cx);
         if items.is_empty() {
             self.close_autocomplete(cx);
@@ -241,10 +249,12 @@ impl Workspace {
             _ => (0, ScrollHandle::new()),
         };
         scroll.scroll_to_item(selected);
+        let header = self.bot_menu_header(&query);
         self.autocomplete = Some(Menu {
             query,
             items,
             selected,
+            header,
             scroll,
         });
         self.composer
@@ -336,7 +346,11 @@ impl Workspace {
                 }
             }
             // An edit does not run commands, so none are offered for it.
-            Trigger::Command if self.is_editing() => {}
+            Trigger::Command | Trigger::BotCommand | Trigger::BotArgument
+                if self.is_editing() => {}
+            Trigger::BotCommand | Trigger::BotArgument => {
+                return self.bot_candidates(query, cx);
+            }
             Trigger::Command => {
                 for command in &COMMANDS {
                     let Some(rank) = rank(&[command.name], &query.text) else {
@@ -412,6 +426,15 @@ impl Workspace {
         };
         self.composer
             .update(cx, |input, _| input.set_intercept(false));
+        // A hint has nothing to insert: Enter sends the message as it is.
+        if menu
+            .items
+            .get(menu.selected)
+            .is_some_and(|item| item.insert.is_empty())
+        {
+            cx.notify();
+            return false;
+        }
         if let Some(item) = menu.items.get(menu.selected) {
             if let Some(mention) = &item.mention {
                 // One label names one target: the one chosen last.
@@ -533,7 +556,11 @@ impl Workspace {
                             div()
                                 .text_size(px(font_size::CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(menu.query.trigger.title()),
+                                .child(
+                                    menu.header
+                                        .clone()
+                                        .unwrap_or_else(|| menu.query.trigger.title().to_owned()),
+                                ),
                         ),
                 )
                 .child(
@@ -571,6 +598,34 @@ mod tests {
         assert_eq!((q.trigger, q.text.as_str()), (Trigger::Emoji, "roc"));
         let q = detect("/sh").unwrap();
         assert_eq!((q.trigger, q.text.as_str()), (Trigger::Command, "sh"));
+    }
+
+    #[test]
+    fn detects_bot_commands_and_their_arguments() {
+        let q = detect("!pl").unwrap();
+        assert_eq!(
+            (q.trigger, q.range, q.text.as_str()),
+            (Trigger::BotCommand, 0..3, "!pl")
+        );
+        let q = detect("!").unwrap();
+        assert_eq!((q.trigger, q.text.as_str()), (Trigger::BotCommand, "!"));
+        // After the command, the word being typed is the argument ...
+        let q = detect("!mode o").unwrap();
+        assert_eq!(
+            (q.trigger, q.range, q.text.as_str()),
+            (Trigger::BotArgument, 6..7, "!mode o")
+        );
+        // ... or the next one, after a space.
+        let q = detect("!mode on ").unwrap();
+        assert_eq!((q.trigger, q.range), (Trigger::BotArgument, 9..9));
+        let q = detect("%mode ").unwrap();
+        assert_eq!(q.trigger, Trigger::BotArgument);
+        // Mentions still work in the arguments, and plain text is left alone.
+        assert_eq!(detect("!kick @al").unwrap().trigger, Trigger::Mention);
+        assert_eq!(detect("hello world"), None);
+        assert_eq!(detect("hello !pl"), None);
+        assert_eq!(detect("- item two"), None);
+        assert_eq!(detect("!a\nb c"), None);
     }
 
     #[test]

@@ -50,6 +50,8 @@ mod oauth;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
 
+mod slash;
+pub use slash::{RedactReport, RoomAvatar};
 mod thread_unread;
 mod timelines;
 pub use timelines::PAGINATION_BATCH;

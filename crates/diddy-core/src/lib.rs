@@ -4,9 +4,11 @@
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
 pub mod accounts;
+pub mod bot_commands;
 mod call;
 mod call_permissions;
 pub mod create_space;
+pub mod direct;
 pub mod directory;
 pub mod encryption;
 mod encryption_service;
@@ -19,6 +21,7 @@ pub mod media;
 pub mod media_message;
 pub mod membership;
 pub mod message_actions;
+pub mod moderation;
 mod notifications;
 pub mod notify_modes;
 pub mod oauth;
@@ -34,9 +37,11 @@ pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
 pub mod search;
+pub mod server_acl;
 mod service;
 mod session;
 pub mod settings;
+pub mod slash_commands;
 pub mod space_hierarchy;
 mod spaces;
 pub mod stickers;
@@ -101,6 +106,7 @@ pub use room_settings::{
 pub use search::{SearchHit, SearchResults};
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
+    RedactReport, RoomAvatar,
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
     RegistrationRequest, RegistrationStep, RegistrationVerification, SwitchedAccount,
     normalize_registration_username,

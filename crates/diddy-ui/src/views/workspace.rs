@@ -26,6 +26,7 @@ use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
 mod autocomplete;
+mod commands;
 mod membership;
 mod pages;
 mod profiles;
@@ -79,6 +80,8 @@ pub struct Workspace {
     mentions: Vec<diddy_core::Mention>,
     /// The profile card of the user whose name was clicked.
     profile_card: Option<Entity<ProfileCard>>,
+    /// Slash commands that act on rooms, and the bot commands of the `!` menu.
+    slash: commands::SlashUi,
 }
 
 impl Workspace {
@@ -268,6 +271,7 @@ impl Workspace {
             members_room: None,
             mentions: Vec::new(),
             profile_card: None,
+            slash: commands::SlashUi::default(),
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -403,7 +407,10 @@ impl Workspace {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.send_attachments(window, cx) || self.send_in_mode(window, cx) {
+        if self.send_attachments(window, cx)
+            || self.run_slash_command(window, cx)
+            || self.send_in_mode(window, cx)
+        {
             return;
         }
         let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
@@ -806,7 +813,11 @@ impl Workspace {
                     .id("composer-notice")
                     .mt(px(4.))
                     .text_size(px(font_size::CAPTION))
-                    .text_color(theme.danger)
+                    .text_color(if self.slash.is_success(&notice) {
+                        theme.muted_foreground
+                    } else {
+                        theme.danger
+                    })
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.notice = None;
@@ -993,6 +1004,7 @@ impl Render for Workspace {
             .child(self.room_menu.clone())
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
+            .children(self.render_command_dialog(cx))
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
     }

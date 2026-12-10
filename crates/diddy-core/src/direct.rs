@@ -1,0 +1,118 @@
+//! `m.direct`: which rooms are direct chats with whom. The rules behind
+//! `/converttodm` and `/converttoroom`; the account data is read and written
+//! in `service/slash.rs`.
+
+use std::collections::BTreeMap;
+
+/// The content of `m.direct`: a person and the rooms that are direct chats
+/// with them.
+pub type DirectMap = BTreeMap<String, Vec<String>>;
+
+/// The map with `room_id` as the direct chat with `user_id`, and with nobody
+/// else: a room is a direct chat with one person only.
+pub fn mark_direct(map: &DirectMap, room_id: &str, user_id: &str) -> DirectMap {
+    let mut marked = unmark_direct(map, room_id);
+    marked
+        .entry(user_id.to_owned())
+        .or_default()
+        .push(room_id.to_owned());
+    marked
+}
+
+/// The map without `room_id`. People left with no direct chat are dropped.
+pub fn unmark_direct(map: &DirectMap, room_id: &str) -> DirectMap {
+    map.iter()
+        .filter_map(|(user, rooms)| {
+            let rooms: Vec<String> = rooms
+                .iter()
+                .filter(|room| room.as_str() != room_id)
+                .cloned()
+                .collect();
+            (!rooms.is_empty()).then(|| (user.clone(), rooms))
+        })
+        .collect()
+}
+
+/// What is known about a member of the room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberFacts {
+    pub user_id: String,
+    pub joined: bool,
+    /// When their membership last changed, in milliseconds.
+    pub since: Option<u64>,
+}
+
+/// The person a room is most likely a direct chat with: the longest-joined
+/// member other than `own`, or failing that anybody else who was ever there.
+pub fn guess_partner(members: &[MemberFacts], own: &str) -> Option<String> {
+    let oldest = |joined_only: bool| {
+        members
+            .iter()
+            .filter(|member| member.user_id != own && (member.joined || !joined_only))
+            .min_by_key(|member| member.since.unwrap_or(u64::MAX))
+            .map(|member| member.user_id.clone())
+    };
+    oldest(true).or_else(|| oldest(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(entries: &[(&str, &[&str])]) -> DirectMap {
+        entries
+            .iter()
+            .map(|(user, rooms)| {
+                (
+                    (*user).to_owned(),
+                    rooms.iter().map(|room| (*room).to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_room_is_direct_with_one_person_only() {
+        let before = map(&[("@a:x", &["!r", "!s"]), ("@b:x", &["!t"])]);
+        let after = mark_direct(&before, "!r", "@b:x");
+        assert_eq!(after, map(&[("@a:x", &["!s"]), ("@b:x", &["!t", "!r"])]));
+        // Marking twice changes nothing more.
+        assert_eq!(mark_direct(&after, "!r", "@b:x"), after);
+    }
+
+    #[test]
+    fn unmarking_drops_people_without_chats() {
+        let before = map(&[("@a:x", &["!r"]), ("@b:x", &["!t", "!r"])]);
+        assert_eq!(unmark_direct(&before, "!r"), map(&[("@b:x", &["!t"])]));
+        assert_eq!(unmark_direct(&before, "!none"), before);
+    }
+
+    fn member(user: &str, joined: bool, since: Option<u64>) -> MemberFacts {
+        MemberFacts {
+            user_id: user.into(),
+            joined,
+            since,
+        }
+    }
+
+    #[test]
+    fn the_partner_is_the_longest_joined_other_member() {
+        let members = [
+            member("@me:x", true, Some(1)),
+            member("@new:x", true, Some(30)),
+            member("@old:x", true, Some(20)),
+            member("@left:x", false, Some(5)),
+        ];
+        assert_eq!(guess_partner(&members, "@me:x").as_deref(), Some("@old:x"));
+    }
+
+    #[test]
+    fn without_joined_others_anybody_else_will_do() {
+        let members = [
+            member("@me:x", true, Some(1)),
+            member("@left:x", false, Some(5)),
+        ];
+        assert_eq!(guess_partner(&members, "@me:x").as_deref(), Some("@left:x"));
+        assert_eq!(guess_partner(&members[..1], "@me:x"), None);
+    }
+}

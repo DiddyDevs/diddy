@@ -1,0 +1,189 @@
+//! `m.room.server_acl`: which servers may take part in a room. The rules for
+//! `/acl`; reading and writing the event is in `service/slash.rs`.
+
+use crate::slash_commands::AclChange;
+
+/// The content of the event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerAcl {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    pub allow_ip_literals: bool,
+}
+
+impl ServerAcl {
+    /// What a room without the event allows: everything.
+    pub fn open() -> Self {
+        Self {
+            allow: vec!["*".to_owned()],
+            deny: Vec::new(),
+            allow_ip_literals: true,
+        }
+    }
+
+    /// For the room's current state, as `Allowed: … Denied: …`.
+    pub fn summary(&self) -> String {
+        let list = |servers: &[String]| {
+            if servers.is_empty() {
+                "none".to_owned()
+            } else {
+                servers.join(", ")
+            }
+        };
+        format!(
+            "Allowed servers: {}. Denied servers: {}.",
+            list(&self.allow),
+            list(&self.deny)
+        )
+    }
+
+    /// Whether `server` may take part.
+    pub fn permits(&self, server: &str) -> bool {
+        self.allow.iter().any(|pattern| glob_matches(pattern, server))
+            && !self.deny.iter().any(|pattern| glob_matches(pattern, server))
+    }
+}
+
+/// `*` matches any run of characters and `?` one character, as the spec has it.
+pub fn glob_matches(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    // Classic wildcard matching with one backtracking point.
+    let (mut p, mut n) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some((p, n));
+            p += 1;
+        } else if let Some((star_p, star_n)) = star {
+            p = star_p + 1;
+            n = star_n + 1;
+            star = Some((star_p, star_n + 1));
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|ch| *ch == '*')
+}
+
+/// The list after `change`: additions first, then removals, sorted. A room
+/// without the event starts from "everyone is allowed", so denying one server
+/// does not lock out all the others (the empty allow list of the spec).
+pub fn apply_change(current: Option<&ServerAcl>, change: &AclChange) -> ServerAcl {
+    let mut acl = current.cloned().unwrap_or_else(ServerAcl::open);
+    for server in &change.allow {
+        if !acl.allow.contains(server) {
+            acl.allow.push(server.clone());
+        }
+    }
+    for server in &change.deny {
+        if !acl.deny.contains(server) {
+            acl.deny.push(server.clone());
+        }
+    }
+    acl.allow.retain(|server| !change.remove_allow.contains(server));
+    acl.deny.retain(|server| !change.remove_deny.contains(server));
+    acl.allow.sort();
+    acl.deny.sort();
+    acl
+}
+
+/// Refuses a list that would lock out the user's own server: the server would
+/// not accept it, or the room would go dark for the user.
+pub fn check(acl: &ServerAcl, own_server: &str) -> Result<(), String> {
+    if acl.permits(own_server) {
+        Ok(())
+    } else {
+        Err(format!(
+            "That would block your own server, {own_server}. Nothing was changed."
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(allow: &[&str], deny: &[&str], ra: &[&str], rd: &[&str]) -> AclChange {
+        let own = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect();
+        AclChange {
+            allow: own(allow),
+            deny: own(deny),
+            remove_allow: own(ra),
+            remove_deny: own(rd),
+        }
+    }
+
+    #[test]
+    fn wildcards() {
+        assert!(glob_matches("*", "example.org"));
+        assert!(glob_matches("*.example.org", "a.example.org"));
+        assert!(!glob_matches("*.example.org", "example.org"));
+        assert!(glob_matches("exa?ple.org", "example.org"));
+        assert!(glob_matches("*.org", "a.b.org"));
+        assert!(!glob_matches("a*b", "acd"));
+        assert!(glob_matches("a*b*c", "aXbYbZc"));
+        assert!(glob_matches("", ""));
+        assert!(!glob_matches("", "a"));
+    }
+
+    #[test]
+    fn denying_in_a_room_without_a_list_keeps_everyone_else() {
+        let acl = apply_change(None, &change(&[], &["bad.org"], &[], &[]));
+        assert_eq!(acl.allow, ["*"]);
+        assert_eq!(acl.deny, ["bad.org"]);
+        assert!(acl.permits("good.org"));
+        assert!(!acl.permits("bad.org"));
+        assert!(acl.allow_ip_literals);
+    }
+
+    #[test]
+    fn changes_add_remove_and_sort() {
+        let current = ServerAcl {
+            allow: vec!["b.org".into(), "a.org".into()],
+            deny: vec!["x.org".into()],
+            allow_ip_literals: false,
+        };
+        let acl = apply_change(
+            Some(&current),
+            &change(&["c.org", "a.org"], &["w.org"], &["b.org"], &["x.org"]),
+        );
+        assert_eq!(acl.allow, ["a.org", "c.org"]);
+        assert_eq!(acl.deny, ["w.org"]);
+        assert!(!acl.allow_ip_literals);
+    }
+
+    #[test]
+    fn the_own_server_may_not_be_locked_out() {
+        let acl = ServerAcl {
+            allow: vec!["a.org".into()],
+            deny: Vec::new(),
+            allow_ip_literals: true,
+        };
+        assert!(check(&acl, "a.org").is_ok());
+        assert_eq!(
+            check(&acl, "mine.org").unwrap_err(),
+            "That would block your own server, mine.org. Nothing was changed."
+        );
+        let acl = ServerAcl {
+            allow: vec!["*".into()],
+            deny: vec!["mine.*".into()],
+            allow_ip_literals: true,
+        };
+        assert!(check(&acl, "mine.org").is_err());
+        let empty = apply_change(Some(&acl), &change(&[], &[], &["*"], &[]));
+        assert!(empty.allow.is_empty());
+        assert!(check(&empty, "other.org").is_err());
+    }
+
+    #[test]
+    fn the_list_reads_aloud() {
+        assert_eq!(
+            ServerAcl::open().summary(),
+            "Allowed servers: *. Denied servers: none."
+        );
+    }
+}
