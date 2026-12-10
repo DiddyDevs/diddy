@@ -4,8 +4,10 @@
 //! pure functions (caption rules, MIME → kind, preview choice) so it can be
 //! tested without a homeserver. Fetching and uploading live at the bottom.
 
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::attachment::{
@@ -15,7 +17,7 @@ use matrix_sdk::media::{MediaFormat, MediaThumbnailSettings};
 use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
 use matrix_sdk::ruma::events::room::message::{FormattedBody, MessageFormat, MessageType};
 use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
-use matrix_sdk::ruma::{EventId, RoomId, UInt};
+use matrix_sdk::ruma::{EventId, RoomId, TransactionId, UInt};
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
 
 use crate::outgoing::caption_content;
@@ -118,6 +120,55 @@ pub struct UploadProgress {
     pub total: u64,
 }
 
+/// The content key that marks a picture or video as a spoiler (MSC4193, as
+/// the previous client sends it), and the one that says why.
+pub const SPOILER_KEY: &str = "page.codeberg.everypizza.msc4193.spoiler";
+pub const SPOILER_REASON_KEY: &str = "page.codeberg.everypizza.msc4193.spoiler.reason";
+
+/// A picture or video the sender marked as a spoiler: hidden until clicked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spoiler {
+    /// Shown as a tooltip on the "Spoiler" chip.
+    pub reason: Option<String>,
+}
+
+/// Reads the spoiler mark from an event's `content`.
+pub fn spoiler_of(content: &serde_json::Value) -> Option<Spoiler> {
+    (content.get(SPOILER_KEY)? == &serde_json::Value::Bool(true)).then(|| Spoiler {
+        reason: content
+            .get(SPOILER_REASON_KEY)
+            .and_then(|r| r.as_str())
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned),
+    })
+}
+
+/// The extra content of an upload: pictures and videos say whether they are
+/// spoilers (also when they are not, like the previous client), other files
+/// say nothing.
+pub fn spoiler_extra_content(
+    kind: MediaKind,
+    spoiler: bool,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    matches!(kind, MediaKind::Image | MediaKind::Video).then(|| {
+        let mut extra = serde_json::Map::new();
+        extra.insert(SPOILER_KEY.to_owned(), serde_json::Value::Bool(spoiler));
+        extra
+    })
+}
+
+/// Transaction ids of our own uploads marked as spoilers: their local echo
+/// has no event JSON to read the mark from.
+static SPOILER_ECHOES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Whether this local echo is one of our spoiler uploads.
+pub(crate) fn is_spoiler_echo(transaction_id: &str) -> bool {
+    SPOILER_ECHOES
+        .lock()
+        .is_ok_and(|echoes| echoes.contains(transaction_id))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaContent {
     pub kind: MediaKind,
@@ -136,6 +187,8 @@ pub struct MediaContent {
     pub animated: bool,
     /// Set while this is a local echo that is still uploading.
     pub upload: Option<UploadProgress>,
+    /// Hidden behind a "Spoiler" chip until clicked.
+    pub spoiler: Option<Spoiler>,
 }
 
 /// The caption of a media message as defined by the spec: the `body` counts
@@ -281,6 +334,7 @@ fn build(parts: Parts<'_>) -> MediaContent {
         preview,
         animated,
         upload: None,
+        spoiler: None,
     }
 }
 
@@ -435,9 +489,9 @@ pub fn media_summary(media: &MediaContent) -> String {
 pub fn check_upload_size(size: u64, max: Option<u64>) -> Result<()> {
     match max {
         Some(max) if size > max => bail!(
-            "The file is too large: {} (this server accepts up to {}).",
-            format_size(size),
-            format_size(max)
+            "The file size exceeds the limit. Maximum allowed size is {}, but the uploaded file is {}.",
+            format_size(max),
+            format_size(size)
         ),
         _ => Ok(()),
     }
@@ -464,11 +518,8 @@ pub struct ImagePlan {
     pub thumbnail: Option<Thumbnail>,
 }
 
-/// Decodes `bytes` to find the size (with the EXIF rotation applied, as
-/// viewers show it), a blurhash, and a JPEG/PNG thumbnail if the picture is
-/// bigger than [`THUMBNAIL_MAX`]. `None` if the format is not decodable, in
-/// which case the file is sent without these.
-pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
+/// Decodes a picture with its EXIF rotation applied, as viewers show it.
+fn decode_oriented(bytes: &[u8]) -> Option<(image::ImageFormat, image::DynamicImage)> {
     use image::ImageDecoder as _;
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -480,6 +531,27 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
     if let Some(orientation) = orientation {
         picture.apply_orientation(orientation);
     }
+    Some((format, picture))
+}
+
+fn blurhash_of(picture: &image::DynamicImage) -> Option<String> {
+    let small = picture.thumbnail(32, 32).to_rgba8();
+    blurhash::encode(4, 3, small.width(), small.height(), small.as_raw()).ok()
+}
+
+/// The blurhash of a picture that is about to be sent, which stands in for it
+/// while it is marked as a spoiler. `None` if it cannot be decoded. Slow for
+/// big pictures: call it off the UI thread.
+pub fn image_blurhash(bytes: &[u8]) -> Option<String> {
+    blurhash_of(&decode_oriented(bytes)?.1)
+}
+
+/// Decodes `bytes` to find the size (with the EXIF rotation applied, as
+/// viewers show it), a blurhash, and a JPEG/PNG thumbnail if the picture is
+/// bigger than [`THUMBNAIL_MAX`]. `None` if the format is not decodable, in
+/// which case the file is sent without these.
+pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
+    let (format, picture) = decode_oriented(bytes)?;
     let (width, height) = (picture.width(), picture.height());
     let animated = match format {
         image::ImageFormat::Gif => is_animated_gif(bytes),
@@ -487,10 +559,7 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
         _ => false,
     };
 
-    let blurhash = {
-        let small = picture.thumbnail(32, 32).to_rgba8();
-        blurhash::encode(4, 3, small.width(), small.height(), small.as_raw()).ok()
-    };
+    let blurhash = blurhash_of(&picture);
 
     // An animation loses its motion when rescaled, so it goes up as it is.
     let thumbnail = (!animated && (width > THUMBNAIL_MAX.0 || height > THUMBNAIL_MAX.1))
@@ -563,6 +632,8 @@ pub struct AttachmentRequest {
     pub in_reply_to: Option<String>,
     /// People and rooms named in the caption.
     pub mentions: Vec<crate::Mention>,
+    /// Marked as a spoiler (pictures and videos).
+    pub spoiler: bool,
 }
 
 /// Everything needed for the upload, computed off the async runtime.
@@ -710,13 +781,23 @@ impl Core {
                 Some((caption, mentions)) => (Some(caption), mentions),
                 None => (None, None),
             };
+            let extra_content =
+                spoiler_extra_content(kind_for_mime(prepared.mime.as_ref()), request.spoiler);
+            let txn_id = TransactionId::new();
+            if request.spoiler
+                && extra_content.is_some()
+                && let Ok(mut echoes) = SPOILER_ECHOES.lock()
+            {
+                echoes.insert(txn_id.to_string());
+            }
             let config = AttachmentConfig {
+                txn_id: Some(txn_id),
                 info: Some(prepared.info),
                 thumbnail: prepared.thumbnail,
                 caption,
                 mentions,
                 in_reply_to,
-                ..Default::default()
+                extra_content,
             };
             timeline
                 .send_attachment(
@@ -824,8 +905,50 @@ mod tests {
         assert!(check_upload_size(10, Some(10)).is_ok());
         assert!(check_upload_size(11, None).is_ok());
         let err = check_upload_size(60_000_000, Some(50_000_000)).unwrap_err();
-        assert!(err.to_string().contains("60 MB"));
-        assert!(err.to_string().contains("50 MB"));
+        assert_eq!(
+            err.to_string(),
+            "The file size exceeds the limit. Maximum allowed size is 50 MB, \
+             but the uploaded file is 60 MB."
+        );
+    }
+
+    #[test]
+    fn spoilers_are_read_from_the_content() {
+        let marked = serde_json::json!({ "msgtype": "m.image", SPOILER_KEY: true });
+        assert_eq!(spoiler_of(&marked), Some(Spoiler { reason: None }));
+        let with_reason = serde_json::json!({
+            SPOILER_KEY: true,
+            SPOILER_REASON_KEY: " Ending of the film ",
+        });
+        assert_eq!(
+            spoiler_of(&with_reason),
+            Some(Spoiler {
+                reason: Some("Ending of the film".into())
+            })
+        );
+        let blank_reason = serde_json::json!({ SPOILER_KEY: true, SPOILER_REASON_KEY: "  " });
+        assert_eq!(spoiler_of(&blank_reason), Some(Spoiler { reason: None }));
+        // Only a real `true` hides the picture.
+        for content in [
+            serde_json::json!({ SPOILER_KEY: false }),
+            serde_json::json!({ SPOILER_KEY: "true" }),
+            serde_json::json!({ "msgtype": "m.image" }),
+        ] {
+            assert_eq!(spoiler_of(&content), None, "{content}");
+        }
+    }
+
+    #[test]
+    fn pictures_and_videos_say_whether_they_are_spoilers() {
+        let extra = spoiler_extra_content(MediaKind::Image, true).expect("images carry the key");
+        assert_eq!(extra.get(SPOILER_KEY), Some(&serde_json::Value::Bool(true)));
+        let extra = spoiler_extra_content(MediaKind::Video, false).expect("videos carry the key");
+        assert_eq!(
+            extra.get(SPOILER_KEY),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert_eq!(spoiler_extra_content(MediaKind::File, true), None);
+        assert_eq!(spoiler_extra_content(MediaKind::Audio, true), None);
     }
 
     #[test]
@@ -1020,7 +1143,7 @@ mod tests {
         std::fs::write(file.path(), [0u8; 100]).expect("write");
         let on_disk = || AttachmentSource::Path(file.path().to_path_buf());
         let error = prepare(on_disk(), Some(99)).err().expect("too large");
-        assert!(error.to_string().contains("too large"));
+        assert!(error.to_string().contains("exceeds the limit"));
         assert!(prepare(on_disk(), Some(100)).is_ok());
 
         let in_memory = AttachmentSource::Bytes {

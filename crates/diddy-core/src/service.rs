@@ -56,6 +56,8 @@ mod room_intro;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
 
+mod scheduled;
+pub use scheduled::{RoutePreview, ScheduleOutcome, ScheduleRequest};
 mod thread_unread;
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
@@ -142,6 +144,8 @@ struct Inner {
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
     profiles: profiles::Profiles,
+    /// Messages scheduled to be sent later, see [`Core::schedule_message`].
+    scheduled: scheduled::ScheduledState,
     /// Set while [`Core::clear_cache`] runs.
     clearing_cache: AtomicBool,
 }
@@ -223,6 +227,7 @@ impl Core {
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
+                scheduled: Default::default(),
                 clearing_cache: AtomicBool::new(false),
             }),
         };
@@ -634,6 +639,7 @@ impl Core {
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
+            self.spawn(self.clone().watch_scheduled(client.clone())),
         ];
         // Before the first sync, so no incoming verification request or call
         // is missed.
@@ -735,6 +741,7 @@ impl Core {
         self.inner.members.close();
         self.inner.space_listings.clear();
         self.inner.profiles.clear();
+        self.inner.scheduled.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();
