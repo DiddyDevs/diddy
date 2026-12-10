@@ -7,3 +7,5 @@ Before committing: `cargo fmt --all`, `cargo clippy --workspace --all-targets --
 The `ci` profile is what CI runs: unoptimised dependencies and no debug info, so a clean build takes minutes instead of half an hour. Use the default dev profile to run the app.
 
 Every feature ships on Linux, macOS and Windows. If one platform is missing, say which and why in the commit.
+
+Keep `diddy-core` platform-neutral (later mobile clients reuse it): no desktop-only code or `cfg(target_os)` there; see "Dependency rules" in docs/architecture.md.
