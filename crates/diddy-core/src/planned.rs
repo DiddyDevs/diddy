@@ -22,11 +22,8 @@ use crate::service::{Core, CoreFuture};
 
 /// Issue numbers of the open backends.
 pub mod issue {
-    /// Profile card and badges (draft PR #11 has the core half).
-    pub const PROFILE_CARD: u32 = 108;
     /// WebAssembly plugins (draft PR #8), later than 0.1.0.
     pub const PLUGINS: u32 = 107;
-    pub const OWN_PROFILE: u32 = 74;
     pub const DEVICES: u32 = 75;
     pub const IGNORED_USERS: u32 = 76;
     pub const CONTACT_INFO: u32 = 77;
@@ -57,14 +54,6 @@ pub fn not_implemented(feature: &str, issue: u32) -> anyhow::Error {
 /// The body of a planned command.
 fn planned<T: Send + 'static>(feature: &'static str, issue: u32) -> CoreFuture<T> {
     Box::pin(async move { Err(not_implemented(feature, issue)) })
-}
-
-/// The signed-in user's profile.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OwnProfile {
-    pub display_name: Option<String>,
-    /// MXC URI of the profile picture.
-    pub avatar_url: Option<String>,
 }
 
 /// One of the account's devices (sessions).
@@ -112,25 +101,6 @@ pub enum NotifyMode {
 }
 
 impl Core {
-    /// The signed-in user's display name and profile picture (#74).
-    pub fn own_profile(&self) -> CoreFuture<OwnProfile> {
-        planned("The profile", issue::OWN_PROFILE)
-    }
-
-    /// An empty name removes the display name (#74).
-    pub fn set_display_name(&self, _name: String) -> CoreFuture<()> {
-        planned("Changing the display name", issue::OWN_PROFILE)
-    }
-
-    /// Uploads the picture at `path` as the profile picture (#74).
-    pub fn set_avatar(&self, _path: std::path::PathBuf) -> CoreFuture<()> {
-        planned("Changing the profile picture", issue::OWN_PROFILE)
-    }
-
-    pub fn remove_avatar(&self) -> CoreFuture<()> {
-        planned("Removing the profile picture", issue::OWN_PROFILE)
-    }
-
     /// The account's devices, the current one included (#75).
     pub fn devices(&self) -> CoreFuture<Vec<DeviceInfo>> {
         planned("The device list", issue::DEVICES)
@@ -277,17 +247,6 @@ impl Core {
     /// Installs a plugin from a file on disk (#107).
     pub fn install_plugin(&self, _path: std::path::PathBuf) -> CoreFuture<()> {
         planned("Plugins", issue::PLUGINS)
-    }
-
-    /// Whether the profile card is shared with others and where it is
-    /// stored (#108).
-    pub fn profile_data_room(&self) -> CoreFuture<Option<String>> {
-        planned("The profile card", issue::PROFILE_CARD)
-    }
-
-    /// Creates the hidden room that carries profile cards (#108).
-    pub fn create_profile_data_room(&self, _name: String) -> CoreFuture<String> {
-        planned("The profile card", issue::PROFILE_CARD)
     }
 }
 

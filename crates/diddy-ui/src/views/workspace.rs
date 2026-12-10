@@ -9,20 +9,23 @@ use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
+use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
 use super::{CallHeaderButton, CallView, SecurityCenter, Sidebar, SpaceRail};
 use crate::components::{Avatar, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex};
-use crate::emoji::{self, EmojiPicker, EmojiPickerEvent, StickerPicker, StickerPickerEvent};
+use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
+mod autocomplete;
 mod membership;
 mod pages;
+mod profiles;
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -37,8 +40,8 @@ pub struct Workspace {
     typing: TypingNotifier,
     /// Bumped on every edit; an idle timer only fires if it is still current.
     typing_generation: u64,
-    /// Open while the user picks an emoji for the composer.
-    emoji_picker: Option<Entity<EmojiPicker>>,
+    /// Open while the user picks an emoji or sticker for the composer.
+    board: Option<Entity<EmojiBoard>>,
     call_view: Entity<CallView>,
     call_button: Entity<CallHeaderButton>,
     /// Reply/edit mode, the thread panel and the delete dialog.
@@ -57,10 +60,17 @@ pub struct Workspace {
     toolbar_open: bool,
     /// The composer's microphone button and the recording it runs.
     voice: Entity<VoiceRecorderButton>,
-    /// Open while the user picks a sticker for the selected room.
-    sticker_picker: Option<Entity<StickerPicker>>,
     /// The pages shown in place of the room.
     pages: pages::Pages,
+    /// The `@`, `#`, `:` and `/` menu above the composer.
+    autocomplete: Option<autocomplete::Menu>,
+    /// Members of the room, for `@`, once loaded.
+    members: Option<(String, Vec<diddy_core::MemberSummary>)>,
+    members_room: Option<String>,
+    /// People and rooms inserted from the menu into the text being written.
+    mentions: Vec<diddy_core::Mention>,
+    /// The profile card of the user whose name was clicked.
+    profile_card: Option<Entity<ProfileCard>>,
 }
 
 impl Workspace {
@@ -95,6 +105,7 @@ impl Workspace {
             TextInput::new(window, cx)
                 .placeholder("Send a message...")
                 .bare(true)
+                .multiline(true)
                 .text_size(15.)
                 .accepts_attachments(true)
         });
@@ -102,8 +113,32 @@ impl Workspace {
             &composer,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-                InputEvent::Change => this.on_composer_change(cx),
+                InputEvent::PressEnter { shift: false, .. } => {
+                    if !this.accept_autocomplete(window, cx) {
+                        this.send(window, cx)
+                    }
+                }
+                InputEvent::PressTab => {
+                    this.accept_autocomplete(window, cx);
+                }
+                InputEvent::PressDown => this.move_autocomplete(1, cx),
+                InputEvent::PressUp if this.autocomplete.is_some() => {
+                    this.move_autocomplete(-1, cx)
+                }
+                InputEvent::PressEscape if this.autocomplete.is_some() => {
+                    this.close_autocomplete(cx)
+                }
+                InputEvent::PressEscape if this.board.is_some() => {
+                    this.board = None;
+                    cx.notify();
+                }
+                InputEvent::Change => {
+                    if this.composer.read(cx).value().is_empty() {
+                        this.mentions.clear();
+                    }
+                    this.on_composer_change(cx);
+                    this.update_autocomplete(window, cx);
+                }
                 InputEvent::PressUp | InputEvent::PressEscape => {
                     this.on_composer_key(event, window, cx)
                 }
@@ -111,6 +146,11 @@ impl Workspace {
                 _ => {}
             },
         )
+        .detach();
+
+        cx.observe_in(&composer, window, |this, _, window, cx| {
+            this.follow_cursor(window, cx)
+        })
         .detach();
 
         let security = cx.new(|cx| SecurityCenter::new(window, cx));
@@ -150,6 +190,16 @@ impl Workspace {
             window,
             |this, attachments, event: &AttachmentsEvent, window, cx| {
                 match event {
+                    // The composer holds the new text of a message, which is
+                    // not a caption: only the files go out.
+                    AttachmentsEvent::SendRequested if this.is_editing() => {
+                        if let Some(room_id) = this.state.read(cx).selected_room.clone() {
+                            attachments.update(cx, |attachments, cx| {
+                                attachments.send(room_id, None, Vec::new(), None, cx)
+                            });
+                        }
+                    }
+                    AttachmentsEvent::SendRequested => this.send(window, cx),
                     AttachmentsEvent::Sent => this
                         .timeline
                         .update(cx, |timeline, cx| timeline.jump_to_latest(cx)),
@@ -184,7 +234,7 @@ impl Workspace {
             timeline,
             typing: TypingNotifier::default(),
             typing_generation: 0,
-            emoji_picker: None,
+            board: None,
             call_view,
             call_button,
             message_ui: Default::default(),
@@ -195,8 +245,12 @@ impl Workspace {
             notice: None,
             toolbar_open: false,
             voice,
-            sticker_picker: None,
             pages: Default::default(),
+            autocomplete: None,
+            members: None,
+            members_room: None,
+            mentions: Vec::new(),
+            profile_card: None,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -230,98 +284,82 @@ impl Workspace {
         .detach();
     }
 
-    fn toggle_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sticker_picker = None;
-        if self.emoji_picker.take().is_some() {
-            cx.notify();
-            return;
-        }
-        let recents = self
-            .state
-            .read(cx)
-            .core()
-            .data_dir()
-            .join("emoji-recents.json");
-        let picker = cx.new(|cx| EmojiPicker::new(recents, window, cx));
-        cx.subscribe_in(
-            &picker,
-            window,
-            |this, _, event: &EmojiPickerEvent, window, cx| {
-                if let EmojiPickerEvent::Picked(emoji) = event {
-                    this.composer
-                        .update(cx, |input, cx| input.insert(emoji, window, cx));
-                }
-                this.emoji_picker = None;
-                this.composer.focus_handle(cx).focus(window, cx);
-                cx.notify();
-            },
-        )
-        .detach();
-        self.emoji_picker = Some(picker);
-        cx.notify();
-    }
-
-    /// Loads the packs of the selected room and opens the sticker board; a
-    /// click on a sticker sends it. Failures show under the composer.
-    fn toggle_sticker_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.emoji_picker = None;
-        if self.sticker_picker.take().is_some() {
+    /// Opens the emoji board on `tab`, switches to that tab, or closes the
+    /// board if it already shows it. An emoji goes into the text, a click on a
+    /// sticker sends it; failures show under the composer.
+    fn toggle_board(&mut self, tab: BoardTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(board) = self.board.clone() {
+            if board.read(cx).tab() == tab {
+                self.board = None;
+            } else {
+                board.update(cx, |board, cx| board.show(tab, window, cx));
+            }
             cx.notify();
             return;
         }
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
-        let request = self
+        let recents = self
             .state
             .read(cx)
             .core()
-            .sticker_packs(Some(room_id.clone()));
-        cx.spawn_in(window, async move |this, cx| {
-            let packs = request.await;
-            this.update_in(cx, |this, window, cx| {
-                // The user may have switched rooms while the packs loaded.
-                if this.state.read(cx).selected_room.as_deref() != Some(room_id.as_str()) {
-                    return;
-                }
-                match packs {
-                    Ok(packs) => this.open_sticker_picker(packs, window, cx),
-                    Err(err) => this.notice = Some(format!("{err:#}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn open_sticker_picker(
-        &mut self,
-        packs: Vec<diddy_core::StickerPack>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let picker = cx.new(|_| StickerPicker::new(packs));
+            .data_dir()
+            .join("emoji-recents.json");
+        let board = cx.new(|cx| EmojiBoard::new(tab, recents, window, cx));
         cx.subscribe_in(
-            &picker,
+            &board,
             window,
-            |this, _, event: &StickerPickerEvent, window, cx| {
-                let StickerPickerEvent::Picked(sticker) = event;
-                this.sticker_picker = None;
-                if let Some(room_id) = this.state.read(cx).selected_room.clone() {
-                    let request = this
-                        .state
-                        .read(cx)
-                        .core()
-                        .send_sticker(room_id, sticker.clone());
-                    this.show_notice_on_error(request, cx);
+            |this, _, event: &EmojiBoardEvent, window, cx| {
+                match event {
+                    EmojiBoardEvent::Emoji(emoji) => {
+                        this.composer
+                            .update(cx, |input, cx| input.insert(emoji, window, cx));
+                    }
+                    EmojiBoardEvent::Sticker(sticker) => {
+                        if let Some(room_id) = this.state.read(cx).selected_room.clone() {
+                            let reply_to = this.take_reply_target();
+                            let request = this.state.read(cx).core().send_sticker(
+                                room_id,
+                                sticker.clone(),
+                                reply_to,
+                            );
+                            this.show_notice_on_error(request, cx);
+                            this.timeline
+                                .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+                        }
+                    }
+                    EmojiBoardEvent::Dismissed => {}
                 }
+                this.board = None;
                 this.composer.focus_handle(cx).focus(window, cx);
                 cx.notify();
             },
         )
         .detach();
-        self.sticker_picker = Some(picker);
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .sticker_packs(Some(room_id.clone()));
+        let weak = board.downgrade();
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(packs) => {
+                weak.update(cx, |board, cx| board.set_packs(packs, cx)).ok();
+            }
+            Err(err) => {
+                weak.update(cx, |board, cx| board.set_packs(Vec::new(), cx))
+                    .ok();
+                this.update(cx, |this, cx| {
+                    this.notice = Some(format!("{err:#}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        self.board = Some(board);
+        cx.notify();
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
@@ -352,14 +390,14 @@ impl Workspace {
             return;
         }
         let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
-        let state = self.state.read(cx);
-        let Some(room_id) = state.selected_room.clone() else {
+        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
         if body.is_empty() {
             return;
         }
-        let send = state.core().send_text(room_id, body);
+        let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions));
+        let send = self.state.read(cx).core().send_message(room_id, message);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.stop_typing(cx);
@@ -595,6 +633,7 @@ impl Workspace {
                 .id(id)
                 .size(px(32.))
                 .flex_none()
+                .mb(px(8.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -639,17 +678,16 @@ impl Workspace {
         });
         v_flex()
             .flex_none()
+            .relative()
             .px(px(32.))
             // 28 px below: room for the "Seen by" line of the previous client.
             .pb(px(28.))
+            .child(self.attachments.clone())
+            .children(self.render_autocomplete(cx))
             .children(toolbar)
             .child(
-                h_flex()
+                v_flex()
                     .relative()
-                    .min_h(px(50.))
-                    .pl(px(8.))
-                    .pr(px(4.))
-                    .gap(px(4.))
                     .rounded(radius::CARD)
                     .border_1()
                     .border_color(theme.foreground.opacity(0.10))
@@ -661,68 +699,74 @@ impl Workspace {
                         spread_radius: px(0.),
                         inset: false,
                     }])
+                    .children(self.render_mode_bar(cx))
                     .child(
-                        button("attach", Icon::PlusCircle, "Add attachment").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.attachments
-                                    .update(cx, |attachments, cx| attachments.pick_files(cx));
-                            },
-                        )),
+                        h_flex()
+                            .items_end()
+                            .min_h(px(48.))
+                            .pl(px(8.))
+                            .pr(px(4.))
+                            .gap(px(4.))
+                            .child(
+                                button("attach", Icon::PlusCircle, "Add attachment").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.attachments.update(cx, |attachments, cx| {
+                                            attachments.pick_files(cx)
+                                        });
+                                    }),
+                                ),
+                            )
+                            .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                            .child(div().mb(px(8.)).child(self.voice.clone()))
+                            .child(button("format", Icon::Alphabet, "Formatting").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.toolbar_open = !this.toolbar_open;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(button("sticker", Icon::Sticker, "Sticker").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.toggle_board(BoardTab::Sticker, window, cx)
+                                }),
+                            ))
+                            .child(button("emoji", Icon::Smile, "Emoji").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_board(BoardTab::Emoji, window, cx)
+                                },
+                            )))
+                            .child(
+                                div()
+                                    .id("send")
+                                    .size(px(32.))
+                                    .flex_none()
+                                    .mb(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(if has_text {
+                                        theme.primary
+                                    } else {
+                                        theme.foreground.opacity(0.10)
+                                    })
+                                    .text_color(if has_text {
+                                        theme.primary_foreground
+                                    } else {
+                                        theme.foreground.opacity(0.55)
+                                    })
+                                    .tooltip(|_, cx| Tooltip::text("Send", cx))
+                                    .child(icon(Icon::Send, px(24.)))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.send(window, cx)),
+                                    ),
+                            ),
                     )
-                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                    .child(self.voice.clone())
-                    .child(
-                        button("format", Icon::Alphabet, "Formatting").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.toolbar_open = !this.toolbar_open;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(button("sticker", Icon::Sticker, "Sticker").on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_sticker_picker(window, cx)),
-                    ))
-                    .child(button("emoji", Icon::Smile, "Emoji").on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_emoji_picker(window, cx)),
-                    ))
-                    .child(
-                        div()
-                            .id("send")
-                            .size(px(32.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .bg(if has_text {
-                                theme.primary
-                            } else {
-                                theme.foreground.opacity(0.10)
-                            })
-                            .text_color(if has_text {
-                                theme.primary_foreground
-                            } else {
-                                theme.foreground.opacity(0.55)
-                            })
-                            .tooltip(|_, cx| Tooltip::text("Send", cx))
-                            .child(icon(Icon::Send, px(24.)))
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                    )
-                    .children(self.sticker_picker.clone().map(|picker| {
-                        div()
-                            .absolute()
-                            .bottom(px(56.))
-                            .right(px(12.))
-                            .child(picker)
-                    }))
-                    .children(self.emoji_picker.clone().map(|picker| {
-                        div()
-                            .absolute()
-                            .bottom(px(56.))
-                            .right(px(12.))
-                            .child(picker)
-                    })),
+                    .children(
+                        self.board.clone().map(|board| {
+                            div().absolute().bottom(px(56.)).right(px(12.)).child(board)
+                        }),
+                    ),
             )
             .children(self.notice.clone().map(|notice| {
                 div()
@@ -760,16 +804,14 @@ impl Workspace {
             (shown, shown && calls.chat_open)
         };
         let header = self.render_header(&room, cx).into_any_element();
-        // The room's messages: the timeline and what is typed under it.
-        let mode_bar = self.render_mode_bar(cx).map(IntoElement::into_any_element);
+        // The room's messages: the timeline and what is typed under it (the
+        // composer holds the reply bar and the staged files).
         let composer = self.render_composer(cx).into_any_element();
         let mut messages = Some(
             v_flex()
                 .flex_1()
                 .min_h_0()
                 .child(self.timeline.clone())
-                .children(mode_bar)
-                .child(self.attachments.clone())
                 .child(composer),
         );
         let column = if call_view {
@@ -928,6 +970,7 @@ impl Render for Workspace {
             .child(self.room_menu.clone())
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
+            .children(self.profile_card.clone())
             .children(self.viewer.clone())
     }
 }
@@ -948,8 +991,9 @@ impl Workspace {
         let text = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
         let caption = (!text.is_empty()).then_some(text);
         let reply_to = self.take_reply_target();
+        let mentions = std::mem::take(&mut self.mentions);
         self.attachments.update(cx, |attachments, cx| {
-            attachments.send(room_id, caption, reply_to, cx)
+            attachments.send(room_id, caption, mentions, reply_to, cx)
         });
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));

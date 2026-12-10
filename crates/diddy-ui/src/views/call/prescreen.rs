@@ -23,7 +23,7 @@ impl CallView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let state = self.state.clone();
-        let (prefs, chat_open, joining, error, elsewhere, users) = {
+        let (prefs, chat_open, joining, error, elsewhere, blocked, users) = {
             let state = state.read(cx);
             let mut seen = std::collections::HashSet::new();
             let users: Vec<String> = state
@@ -42,6 +42,7 @@ impl CallView {
                     .calls
                     .active_room()
                     .is_some_and(|room| room != room_id),
+                state.calls.call_blocked_in(room_id),
                 users,
             )
         };
@@ -283,7 +284,8 @@ impl CallView {
                         .text_size(px(font_size::BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .when(connecting, |el| el.opacity(0.7))
-                        .when(!connecting, |el| {
+                        .when(blocked.is_some() && !connecting, |el| el.opacity(0.4))
+                        .when(blocked.is_none() && !connecting, |el| {
                             el.cursor_pointer()
                                 .hover(|el| el.bg(theme.primary_hover))
                                 .on_click({
@@ -328,6 +330,8 @@ impl CallView {
 
         let message = if let Some(error) = error {
             Some((error, theme.danger))
+        } else if let Some(reason) = blocked.clone() {
+            Some((reason, theme.warning))
         } else if elsewhere {
             Some((
                 "You're in another call \u{2014} Joining will end it for you.".to_owned(),

@@ -1,0 +1,475 @@
+//! The profile I/O against a mock homeserver on the loopback interface: what
+//! the history scan asks for and picks, how a profile is written into the
+//! different kinds of options rooms, and what a save sends.
+//!
+//! Decrypting is the SDK's job and not covered: here an event that cannot be
+//! decrypted only has to be skipped.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::config::SyncSettings;
+use matrix_sdk::ruma::api::MatrixVersion;
+use matrix_sdk::ruma::{device_id, user_id};
+use matrix_sdk::{SessionMeta, SessionTokens};
+
+use super::*;
+use crate::AppPaths;
+
+const ROOM: &str = "!options:mock";
+const ME: &str = "@me:mock";
+const ALICE: &str = "@alice:mock";
+
+#[test]
+fn the_scan_asks_for_one_sender_and_takes_the_newest_profile() {
+    let server = MockServer::start(RoomKind::default());
+    server.set_history(vec![
+        // Cannot be decrypted: skipped, not an error.
+        event(
+            "m.room.encrypted",
+            ALICE,
+            None,
+            3_000,
+            json!({"algorithm": "m.megolm.v1.aes-sha2"}),
+        ),
+        // Message mode, newer than the state event below.
+        event(
+            PROFILE_EVENT,
+            ALICE,
+            None,
+            2_000,
+            json!({"v": 1, "bio": "from a message", KEY_FIELD: ALICE}),
+        ),
+        event(
+            PROFILE_EVENT,
+            ALICE,
+            Some(ALICE),
+            1_000,
+            json!({"v": 1, "bio": "from state"}),
+        ),
+    ]);
+
+    let found = run(&server, async |client| {
+        let room = options_rooms(&client).remove(0);
+        scan_profile(&room, user_id!("@alice:mock")).await.unwrap()
+    });
+
+    let profile = profile::pick_newest_profile(&[found]).unwrap();
+    assert_eq!(profile.bio.as_deref(), Some("from a message"));
+    let filter = server.filters().pop().expect("history was asked for");
+    assert_eq!(filter["types"], json!([PROFILE_EVENT, "m.room.encrypted"]));
+    assert_eq!(filter["senders"], json!([ALICE]));
+}
+
+#[test]
+fn a_profile_written_for_somebody_else_is_ignored() {
+    let server = MockServer::start(RoomKind::default());
+    server.set_history(vec![event(
+        PROFILE_EVENT,
+        ALICE,
+        None,
+        1_000,
+        json!({"v": 1, "bio": "forged", KEY_FIELD: ME}),
+    )]);
+    let found = run(&server, async |client| {
+        let room = options_rooms(&client).remove(0);
+        scan_profile(&room, user_id!("@me:mock")).await.unwrap()
+    });
+    assert!(found.is_none());
+}
+
+#[test]
+fn an_unencrypted_marked_room_gets_a_state_event() {
+    let server = MockServer::start(RoomKind::default());
+    write(&server);
+    assert_eq!(server.writes(), [format!("PUT state/{PROFILE_EVENT}/{ME}")],);
+}
+
+#[test]
+fn refused_state_writes_fall_back_to_a_message() {
+    let server = MockServer::start(RoomKind {
+        forbid_state: true,
+        ..RoomKind::default()
+    });
+    write(&server);
+    assert_eq!(
+        server.writes(),
+        [
+            format!("PUT state/{PROFILE_EVENT}/{ME}"),
+            format!("PUT send/{PROFILE_EVENT}"),
+        ],
+    );
+    assert_eq!(server.sent()[KEY_FIELD], ME);
+}
+
+#[test]
+fn a_room_without_the_marker_gets_a_message() {
+    let server = MockServer::start(RoomKind {
+        unmarked: true,
+        ..RoomKind::default()
+    });
+    write(&server);
+    assert_eq!(server.writes(), [format!("PUT send/{PROFILE_EVENT}")]);
+}
+
+#[test]
+fn an_encrypted_room_gets_an_encrypted_message_and_no_state() {
+    let server = MockServer::start(RoomKind {
+        encrypted: true,
+        ..RoomKind::default()
+    });
+    write(&server);
+    assert_eq!(server.writes(), ["PUT send/m.room.encrypted"]);
+    assert!(server.sent().get(KEY_FIELD).is_none(), "{}", server.sent());
+}
+
+#[test]
+fn saving_a_name_and_removing_the_picture_touch_only_the_matrix_profile() {
+    let server = MockServer::start(RoomKind::default());
+    let outcome = run(&server, async |client| {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+        let update = ProfileUpdate {
+            display_name: Some("  New name ".into()),
+            avatar: Some(AvatarUpdate::Remove),
+            ..ProfileUpdate::default()
+        };
+        let outcome = core.save_own_profile(&client, ME, update).await.unwrap();
+        // The core owns a runtime of its own, which must not be dropped here.
+        tokio::task::spawn_blocking(move || drop(core))
+            .await
+            .unwrap();
+        outcome
+    });
+    assert_eq!(outcome.shared_rooms, 0);
+    assert_eq!(
+        server.writes(),
+        [
+            format!("PUT profile/{ME}/displayname"),
+            format!("PUT profile/{ME}/avatar_url"),
+        ],
+    );
+}
+
+#[test]
+fn a_new_options_room_is_private_marked_and_tagged() {
+    let request = options_room_request("  ").unwrap();
+    assert_eq!(request.name.as_deref(), Some(OPTIONS_ROOM_NAME));
+    assert!(profile::is_options_room(None, request.topic.as_deref()));
+    assert_eq!(request.visibility, Visibility::Private);
+    let marker: Value = request.initial_state[0].deserialize_as_unchecked().unwrap();
+    assert_eq!(marker["type"], OPTIONS_MARKER_EVENT);
+    let levels: Value = request
+        .power_level_content_override
+        .unwrap()
+        .deserialize_as_unchecked()
+        .unwrap();
+    assert_eq!(levels["events"][PROFILE_EVENT], 0);
+    assert_eq!(levels["events"][BADGE_AWARD_EVENT], 100);
+    assert!(levels.get("users").is_none(), "room version 12 refuses it");
+    assert_eq!(
+        options_room_request("Profiles").unwrap().name.as_deref(),
+        Some("Profiles")
+    );
+}
+
+// ---- helpers -----------------------------------------------------------------
+
+/// Writes a small profile of `@me:mock` into the options room.
+fn write(server: &MockServer) {
+    run(server, async |client| {
+        let room = options_rooms(&client).remove(0);
+        write_to_room(&client, &room, ME, &json!({"v": 1, "bio": "hi"}))
+            .await
+            .unwrap();
+    });
+}
+
+/// Signs a client in at the mock, syncs the options room and runs `test`.
+fn run<T>(server: &MockServer, test: impl AsyncFnOnce(Client) -> T) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5 * 60), async {
+                crate::call::install_tls_provider();
+                let client = Client::builder()
+                    .homeserver_url(&server.url)
+                    .server_versions([MatrixVersion::V1_11])
+                    .build()
+                    .await
+                    .unwrap();
+                client
+                    .restore_session(MatrixSession {
+                        meta: SessionMeta {
+                            user_id: user_id!("@me:mock").to_owned(),
+                            device_id: device_id!("DEVICE").to_owned(),
+                        },
+                        tokens: SessionTokens {
+                            access_token: "token".into(),
+                            refresh_token: None,
+                        },
+                    })
+                    .await
+                    .unwrap();
+                client.sync_once(SyncSettings::default()).await.unwrap();
+                test(client).await
+            })
+            .await
+            .expect("the test did not finish")
+        })
+}
+
+fn event(kind: &str, sender: &str, state_key: Option<&str>, ts: u64, content: Value) -> Value {
+    let mut event = json!({
+        "type": kind,
+        "sender": sender,
+        "event_id": format!("$event{ts}"),
+        "room_id": ROOM,
+        "origin_server_ts": ts,
+        "content": content,
+    });
+    if let Some(key) = state_key {
+        event["state_key"] = json!(key);
+    }
+    event
+}
+
+// ---- the mock server ---------------------------------------------------------
+
+/// What kind of options room the mock has. The default is unencrypted and
+/// marked, and lets members write their state.
+#[derive(Clone, Copy, Default)]
+struct RoomKind {
+    encrypted: bool,
+    unmarked: bool,
+    forbid_state: bool,
+}
+
+#[derive(Default)]
+struct ServerState {
+    /// Newest first, as `/messages?dir=b` answers.
+    history: Vec<Value>,
+    filters: Vec<Value>,
+    writes: Vec<String>,
+    sent: Value,
+}
+
+struct MockServer {
+    url: String,
+    state: Arc<Mutex<ServerState>>,
+}
+
+impl MockServer {
+    fn start(kind: RoomKind) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(Mutex::new(ServerState::default()));
+        let shared = state.clone();
+        // Runs until the test process exits.
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let state = shared.clone();
+                std::thread::spawn(move || serve(stream, kind, &state));
+            }
+        });
+        Self { url, state }
+    }
+
+    fn set_history(&self, history: Vec<Value>) {
+        self.state.lock().unwrap().history = history;
+    }
+
+    fn filters(&self) -> Vec<Value> {
+        self.state.lock().unwrap().filters.clone()
+    }
+
+    /// Changing requests about the profile, without the transaction ids.
+    fn writes(&self) -> Vec<String> {
+        self.state.lock().unwrap().writes.clone()
+    }
+
+    /// The content of the last message sent.
+    fn sent(&self) -> Value {
+        self.state.lock().unwrap().sent.clone()
+    }
+}
+
+fn serve(stream: TcpStream, kind: RoomKind, state: &Mutex<ServerState>) -> Option<()> {
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line).ok()?;
+    let mut parts = request_line.split(' ');
+    let method = parts.next()?.to_owned();
+    let target = matrix_sdk::reqwest::Url::parse(&format!("http://mock{}", parts.next()?)).ok()?;
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let Some((name, value)) = line.trim().split_once(':') else {
+            break;
+        };
+        if name.eq_ignore_ascii_case("content-length") {
+            length = value.trim().parse().ok()?;
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+
+    let (status, response) = answer(&method, &target, body, kind, state);
+    let response = response.to_string();
+    write!(
+        reader.get_mut(),
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        response.len()
+    )
+    .ok()
+}
+
+fn answer(
+    method: &str,
+    target: &matrix_sdk::reqwest::Url,
+    body: Value,
+    kind: RoomKind,
+    state: &Mutex<ServerState>,
+) -> (&'static str, Value) {
+    let ok = |value| ("200 OK", value);
+    let not_found = || {
+        (
+            "404 Not Found",
+            json!({"errcode": "M_NOT_FOUND", "error": "not found"}),
+        )
+    };
+    let path = percent_decode(target.path());
+    let mut state = state.lock().unwrap();
+    if path.ends_with("/sync") {
+        return ok(sync_response(kind));
+    }
+    if path.ends_with("/messages") {
+        let filter = target
+            .query_pairs()
+            .find(|(name, _)| name == "filter")
+            .map(|(_, value)| serde_json::from_str(&value).unwrap_or(Value::Null))
+            .unwrap_or_default();
+        state.filters.push(filter);
+        return ok(json!({"start": "start", "chunk": state.history}));
+    }
+    if path.ends_with("/members") {
+        return ok(json!({"chunk": [member(ME), member(ALICE)]}));
+    }
+    if path.ends_with("/keys/upload") {
+        return ok(json!({"one_time_key_counts": {}}));
+    }
+    if path.ends_with("/keys/query") || path.ends_with("/keys/claim") {
+        return ok(json!({}));
+    }
+    if let Some((_, rest)) = path.split_once(&format!("/rooms/{ROOM}/")) {
+        if let Some(event) = rest.strip_prefix("state/") {
+            let (event_type, key) = event.split_once('/').unwrap_or((event, ""));
+            if method == "PUT" {
+                state.writes.push(format!("PUT state/{event_type}/{key}"));
+                return if kind.forbid_state {
+                    (
+                        "403 Forbidden",
+                        json!({"errcode": "M_FORBIDDEN", "error": "no"}),
+                    )
+                } else {
+                    ok(json!({"event_id": "$state"}))
+                };
+            }
+            return match event_type {
+                "m.room.encryption" if kind.encrypted => {
+                    ok(json!({"algorithm": "m.megolm.v1.aes-sha2"}))
+                }
+                OPTIONS_MARKER_EVENT if !kind.unmarked => ok(json!({"v": 1})),
+                _ => not_found(),
+            };
+        }
+        if let Some(send) = rest.strip_prefix("send/") {
+            let event_type = send.split('/').next().unwrap_or_default();
+            state.writes.push(format!("PUT send/{event_type}"));
+            state.sent = body;
+            return ok(json!({"event_id": "$sent"}));
+        }
+    }
+    if let Some((_, field)) = path.split_once("/profile/") {
+        if method != "GET" {
+            state.writes.push(format!("{method} profile/{field}"));
+        }
+        return ok(json!({}));
+    }
+    if path.contains("/account_data/") && method == "GET" {
+        return not_found();
+    }
+    ok(json!({}))
+}
+
+/// Matrix paths carry `!`, `@` and `:`, which may arrive percent-encoded.
+fn percent_decode(path: &str) -> String {
+    let mut out = Vec::with_capacity(path.len());
+    let mut bytes = path.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%'
+            && let (Some(high), Some(low)) = (bytes.next(), bytes.next())
+            && let Ok(decoded) = u8::from_str_radix(&String::from_utf8_lossy(&[high, low]), 16)
+        {
+            out.push(decoded);
+            continue;
+        }
+        out.push(byte);
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn member(user: &str) -> Value {
+    event(
+        "m.room.member",
+        user,
+        Some(user),
+        10,
+        json!({"membership": "join"}),
+    )
+}
+
+fn sync_response(kind: RoomKind) -> Value {
+    let mut state = vec![
+        event(
+            "m.room.create",
+            ME,
+            Some(""),
+            1,
+            json!({"creator": ME, "room_version": "10"}),
+        ),
+        member(ME),
+        member(ALICE),
+        event(
+            "m.room.name",
+            ME,
+            Some(""),
+            2,
+            json!({"name": OPTIONS_ROOM_NAME}),
+        ),
+    ];
+    if kind.encrypted {
+        state.push(event(
+            "m.room.encryption",
+            ME,
+            Some(""),
+            3,
+            json!({"algorithm": "m.megolm.v1.aes-sha2"}),
+        ));
+    }
+    json!({
+        "next_batch": "next",
+        "rooms": {"join": {ROOM: {
+            "state": {"events": state},
+            "timeline": {"events": [], "limited": false},
+        }}},
+    })
+}

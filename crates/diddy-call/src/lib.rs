@@ -15,6 +15,7 @@
 //!
 //! No GPUI and no `matrix-sdk` types in the public data types.
 
+pub mod event_types;
 pub mod model;
 pub mod pcm;
 pub mod video;
