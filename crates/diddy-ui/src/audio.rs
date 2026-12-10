@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow};
-pub use diddy_audio::{AppSound, AudioConfig, AudioPlayer, Clip, ClipId, PcmClip, Soundboard};
+pub use diddy_audio::{
+    AppSound, AudioConfig, AudioPlayer, Clip, ClipId, CustomSounds, PcmClip, Soundboard,
+};
 use diddy_core::ClipAudio;
 use diddy_core::settings::{CallDeviceKind, Settings};
 use gpui::{App, Global, PathPromptOptions, Task};
@@ -85,13 +87,19 @@ pub fn device_changed(kind: CallDeviceKind, cx: &App) {
 pub struct Audio {
     pub player: AudioPlayer,
     pub soundboard: Soundboard,
+    /// Own files that replace app sounds on this device.
+    pub custom_sounds: CustomSounds,
 }
 
 impl Audio {
     pub fn new(data_dir: &Path) -> Self {
+        let player = AudioPlayer::default();
+        let custom_sounds = CustomSounds::new(data_dir);
+        player.set_custom_sounds(custom_sounds.clone());
         Self {
-            player: AudioPlayer::default(),
+            player,
             soundboard: Soundboard::new(data_dir),
+            custom_sounds,
         }
     }
 }

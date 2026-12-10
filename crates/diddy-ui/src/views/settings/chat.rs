@@ -3,12 +3,14 @@
 use chrono::{Datelike, Local};
 use diddy_core::settings::{MessageLayout, MessageSpacing, format_date};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, SharedString, Window};
+use gpui::{AnyElement, Context, FontWeight, SharedString, Window, deferred, div, px};
 
 use super::SettingsView;
-use super::kit::{self, card, row, row_with, section, segmented, switch_row};
-use crate::components::{InputEvent, TextInput};
+use super::kit::{self, Tone, card, fs, row, row_with, section, segmented, switch_row};
+use crate::components::{InputEvent, TextInput, h_flex, v_flex};
+use crate::icons::Icon;
 use crate::settings as prefs;
+use crate::theme::ActiveTheme as _;
 
 /// The presets of "Date Format"; the empty one is "Custom".
 pub const DATE_PRESETS: [&str; 6] = [
@@ -41,15 +43,15 @@ pub struct ChatState {
 impl ChatState {
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let custom_date = cx.new(|cx| TextInput::new(window, cx).placeholder("D MMM YYYY"));
-        cx.subscribe(&custom_date, |_, input, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                let pattern = input.read(cx).value().to_owned();
-                if !pattern.trim().is_empty() {
-                    prefs::edit(cx, |s| s.date_format = pattern);
-                }
-                cx.notify();
-            }
-        })
+        // Typing only changes the field; Save or Enter stores the pattern.
+        cx.subscribe(
+            &custom_date,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => this.save_custom_date(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
         .detach();
         let stored = prefs::current(cx).date_format;
         let custom = !DATE_PRESETS.contains(&stored.as_str());
@@ -61,7 +63,113 @@ impl ChatState {
     }
 }
 
+/// Whether "Hide Typing & Read Receipts" shows as on: only when neither is
+/// sent.
+pub fn hides_activity(send_typing: bool, send_read_receipts: bool) -> bool {
+    !send_typing && !send_read_receipts
+}
+
+/// The custom pattern Save would store: the typed one, trimmed, if it differs
+/// from the stored one and is not empty.
+pub fn custom_date_change(typed: &str, stored: &str) -> Option<String> {
+    let typed = typed.trim();
+    (!typed.is_empty() && typed != stored).then(|| typed.to_owned())
+}
+
+/// The help of the custom date format: tokens and what they print, by group.
+pub const DATE_TOKENS: [(&str, &[(&str, &str)]); 4] = [
+    (
+        "Year",
+        &[("YY", "Two-digit year"), ("YYYY", "Four-digit year")],
+    ),
+    (
+        "Month",
+        &[
+            ("M", "The month"),
+            ("MM", "Two-digit month"),
+            ("MMM", "Short month name"),
+            ("MMMM", "Full month name"),
+        ],
+    ),
+    (
+        "Day of the Month",
+        &[
+            ("D", "Day of the month"),
+            ("DD", "Two-digit day of the month"),
+        ],
+    ),
+    (
+        "Day of the Week",
+        &[
+            ("d", "Day of the week (Sunday = 0)"),
+            ("dd", "Two-letter day name"),
+            ("ddd", "Short day name"),
+            ("dddd", "Full day name"),
+        ],
+    ),
+];
+
 impl SettingsView {
+    fn save_custom_date(&mut self, cx: &mut Context<Self>) {
+        let typed = self.chat.custom_date.read(cx).value().to_owned();
+        let stored = prefs::current(cx).date_format;
+        if let Some(pattern) = custom_date_change(&typed, &stored) {
+            prefs::edit(cx, |s| s.date_format = pattern);
+        }
+        cx.notify();
+    }
+
+    fn reset_custom_date(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stored = prefs::current(cx).date_format;
+        self.chat
+            .custom_date
+            .update(cx, |input, cx| input.set_value(stored, window, cx));
+        cx.notify();
+    }
+
+    /// The field of a custom date format with its help (or, after a change,
+    /// reset) button inside and Save after it.
+    fn custom_date_field(
+        &mut self,
+        stored: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let typed = self.chat.custom_date.read(cx).value().to_owned();
+        let changed = custom_date_change(&typed, stored).is_some();
+        let edited = typed.trim() != stored;
+        let inner_button = if edited {
+            kit::icon_square(cx, "date-format-reset", Icon::Cross)
+                .size(px(24.))
+                .on_click(cx.listener(|this, _, window, cx| this.reset_custom_date(window, cx)))
+                .into_any_element()
+        } else {
+            date_help(cx, window)
+        };
+        let input = h_flex()
+            .w_full()
+            .gap(px(8.))
+            .child(div().flex_1().child(self.chat.custom_date.clone()))
+            .child(inner_button);
+        let save = if changed {
+            kit::button(
+                cx,
+                "date-format-save",
+                "Save",
+                Tone::Primary,
+                cx.listener(|this, _, _, cx| this.save_custom_date(cx)),
+            )
+        } else {
+            kit::disabled_button(cx, "date-format-save", "Save", Tone::Secondary)
+        };
+        h_flex()
+            .w_full()
+            .gap(px(8.))
+            .child(div().flex_1().child(kit::field(cx, input)))
+            .child(save.h(px(40.)))
+            .into_any_element()
+    }
+
     pub(super) fn chat_page(
         &mut self,
         window: &mut Window,
@@ -167,7 +275,7 @@ impl SettingsView {
                     cx,
                     "url-preview-enc",
                     "Url Preview in Encrypted Room",
-                    None,
+                    Some("Diddy reads the page itself, the link is not sent to your homeserver."),
                     s.url_preview_encrypted,
                     |v, _, cx| prefs::edit(cx, |s| s.url_preview_encrypted = v),
                 ),
@@ -206,19 +314,18 @@ impl SettingsView {
                 ),
                 switch_row(
                     cx,
-                    "send-typing",
-                    "Send Typing Notifications",
-                    Some("Let others see when you are typing."),
-                    s.send_typing_notifications,
-                    |v, _, cx| prefs::edit(cx, |s| s.send_typing_notifications = v),
-                ),
-                switch_row(
-                    cx,
-                    "send-receipts",
-                    "Send Read Receipts",
-                    Some("Let others see which messages you have read."),
-                    s.send_read_receipts,
-                    |v, _, cx| prefs::edit(cx, |s| s.send_read_receipts = v),
+                    "hide-activity",
+                    "Hide Typing & Read Receipts",
+                    Some(
+                        "Turn off both typing status and read receipts to keep your activity private.",
+                    ),
+                    hides_activity(s.send_typing_notifications, s.send_read_receipts),
+                    |hide, _, cx| {
+                        prefs::edit(cx, |s| {
+                            s.send_typing_notifications = !hide;
+                            s.send_read_receipts = !hide;
+                        })
+                    },
                 ),
             ],
         );
@@ -265,7 +372,7 @@ impl SettingsView {
             },
         );
         let date_row = if custom {
-            let field = kit::field(cx, self.chat.custom_date.clone());
+            let field = self.custom_date_field(&s.date_format, window, cx);
             row_with(
                 cx,
                 "Date Format",
@@ -290,10 +397,108 @@ impl SettingsView {
                 date_row,
             ],
         );
-        let date_time = section(
-            "Date & Time",
-            vec![date_time, kit::not_applied(cx, "The date format is")],
-        );
+        let date_time = section("Date & Time", vec![date_time]);
         vec![messages, timeline, media, editor, date_time]
+    }
+}
+
+/// The info button inside the custom date field and the "Formatting" menu
+/// it opens above itself.
+fn date_help(cx: &mut gpui::App, window: &mut Window) -> AnyElement {
+    let open = window.use_keyed_state("date-format-help", cx, |_, _| false);
+    let is_open = *open.read(cx);
+    let theme = cx.theme().clone();
+    let toggle = open.clone();
+    let close = open.clone();
+    div()
+        .relative()
+        .flex_none()
+        .child(
+            kit::icon_square(cx, "date-format-help-button", Icon::Info)
+                .size(px(24.))
+                .opacity(if is_open { 1. } else { 0.6 })
+                .on_click(move |_, _, cx| {
+                    toggle.update(cx, |open, cx| {
+                        *open = !*open;
+                        cx.notify();
+                    })
+                }),
+        )
+        .when(is_open, |el| {
+            el.child(deferred(
+                v_flex()
+                    .absolute()
+                    .bottom(px(32.))
+                    .right_0()
+                    .w(px(220.))
+                    .max_h(px(420.))
+                    .p(px(8.))
+                    .gap(px(8.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .shadow_lg()
+                    .occlude()
+                    .on_mouse_down_out(move |_, _, cx| {
+                        close.update(cx, |open, cx| {
+                            *open = false;
+                            cx.notify();
+                        })
+                    })
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .text_size(fs(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Formatting"),
+                    )
+                    .children(DATE_TOKENS.iter().map(|(group, tokens)| {
+                        v_flex()
+                            .px(px(4.))
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(fs(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(*group),
+                            )
+                            .children(tokens.iter().map(|(token, meaning)| {
+                                h_flex().text_size(fs(13.)).child(*token).child(
+                                    div()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!(": {meaning}")),
+                                )
+                            }))
+                    })),
+            ))
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_is_hidden_only_when_both_are_off() {
+        assert!(hides_activity(false, false));
+        assert!(!hides_activity(true, false));
+        assert!(!hides_activity(false, true));
+        assert!(!hides_activity(true, true));
+    }
+
+    #[test]
+    fn save_takes_a_changed_non_empty_pattern() {
+        assert_eq!(
+            custom_date_change("DD.MM.YYYY", "D MMM YYYY").as_deref(),
+            Some("DD.MM.YYYY")
+        );
+        assert_eq!(
+            custom_date_change("  DD.MM  ", "D").as_deref(),
+            Some("DD.MM")
+        );
+        assert_eq!(custom_date_change("D MMM YYYY", "D MMM YYYY"), None);
+        assert_eq!(custom_date_change("   ", "D MMM YYYY"), None);
     }
 }

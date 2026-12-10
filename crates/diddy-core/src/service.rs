@@ -43,6 +43,7 @@ mod accounts;
 mod create_space;
 pub use accounts::SwitchedAccount;
 
+mod ignored_users;
 mod members;
 mod membership;
 mod message_actions;
@@ -290,6 +291,18 @@ impl Core {
     pub fn logout(&self) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.logout_inner().await })
+    }
+
+    /// The access token of the signed-in session, for Settings → Developer
+    /// Tools' "Copy".
+    pub fn access_token(&self) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            core.client()
+                .await?
+                .access_token()
+                .context("The session has no access token.")
+        })
     }
 
     pub fn install_update(&self, asset: UpdateAsset) -> CoreFuture<UpdateOutcome> {

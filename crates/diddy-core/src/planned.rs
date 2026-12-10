@@ -25,11 +25,9 @@ pub mod issue {
     /// WebAssembly plugins (draft PR #8), later than 0.1.0.
     pub const PLUGINS: u32 = 107;
     pub const DEVICES: u32 = 75;
-    pub const IGNORED_USERS: u32 = 76;
     pub const CONTACT_INFO: u32 = 77;
     pub const ACCOUNT_DATA: u32 = 78;
     pub const EMOJI_PACKS: u32 = 80;
-    pub const KEY_EXPORT: u32 = 81;
     pub const TRANSLATIONS: u32 = 82;
     pub const AGENT_WATCH: u32 = 83;
     pub const PUSH_TO_TALK: u32 = 84;
@@ -94,19 +92,6 @@ impl Core {
         planned("Signing out devices", issue::DEVICES)
     }
 
-    /// Matrix IDs on the account's ignore list (#76).
-    pub fn ignored_users(&self) -> CoreFuture<Vec<String>> {
-        planned("The list of blocked users", issue::IGNORED_USERS)
-    }
-
-    pub fn ignore_user(&self, _user_id: String) -> CoreFuture<()> {
-        planned("Blocking users", issue::IGNORED_USERS)
-    }
-
-    pub fn unignore_user(&self, _user_id: String) -> CoreFuture<()> {
-        planned("Unblocking users", issue::IGNORED_USERS)
-    }
-
     /// The account's email addresses and phone numbers (#77).
     pub fn third_party_ids(&self) -> CoreFuture<Vec<ThirdPartyId>> {
         planned("Contact information", issue::CONTACT_INFO)
@@ -142,24 +127,6 @@ impl Core {
         _content: String,
     ) -> CoreFuture<()> {
         planned("The account data editor", issue::ACCOUNT_DATA)
-    }
-
-    /// Writes the room keys to an encrypted file (#81).
-    pub fn export_room_keys(
-        &self,
-        _path: std::path::PathBuf,
-        _passphrase: String,
-    ) -> CoreFuture<()> {
-        planned("Exporting encryption keys", issue::KEY_EXPORT)
-    }
-
-    /// Reads room keys from a file; returns how many were imported (#81).
-    pub fn import_room_keys(
-        &self,
-        _path: std::path::PathBuf,
-        _passphrase: String,
-    ) -> CoreFuture<u64> {
-        planned("Importing encryption keys", issue::KEY_EXPORT)
     }
 
     /// Adds an image to the user's own emoji pack (#80).
