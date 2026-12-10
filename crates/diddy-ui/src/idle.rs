@@ -1,11 +1,19 @@
 //! Feeds keyboard and mouse activity into [`AppState`] and polls for
 //! inactivity, which publishes the user as idle until they return.
 //!
-//! Only input that reaches Diddy counts: GPUI has no system-wide idle time, so
-//! working in another application for [`IDLE_AFTER`] also reads as idle.
+//! The user is idle after [`IDLE_AFTER`] without input to Diddy *and* without
+//! input anywhere else on the computer. GPUI only sees its own windows, so the
+//! system-wide part comes from [`diddy_idle`]: Windows, macOS, Linux/X11 and
+//! Linux/Wayland compositors with `ext-idle-notify-v1`. Where there is no such
+//! source (GNOME on Wayland) only Diddy's own input counts, and working in
+//! another application for [`IDLE_AFTER`] also reads as idle.
+//!
+//! Input to Diddy returns the user to online at once; input elsewhere is
+//! noticed by the next poll ([`POLL_EVERY`]).
 
 use std::time::Duration;
 
+use diddy_idle::SystemIdle;
 use gpui::prelude::*;
 use gpui::{
     App, DispatchPhase, Entity, MouseDownEvent, MouseEvent, MouseMoveEvent, ScrollEvent, Window,
@@ -17,7 +25,28 @@ use crate::AppState;
 /// Time without input after which the user counts as idle.
 pub(crate) const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
 
-const POLL_EVERY: Duration = Duration::from_secs(30);
+/// Reading the system idle time costs a few microseconds (a round trip to the X
+/// server at most), so this can be short: it is how long it takes to notice
+/// that the user is back when they only used other applications.
+const POLL_EVERY: Duration = Duration::from_secs(5);
+
+/// Environment variable that shortens [`IDLE_AFTER`] to this many seconds, to
+/// try the feature without waiting ten minutes. Read by debug builds only; the
+/// release build ignores it.
+const IDLE_AFTER_ENV: &str = "DIDDY_IDLE_AFTER_SECS";
+
+/// The idle timeout: [`IDLE_AFTER`], or the test override in debug builds.
+pub(crate) fn idle_after() -> Duration {
+    if cfg!(debug_assertions)
+        && let Some(secs) = std::env::var(IDLE_AFTER_ENV)
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|secs| *secs > 0)
+    {
+        return Duration::from_secs(secs);
+    }
+    IDLE_AFTER
+}
 
 /// Watches the keyboard and starts the poll timer. Both live as long as the
 /// app, so the user also goes idle while the window is closed to the tray.
@@ -30,10 +59,12 @@ pub(crate) fn init(cx: &mut App) {
     })
     .detach();
 
+    let system = SystemIdle::new(idle_after());
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(POLL_EVERY).await;
-            state.update(cx, |state, cx| state.poll_idle(cx));
+            let system_idle = system.as_ref().and_then(SystemIdle::is_idle);
+            state.update(cx, |state, cx| state.poll_idle(system_idle, cx));
         }
     })
     .detach();

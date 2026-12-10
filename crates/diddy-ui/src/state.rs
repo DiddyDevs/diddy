@@ -114,7 +114,7 @@ impl AppState {
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
             window_focused: false,
-            idle: IdleTracker::new(idle::IDLE_AFTER, Instant::now()),
+            idle: IdleTracker::new(idle::idle_after(), Instant::now()),
             updates: Updates::default(),
             calls: CallUiState::default(),
             notification_defaults: None,
@@ -293,9 +293,12 @@ impl AppState {
         self.report_idle(now, cx);
     }
 
-    /// Notices that the user went away; runs on a timer.
-    pub(crate) fn poll_idle(&mut self, cx: &mut Context<Self>) {
+    /// Notices that the user went away; runs on a timer. `system_idle` is what
+    /// the operating system says about input anywhere on the computer, if it
+    /// can say.
+    pub(crate) fn poll_idle(&mut self, system_idle: Option<bool>, cx: &mut Context<Self>) {
         let now = Instant::now();
+        self.idle.set_system_idle(system_idle);
         // Someone talking in a call is present without touching the app.
         if self.calls.active_room().is_some() {
             self.idle.record_input(now);
