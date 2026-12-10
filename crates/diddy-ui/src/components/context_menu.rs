@@ -68,6 +68,9 @@ pub struct ContextMenu {
     header: Option<AnyElement>,
     entries: Vec<Entry>,
     on_dismiss: Dismiss,
+    /// The menu's corner at `position`: top left, or bottom left for a menu
+    /// that opens upwards.
+    above: bool,
 }
 
 impl ContextMenu {
@@ -81,6 +84,7 @@ impl ContextMenu {
             header: None,
             entries: Vec::new(),
             on_dismiss: Rc::new(on_dismiss),
+            above: false,
         }
     }
 
@@ -146,6 +150,12 @@ impl ContextMenu {
     }
 
     /// A hairline between two groups of rows.
+    /// Opens upwards from `position`, as menus above the composer do.
+    pub fn above(mut self) -> Self {
+        self.above = true;
+        self
+    }
+
     pub fn separator(mut self) -> Self {
         self.entries.push(Entry::Separator);
         self
@@ -280,6 +290,11 @@ impl RenderOnce for ContextMenu {
 
         deferred(
             anchored()
+                .anchor(if self.above {
+                    gpui::Anchor::BottomLeft
+                } else {
+                    gpui::Anchor::TopLeft
+                })
                 .position(self.position)
                 .snap_to_window_with_margin(px(8.))
                 .child(
