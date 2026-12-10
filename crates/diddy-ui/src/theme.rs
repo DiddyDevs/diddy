@@ -145,6 +145,10 @@ pub struct Theme {
     pub surface_variant: Hsla,
     /// Its line colour (`ContainerLine`): borders of code, chips.
     pub surface_variant_line: Hsla,
+    /// `SurfaceVariant.ContainerActive` (spoiler boxes).
+    pub surface_variant_active: Hsla,
+    /// `SurfaceVariant.OnContainer` (text on code chips and mention pills).
+    pub surface_variant_on: Hsla,
     /// Secondary buttons (`Secondary.Container` and its states).
     pub secondary: Hsla,
     pub secondary_hover: Hsla,
@@ -284,6 +288,8 @@ impl Theme {
             list_active,
             surface_variant: t(VARIANT),
             surface_variant_line: t(VARIANT + 3),
+            surface_variant_active: t(VARIANT + 2),
+            surface_variant_on: t(VARIANT + 4),
             secondary: t(SECONDARY + 5),
             secondary_hover: t(SECONDARY + 6),
             secondary_active: t(SECONDARY + 7),
