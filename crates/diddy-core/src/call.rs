@@ -92,9 +92,9 @@ impl Core {
     }
 
     /// Joins the call in `room_id`, starting it if nobody is in it and leaving
-    /// the current call first. Progress arrives as [`CallEvent::Session`];
-    /// the future resolves once the call is up, or fails with a message fit
-    /// for the user.
+    /// the current call first. Starting one rings or notifies the others.
+    /// Progress arrives as [`CallEvent::Session`]; the future resolves once
+    /// the call is up, or fails with a message fit for the user.
     pub fn join_call(&self, room_id: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.join_call_inner(room_id).await })
@@ -233,6 +233,19 @@ impl Core {
     }
 }
 
+/// A chat marked as direct with nobody else in it. Calls there ring.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+fn is_one_to_one(is_direct: bool, active_members: u64) -> bool {
+    is_direct && active_members <= 2
+}
+
+/// Whether joining a call with these `participants` starts it. Our own user's
+/// entries do not count: they may be left over from a session that crashed.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+fn starts_call(participants: &[String], own_user_id: &str) -> bool {
+    participants.iter().all(|user| user == own_user_id)
+}
+
 /// Matrix IDs of everyone in the room's call, sorted, from the SDK's own
 /// reading of the membership events (current and pre-2026 formats).
 fn room_call_participants(room: &Room) -> Vec<String> {
@@ -273,10 +286,21 @@ impl Core {
         });
 
         let devices = self.calls().devices();
+        let direct = is_one_to_one(
+            room.is_direct().await.unwrap_or(false),
+            room.active_members_count(),
+        );
+        // matrix-sdk only lists calls in the legacy format; the MatrixRTC SDK
+        // notices the others itself and then announces nothing.
+        let legacy_call = !starts_call(&room_call_participants(&room), room.own_user_id().as_str());
         match session::join(
             room,
             JoinOptions {
-                legacy_format: false,
+                // Join in the format the others are in, or they would not see
+                // us.
+                legacy_format: legacy_call,
+                direct,
+                announce: !legacy_call,
                 input_device: devices.microphone,
                 output_device: devices.speakers,
                 camera_device: devices.camera,
@@ -404,4 +428,24 @@ async fn blocking_audio_devices() -> Result<AudioDevices> {
 #[cfg(not(feature = "livekit"))]
 async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_direct_chat_of_two_is_one_to_one() {
+        assert!(is_one_to_one(true, 2));
+        assert!(!is_one_to_one(true, 3));
+        assert!(!is_one_to_one(false, 2));
+    }
+
+    #[test]
+    fn a_call_is_started_when_nobody_else_is_in_it() {
+        let me = "@me:example.org";
+        assert!(starts_call(&[], me));
+        assert!(starts_call(&[me.into()], me));
+        assert!(!starts_call(&[me.into(), "@bob:example.org".into()], me));
+    }
 }

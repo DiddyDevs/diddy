@@ -7,7 +7,10 @@
 
 use std::collections::HashSet;
 
-use matrix_rtc_call::{CallEnd, CallStatus as RtcStatus, ConnectionLossReason, MediaPhase};
+use matrix_rtc_call::{
+    CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, MediaPhase,
+    RingConfig,
+};
 use matrix_rtc_call_sdk::Participant;
 use matrix_rtc_transport::{ConnectionState, MediaStreamKind};
 
@@ -18,6 +21,21 @@ use crate::view::{CallParticipant, CallSessionView, CallStatus, VideoStream};
 pub struct LocalFlags {
     pub muted: bool,
     pub deafened: bool,
+}
+
+/// What a join asks the SDK to tell the room: starting a call rings the other
+/// person in a one-to-one chat and notifies everybody elsewhere, both with the
+/// SDK's default lifetime. Joining a call says nothing.
+pub fn call_kind(direct: bool, announce: bool) -> CallKind {
+    if direct {
+        CallKind::Direct {
+            ring: announce.then(RingConfig::default),
+        }
+    } else {
+        CallKind::Group {
+            notify: announce.then(GroupNotify::default),
+        }
+    }
 }
 
 /// Maps the SDK's call status to the phases the UI shows.
@@ -142,6 +160,26 @@ mod tests {
     use matrix_rtc_call_sdk::StreamState;
 
     use super::*;
+
+    #[test]
+    fn only_starting_a_call_rings_or_notifies() {
+        assert!(matches!(
+            call_kind(true, true),
+            CallKind::Direct { ring: Some(ring) } if ring.lifetime_ms.is_none()
+        ));
+        assert!(matches!(
+            call_kind(true, false),
+            CallKind::Direct { ring: None }
+        ));
+        assert!(matches!(
+            call_kind(false, true),
+            CallKind::Group { notify: Some(notify) } if notify.mentions.room
+        ));
+        assert!(matches!(
+            call_kind(false, false),
+            CallKind::Group { notify: None }
+        ));
+    }
 
     fn member(
         id: &str,

@@ -43,7 +43,7 @@ use camera_track::CameraTrack;
 pub type EventSink = async_channel::Sender<CallEvent>;
 
 /// The slot of the room-wide call, as Element Call names it.
-const SLOT_ID: &str = "m.call#ROOM";
+pub(crate) const SLOT_ID: &str = "m.call#ROOM";
 const APPLICATION: &str = "m.call";
 
 #[derive(Clone, Debug, Default)]
@@ -51,6 +51,12 @@ pub struct JoinOptions {
     /// Join in the pre-2026 Element Call format (membership as room state):
     /// only visible to Element Call builds that predate MSC4143's rewrite.
     pub legacy_format: bool,
+    /// The room is a one-to-one chat: the call rings instead of notifying, and
+    /// ends when it is declined, unanswered or the other person leaves.
+    pub direct: bool,
+    /// We are starting the call, so tell the room (MSC4075). Off when joining
+    /// or answering one. The SDK stays quiet anyway if somebody is already in.
+    pub announce: bool,
     /// Device names from [`list_audio_devices`]; `None` is the system default.
     pub input_device: Option<String>,
     pub output_device: Option<String>,
@@ -210,6 +216,7 @@ pub async fn join(
             slot_id: SLOT_ID.to_owned(),
             application: APPLICATION.to_owned(),
             format,
+            kind: model::call_kind(options.direct, options.announce),
             ..LiveKitCallOptions::default()
         },
     )
