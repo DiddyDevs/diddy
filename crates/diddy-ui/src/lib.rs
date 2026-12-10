@@ -21,6 +21,7 @@ pub mod rail;
 pub mod rich_text;
 pub mod settings;
 pub mod space_model;
+mod spelling;
 pub mod state;
 pub mod state_rows_model;
 pub mod theme;
@@ -53,7 +54,9 @@ pub fn init(
     cx: &mut App,
 ) {
     assets::register_fonts(cx);
+    let spelling_file = settings_file.with_file_name(diddy_spell::personal::FILE_NAME);
     settings::init(settings_file, cx);
+    spelling::init(spelling_file, cx);
     window_bounds::init(window_state_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);

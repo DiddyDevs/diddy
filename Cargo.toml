@@ -16,6 +16,7 @@ diddy-audio = { path = "crates/diddy-audio" }
 diddy-call = { path = "crates/diddy-call", default-features = false }
 diddy-core = { path = "crates/diddy-core" }
 diddy-idle = { path = "crates/diddy-idle" }
+diddy-spell = { path = "crates/diddy-spell" }
 diddy-ui = { path = "crates/diddy-ui" }
 
 # Upstream GPUI from Zed. Pre-1.0, so minor releases may break the API.
