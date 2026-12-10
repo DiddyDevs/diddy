@@ -248,7 +248,11 @@ to the SDK's `NotificationSettings`. The menu in
 `NotificationSettings` per session because that instance applies its own writes
 at once, while the store only learns of them with the next sync. A watcher
 re-emits `NotificationDefaults` and the room list when sync brings rules changed
-elsewhere. Muted rooms show an icon in the sidebar and add only their mentions
+elsewhere. The same module holds the account-wide choices shown in
+Settings → Notifications
+([`views/notification_settings.rs`](../crates/diddy-ui/src/views/notification_settings.rs)):
+the default for direct chats and for group rooms (the underride rules for
+encrypted and unencrypted messages), `@room` and keywords. Muted rooms show an icon in the sidebar and add only their mentions
 to badges, the window title and the tray count
 ([`Unread::of`](../crates/diddy-ui/src/rail.rs)).
 
@@ -431,6 +435,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/image_viewer.rs`](../crates/diddy-ui/src/views/image_viewer.rs) — Full-size picture overlay.
 - [`src/views/attachments.rs`](../crates/diddy-ui/src/views/attachments.rs) — Files waiting to be sent (picked, dropped or pasted), in a bar above the composer.
 - [`src/views/security.rs`](../crates/diddy-ui/src/views/security.rs) — Security center: verify banner, verification dialogs (emoji/QR), recovery key and backup dialogs, logout warning.
+- [`src/views/notification_settings.rs`](../crates/diddy-ui/src/views/notification_settings.rs) — The account's notification rules in Settings → Notifications: defaults for direct and group rooms, `@room`, keywords.
 - [`src/views/settings.rs`](../crates/diddy-ui/src/views/settings.rs) — Settings modal: appearance (theme, accent, text size), privacy, notifications, about.
 - [`src/views/call.rs`](../crates/diddy-ui/src/views/call.rs) — Room-header call control and the call panel: participants, video tiles, mute/deafen/share controls.
 - [`src/views/call_devices.rs`](../crates/diddy-ui/src/views/call_devices.rs) — Shared camera/microphone/speaker pickers for the call panel's Devices popover and the Voice & video settings.
