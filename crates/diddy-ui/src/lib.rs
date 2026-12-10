@@ -10,6 +10,7 @@ pub mod emoji;
 pub mod explore_model;
 pub mod icons;
 mod images;
+mod licenses;
 mod media_cache;
 pub mod media_model;
 pub mod membership_model;
