@@ -27,6 +27,8 @@ use crate::views::update_banner::Updates;
 pub enum Page {
     /// The public room directory.
     Explore,
+    /// Starting a direct chat, behind "New Message".
+    CreateChat,
     /// Everything a space lists, joined or not (its ID).
     Lobby(String),
     /// The Inbox's pages (see [`rail::INBOX_PAGES`]).
