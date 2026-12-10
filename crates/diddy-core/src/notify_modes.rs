@@ -191,6 +191,18 @@ pub fn read_modes(ruleset: &Ruleset) -> NotifyModes {
     modes
 }
 
+/// How many rooms have a notification mode of their own: their `room` rules
+/// and the `override` rules named after a room ID (what a muted room gets),
+/// as the previous client's "Per-room overrides" counts them.
+pub fn room_override_count(ruleset: &Ruleset) -> usize {
+    ruleset.room.len()
+        + ruleset
+            .override_
+            .iter()
+            .filter(|rule| rule.rule_id.starts_with('!'))
+            .count()
+}
+
 fn loudness(mode: NotifyMode) -> u8 {
     match mode {
         NotifyMode::Off => 0,
@@ -305,6 +317,46 @@ mod tests {
 
     fn json(actions: &[Action]) -> serde_json::Value {
         serde_json::to_value(actions).unwrap()
+    }
+
+    #[test]
+    fn room_overrides_count_room_rules_and_room_override_rules() {
+        use matrix_sdk::ruma::push::{ConditionalPushRuleInit, NewPushRule, NewSimplePushRule};
+        use matrix_sdk::ruma::room_id;
+
+        let mut ruleset = defaults();
+        assert_eq!(room_override_count(&ruleset), 0);
+        ruleset
+            .insert(
+                NewPushRule::Room(NewSimplePushRule::new(
+                    room_id!("!a:example.org").to_owned(),
+                    vec![Action::Notify],
+                )),
+                None,
+                None,
+            )
+            .unwrap();
+        ruleset.override_.insert(
+            ConditionalPushRuleInit {
+                actions: vec![],
+                default: false,
+                enabled: true,
+                rule_id: "!b:example.org".into(),
+                conditions: vec![],
+            }
+            .into(),
+        );
+        ruleset.override_.insert(
+            ConditionalPushRuleInit {
+                actions: vec![],
+                default: false,
+                enabled: true,
+                rule_id: "some.other.rule".into(),
+                conditions: vec![],
+            }
+            .into(),
+        );
+        assert_eq!(room_override_count(&ruleset), 2);
     }
 
     #[test]
