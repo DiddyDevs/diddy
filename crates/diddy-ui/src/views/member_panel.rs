@@ -5,17 +5,26 @@ use std::rc::Rc;
 use diddy_core::{Core, CoreEvent, RoomMembers, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Entity, EventEmitter, FontWeight, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, Entity, EventEmitter, Focusable as _, FontWeight, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
 use super::user_menu::user_menu;
-use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, Tooltip, h_flex, v_flex};
-use crate::membership_model::{MemberRow, member_order, member_rows};
+use crate::components::{
+    Avatar, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, icon_20, v_flex,
+};
+use crate::icons::Icon;
+use crate::membership_model::{
+    MemberRow, compact_count, member_order, member_result_count, member_result_label, member_rows,
+    member_search_visible,
+};
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
-const PANEL_WIDTH: Pixels = px(260.);
+/// The previous client's drawer is 280 px wide (`MembersDrawer.css.ts`).
+const PANEL_WIDTH: Pixels = px(280.);
+/// Same as the room header, so the two hairlines line up.
+const HEADER_HEIGHT: Pixels = px(54.);
 /// Headers and members share it: the list is virtualised with uniform rows.
 const ROW_HEIGHT: Pixels = px(40.);
 
@@ -66,7 +75,12 @@ impl MemberPanel {
         // Presence dots follow the app state.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
 
-        let filter = cx.new(|cx| TextInput::new(window, cx).placeholder("Search members"));
+        let filter = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Type name...")
+                .bare(true)
+                .text_size(font_size::BODY)
+        });
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.rebuild_rows(cx);
@@ -216,11 +230,102 @@ impl MemberPanel {
     }
 }
 
+impl MemberPanel {
+    /// Joined members for the header count: the loaded list, or the room's
+    /// own count until it arrives.
+    fn joined_count(&self, cx: &App) -> u64 {
+        match &self.members {
+            Some(list) => list.members.iter().filter(|m| !m.invited).count() as u64,
+            None => self
+                .state
+                .read(cx)
+                .rooms
+                .iter()
+                .find(|room| room.id == self.room_id)
+                .map_or(0, |room| room.member_count),
+        }
+    }
+
+    /// The previous client's search field: a search icon, the field and,
+    /// while something is typed, a "N Results" chip that clears it.
+    fn render_search(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let typed = !self.filter.read(cx).value().is_empty();
+        let chip = typed.then(|| {
+            let found = member_result_count(&self.rows);
+            let (bg, fg) = if found > 0 {
+                (theme.success_container, theme.success_on_container)
+            } else {
+                (theme.critical_container, theme.critical_on_container)
+            };
+            h_flex()
+                .id("member-search-clear")
+                .flex_none()
+                .h(px(24.))
+                .px(px(8.))
+                .gap(px(4.))
+                .rounded_full()
+                .bg(bg)
+                .text_color(fg)
+                .text_size(px(font_size::CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .child(member_result_label(found))
+                .child(icon(Icon::Cross, px(12.)).color(fg))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.filter
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.filter.focus_handle(cx).focus(window, cx);
+                    this.rebuild_rows(cx);
+                }))
+        });
+        h_flex()
+            .h(px(40.))
+            .mx(px(8.))
+            .mt(px(8.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .gap(px(8.))
+            .flex_none()
+            .overflow_hidden()
+            .rounded(radius::CONTROL)
+            .bg(theme.surface_variant)
+            .child(icon(Icon::Search, px(12.)).color(theme.muted_foreground))
+            .child(div().flex_1().min_w_0().child(self.filter.clone()))
+            .children(chip)
+    }
+}
+
+/// A quiet 36 px icon button of the header, as in the room header.
+fn header_button(
+    id: &'static str,
+    glyph: Icon,
+    tooltip: &'static str,
+    theme: &Theme,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover = theme.list_hover;
+    div()
+        .id(id)
+        .size(px(36.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(radius::CONTROL)
+        .cursor_pointer()
+        .hover(move |el| el.bg(hover))
+        .tooltip(move |_, cx| Tooltip::text(tooltip, cx))
+        .child(icon_20(glyph))
+        .on_click(on_click)
+}
+
 impl Render for MemberPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let can_invite = self.members.as_ref().is_some_and(|list| list.can_invite);
         let incomplete = self.members.as_ref().is_some_and(|list| list.incomplete);
+        let joined = self.joined_count(cx);
+        let show_search = member_search_visible(joined, self.filter.read(cx).value());
         let note = |text: SharedString| {
             div()
                 .px_3()
@@ -230,7 +335,8 @@ impl Render for MemberPanel {
                 .child(text)
         };
         let body = match &self.members {
-            Some(_) if self.rows.is_empty() => note("No members match.".into()).into_any_element(),
+            // The search chip already says "No Results".
+            Some(_) if self.rows.is_empty() => div().into_any_element(),
             Some(members) => self.render_list(members.clone(), cx),
             None if self.error.is_none() => h_flex()
                 .p_4()
@@ -239,6 +345,8 @@ impl Render for MemberPanel {
                 .into_any_element(),
             None => div().into_any_element(),
         };
+        let title_tooltip = SharedString::from(format!("{joined} Members"));
+        let search = show_search.then(|| self.render_search(&theme, cx));
 
         let menu = self.menu.clone().map(|(position, user)| {
             let (profile_view, dismiss_view) = (cx.weak_entity(), cx.weak_entity());
@@ -264,36 +372,63 @@ impl Render for MemberPanel {
             )
         });
 
+        // Set apart from the chat by the room list's tone instead of a line,
+        // like the previous client.
         v_flex()
             .w(PANEL_WIDTH)
             .h_full()
             .flex_none()
-            .border_l_1()
-            .border_color(theme.border)
+            .bg(theme.sidebar)
             .child(
                 h_flex()
-                    .h(px(52.))
+                    .h(HEADER_HEIGHT)
                     .flex_none()
-                    .px_3()
-                    .gap_2()
+                    .pl(px(16.))
+                    .pr(px(8.))
+                    .gap(px(8.))
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Members"))
-                    .child(div().flex_1())
-                    .when(can_invite, |el| {
-                        el.child(
-                            Button::new("member-invite", "Invite").primary().on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(MemberPanelEvent::Invite)),
-                            ),
-                        )
-                    })
                     .child(
-                        Button::new("member-close", "✕")
-                            .ghost()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(MemberPanelEvent::Close))),
+                        h_flex()
+                            .id("member-title")
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.))
+                            .text_size(px(font_size::CALLOUT))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tooltip(move |_, cx| Tooltip::text(title_tooltip.clone(), cx))
+                            .child("Members")
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .opacity(0.6)
+                                    .child(compact_count(joined)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .when(can_invite, |el| {
+                                el.child(header_button(
+                                    "member-invite",
+                                    Icon::UserPlus,
+                                    "Invite",
+                                    &theme,
+                                    cx.listener(|_, _, _, cx| cx.emit(MemberPanelEvent::Invite)),
+                                ))
+                            })
+                            .child(header_button(
+                                "member-close",
+                                Icon::Cross,
+                                "Close",
+                                &theme,
+                                cx.listener(|_, _, _, cx| cx.emit(MemberPanelEvent::Close)),
+                            )),
                     ),
             )
-            .child(div().p_2().child(self.filter.clone()))
+            .children(search)
             .children(self.error.clone().map(|error| {
                 div()
                     .px_3()
