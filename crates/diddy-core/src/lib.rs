@@ -26,6 +26,7 @@ mod service;
 mod session;
 pub mod settings;
 mod spaces;
+pub mod threads;
 pub mod timeline;
 mod update;
 
@@ -71,6 +72,9 @@ pub use service::{
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
     RegistrationRequest, RegistrationStep, RegistrationVerification,
     normalize_registration_username,
+};
+pub use threads::{
+    RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,
 };
 pub use timeline::{
     EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,

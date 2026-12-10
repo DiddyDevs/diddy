@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use diddy_core::{
     Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind, InviteSummary,
-    LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary, SessionState,
-    SpaceSummary, SyncState, UserPresence, VerificationFlow, VerificationStage,
+    LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary, RoomThreads,
+    SessionState, SpaceSummary, SyncState, UserPresence, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -53,6 +54,8 @@ pub struct AppState {
     pub calls: CallUiState,
     /// The account's notification rules; `None` until the core reports them.
     pub notification_defaults: Option<NotificationDefaults>,
+    /// The threads of the open room, with that room's id.
+    threads: Option<(String, Rc<RoomThreads>)>,
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -107,6 +110,7 @@ impl AppState {
             updates: Updates::default(),
             calls: CallUiState::default(),
             notification_defaults: None,
+            threads: None,
         }
     }
 
@@ -121,6 +125,15 @@ impl AppState {
     pub fn selected_room(&self) -> Option<&RoomSummary> {
         let id = self.selected_room.as_ref()?;
         self.rooms.iter().find(|room| &room.id == id)
+    }
+
+    /// Which threads of `room_id` are unread, and its thread list. `None`
+    /// until the core has reported them.
+    pub fn threads_of(&self, room_id: &str) -> Option<Rc<RoomThreads>> {
+        self.threads
+            .as_ref()
+            .filter(|(id, _)| id == room_id)
+            .map(|(_, threads)| threads.clone())
     }
 
     pub fn select_room(&mut self, room_id: String, cx: &mut Context<Self>) {
@@ -256,6 +269,7 @@ impl AppState {
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
                     self.notification_defaults = None;
+                    self.threads = None;
                     self.sync_ringing(cx);
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {
@@ -389,6 +403,14 @@ impl AppState {
             }
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
+            }
+            CoreEvent::RoomThreads { room_id, threads } => {
+                // A late report for a room we left must not replace the
+                // current one.
+                if self.selected_room.as_ref() != Some(&room_id) {
+                    return;
+                }
+                self.threads = Some((room_id, Rc::new(threads)));
             }
             CoreEvent::Timeline { .. }
             | CoreEvent::Typing { .. }

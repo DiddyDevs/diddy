@@ -78,6 +78,7 @@ plain data — `String`s, `Vec`s, small enums — never matrix-sdk types:
 - `Invites(Vec<InviteSummary>)`, `LeftRooms(Vec<LeftRoomSummary>)`
 - `Members { room_id, result: Result<RoomMembers, String> }`
 - `Timeline { room_id, update: TimelineUpdate }`, `Typing { room_id, users }`
+- `RoomThreads { room_id, threads: RoomThreads }`
 - `Notification { room_id, event_id, title, body, is_highlight }`
 - `Encryption(EncryptionStatus)`, `Verification(VerificationFlow)`
 - `Call(diddy_call::CallEvent)`
@@ -288,8 +289,35 @@ transaction id). Attachments use the same queue (`Core::send_attachment`);
 the SDK encrypts them in encrypted rooms and reports upload progress on the
 local echo. Read receipts: the view calls `Core::mark_room_read` when the
 newest message is on screen and the window is focused; the core debounces
-800 ms and sends a public receipt plus fully-read marker, or a private receipt
-when the privacy setting is off.
+800 ms and sends a public receipt for the main timeline (`thread_id: "main"`)
+plus the fully-read marker, or a private receipt when the privacy setting is
+off.
+
+### Threads and unread markers
+
+The room timeline hides thread replies, so each thread has its own read state
+(MSC3771). Opening a room starts a watcher
+([`service/thread_unread.rs`](../crates/diddy-core/src/service/thread_unread.rs))
+that finds the room's threads in three places: roots in the timeline, replies
+arriving with sync, and the first page of the server's thread list (the SDK's
+`ThreadListService`; `Core::load_more_threads` fetches older pages). For each
+it reads the SDK event cache's per-thread unread and mention counts, which
+follow our `thread_id` receipts, and corrects them with the receipts the SDK
+does not count, such as unthreaded ones from other clients
+([`threads.rs`](../crates/diddy-core/src/threads.rs), pure and tested). The
+result is sent as `CoreEvent::RoomThreads`: the unread threads by root event id
+and the list, unread first.
+
+The UI keeps it in [`AppState`](../crates/diddy-ui/src/state.rs) and draws the
+marker on the thread summary under the root message, the count on the
+"Threads" button in the room header and the list behind it
+([`views/thread_list.rs`](../crates/diddy-ui/src/views/thread_list.rs)).
+Opening a thread sends its receipt (`Core::mark_thread_read`), which also
+clears the marker without waiting for sync.
+
+The room's badge in the sidebar is the server's notification count, which
+includes thread replies. It therefore clears once the main timeline and every
+thread with notifications have been read.
 
 ### Notifications
 
@@ -473,6 +501,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/service/oauth/tests.rs`](../crates/diddy-core/src/service/oauth/tests.rs) — Browser login, restore, token rotation and logout against a mock homeserver and issuer.
 - [`src/service/timelines.rs`](../crates/diddy-core/src/service/timelines.rs) — Room timelines: build/cache (LRU 3), open/close, back-pagination, read receipts (debounced), typing, send/retry/abort.
 - [`src/service/message_actions.rs`](../crates/diddy-core/src/service/message_actions.rs) — Replies, edits, deletions, reactions and threads as `Core` commands; open/close/paginate the thread timeline (`CoreEvent::Thread`), room permissions.
+- [`src/service/thread_unread.rs`](../crates/diddy-core/src/service/thread_unread.rs) — Watches the threads of the open room: unread counts per thread and the thread list (`CoreEvent::RoomThreads`).
 - [`src/events.rs`](../crates/diddy-core/src/events.rs) — `CoreEvent` and the plain-data summaries (`RoomSummary`, `SpaceSummary`, `SessionState`, `SyncState`, `UserPresence`).
 - [`src/paths.rs`](../crates/diddy-core/src/paths.rs) — `AppPaths`: data directory and the locations of every persisted file.
 - [`src/session.rs`](../crates/diddy-core/src/session.rs) — `StoredSession` (Matrix or OAuth tokens), `session.json` load/save/remove with keychain integration and atomic writes.
@@ -485,6 +514,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/spaces.rs`](../crates/diddy-core/src/spaces.rs) — Pure space-hierarchy builder: child ordering, dangling/duplicate children, cycle cutting, parent computation.
 - [`src/timeline.rs`](../crates/diddy-core/src/timeline.rs) — Plain-data timeline DTOs and the SDK→DTO conversion (`NameCache`, message/state wording, receipt ordering).
 - [`src/message_actions.rs`](../crates/diddy-core/src/message_actions.rs) — Plain-data `MessageRelations` on each event: grouped reactions, reply previews, thread summaries, edit/delete eligibility and power-level checks.
+- [`src/threads.rs`](../crates/diddy-core/src/threads.rs) — Plain-data thread list and unread DTOs; pure rules for whether a thread is unread, the room total and the list order.
 - [`src/notifications.rs`](../crates/diddy-core/src/notifications.rs) — Push-rule notification handler: live/own/dedup/focus filters, title/body building.
 - [`src/room_notifications.rs`](../crates/diddy-core/src/room_notifications.rs) — Notification levels per room, account defaults, `@room` and keywords, all as Matrix push rules through the SDK's `NotificationSettings` (`CoreEvent::NotificationDefaults`).
 - [`src/room_settings.rs`](../crates/diddy-core/src/room_settings.rs) — `RoomSettings` snapshot and its watcher, the power-level check per setting, and `change_room` (name, topic, avatar, main address, encryption, join rule, history visibility).
@@ -550,6 +580,8 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/workspace.rs`](../crates/diddy-ui/src/views/workspace.rs) — Sidebar + timeline + composer layout; sending, typing notices, emoji picker, banners.
 - [`src/views/workspace/actions.rs`](../crates/diddy-ui/src/views/workspace/actions.rs) — Reply/edit composer modes, Up to edit the last message, delete confirmation, opening the thread panel.
 - [`src/views/workspace/membership.rs`](../crates/diddy-ui/src/views/workspace/membership.rs) — The member panel's lifetime, the room header menu and where the room dialogs go.
+- [`src/views/workspace/threads.rs`](../crates/diddy-ui/src/views/workspace/threads.rs) — The "Threads" button in the room header and the lifetime of the thread list.
+- [`src/views/thread_list.rs`](../crates/diddy-ui/src/views/thread_list.rs) — Right-hand virtualised list of a room's threads, unread first.
 - [`src/views/message_actions.rs`](../crates/diddy-ui/src/views/message_actions.rs) — Hover bar with quick reactions, message context menu, reaction chips, reply quote, thread summary; shared by timeline and thread panel.
 - [`src/views/thread_panel.rs`](../crates/diddy-ui/src/views/thread_panel.rs) — Right-hand thread panel with its own message list and composer.
 - [`src/views/media_message.rs`](../crates/diddy-ui/src/views/media_message.rs) — Pictures and file cards in the room timeline and thread panel, with upload progress.

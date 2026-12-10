@@ -41,6 +41,7 @@ mod message_actions;
 mod oauth;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 
+mod thread_unread;
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
 
@@ -101,6 +102,7 @@ struct Inner {
     is_dnd: AtomicBool,
     timelines: timelines::Timelines,
     threads: message_actions::Threads,
+    thread_watch: thread_unread::ThreadWatch,
     /// Privacy settings; see [`Core::set_privacy`].
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
@@ -159,6 +161,7 @@ impl Core {
                 is_dnd: AtomicBool::new(false),
                 timelines: Default::default(),
                 threads: Default::default(),
+                thread_watch: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 calls: Default::default(),
@@ -590,6 +593,7 @@ impl Core {
         };
         self.inner.timelines.clear();
         self.inner.threads.close();
+        self.inner.thread_watch.clear();
         self.inner.members.close();
         active.sync.stop().await;
         for task in &active.tasks {

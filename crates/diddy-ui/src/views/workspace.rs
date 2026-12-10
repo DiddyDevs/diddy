@@ -18,6 +18,7 @@ use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
 mod membership;
+mod threads;
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -297,6 +298,7 @@ impl Workspace {
                     )
                     .child(div().flex_1())
                     .child(call::header_controls(&self.state, &room.id, cx))
+                    .child(self.render_threads_button(cx))
                     .child(self.render_room_buttons(cx)),
             )
             .child(self.call_panel.clone())
@@ -360,6 +362,7 @@ impl Render for Workspace {
                     .child(self.sidebar.clone())
                     .child(self.render_room(cx))
                     .children(self.thread_panel())
+                    .children(self.thread_list())
                     .children(self.member_panel()),
             )
             // Dialogs fill the whole workspace, so they come last.

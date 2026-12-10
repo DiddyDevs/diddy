@@ -32,9 +32,12 @@ impl MembershipUi {
 impl Workspace {
     /// Keeps the member panel on the selected room while it is switched on.
     pub(super) fn sync_member_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // There is room for one side panel. Opening a thread switches the
-        // members off, so both only mean they were asked for just now.
-        if self.state.read(cx).show_members && self.thread_panel().is_some() {
+        // There is room for one side panel. Opening a thread or the thread
+        // list switches the members off, so both only mean they were asked for
+        // just now.
+        if self.state.read(cx).show_members
+            && (self.thread_panel().is_some() || self.thread_list().is_some())
+        {
             self.close_thread_panel(cx);
         }
         let state = self.state.read(cx);
