@@ -150,12 +150,24 @@ pub fn row(
     description: Option<SharedString>,
     after: Option<AnyElement>,
 ) -> AnyElement {
+    row_between(cx, None, title, description, after)
+}
+
+/// A row with something before its title too (`InsetRow`'s `before`).
+pub fn row_between(
+    cx: &App,
+    before: Option<AnyElement>,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    after: Option<AnyElement>,
+) -> AnyElement {
     let theme = cx.theme();
     h_flex()
         .w_full()
         .px(px(16.))
         .py(px(14.))
         .gap(px(20.))
+        .children(before.map(|before| div().flex_none().child(before)))
         .child(
             v_flex()
                 .flex_1()
