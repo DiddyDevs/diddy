@@ -6,8 +6,31 @@ use std::collections::HashMap;
 
 use diddy_core::{CallEvent, CallSessionView, CallStatus, IncomingCall, IncomingCallKind};
 
+/// What the prescreen switches mean for the next join, as the previous
+/// client's call preferences: microphone, camera and sound start on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallPrefs {
+    pub microphone: bool,
+    pub video: bool,
+    pub sound: bool,
+}
+
+impl Default for CallPrefs {
+    fn default() -> Self {
+        Self {
+            microphone: true,
+            video: false,
+            sound: true,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CallUiState {
+    /// Switches of the prescreen and the header's "Start call" menu.
+    pub prefs: CallPrefs,
+    /// The chat column next to the call view is open.
+    pub chat_open: bool,
     /// Matrix IDs of the people in each room's call (rooms without one are absent).
     room_calls: HashMap<String, Vec<String>>,
     /// Our call, including one that just ended with a message to show.
@@ -62,6 +85,13 @@ impl CallUiState {
             .is_some_and(|s| s.room_id == room_id && !matches!(s.status, CallStatus::Ended(_)))
     }
 
+    /// Whether `room_id` shows its call (prescreen, stage) instead of the
+    /// timeline: somebody is in it, or we are, or our call there just ended.
+    pub fn shows_call_view(&self, room_id: &str) -> bool {
+        !self.participants_in(room_id).is_empty()
+            || self.session.as_ref().is_some_and(|s| s.room_id == room_id)
+    }
+
     /// We are in any call.
     pub fn active_room(&self) -> Option<&str> {
         self.session
@@ -111,21 +141,6 @@ impl CallUiState {
     }
 }
 
-/// The line under the call panel's header while our call is running.
-pub fn status_text(session: &CallSessionView) -> String {
-    match &session.status {
-        CallStatus::Connecting => "Connecting…".to_owned(),
-        CallStatus::Ringing => "Calling…".to_owned(),
-        CallStatus::Connected => {
-            let n = session.participants.len();
-            format!("In call · {n} participant{}", if n == 1 { "" } else { "s" })
-        }
-        CallStatus::Reconnecting => "Connection lost, reconnecting…".to_owned(),
-        CallStatus::Ended(Some(reason)) => reason.clone(),
-        CallStatus::Ended(None) => "The call ended.".to_owned(),
-    }
-}
-
 /// The button that leaves the call. While a ring is out, leaving withdraws it,
 /// so it reads "Cancel".
 pub fn leave_label(status: &CallStatus) -> &'static str {
@@ -135,14 +150,15 @@ pub fn leave_label(status: &CallStatus) -> &'static str {
     }
 }
 
-/// What the banner says about an incoming call.
-pub fn incoming_headline(call: &IncomingCall) -> String {
-    match (call.kind, &call.room_name) {
-        (IncomingCallKind::Ring, _) => format!("{} is calling you", call.caller_name),
-        (IncomingCallKind::Notify, Some(room)) => {
-            format!("{} started a call in {room}", call.caller_name)
+/// Title and subtitle of the incoming call banner. In a one-to-one chat the
+/// caller is the title and the subtitle only names the kind; in a group the
+/// room is the title and the subtitle names who is calling.
+pub fn incoming_text(call: &IncomingCall) -> (String, String) {
+    match (call.kind, call.room_name.as_deref().map(str::trim)) {
+        (IncomingCallKind::Notify, Some(room)) if !room.is_empty() && room != call.caller_name => {
+            (room.to_owned(), format!("{} is calling", call.caller_name))
         }
-        (IncomingCallKind::Notify, None) => format!("{} started a call", call.caller_name),
+        _ => (call.caller_name.clone(), "Incoming call".to_owned()),
     }
 }
 
@@ -261,13 +277,11 @@ mod tests {
     #[test]
     fn incoming_calls_are_worded_by_kind() {
         let ring = incoming("!a:x", IncomingCallKind::Ring);
-        assert_eq!(incoming_headline(&ring), "Alice is calling you");
         assert_eq!(
             incoming_notification(&ring),
             ("Alice".into(), "Incoming call".into())
         );
         let group = incoming("!b:x", IncomingCallKind::Notify);
-        assert_eq!(incoming_headline(&group), "Alice started a call in Design");
         assert_eq!(
             incoming_notification(&group),
             ("Alice — Design".into(), "Started a call".into())
@@ -275,22 +289,39 @@ mod tests {
     }
 
     #[test]
+    fn the_banner_names_the_caller_in_a_dm_and_the_room_in_a_group() {
+        let ring = incoming("!a:x", IncomingCallKind::Ring);
+        assert_eq!(
+            incoming_text(&ring),
+            ("Alice".into(), "Incoming call".into())
+        );
+        let group = incoming("!b:x", IncomingCallKind::Notify);
+        assert_eq!(
+            incoming_text(&group),
+            ("Design".into(), "Alice is calling".into())
+        );
+    }
+
+    #[test]
+    fn a_call_view_shows_while_somebody_is_in_the_call() {
+        let mut state = CallUiState::default();
+        assert!(!state.shows_call_view("!a:x"));
+        state.apply(CallEvent::RoomCall {
+            room_id: "!a:x".into(),
+            participants: vec!["@u:x".into()],
+        });
+        assert!(state.shows_call_view("!a:x"));
+        assert!(!state.shows_call_view("!b:x"));
+    }
+
+    #[test]
     fn a_ringing_call_reads_calling_and_cancels() {
         let ringing = session("!a:x", CallStatus::Ringing);
-        assert_eq!(status_text(&ringing), "Calling…");
         assert_eq!(leave_label(&ringing.status), "Cancel");
         assert_eq!(leave_label(&CallStatus::Connected), "Leave");
         let mut state = CallUiState::default();
         state.apply(CallEvent::Session(Some(ringing)));
         assert!(state.in_call("!a:x"), "a ring is a call we are in");
-    }
-
-    #[test]
-    fn ended_calls_show_their_reason_or_a_plain_ending() {
-        let mut call = session("!a:x", CallStatus::Ended(None));
-        assert_eq!(status_text(&call), "The call ended.");
-        call.status = CallStatus::Ended(Some("The call was declined.".into()));
-        assert_eq!(status_text(&call), "The call was declined.");
     }
 
     #[test]

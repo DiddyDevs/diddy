@@ -55,6 +55,19 @@ impl Core {
         *current = Some((room_id, task));
     }
 
+    /// Reads the members of `room_id` once, without the watcher of the member
+    /// panel: names and avatars for views that only need to label people (the
+    /// call view).
+    pub fn load_room_members(&self, room_id: String) -> super::CoreFuture<RoomMembers> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let id = RoomId::parse(&room_id)?;
+            let room = client.get_room(&id).context("unknown room")?;
+            load_members(&room).await
+        })
+    }
+
     pub fn close_members(&self, room_id: &str) {
         if self.inner.members.is_watching(room_id) {
             self.inner.members.close();
