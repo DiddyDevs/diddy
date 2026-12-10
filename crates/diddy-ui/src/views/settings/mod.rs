@@ -151,6 +151,8 @@ pub struct SettingsView {
     pub(super) plugins: plugins::PluginsState,
     pub(super) profile: profile::ProfileState,
     pub(super) soundboard: soundboard::SoundboardState,
+    /// Why the last own file for an app sound could not be used.
+    pub(super) sound_errors: std::collections::HashMap<diddy_audio::AppSound, gpui::SharedString>,
 }
 
 impl SettingsView {
@@ -223,6 +225,7 @@ impl SettingsView {
             plugins: plugins::PluginsState::new(window, cx),
             profile: profile::ProfileState::new(window, cx),
             soundboard: soundboard::SoundboardState::default(),
+            sound_errors: Default::default(),
         }
     }
 
