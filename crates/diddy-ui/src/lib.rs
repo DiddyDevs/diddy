@@ -15,12 +15,14 @@ mod media_cache;
 pub mod media_model;
 pub mod membership_model;
 pub mod message_model;
+pub mod profile_model;
 pub mod rail;
 pub mod rich_text;
 pub mod settings;
 pub mod space_model;
 pub mod state;
 pub mod theme;
+mod theme_data;
 pub mod timeline_model;
 pub mod views;
 
@@ -51,9 +53,11 @@ pub fn init(
     theme::init(cx);
     components::init(cx);
     apply_settings_to_core(&core, &settings::current(cx));
+    apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
     cx.observe(&settings::store(cx), move |store, cx| {
         timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
+        apply_settings_to_audio(store.read(cx).settings(), cx);
         // The core of the account on screen, which changes on switching.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {
             let state = state.0.read(cx);
@@ -121,4 +125,12 @@ pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::setting
         settings.send_typing_notifications,
         settings.send_read_receipts,
     );
+    core.set_update_checks(settings.check_updates_at_start);
+    core.set_show_options_rooms(settings.developer_tools);
+}
+
+fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {
+    if let Some(audio) = cx.try_global::<audio::Audio>() {
+        audio.player.set_config(audio::config_for(settings));
+    }
 }

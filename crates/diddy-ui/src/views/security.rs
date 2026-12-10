@@ -124,6 +124,12 @@ impl SecurityCenter {
         self.open(Dialog::Panel, window, cx);
     }
 
+    /// Opens the choice of how to verify this session.
+    pub fn open_verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.from_panel = false;
+        self.open(Dialog::VerifyChoice, window, cx);
+    }
+
     /// Signs out, after warning if that would lose the encrypted history.
     pub fn request_logout(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);

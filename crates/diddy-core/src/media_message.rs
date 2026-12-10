@@ -13,13 +13,12 @@ use matrix_sdk::attachment::{
 };
 use matrix_sdk::media::{MediaFormat, MediaThumbnailSettings};
 use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
-use matrix_sdk::ruma::events::room::message::{
-    FormattedBody, MessageFormat, MessageType, TextMessageEventContent,
-};
+use matrix_sdk::ruma::events::room::message::{FormattedBody, MessageFormat, MessageType};
 use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
 use matrix_sdk::ruma::{EventId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
 
+use crate::outgoing::caption_content;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::EventContent;
 
@@ -562,6 +561,8 @@ pub struct AttachmentRequest {
     pub caption: Option<String>,
     /// Event id of the message this file answers.
     pub in_reply_to: Option<String>,
+    /// People and rooms named in the caption.
+    pub mentions: Vec<crate::Mention>,
 }
 
 /// Everything needed for the upload, computed off the async runtime.
@@ -700,15 +701,20 @@ impl Core {
                 .await
                 .context("preparing the file was interrupted")??;
             let (timeline, _) = core.timeline_for(&room_id).await?;
-            let caption = request
+            let (caption, mentions) = match request
                 .caption
                 .map(|c| c.trim().to_owned())
                 .filter(|c| !c.is_empty())
-                .map(TextMessageEventContent::markdown);
+                .map(|c| caption_content(c, &request.mentions))
+            {
+                Some((caption, mentions)) => (Some(caption), mentions),
+                None => (None, None),
+            };
             let config = AttachmentConfig {
                 info: Some(prepared.info),
                 thumbnail: prepared.thumbnail,
                 caption,
+                mentions,
                 in_reply_to,
                 ..Default::default()
             };

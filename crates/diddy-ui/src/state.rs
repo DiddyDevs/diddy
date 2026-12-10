@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
+use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
     ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
     InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary,
-    SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, VerificationFlow,
-    VerificationStage,
+    SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, UserProfile,
+    VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -38,6 +40,10 @@ pub struct AppState {
     pub rooms: Vec<RoomSummary>,
     pub presences: HashMap<String, UserPresence>,
     pub own_presence: PresenceSettings,
+    /// Profiles loaded so far, by user id.
+    pub profiles: HashMap<String, Arc<UserProfile>>,
+    /// When each profile was last asked for, so rendering does not ask again.
+    profile_requests: HashMap<String, Instant>,
     /// MXC URI of the user's own avatar, fetched after signing in.
     pub own_avatar_url: Option<String>,
     pub selected_room: Option<String>,
@@ -52,6 +58,9 @@ pub struct AppState {
     /// Whether the rail should also move to where that room is listed.
     reveal_pending: bool,
     pub invites: Vec<InviteSummary>,
+    /// Whether the invitations of this session have arrived once; only later
+    /// ones are news.
+    invites_loaded: bool,
     pub left_rooms: Vec<LeftRoomSummary>,
     /// Whether the member panel is shown next to the room.
     pub show_members: bool,
@@ -77,6 +86,12 @@ pub struct AppState {
     pub switched_account: Option<ConnectionProfile>,
 }
 
+/// Whether `now` has an invitation that `before` did not.
+fn has_new_invite(before: &[InviteSummary], now: &[InviteSummary]) -> bool {
+    now.iter()
+        .any(|invite| before.iter().all(|old| old.room_id != invite.room_id))
+}
+
 /// Timeline and typing events are forwarded as they come, so the timeline view
 /// can update its list incrementally instead of re-reading all of the state.
 /// Member lists go straight to the member panel.
@@ -98,6 +113,8 @@ impl AppState {
             rooms: Vec::new(),
             presences: HashMap::new(),
             own_presence: PresenceSettings::default(),
+            profiles: HashMap::new(),
+            profile_requests: HashMap::new(),
             own_avatar_url: None,
             selected_room: None,
             session_expired: false,
@@ -107,6 +124,7 @@ impl AppState {
             pending_room: None,
             reveal_pending: false,
             invites: Vec::new(),
+            invites_loaded: false,
             left_rooms: Vec::new(),
             show_members: false,
             page: None,
@@ -189,6 +207,44 @@ impl AppState {
 
     pub fn core(&self) -> &Core {
         &self.core
+    }
+
+    /// The signed-in user.
+    pub fn own_user_id(&self) -> Option<&str> {
+        match &self.session {
+            SessionState::LoggedIn { user_id, .. } => Some(user_id),
+            _ => None,
+        }
+    }
+
+    pub fn profile(&self, user_id: &str) -> Option<&UserProfile> {
+        self.profiles.get(user_id).map(Arc::as_ref)
+    }
+
+    /// Asks for a profile unless that happened recently. Cheap enough to call
+    /// while rendering; the answer arrives as `CoreEvent::Profile`.
+    pub fn ensure_profile(&mut self, user_id: &str, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self
+            .profile_requests
+            .get(user_id)
+            .is_some_and(|at| now.duration_since(*at) < PROFILE_TTL)
+        {
+            return;
+        }
+        self.profile_requests.insert(user_id.to_owned(), now);
+        self.request_profile(user_id.to_owned(), false, cx);
+    }
+
+    /// Loads a profile; `force` skips the core's cache.
+    pub fn request_profile(&self, user_id: String, force: bool, cx: &mut Context<Self>) {
+        let request = self.core.request_profile(user_id, force);
+        cx.background_spawn(async move {
+            if let Err(err) = request.await {
+                tracing::warn!("loading a profile failed: {err:#}");
+            }
+        })
+        .detach();
     }
 
     pub fn selected_room(&self) -> Option<&RoomSummary> {
@@ -330,7 +386,8 @@ impl AppState {
     }
 
     /// Starts or stops the ringtone to match the incoming calls and the user's
-    /// settings. Cheap, so call it whenever either may have changed.
+    /// settings, and the ringback to match our own ringing. Cheap, so call it
+    /// whenever either may have changed.
     pub(crate) fn sync_ringing(&self, cx: &App) {
         let Some(audio) = cx.try_global::<Audio>() else {
             return;
@@ -341,6 +398,11 @@ impl AppState {
             audio.player.play(AppSound::CallRinging);
         } else {
             audio.player.stop(AppSound::CallRinging);
+        }
+        if self.calls.rings_out() {
+            audio.player.play(AppSound::CallRingback);
+        } else {
+            audio.player.stop(AppSound::CallRingback);
         }
     }
 
@@ -380,6 +442,7 @@ impl AppState {
                     self.collapsed_spaces.clear();
                     self.pending_room = None;
                     self.invites.clear();
+                    self.invites_loaded = false;
                     self.left_rooms.clear();
                     self.show_members = false;
                     self.page = None;
@@ -388,6 +451,8 @@ impl AppState {
                     self.dismissed_verifications.clear();
                     self.presences.clear();
                     self.own_presence = PresenceSettings::default();
+                    self.profiles.clear();
+                    self.profile_requests.clear();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
                     self.notification_defaults = None;
@@ -395,17 +460,9 @@ impl AppState {
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {
                     self.session_expired = false;
-                    let request = self.core.user_avatar_url(user_id.clone());
-                    cx.spawn(async move |this, cx| {
-                        if let Ok(url) = request.await {
-                            this.update(cx, |state, cx| {
-                                state.own_avatar_url = url;
-                                cx.notify();
-                            })
-                            .ok();
-                        }
-                    })
-                    .detach();
+                    // Name, picture and name colour; the answer is applied
+                    // below like any other profile.
+                    self.request_profile(user_id.clone(), false, cx);
                 }
                 self.session = session;
                 self.report_idle(Instant::now(), cx);
@@ -429,6 +486,15 @@ impl AppState {
                 if invites.is_empty() && self.rail == RailSelection::Invites {
                     self.rail = RailSelection::default();
                 }
+                if self.invites_loaded
+                    && has_new_invite(&self.invites, &invites)
+                    && !self.session_expired
+                    && self.core.call_alerts_allowed()
+                    && let Some(audio) = cx.try_global::<Audio>()
+                {
+                    audio.player.play(AppSound::Invitation);
+                }
+                self.invites_loaded = true;
                 self.invites = invites;
             }
             CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
@@ -478,7 +544,12 @@ impl AppState {
                 }
             }
             CoreEvent::Call(event) => {
-                self.calls.apply(event);
+                let sounds = self.calls.apply(event);
+                if let Some(audio) = cx.try_global::<Audio>() {
+                    for sound in sounds {
+                        audio.player.play(sound);
+                    }
+                }
                 self.sync_ringing(cx);
             }
             CoreEvent::IncomingCall(call) => {
@@ -527,6 +598,14 @@ impl AppState {
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }
+            CoreEvent::Profile { user_id, profile } => {
+                // No avatar can also mean the server did not answer, then the
+                // known one stays.
+                if self.own_user_id() == Some(user_id.as_str()) && profile.matrix_loaded {
+                    self.own_avatar_url = profile.avatar_url.clone();
+                }
+                self.profiles.insert(user_id, profile);
+            }
             CoreEvent::Timeline { .. }
             | CoreEvent::Typing { .. }
             | CoreEvent::Thread { .. }
@@ -538,5 +617,38 @@ impl AppState {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use diddy_core::InviteKind;
+
+    use super::*;
+
+    fn invite(room_id: &str) -> InviteSummary {
+        InviteSummary {
+            room_id: room_id.to_owned(),
+            name: "Room".to_owned(),
+            avatar_url: None,
+            kind: InviteKind::Room,
+            inviter_id: None,
+            inviter_name: None,
+        }
+    }
+
+    #[test]
+    fn only_an_invitation_not_seen_before_is_news() {
+        let (a, b) = (invite("!a:x"), invite("!b:x"));
+        assert!(has_new_invite(&[], std::slice::from_ref(&a)));
+        assert!(has_new_invite(
+            std::slice::from_ref(&a),
+            &[a.clone(), b.clone()]
+        ));
+        assert!(!has_new_invite(
+            &[a.clone(), b.clone()],
+            std::slice::from_ref(&a)
+        ));
+        assert!(!has_new_invite(&[a], &[]));
     }
 }
