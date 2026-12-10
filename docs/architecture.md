@@ -75,6 +75,8 @@ plain data — `String`s, `Vec`s, small enums — never matrix-sdk types:
 
 - `Session(SessionState)`, `Sync(SyncState)`, `SessionExpired`
 - `Rooms(Vec<RoomSummary>)`, `Spaces(Vec<SpaceSummary>)`
+- `Invites(Vec<InviteSummary>)`, `LeftRooms(Vec<LeftRoomSummary>)`
+- `Members { room_id, result: Result<RoomMembers, String> }`
 - `Timeline { room_id, update: TimelineUpdate }`, `Typing { room_id, users }`
 - `Notification { room_id, event_id, title, body, is_highlight }`
 - `Encryption(EncryptionStatus)`, `Verification(VerificationFlow)`
@@ -103,10 +105,11 @@ code:
 [`diddy_ui::init`](../crates/diddy-ui/src/lib.rs) and registered as a global.
 It owns the event pump (a task draining the channel into
 `AppState::apply`), the current session/room/spaces/presence/verification
-state and the call UI state. `Timeline` and `Typing` events are re-emitted
-through GPUI's `EventEmitter<CoreEvent>` so
-[`TimelineView`](../crates/diddy-ui/src/views/timeline.rs) can apply them
-incrementally; every other event mutates the entity and calls `cx.notify()`.
+state and the call UI state. `Timeline`, `Typing`, `Thread` and `Members`
+events are re-emitted through GPUI's `EventEmitter<CoreEvent>` so the view that
+asked for them ([`TimelineView`](../crates/diddy-ui/src/views/timeline.rs),
+the thread panel, the member panel) can apply them; every other event mutates
+the entity and calls `cx.notify()`.
 
 ## Executors: Tokio vs GPUI
 
@@ -175,13 +178,52 @@ over the joined rooms (display names, unread counts, recency, direct-chat
 partners, `m.space.child` state) and
 [`spaces::build_spaces`](../crates/diddy-core/src/spaces.rs) orders the space
 hierarchy (child `order` values first, dangling children dropped, cycles cut —
-all pure and unit-tested). The core emits `Spaces` **then** `Rooms`, so the UI
-never sees rooms pointing at unknown spaces.
+all pure and unit-tested). The same pass collects the invited rooms and the
+left (or banned) ones. The core emits `Invites`, `LeftRooms`, `Spaces`
+**then** `Rooms`, so the UI never sees rooms pointing at unknown spaces.
 
 On the UI side, [`rail.rs`](../crates/diddy-ui/src/rail.rs) (pure, tested)
 turns the selection (Home / Direct messages / a space) into list rows and
 aggregates unread badges; [`views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs)
 renders them.
+
+### Invites, joining, leaving and creating rooms
+
+Sliding sync's room list asks for invited and joined rooms alike (matrix-sdk-ui
+leaves the `is_invite` filter unset), so an invite shows up as a room in the
+invited state with only its stripped state. It reaches the UI as an
+[`InviteSummary`](../crates/diddy-core/src/membership.rs). The rail offers an
+"Invites" entry while there are any, badged with their number like a mention;
+as in Cinny they do not add to the unread total in the title and tray.
+
+The commands are in
+[`service/membership.rs`](../crates/diddy-core/src/service/membership.rs):
+`accept_invite`, `decline_invite` (optionally ignoring the sender),
+`join_room`, `leave_check` / `leave_room`, `forget_room`, `can_add_to_space`,
+`create_room` and `invite_user`. Each re-emits the room state itself instead of
+waiting for the next sync. After entering a room they first wait (at most 10 s)
+until sync has delivered its create event, so that its name is known and a
+joined space is not listed as a room. The UI then calls
+`AppState::reveal_room`, which moves the rail to where the room is listed.
+
+The rules are pure and tested in `diddy-core`:
+[`room_address.rs`](../crates/diddy-core/src/room_address.rs) parses aliases,
+room IDs and `matrix.to` links with their `via` servers;
+[`membership.rs`](../crates/diddy-core/src/membership.rs) turns a refused join
+into a message, decides what to warn about before leaving (last member, nobody
+left who may invite, last admin) and validates new room addresses. A room
+created inside a space gets `m.space.parent` in its initial state and then an
+`m.space.child` in the space.
+
+The member panel is the one view that needs a room's full member list. Opening
+it calls `Core::open_members`;
+[`service/members.rs`](../crates/diddy-core/src/service/members.rs) loads the
+list from the server and sends it again as `Members` whenever a sync update for
+that room carries a member or power-level event, until `close_members`. Sorting
+and filtering happen in
+[`membership_model.rs`](../crates/diddy-ui/src/membership_model.rs), and the
+list is virtualised. Presence dots come from the presence events sync happens
+to deliver.
 
 ### Opening a room → timeline diffs
 
@@ -342,6 +384,8 @@ One line per file. Paths are relative to the repository root.
 
 - [`src/lib.rs`](../crates/diddy-core/src/lib.rs) — Crate docs, public re-exports, the device display name.
 - [`src/service.rs`](../crates/diddy-core/src/service.rs) — `Core`: runtime, `run`/`spawn`/`emit` plumbing, login/restore/logout/activate, the watcher tasks, presence application, room sorting.
+- [`src/service/membership.rs`](../crates/diddy-core/src/service/membership.rs) — Invites, join, leave, forget, create room (optionally in a space) and invite as `Core` commands.
+- [`src/service/members.rs`](../crates/diddy-core/src/service/members.rs) — Watches the member list of the open member panel (`CoreEvent::Members`).
 - [`src/service/register.rs`](../crates/diddy-core/src/service/register.rs) — Registration: UIAA flow handling (token, terms, captcha/e-mail fallback), browser-signup fallback, username normalisation.
 - [`src/service/timelines.rs`](../crates/diddy-core/src/service/timelines.rs) — Room timelines: build/cache (LRU 3), open/close, back-pagination, read receipts (debounced), typing, send/retry/abort.
 - [`src/service/message_actions.rs`](../crates/diddy-core/src/service/message_actions.rs) — Replies, edits, deletions, reactions and threads as `Core` commands; open/close/paginate the thread timeline (`CoreEvent::Thread`), room permissions.
@@ -350,7 +394,9 @@ One line per file. Paths are relative to the repository root.
 - [`src/session.rs`](../crates/diddy-core/src/session.rs) — `StoredSession`, `session.json` load/save/remove with keychain integration and atomic writes.
 - [`src/keychain.rs`](../crates/diddy-core/src/keychain.rs) — `Keychain` trait (testable) and `OsKeychain` over the `keyring` crate.
 - [`src/settings.rs`](../crates/diddy-core/src/settings.rs) — `Settings` struct, forward-compatible load/save, font-scale clamping.
-- [`src/room_state.rs`](../crates/diddy-core/src/room_state.rs) — One pass over joined rooms into `RoomState` (names, counts, DM partners, space children).
+- [`src/room_state.rs`](../crates/diddy-core/src/room_state.rs) — One pass over the known rooms into `RoomState` (names, counts, DM partners, space children, invites, left rooms).
+- [`src/membership.rs`](../crates/diddy-core/src/membership.rs) — Plain-data invites, members and roles; pure rules for leave warnings, join errors and new room addresses.
+- [`src/room_address.rs`](../crates/diddy-core/src/room_address.rs) — Parses what the "join room" field accepts: alias, room ID or `matrix.to` link with `via` servers.
 - [`src/spaces.rs`](../crates/diddy-core/src/spaces.rs) — Pure space-hierarchy builder: child ordering, dangling/duplicate children, cycle cutting, parent computation.
 - [`src/timeline.rs`](../crates/diddy-core/src/timeline.rs) — Plain-data timeline DTOs and the SDK→DTO conversion (`NameCache`, message/state wording, receipt ordering).
 - [`src/message_actions.rs`](../crates/diddy-core/src/message_actions.rs) — Plain-data `MessageRelations` on each event: grouped reactions, reply previews, thread summaries, edit/delete eligibility and power-level checks.
@@ -372,6 +418,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/theme.rs`](../crates/diddy-ui/src/theme.rs) — Light/dark palettes, accent colours, system-appearance following, rem size for font scaling.
 - [`src/rail.rs`](../crates/diddy-ui/src/rail.rs) — Pure rail/room-list logic: selection validity, list rows, unread aggregation, Matrix-ID shape check.
 - [`src/timeline_model.rs`](../crates/diddy-ui/src/timeline_model.rs) — Pure timeline view-model: diff application, row bookkeeping, grouping, receipt collapsing, typing sentences, date labels, `TypingNotifier`.
+- [`src/membership_model.rs`](../crates/diddy-ui/src/membership_model.rs) — Pure view-model for invites and the member list: grouping, wording, ordering, filtering.
 - [`src/message_model.rs`](../crates/diddy-ui/src/message_model.rs) — Pure view-model for message actions: composer modes (reply/edit), last editable message, reaction tooltips, available actions.
 - [`src/images.rs`](../crates/diddy-ui/src/images.rs) — Decoded-image cache per MXC URI and size; fetches thumbnails through the core, sniffs the format from bytes.
 - [`src/media_cache.rs`](../crates/diddy-ui/src/media_cache.rs) — Decoded timeline pictures and blurhash placeholders, and the state of "Save" downloads.
@@ -404,9 +451,13 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/login.rs`](../crates/diddy-ui/src/views/login.rs) — Password login form.
 - [`src/views/register.rs`](../crates/diddy-ui/src/views/register.rs) — Registration wizard UI driven by `RegistrationStep`s.
 - [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, security, sign out).
+- [`src/views/sidebar/membership.rs`](../crates/diddy-ui/src/views/sidebar/membership.rs) — The invite list, the left rooms and the sidebar's create/join/leave menus.
+- [`src/views/room_dialogs.rs`](../crates/diddy-ui/src/views/room_dialogs.rs) — Dialogs to join, create, leave and forget rooms and to invite someone.
+- [`src/views/member_panel.rs`](../crates/diddy-ui/src/views/member_panel.rs) — Right-hand member list with search, roles and presence.
 - [`src/views/timeline.rs`](../crates/diddy-ui/src/views/timeline.rs) — The message list: virtual list, snapshot/diff application, pagination, read receipts, typing line, rich text.
 - [`src/views/workspace.rs`](../crates/diddy-ui/src/views/workspace.rs) — Sidebar + timeline + composer layout; sending, typing notices, emoji picker, banners.
 - [`src/views/workspace/actions.rs`](../crates/diddy-ui/src/views/workspace/actions.rs) — Reply/edit composer modes, Up to edit the last message, delete confirmation, opening the thread panel.
+- [`src/views/workspace/membership.rs`](../crates/diddy-ui/src/views/workspace/membership.rs) — The member panel's lifetime, the room header menu and where the room dialogs go.
 - [`src/views/message_actions.rs`](../crates/diddy-ui/src/views/message_actions.rs) — Hover bar with quick reactions, message context menu, reaction chips, reply quote, thread summary; shared by timeline and thread panel.
 - [`src/views/thread_panel.rs`](../crates/diddy-ui/src/views/thread_panel.rs) — Right-hand thread panel with its own message list and composer.
 - [`src/views/media_message.rs`](../crates/diddy-ui/src/views/media_message.rs) — Pictures and file cards in the room timeline and thread panel, with upload progress.

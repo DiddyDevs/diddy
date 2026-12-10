@@ -266,6 +266,9 @@ impl Workspace {
         }
         // Drop the old panel first: it closes its thread on drop.
         self.message_ui.thread = None;
+        // There is room for one side panel.
+        self.state
+            .update(cx, |state, cx| state.set_show_members(false, cx));
         let permissions = RoomPermissions::default();
         let panel =
             cx.new(|cx| ThreadPanel::new(room_id.clone(), root_event_id, permissions, window, cx));
@@ -328,6 +331,11 @@ impl Workspace {
 
     pub(super) fn thread_panel(&self) -> Option<Entity<ThreadPanel>> {
         self.message_ui.thread.clone()
+    }
+
+    pub(super) fn close_thread_panel(&mut self, cx: &mut Context<Self>) {
+        self.message_ui.thread = None;
+        cx.notify();
     }
 
     /// The delete confirmation, to be the last child of the workspace.
