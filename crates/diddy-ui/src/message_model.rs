@@ -310,7 +310,7 @@ mod tests {
             Some(ComposerMode::Reply {
                 event_id: "$hello".into(),
                 sender: "Alice".into(),
-                sender_id: "@alice:example.org".into(),
+                sender_id: "@a:example.org".into(),
                 snippet: "hello".into(),
             })
         );
