@@ -103,9 +103,16 @@ fn known_spaces(spaces: &[SpaceSummary]) -> HashSet<&str> {
     spaces.iter().map(|space| space.id.as_str()).collect()
 }
 
-/// The rows to show for `selection`. `rooms` keeps its order (most recent
-/// first) for Home and direct messages; inside a space the space's own child
-/// order wins.
+/// How Home orders its rooms, like the old client: A to Z by title, ignoring
+/// case and any "#", so a row does not move when a message arrives. The sort
+/// is stable, so rooms with the same title keep their recency order.
+fn home_sort_key(room: &RoomSummary) -> String {
+    room.title().replace('#', "").to_lowercase()
+}
+
+/// The rows to show for `selection`. Home lists its rooms A to Z (see
+/// [`home_sort_key`]); direct messages keep `rooms`' order (most recent
+/// first); inside a space the space's own child order wins.
 pub fn room_list<'a>(
     selection: &RailSelection,
     rooms: &'a [RoomSummary],
@@ -115,9 +122,12 @@ pub fn room_list<'a>(
     match selection {
         RailSelection::Home => {
             let known = known_spaces(spaces);
-            rooms
+            let mut home: Vec<&RoomSummary> = rooms
                 .iter()
                 .filter(|room| is_home_room(room, &known))
+                .collect();
+            home.sort_by_cached_key(|room| home_sort_key(room));
+            home.into_iter()
                 .map(|room| ListEntry::Room { room, depth: 0 })
                 .collect()
         }
@@ -227,6 +237,39 @@ pub fn dm_presence_to_request<'a>(
         .filter_map(|room| room.dm_user_id.as_deref())
         .filter(|user_id| !requested.contains(*user_id) && seen.insert(*user_id))
         .collect()
+}
+
+/// The old client's empty states of the room list. Home counts its direct
+/// chats too (it lists them as a category there), so it is only empty
+/// without any room at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyList {
+    /// "No Rooms", with Create Room and Explore Community Rooms.
+    Home,
+    /// "No Direct Messages", with Direct Message.
+    DirectMessages,
+}
+
+/// Which empty state the list for `selection` shows, if any. Spaces keep
+/// their plain line, and invites are only offered while there are any.
+pub fn empty_list(
+    selection: &RailSelection,
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+) -> Option<EmptyList> {
+    match selection {
+        RailSelection::Home => {
+            let known = known_spaces(spaces);
+            let empty = !rooms
+                .iter()
+                .any(|room| room.is_direct || is_home_room(room, &known));
+            empty.then_some(EmptyList::Home)
+        }
+        RailSelection::DirectMessages => {
+            (!rooms.iter().any(|room| room.is_direct)).then_some(EmptyList::DirectMessages)
+        }
+        RailSelection::Space(_) | RailSelection::Invites => None,
+    }
 }
 
 /// Badge of a rail entry: Home and DMs sum their own rooms, a space sums all
@@ -419,6 +462,40 @@ mod tests {
     }
 
     #[test]
+    fn empty_states_follow_the_old_client() {
+        let (rooms, spaces) = fixture();
+        // Rooms exist: no empty state anywhere.
+        assert_eq!(empty_list(&RailSelection::Home, &rooms, &spaces), None);
+        assert_eq!(
+            empty_list(&RailSelection::DirectMessages, &rooms, &spaces),
+            None
+        );
+        // Only rooms inside spaces: Home is empty, unless there are DMs.
+        let in_spaces: Vec<_> = rooms
+            .iter()
+            .filter(|room| !room.parent_space_ids.is_empty())
+            .cloned()
+            .collect();
+        assert_eq!(empty_list(&RailSelection::Home, &in_spaces, &spaces), None);
+        let no_dms: Vec<_> = in_spaces
+            .into_iter()
+            .filter(|room| !room.is_direct)
+            .collect();
+        assert_eq!(
+            empty_list(&RailSelection::Home, &no_dms, &spaces),
+            Some(EmptyList::Home)
+        );
+        assert_eq!(
+            empty_list(&RailSelection::DirectMessages, &no_dms, &spaces),
+            Some(EmptyList::DirectMessages)
+        );
+        // A space keeps its own line; invites are hidden when there are none.
+        let space = RailSelection::Space("!top".into());
+        assert_eq!(empty_list(&space, &[], &spaces), None);
+        assert_eq!(empty_list(&RailSelection::Invites, &[], &[]), None);
+    }
+
+    #[test]
     fn home_shows_orphans_without_dms() {
         let (rooms, spaces) = fixture();
         let list = room_list(&RailSelection::Home, &rooms, &spaces, &HashSet::new());
@@ -426,10 +503,31 @@ mod tests {
     }
 
     #[test]
+    fn home_sorts_a_to_z_ignoring_case_and_hashes() {
+        let mut rooms = vec![
+            room("!z", &[], false, (0, 0)),
+            room("!b", &[], false, (0, 0)),
+            room("!hash", &[], false, (0, 0)),
+            room("!upper", &[], false, (0, 0)),
+            room("!dm", &[], true, (0, 0)),
+            room("!b2", &[], false, (0, 0)),
+        ];
+        rooms[0].name = "zebra".into();
+        rooms[1].name = "beta".into();
+        rooms[2].name = "#alpha".into();
+        rooms[3].name = "Gamma".into();
+        rooms[4].name = "aaa direct".into();
+        // Same title as "beta": keeps its place after it (recency order).
+        rooms[5].name = "Beta".into();
+        let list = room_list(&RailSelection::Home, &rooms, &[], &HashSet::new());
+        assert_eq!(ids(&list), ["0:!hash", "0:!b", "0:!b2", "0:!upper", "0:!z"]);
+    }
+
+    #[test]
     fn room_whose_parent_is_gone_falls_back_to_home() {
         let (rooms, _) = fixture();
         let list = room_list(&RailSelection::Home, &rooms, &[], &HashSet::new());
-        assert_eq!(ids(&list), ["0:!loose", "0:!a", "0:!b", "0:!c"]);
+        assert_eq!(ids(&list), ["0:!a", "0:!b", "0:!c", "0:!loose"]);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, ListAlignment,
+    AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight, ListAlignment,
     ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
     div, list, px,
 };
@@ -25,11 +25,11 @@ use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, 
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::message_model::{
     Available, ComposerMode, index_of_event, last_editable, message_text, newest_reply,
-    outgoing_text,
+    outgoing_text, thread_panel_reply_count, thread_reply_count_label,
 };
 use crate::rich_text::{EDITED_NOTE, RichText, rich_text_element, text_with_note};
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, font_size};
 use crate::timeline_model::{self as model, RowChange, apply_diff, is_group_start, neighbours};
 
 const PANEL_WIDTH: Pixels = px(400.);
@@ -513,7 +513,25 @@ impl ThreadPanel {
                 let id = item.id.clone();
                 let group_start = is_group_start(&self.items, ix);
                 let rich = self.rich_text_for(&id, &event);
-                self.render_event(ix, &event, group_start, rich, cx)
+                let row = self.render_event(ix, &event, group_start, rich, cx);
+                if event.event_id.as_deref() != Some(self.root_event_id.as_str()) {
+                    return row;
+                }
+                // The old client's "N replies" label between the root and its replies.
+                let replies = thread_panel_reply_count(&self.items, &self.root_event_id);
+                v_flex()
+                    .child(row)
+                    .child(
+                        div()
+                            .px_3()
+                            .pt_1()
+                            .pb_2()
+                            .text_size(px(font_size::BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .child(thread_reply_count_label(replies)),
+                    )
+                    .into_any_element()
             }
             ItemKind::DateDivider { timestamp_ms } => div()
                 .px_3()

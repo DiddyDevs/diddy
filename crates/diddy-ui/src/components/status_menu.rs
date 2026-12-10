@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use diddy_core::{ConnectionProfile, Presence};
 use gpui::prelude::*;
-use gpui::{Entity, EventEmitter, FontWeight, Hsla, SharedString, Window, div, px};
+use gpui::{
+    Entity, EventEmitter, FocusHandle, FontWeight, Hsla, KeyDownEvent, SharedString, Window, div,
+    px,
+};
 
 use super::{Avatar, InputEvent, TextInput, h_flex, icon, status_icon, v_flex};
 use crate::icons::Icon;
@@ -26,7 +29,7 @@ pub enum StatusMenuEvent {
     OpenConnections,
     /// Another account of the list was chosen.
     SwitchAccount(String),
-    /// Enter or Escape in the status message field.
+    /// Escape, or Enter in the status message field.
     Close,
 }
 
@@ -122,6 +125,8 @@ pub struct StatusMenu {
     /// `None` while loading.
     accounts: Option<Vec<ConnectionProfile>>,
     accounts_failed: bool,
+    /// Focused on opening, so Escape closes the menu as in the previous client.
+    focus: FocusHandle,
 }
 
 impl EventEmitter<StatusMenuEvent> for StatusMenu {}
@@ -172,12 +177,15 @@ impl StatusMenu {
             .ok();
         })
         .detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
         Self {
             selected,
             message,
             account,
             accounts: None,
             accounts_failed: false,
+            focus,
         }
     }
 
@@ -407,6 +415,12 @@ impl Render for StatusMenu {
         let hover = (theme.primary, theme.primary_foreground);
         v_flex()
             .id("status-menu")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.emit(StatusMenuEvent::Close);
+                }
+            }))
             .occlude()
             .w(px(MENU_WIDTH))
             .rounded(radius::ROW)
