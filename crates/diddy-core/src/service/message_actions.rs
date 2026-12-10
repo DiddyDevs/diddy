@@ -23,6 +23,7 @@ use tracing::{debug, warn};
 
 use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::RoomPermissions;
+use crate::outgoing::{Outgoing, text_content};
 use crate::timeline::{NameCache, TimelineUpdate};
 
 /// The thread shown in the side panel. There is one at a time: opening another
@@ -122,8 +123,8 @@ impl Threads {
     }
 }
 
-fn markdown(body: String) -> RoomMessageEventContentWithoutRelation {
-    RoomMessageEventContentWithoutRelation::text_markdown(body)
+fn without_relation(message: Outgoing) -> RoomMessageEventContentWithoutRelation {
+    text_content(message).into()
 }
 
 impl Core {
@@ -143,14 +144,14 @@ impl Core {
         }
     }
 
-    /// Sends `body` (Markdown) as a reply to `in_reply_to`. In a thread the
-    /// reply stays in the thread.
+    /// Sends `message` as a reply to `in_reply_to`. In a thread the reply
+    /// stays in the thread.
     pub fn send_reply(
         &self,
         room_id: String,
         thread_root: Option<String>,
         in_reply_to: String,
-        body: String,
+        message: Outgoing,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
@@ -158,7 +159,7 @@ impl Core {
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
             timeline
-                .send_reply(markdown(body), EventId::parse(&in_reply_to)?)
+                .send_reply(without_relation(message), EventId::parse(&in_reply_to)?)
                 .await?;
             Ok(())
         })
@@ -170,7 +171,7 @@ impl Core {
         room_id: String,
         thread_root: Option<String>,
         event_id: String,
-        body: String,
+        message: Outgoing,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
@@ -179,7 +180,7 @@ impl Core {
                 .await?;
             let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
             timeline
-                .edit(&id, EditedContent::RoomMessage(markdown(body)))
+                .edit(&id, EditedContent::RoomMessage(without_relation(message)))
                 .await?;
             Ok(())
         })
