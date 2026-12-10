@@ -322,7 +322,7 @@ impl Sidebar {
             &theme,
             cx.listener(|this, _, _, cx| {
                 this.state
-                    .update(cx, |state, cx| state.select_rail(RailSelection::Home, cx));
+                    .update(cx, |state, cx| state.open_rail(RailSelection::Home, cx));
             }),
         );
         let dms = self.rail_tile(
@@ -336,7 +336,7 @@ impl Sidebar {
             &theme,
             cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |state, cx| {
-                    state.select_rail(RailSelection::DirectMessages, cx)
+                    state.open_rail(RailSelection::DirectMessages, cx)
                 });
             }),
         );
@@ -381,7 +381,7 @@ impl Sidebar {
                     cx.listener(move |this, _, _, cx| {
                         let target = for_click.clone();
                         this.state
-                            .update(cx, |state, cx| state.select_rail(target, cx));
+                            .update(cx, |state, cx| state.open_rail(target, cx));
                     }),
                 )
             })
