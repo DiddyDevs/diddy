@@ -36,14 +36,59 @@ pub struct CallUiState {
     /// Our call, including one that just ended with a message to show.
     pub session: Option<CallSessionView>,
     /// A join that failed, or another problem to tell the user about.
-    pub error: Option<String>,
-    /// A join request is in flight.
-    pub joining: bool,
+    error: Option<CallError>,
+    /// The room of the join request in flight.
+    joining: Option<String>,
     /// Calls on offer, oldest first, at most one per room.
     incoming: Vec<IncomingCall>,
 }
 
+/// A problem with the call of one room, shown in that room's call view.
+struct CallError {
+    room_id: String,
+    message: String,
+}
+
 impl CallUiState {
+    /// A join of `room_id` was asked for.
+    pub fn start_join(&mut self, room_id: &str) {
+        self.joining = Some(room_id.to_owned());
+        self.clear_error();
+    }
+
+    /// The join of `room_id` ended, with a message if it failed.
+    pub fn join_finished(&mut self, room_id: &str, error: Option<String>) {
+        // A later join of another room may be in flight by now.
+        if self.joining.as_deref() == Some(room_id) {
+            self.joining = None;
+        }
+        if let Some(message) = error {
+            self.fail(room_id, message);
+        }
+    }
+
+    pub fn joining(&self, room_id: &str) -> bool {
+        self.joining.as_deref() == Some(room_id)
+    }
+
+    pub fn fail(&mut self, room_id: &str, message: String) {
+        self.error = Some(CallError {
+            room_id: room_id.to_owned(),
+            message,
+        });
+    }
+
+    pub fn error_in(&self, room_id: &str) -> Option<&str> {
+        self.error
+            .as_ref()
+            .filter(|error| error.room_id == room_id)
+            .map(|error| error.message.as_str())
+    }
+
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
     pub fn apply(&mut self, event: CallEvent) {
         match event {
             CallEvent::RoomCall {
@@ -62,7 +107,7 @@ impl CallUiState {
                         .as_ref()
                         .is_none_or(|old| old.room_id != new.room_id)
                 }) {
-                    self.error = None;
+                    self.clear_error();
                 }
                 self.session = session;
                 // Stops the ring without waiting for the core to say so.
@@ -86,10 +131,13 @@ impl CallUiState {
     }
 
     /// Whether `room_id` shows its call (prescreen, stage) instead of the
-    /// timeline: somebody is in it, or we are, or our call there just ended.
+    /// timeline: somebody is in it, we are or are getting in, our call there
+    /// just ended, or joining it failed.
     pub fn shows_call_view(&self, room_id: &str) -> bool {
         !self.participants_in(room_id).is_empty()
             || self.session.as_ref().is_some_and(|s| s.room_id == room_id)
+            || self.joining(room_id)
+            || self.error_in(room_id).is_some()
     }
 
     /// We are in any call.
@@ -100,13 +148,15 @@ impl CallUiState {
             .map(|s| s.room_id.as_str())
     }
 
-    /// Closes the "call ended" notice.
-    pub fn dismiss(&mut self) {
-        self.error = None;
+    /// Closes the error or "call ended" notice of `room_id`.
+    pub fn dismiss(&mut self, room_id: &str) {
+        if self.error_in(room_id).is_some() {
+            self.clear_error();
+        }
         if self
             .session
             .as_ref()
-            .is_some_and(|s| matches!(s.status, CallStatus::Ended(_)))
+            .is_some_and(|s| s.room_id == room_id && matches!(s.status, CallStatus::Ended(_)))
         {
             self.session = None;
         }
@@ -223,8 +273,40 @@ mod tests {
         ))));
         assert!(!state.in_call("!a:x") && state.active_room().is_none());
         assert!(state.session.is_some(), "the notice stays visible");
-        state.dismiss();
+        state.dismiss("!other:x");
+        assert!(state.session.is_some());
+        state.dismiss("!a:x");
         assert!(state.session.is_none());
+        assert!(!state.shows_call_view("!a:x"), "back to the timeline");
+    }
+
+    #[test]
+    fn a_failed_join_stays_visible_in_its_room() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        assert!(state.joining("!a:x") && state.shows_call_view("!a:x"));
+        assert!(!state.joining("!b:x") && !state.shows_call_view("!b:x"));
+        // The core takes its "connecting" session back before it answers.
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        state.apply(CallEvent::Session(None));
+        state.join_finished("!a:x", Some("no call service".into()));
+        assert!(!state.joining("!a:x") && state.shows_call_view("!a:x"));
+        assert_eq!(state.error_in("!a:x"), Some("no call service"));
+        assert_eq!(state.error_in("!b:x"), None);
+        state.dismiss("!a:x");
+        assert!(!state.shows_call_view("!a:x"));
+    }
+
+    #[test]
+    fn an_older_join_does_not_end_a_newer_one() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        state.start_join("!b:x");
+        state.join_finished("!a:x", None);
+        assert!(state.joining("!b:x"));
     }
 
     fn incoming(room: &str, kind: IncomingCallKind) -> IncomingCall {
@@ -326,14 +408,12 @@ mod tests {
 
     #[test]
     fn a_new_session_clears_an_old_error() {
-        let mut state = CallUiState {
-            error: Some("failed".into()),
-            ..Default::default()
-        };
+        let mut state = CallUiState::default();
+        state.fail("!a:x", "failed".into());
         state.apply(CallEvent::Session(Some(session(
             "!a:x",
             CallStatus::Connecting,
         ))));
-        assert!(state.error.is_none());
+        assert_eq!(state.error_in("!a:x"), None);
     }
 }

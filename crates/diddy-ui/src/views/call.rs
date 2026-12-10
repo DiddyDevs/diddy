@@ -59,8 +59,18 @@ pub(super) fn run_command(
     command: impl FnOnce(&diddy_core::Core) -> diddy_core::CoreFuture<()>,
 ) {
     let future = command(state.read(cx).core());
+    // The commands act on the call we are in.
+    let room_id = {
+        let state = state.read(cx);
+        state
+            .calls
+            .active_room()
+            .map(str::to_owned)
+            .or_else(|| state.selected_room.clone())
+            .unwrap_or_default()
+    };
     state.update(cx, |state, cx| {
-        state.calls.error = None;
+        state.calls.clear_error();
         cx.notify();
     });
     let state = state.clone();
@@ -68,7 +78,7 @@ pub(super) fn run_command(
         if let Some(message) = report(future).await {
             tracing::warn!("call command failed: {message}");
             state.update(cx, |state, cx| {
-                state.calls.error = Some(message);
+                state.calls.fail(&room_id, message);
                 cx.notify();
             });
         }
@@ -80,8 +90,7 @@ pub(super) fn run_command(
 pub fn join_call(state: &Entity<AppState>, room_id: String, cx: &mut App) {
     let prefs = state.read(cx).calls.prefs;
     state.update(cx, |state, cx| {
-        state.calls.joining = true;
-        state.calls.error = None;
+        state.calls.start_join(&room_id);
         // The call view shows the join in progress.
         state.calls.chat_open = false;
         cx.notify();
@@ -91,7 +100,7 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, cx: &mut App) {
         muted: !prefs.microphone,
         deafened: !prefs.sound,
     };
-    let future = core.join_call(room_id, audio);
+    let future = core.join_call(room_id.clone(), audio);
     let state = state.clone();
     cx.spawn(async move |cx| {
         let error = report(future).await;
@@ -105,10 +114,7 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, cx: &mut App) {
             tracing::warn!("turning the camera on failed: {message}");
         }
         state.update(cx, |state, cx| {
-            state.calls.joining = false;
-            if let Some(message) = error {
-                state.calls.error = Some(message);
-            }
+            state.calls.join_finished(&room_id, error);
             cx.notify();
         });
     })

@@ -194,13 +194,16 @@ impl CallView {
             )
             .on_click({
                 let state = state.clone();
+                let room_id = session.room_id.clone();
                 move |_, _, cx| {
                     if diddy_core::CAMERA_CAPTURE_AVAILABLE {
                         run_command(&state, cx, |core| core.set_call_camera(!camera));
                     } else {
                         state.update(cx, |state, cx| {
-                            state.calls.error =
-                                Some("Camera capture is not available in this build.".into());
+                            state.calls.fail(
+                                &room_id,
+                                "Camera capture is not available in this build.".into(),
+                            );
                             cx.notify();
                         });
                     }
@@ -333,21 +336,26 @@ impl CallView {
                     }))
                     .into_any_element()
             }),
-            state.read(cx).calls.error.clone().map(|error| {
-                toast(error.into(), true)
-                    .id("call-error")
-                    .cursor_pointer()
-                    .on_click({
-                        let state = state.clone();
-                        move |_, _, cx| {
-                            state.update(cx, |state, cx| {
-                                state.calls.error = None;
-                                cx.notify();
-                            })
-                        }
-                    })
-                    .into_any_element()
-            }),
+            state
+                .read(cx)
+                .calls
+                .error_in(&session.room_id)
+                .map(str::to_owned)
+                .map(|error| {
+                    toast(error.into(), true)
+                        .id("call-error")
+                        .cursor_pointer()
+                        .on_click({
+                            let state = state.clone();
+                            move |_, _, cx| {
+                                state.update(cx, |state, cx| {
+                                    state.calls.clear_error();
+                                    cx.notify();
+                                })
+                            }
+                        })
+                        .into_any_element()
+                }),
             session
                 .notice
                 .clone()

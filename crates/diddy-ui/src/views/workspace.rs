@@ -474,7 +474,7 @@ impl Workspace {
                                         )),
                                 )
                             })
-                            .when(!in_call_view && members > 0, |el| {
+                            .when(!(in_call_view && participants > 0) && members > 0, |el| {
                                 el.child(
                                     div()
                                         .flex_none()

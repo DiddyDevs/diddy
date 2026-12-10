@@ -7,7 +7,7 @@ use gpui::{AnyElement, FontWeight, div, px};
 
 use super::widgets::{Tone, control_button, control_card, divider, shadow};
 use super::{CallView, join_call};
-use crate::components::{Avatar, Spinner, h_flex, icon, v_flex};
+use crate::components::{Avatar, Button, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
@@ -36,8 +36,8 @@ impl CallView {
             (
                 state.calls.prefs,
                 state.calls.chat_open,
-                state.calls.joining,
-                state.calls.error.clone(),
+                state.calls.joining(room_id),
+                state.calls.error_in(room_id).map(str::to_owned),
                 state
                     .calls
                     .active_room()
@@ -304,6 +304,28 @@ impl CallView {
                 ),
             );
 
+        // A failed join or an ended call keeps the room on this screen until
+        // it is closed.
+        let dismiss_label = if ended.is_some() {
+            Some("Close")
+        } else {
+            error.is_some().then_some("Dismiss")
+        };
+        let dismiss = dismiss_label.filter(|_| !connecting).map(|label| {
+            let state = state.clone();
+            let room_id = room_id.to_owned();
+            div().flex().justify_center().child(
+                Button::new("call-dismiss", label)
+                    .ghost()
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |state, cx| {
+                            state.calls.dismiss(&room_id);
+                            cx.notify();
+                        });
+                    }),
+            )
+        });
+
         let message = if let Some(error) = error {
             Some((error, theme.danger))
         } else if elsewhere {
@@ -350,7 +372,8 @@ impl CallView {
                             .children(
                                 message.map(|(text, color)| div().text_color(color).child(text)),
                             ),
-                    ),
+                    )
+                    .children(dismiss),
             )
             .into_any_element()
     }
