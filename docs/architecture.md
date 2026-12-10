@@ -326,6 +326,20 @@ encrypted and unencrypted messages), `@room` and keywords. Muted rooms show an i
 to badges, the window title and the tray count
 ([`Unread::of`](../crates/diddy-ui/src/rail.rs)).
 
+Where the badge numbers come from is decided per room by
+[`select_counts`](../crates/diddy-core/src/room_state.rs), as in Element and
+Cinny (matrix-js-sdk tracks unread notifications itself in encrypted rooms
+only). Rooms in the clear use the homeserver's counts. The server cannot read
+an encrypted message: it counts every one as a notification and never sees a
+mention, so a room on "Mentions and keywords" would get a badge for each
+message, or none for a mention. Encrypted rooms therefore use the SDK's
+client-side counts (`num_unread_notifications` and `num_unread_mentions`, which
+the event cache computes from the decrypted events, the push rules and the
+read receipt), and so follow the room's level through the push rules; a muted
+room counts nothing. The event cache finishes after the sync response was
+published as a room update, so `watch_rooms` also rebuilds the list on
+`READ_RECEIPT` and `UNREAD_MARKER` room info updates (batched over 150 ms).
+
 ### Room settings
 
 [`views/room_settings.rs`](../crates/diddy-ui/src/views/room_settings.rs),

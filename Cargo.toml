@@ -30,6 +30,8 @@ unicode-segmentation = "1"
 # step with the matrix-rust-rtc pin below.
 # Windows has no system SQLite.
 matrix-sdk = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "1278a0d747d772b387fd301afbf7ac788c3dfae8", features = ["bundled-sqlite", "markdown", "qrcode"] }
+# Only for `RoomInfoNotableUpdateReasons`, which matrix-sdk does not re-export.
+matrix-sdk-base = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "1278a0d747d772b387fd301afbf7ac788c3dfae8" }
 # `unstable-msc4354` makes sliding sync request sticky events, which carry MatrixRTC memberships.
 matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "1278a0d747d772b387fd301afbf7ac788c3dfae8", features = ["unstable-msc4354"] }
 # Element's MatrixRTC SDK (matrix-rust-rtc, AGPL-3.0-only OR commercial): MSC4143
