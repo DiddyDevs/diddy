@@ -66,6 +66,9 @@ pub struct Available {
     pub edit: bool,
     pub delete: bool,
     pub copy: bool,
+    /// "Save message" or, with `Some(true)`, "Remove from saved". The owner
+    /// fills in whether it is saved; [`Available::for_event`] says `false`.
+    pub save: Option<bool>,
 }
 
 impl Available {
@@ -89,11 +92,18 @@ impl Available {
             edit: present && event.relations.can_edit,
             delete: present && can_delete_message(event.is_own, permissions),
             copy: is_message,
+            save: present.then_some(false),
         }
     }
 
     pub fn any(&self) -> bool {
-        self.react || self.reply || self.thread || self.edit || self.delete || self.copy
+        self.react
+            || self.reply
+            || self.thread
+            || self.edit
+            || self.delete
+            || self.copy
+            || self.save.is_some()
     }
 }
 

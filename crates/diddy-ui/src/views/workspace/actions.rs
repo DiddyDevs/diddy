@@ -96,6 +96,24 @@ impl Workspace {
                 self.open_thread(root_event_id.clone(), window, cx)
             }
             MessageIntent::OpenProfile(user) => self.open_profile_card(user.clone(), window, cx),
+            MessageIntent::ToggleSaved { room_id, event_id } => {
+                let workspace = cx.weak_entity();
+                crate::saved_store::store(cx).update(cx, |store, cx| {
+                    store.toggle(
+                        room_id.clone(),
+                        event_id.clone(),
+                        move |text, cx| {
+                            workspace
+                                .update(cx, |this, cx| {
+                                    this.notice = Some(text.into());
+                                    cx.notify();
+                                })
+                                .ok();
+                        },
+                        cx,
+                    )
+                });
+            }
         }
     }
 

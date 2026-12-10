@@ -14,11 +14,13 @@ pub mod events;
 pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
+mod invite_details;
 mod keychain;
 pub mod media;
 pub mod media_message;
 pub mod membership;
 pub mod message_actions;
+mod message_preview;
 mod notifications;
 pub mod oauth;
 pub mod outgoing;
@@ -31,6 +33,7 @@ pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
+pub mod saved_messages;
 pub mod search;
 mod service;
 mod session;
@@ -61,6 +64,8 @@ pub use encryption::{
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
 pub use inbox::{InboxNotification, NotificationFeed};
+pub use invite_details::InviteDetails;
+pub use message_preview::MessagePreview;
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
@@ -95,6 +100,7 @@ pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
 };
+pub use saved_messages::SavedMessage;
 pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,

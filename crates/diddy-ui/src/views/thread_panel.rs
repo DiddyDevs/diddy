@@ -453,6 +453,12 @@ impl ThreadPanel {
                     actions::copy_text(text, cx);
                 }
             }
+            MessageAction::ToggleSaved => {
+                cx.emit(MessageIntent::ToggleSaved {
+                    room_id: self.room_id.clone(),
+                    event_id,
+                });
+            }
             MessageAction::ScrollTo(target) => {
                 if let Some(ix) = index_of_event(&self.items, &target) {
                     self.list.scroll_to_reveal_item(ix);
@@ -700,6 +706,7 @@ impl ThreadPanel {
                     MouseButton::Right,
                     cx.listener(move |this, down: &MouseDownEvent, _, cx| {
                         this.menu = Some((down.position, Box::new(context_event.clone())));
+                        crate::saved_store::prepare(cx);
                         cx.notify();
                     }),
                 )
@@ -741,7 +748,13 @@ impl Render for ThreadPanel {
         let busy = self.paginating || !self.loaded;
 
         let menu = self.menu.clone().map(|(position, event)| {
-            let available = Available::for_event(&event, self.permissions, true);
+            let mut available = Available::for_event(&event, self.permissions, true);
+            crate::saved_store::fill_in(
+                &mut available,
+                &self.room_id,
+                event.event_id.as_deref(),
+                cx,
+            );
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
             actions::context_menu(position, available, &handler, move |_, cx| {

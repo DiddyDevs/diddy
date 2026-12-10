@@ -243,6 +243,11 @@ impl TimelineView {
                     actions::copy_text(text, cx);
                 }
             }
+            MessageAction::ToggleSaved => {
+                if let Some(room_id) = self.room_id.clone() {
+                    cx.emit(MessageIntent::ToggleSaved { room_id, event_id });
+                }
+            }
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
         }
     }
@@ -260,6 +265,7 @@ impl TimelineView {
 
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
         self.menu = Some((position, Box::new(event.clone())));
+        crate::saved_store::prepare(cx);
         cx.notify();
     }
 
@@ -881,7 +887,15 @@ impl Render for TimelineView {
         let busy = self.paginating || (!self.loaded && self.room_id.is_some());
         let typing = typing_text(&self.typing);
         let menu = self.menu.clone().map(|(position, event)| {
-            let available = Available::for_event(&event, self.permissions, false);
+            let mut available = Available::for_event(&event, self.permissions, false);
+            if let Some(room_id) = self.room_id.as_deref() {
+                crate::saved_store::fill_in(
+                    &mut available,
+                    room_id,
+                    event.event_id.as_deref(),
+                    cx,
+                );
+            }
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
             actions::context_menu(position, available, &handler, move |_, cx| {

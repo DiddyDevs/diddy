@@ -42,6 +42,8 @@ pub enum MessageAction {
     ScrollTo(String),
     /// Open the thread that this message started.
     OpenThread,
+    /// Save the message, or remove it from the saved ones.
+    ToggleSaved,
 }
 
 pub type ActionHandler = Rc<dyn Fn(MessageAction, &mut Window, &mut App)>;
@@ -61,6 +63,8 @@ pub enum MessageIntent {
     },
     /// A sender's name or avatar was clicked.
     OpenProfile(UserRef),
+    /// "Save message" or "Remove from saved".
+    ToggleSaved { room_id: String, event_id: String },
 }
 
 /// Something that stands for a sender (their avatar or name): clicking it
@@ -205,7 +209,7 @@ pub fn hover_bar_with_more(
         bar = bar.child(button("edit", Icon::Pencil, "Edit", MessageAction::Edit));
     }
     match more {
-        Some(more) if available.copy || available.delete => {
+        Some(more) if available.copy || available.delete || available.save.is_some() => {
             bar = bar.child(bar_button(
                 ElementId::NamedInteger("more".into(), row as u64),
                 Icon::VerticalDots,
@@ -259,6 +263,14 @@ pub fn context_menu(
     }
     if available.copy {
         menu = add(menu, "Copy text", MessageAction::Copy);
+    }
+    if let Some(saved) = available.save {
+        let label = if saved {
+            "Remove from saved"
+        } else {
+            "Save message"
+        };
+        menu = add(menu, label, MessageAction::ToggleSaved);
     }
     if available.delete {
         menu = menu.separator();
