@@ -12,6 +12,7 @@ use gpui::{
 
 use super::call_devices::DevicePicker;
 use crate::components::{Button, SegmentedControl, Toggle, h_flex, v_flex};
+use crate::licenses;
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _};
 
@@ -281,6 +282,14 @@ fn about_section(theme: &theme::Theme) -> AnyElement {
                 Button::new("open-repo", "GitHub")
                     .ghost()
                     .on_click(|_, _, cx| cx.open_url(REPO_URL)),
+            ),
+            row(
+                theme,
+                "Open-source licenses",
+                Some("Diddy comes with no warranty. It includes third-party software."),
+                Button::new("open-licenses", "Open")
+                    .ghost()
+                    .on_click(|_, _, cx| licenses::open(cx)),
             ),
         ],
     )

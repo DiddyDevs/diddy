@@ -8,6 +8,7 @@ pub mod components;
 mod desktop;
 pub mod emoji;
 mod images;
+mod licenses;
 mod media_cache;
 pub mod media_model;
 pub mod message_model;
