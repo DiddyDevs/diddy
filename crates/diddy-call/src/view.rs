@@ -116,9 +116,9 @@ pub enum CallStatus {
     Ended(Option<String>),
 }
 
-/// What is switched off from the moment a call is joined.
+/// The microphone and sound switches of a call, also what a join starts with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct JoinAudio {
+pub struct CallAudio {
     /// The microphone is off.
     pub muted: bool,
     /// Everybody else is silenced.

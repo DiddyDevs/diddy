@@ -22,7 +22,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
-use diddy_call::{AudioDevices, CallEvent, JoinAudio, MediaDevice, ShareSource};
+use diddy_call::{AudioDevices, CallAudio, CallEvent, MediaDevice, ShareSource};
 use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::{Client, Room};
 use std::collections::HashMap;
@@ -123,7 +123,7 @@ impl Core {
     ///
     /// `audio` is what is muted or deafened from the first moment; if we are
     /// already in the call it changes nothing.
-    pub fn join_call(&self, room_id: String, audio: JoinAudio) -> CoreFuture<()> {
+    pub fn join_call(&self, room_id: String, audio: CallAudio) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.join_call_inner(room_id, audio).await })
     }
@@ -518,7 +518,7 @@ fn room_call_participants(room: &Room) -> Vec<String> {
 
 #[cfg(feature = "livekit")]
 impl Core {
-    async fn join_call_inner(&self, room_id: String, audio: JoinAudio) -> Result<()> {
+    async fn join_call_inner(&self, room_id: String, audio: CallAudio) -> Result<()> {
         let _lifecycle = self.calls().lifecycle.lock().await;
         if let Some(current) = self.calls().current() {
             if current.room_id() == room_id {
@@ -671,7 +671,7 @@ const UNSUPPORTED: &str = "This build of Diddy was made without call support.";
 
 #[cfg(not(feature = "livekit"))]
 impl Core {
-    async fn join_call_inner(&self, _room_id: String, _audio: JoinAudio) -> Result<()> {
+    async fn join_call_inner(&self, _room_id: String, _audio: CallAudio) -> Result<()> {
         warn!("{UNSUPPORTED}");
         bail!(UNSUPPORTED)
     }

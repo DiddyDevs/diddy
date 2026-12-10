@@ -11,7 +11,7 @@ use super::devices::DeviceMenu;
 use super::widgets::{
     Tone, chevron, control_button, control_card, divider, menu_row, popover, shadow, split,
 };
-use super::{BarMenu, CallView, run_command};
+use super::{BarMenu, CallView, press_microphone, press_sound, run_command};
 use crate::call_state;
 use crate::components::{h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -128,7 +128,7 @@ impl CallView {
             )
             .on_click({
                 let state = state.clone();
-                move |_, _, cx| run_command(&state, cx, |core| core.set_call_muted(!muted))
+                move |_, _, cx| press_microphone(&state, cx)
             }),
             self.chevron_for(
                 "bar-mic-devices",
@@ -163,7 +163,7 @@ impl CallView {
             )
             .on_click({
                 let state = state.clone();
-                move |_, _, cx| run_command(&state, cx, |core| core.set_call_deafened(!deafened))
+                move |_, _, cx| press_sound(&state, cx)
             }),
             self.chevron_for(
                 "bar-sound-devices",

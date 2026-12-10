@@ -199,7 +199,7 @@ impl CallView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.update(cx, |state, cx| {
-                                state.calls.prefs.microphone = !state.calls.prefs.microphone;
+                                state.calls.prefs.toggle_microphone();
                                 cx.notify();
                             });
                         })),
@@ -227,7 +227,7 @@ impl CallView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.update(cx, |state, cx| {
-                                state.calls.prefs.sound = !state.calls.prefs.sound;
+                                state.calls.prefs.toggle_sound();
                                 cx.notify();
                             });
                         })),

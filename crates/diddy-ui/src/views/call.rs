@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{
-    CAMERA_CAPTURE_AVAILABLE, CallStatus, FrameSlot, JoinAudio, VideoSource, VideoStream,
+    CAMERA_CAPTURE_AVAILABLE, CallAudio, CallStatus, FrameSlot, VideoSource, VideoStream,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, Pixels, Point, RenderImage, SharedString, Window, div};
 use image::{Frame, RgbaImage};
 
-use crate::call_state::CallPrefs;
+use crate::call_state::{CallPrefs, CallUiState};
 use crate::components::v_flex;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -86,6 +86,39 @@ pub(super) fn run_command(
     .detach();
 }
 
+/// The microphone button of the call we are in.
+pub(super) fn press_microphone(state: &Entity<AppState>, cx: &mut App) {
+    press_audio(state, cx, CallUiState::press_microphone);
+}
+
+/// The sound button of the call we are in.
+pub(super) fn press_sound(state: &Entity<AppState>, cx: &mut App) {
+    press_audio(state, cx, CallUiState::press_sound);
+}
+
+fn press_audio(
+    state: &Entity<AppState>,
+    cx: &mut App,
+    press: fn(&mut CallUiState, CallAudio) -> CallAudio,
+) {
+    let Some((now, next)) = state.update(cx, |state, _| {
+        let session = state.calls.session.as_ref()?;
+        let now = CallAudio {
+            muted: session.muted,
+            deafened: session.deafened,
+        };
+        Some((now, press(&mut state.calls, now)))
+    }) else {
+        return;
+    };
+    if next.muted != now.muted {
+        run_command(state, cx, |core| core.set_call_muted(next.muted));
+    }
+    if next.deafened != now.deafened {
+        run_command(state, cx, |core| core.set_call_deafened(next.deafened));
+    }
+}
+
 /// Joins the call of `room_id` with the switches in `prefs`.
 pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx: &mut App) {
     state.update(cx, |state, cx| {
@@ -95,7 +128,7 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx
         cx.notify();
     });
     let core = state.read(cx).core().clone();
-    let audio = JoinAudio {
+    let audio = CallAudio {
         muted: !prefs.microphone,
         deafened: !prefs.sound,
     };

@@ -4,7 +4,9 @@
 
 use std::collections::HashMap;
 
-use diddy_core::{CallEvent, CallSessionView, CallStatus, IncomingCall, IncomingCallKind};
+use diddy_core::{
+    CallAudio, CallEvent, CallSessionView, CallStatus, IncomingCall, IncomingCallKind,
+};
 
 /// What the prescreen switches mean for the next join, as the previous
 /// client's call preferences: microphone, camera and sound start on or off.
@@ -33,6 +35,18 @@ impl CallPrefs {
         video: false,
         sound: true,
     };
+
+    /// As the previous client couples them: turning the microphone on turns
+    /// the sound on, and turning the sound off turns the microphone off.
+    pub fn toggle_microphone(&mut self) {
+        self.microphone = !self.microphone;
+        self.sound |= self.microphone;
+    }
+
+    pub fn toggle_sound(&mut self) {
+        self.sound = !self.sound;
+        self.microphone &= self.sound;
+    }
 }
 
 #[derive(Default)]
@@ -49,6 +63,8 @@ pub struct CallUiState {
     error: Option<CallError>,
     /// The room of the join request in flight.
     joining: Option<String>,
+    /// The microphone was on when we deafened, so undeafening restores it.
+    mic_before_deafen: bool,
     /// Calls on offer, oldest first, at most one per room.
     incoming: Vec<IncomingCall>,
 }
@@ -63,6 +79,7 @@ impl CallUiState {
     /// A join of `room_id` was asked for.
     pub fn start_join(&mut self, room_id: &str) {
         self.joining = Some(room_id.to_owned());
+        self.mic_before_deafen = false;
         self.clear_error();
     }
 
@@ -97,6 +114,34 @@ impl CallUiState {
 
     pub fn clear_error(&mut self) {
         self.error = None;
+    }
+
+    /// The switches after the microphone button in a call: unmuting while
+    /// deafened lifts the deafen too.
+    pub fn press_microphone(&mut self, now: CallAudio) -> CallAudio {
+        self.mic_before_deafen = false;
+        CallAudio {
+            muted: !now.muted,
+            deafened: now.deafened && !now.muted,
+        }
+    }
+
+    /// The switches after the sound button in a call: deafening mutes the
+    /// microphone, and undeafening turns it back on if it was.
+    pub fn press_sound(&mut self, now: CallAudio) -> CallAudio {
+        if now.deafened {
+            let restore = std::mem::take(&mut self.mic_before_deafen);
+            CallAudio {
+                muted: now.muted && !restore,
+                deafened: false,
+            }
+        } else {
+            self.mic_before_deafen = !now.muted;
+            CallAudio {
+                muted: true,
+                deafened: true,
+            }
+        }
     }
 
     pub fn apply(&mut self, event: CallEvent) {
@@ -252,6 +297,38 @@ mod tests {
             video: Vec::new(),
             notice: None,
         }
+    }
+
+    #[test]
+    fn the_prescreen_couples_microphone_and_sound() {
+        let mut prefs = CallPrefs::default();
+        prefs.toggle_sound();
+        assert!(!prefs.sound && !prefs.microphone);
+        prefs.toggle_sound();
+        assert!(prefs.sound && !prefs.microphone);
+        prefs.toggle_sound();
+        prefs.toggle_microphone();
+        assert!(prefs.sound && prefs.microphone);
+    }
+
+    #[test]
+    fn deafening_in_a_call_mutes_until_undeafened() {
+        let audio = |muted, deafened| CallAudio { muted, deafened };
+        let mut state = CallUiState::default();
+        assert_eq!(state.press_sound(audio(false, false)), audio(true, true));
+        assert_eq!(state.press_sound(audio(true, true)), audio(false, false));
+        // A microphone that was off stays off.
+        assert_eq!(state.press_sound(audio(true, false)), audio(true, true));
+        assert_eq!(state.press_sound(audio(true, true)), audio(true, false));
+        // Unmuting lifts the deafen.
+        assert_eq!(
+            state.press_microphone(audio(true, true)),
+            audio(false, false)
+        );
+        assert_eq!(
+            state.press_microphone(audio(false, false)),
+            audio(true, false)
+        );
     }
 
     #[test]

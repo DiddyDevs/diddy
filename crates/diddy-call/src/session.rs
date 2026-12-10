@@ -32,7 +32,7 @@ use crate::model::{self, LocalFlags, SessionInputs};
 use crate::screen::{self, ScreenCapture};
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
 use crate::view::{
-    AudioDevices, CallEvent, CallSessionView, FrameSlot, JoinAudio, MediaDevice, ShareSource,
+    AudioDevices, CallAudio, CallEvent, CallSessionView, FrameSlot, MediaDevice, ShareSource,
     VideoSource, VideoStream,
 };
 
@@ -66,7 +66,7 @@ pub struct JoinOptions {
     pub camera_device: Option<String>,
     /// The switches the call starts with, set before the microphone is
     /// published, so nothing is sent or played that should not be.
-    pub audio: JoinAudio,
+    pub audio: CallAudio,
 }
 
 enum Command {
@@ -313,7 +313,7 @@ pub async fn join(
     })
 }
 
-fn connecting_view(room_id: &str, audio: JoinAudio) -> CallSessionView {
+fn connecting_view(room_id: &str, audio: CallAudio) -> CallSessionView {
     CallSessionView {
         room_id: room_id.to_owned(),
         status: crate::view::CallStatus::Connecting,
@@ -924,7 +924,7 @@ impl Actor {
         }
         let ended_by_server = leaving.is_none();
         let event = if ended_by_server {
-            let mut view = connecting_view(&self.room_id, JoinAudio::default());
+            let mut view = connecting_view(&self.room_id, CallAudio::default());
             view.status = crate::view::CallStatus::Ended(Some(
                 reason.unwrap_or_else(|| "The call ended.".to_owned()),
             ));
