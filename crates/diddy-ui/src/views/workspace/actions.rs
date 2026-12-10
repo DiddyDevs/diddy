@@ -8,7 +8,7 @@ use gpui::{AnyElement, Entity, Focusable, Window, div};
 use super::Workspace;
 use crate::components::{Button, InputEvent, Modal, TextInput, v_flex};
 use crate::emoji;
-use crate::message_model::{ComposerMode, message_text, outgoing_text, preview_text};
+use crate::message_model::{ComposerMode, outgoing_text, preview_text};
 use crate::theme::ActiveTheme as _;
 use crate::views::media_message::OpenViewer;
 use crate::views::message_actions::{self as bars, MessageIntent};
@@ -71,7 +71,8 @@ impl Workspace {
                 if self.message_ui.mode.is_send() && self.composer.read(cx).value().is_empty() {
                     let last = self.timeline.read(cx).last_own_editable();
                     if let Some(event) = last {
-                        self.begin_edit(&event, window, cx);
+                        self.timeline
+                            .update(cx, |timeline, cx| timeline.begin_edit(&event, window, cx));
                     }
                 }
             }
@@ -88,7 +89,6 @@ impl Workspace {
     ) {
         match intent {
             MessageIntent::Reply(event) => self.begin_reply(event, window, cx),
-            MessageIntent::Edit(event) => self.begin_edit(event, window, cx),
             MessageIntent::Delete { event, thread_root } => {
                 self.ask_delete(event, thread_root.clone(), window, cx)
             }
@@ -115,17 +115,6 @@ impl Workspace {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.message_ui.mode = mode;
-        self.composer.focus_handle(cx).focus(window, cx);
-        cx.notify();
-    }
-
-    fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(mode), Some(text)) = (ComposerMode::edit(event), message_text(event)) else {
-            return;
-        };
-        self.message_ui.mode = mode;
-        self.composer
-            .update(cx, |input, cx| input.set_value(&text, window, cx));
         self.composer.focus_handle(cx).focus(window, cx);
         cx.notify();
     }

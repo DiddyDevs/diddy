@@ -316,6 +316,41 @@ impl Core {
         })
     }
 
+    /// "Mark as Read" of the room list's menus: [`Core::mark_room_read`] for
+    /// every room of `room_ids` at once, without waiting. A room nobody has
+    /// opened gets a timeline just for this, which is not kept. Goes on after
+    /// a failure and reports the first one.
+    pub fn mark_rooms_read(&self, room_ids: Vec<String>) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let public = core.inner.public_receipts.load(Ordering::Relaxed);
+            let mut first_error = None;
+            for room_id in room_ids {
+                let result = async {
+                    let room_id = RoomId::parse(&room_id)?;
+                    let timeline = match core.inner.timelines.get(&room_id) {
+                        Some(timeline) => timeline,
+                        None => {
+                            let room = client.get_room(&room_id).context("unknown room")?;
+                            if room.state() != RoomState::Joined {
+                                return Ok(());
+                            }
+                            Arc::new(build_timeline(&room).await?)
+                        }
+                    };
+                    send_read_receipts(&timeline, public).await
+                }
+                .await;
+                if let Err(err) = result {
+                    tracing::warn!("marking {room_id} as read failed: {err:#}");
+                    first_error.get_or_insert(err);
+                }
+            }
+            first_error.map_or(Ok(()), Err)
+        })
+    }
+
     /// Tells the room whether the user is typing. The SDK suppresses repeated
     /// requests, so calling this on every keystroke is cheap on the network.
     pub fn set_typing(&self, room_id: String, typing: bool) -> CoreFuture<()> {
@@ -396,22 +431,7 @@ impl Core {
         if let Some(timeline) = self.inner.timelines.get(room_id) {
             return Ok((timeline, room));
         }
-        let timeline = room
-            .timeline_builder()
-            // Replies in a thread live in the thread panel; the room shows the
-            // root with a summary.
-            .with_focus(TimelineFocus::Live {
-                hide_threaded_events: true,
-            })
-            // Keeps the SDK's default filter and drops call slot and membership
-            // events, which would otherwise show as "updated the room settings";
-            // a membership that joins or leaves a call stays.
-            .event_filter(|event, rules| {
-                default_event_filter(event, rules) && shows_in_timeline(event)
-            })
-            .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
-            .build()
-            .await?;
+        let timeline = build_timeline(&room).await?;
         let timeline = self
             .inner
             .timelines
@@ -525,6 +545,24 @@ impl Core {
             }
         }
     }
+}
+
+/// The room's main timeline as the room view shows it.
+async fn build_timeline(room: &Room) -> Result<Timeline> {
+    Ok(room
+        .timeline_builder()
+        // Replies in a thread live in the thread panel; the room shows the
+        // root with a summary.
+        .with_focus(TimelineFocus::Live {
+            hide_threaded_events: true,
+        })
+        // Keeps the SDK's default filter and drops call slot and membership
+        // events, which would otherwise show as "updated the room settings";
+        // a membership that joins or leaves a call stays.
+        .event_filter(|event, rules| default_event_filter(event, rules) && shows_in_timeline(event))
+        .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
+        .build()
+        .await?)
 }
 
 /// Read receipt and fully-read marker on the latest event. The SDK skips

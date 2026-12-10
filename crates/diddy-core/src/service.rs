@@ -7,7 +7,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
     OwnedUserId, UserId,
-    events::{AnyGlobalAccountDataEventContent, presence::PresenceEvent, typing::SyncTypingEvent},
+    events::{
+        AnyGlobalAccountDataEventContent, SyncStateEvent, presence::PresenceEvent,
+        space::child::SpaceChildEventContent, typing::SyncTypingEvent,
+    },
     serde::Raw,
 };
 use matrix_sdk::{Client, Room, SessionChange};
@@ -40,6 +43,7 @@ pub use register::{
 };
 
 mod accounts;
+mod cache;
 mod create_space;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 
@@ -138,6 +142,8 @@ struct Inner {
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
     profiles: profiles::Profiles,
+    /// Set while [`Core::clear_cache`] runs.
+    clearing_cache: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -217,6 +223,7 @@ impl Core {
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
+                clearing_cache: AtomicBool::new(false),
             }),
         };
         Ok((core, receiver))
@@ -593,6 +600,16 @@ impl Core {
             });
             async {}
         });
+
+        let events = self.inner.events.clone();
+        client.add_event_handler(
+            move |_: SyncStateEvent<SpaceChildEventContent>, room: Room| {
+                let _ = events.try_send(CoreEvent::SpaceChildChanged {
+                    space_id: room.room_id().to_string(),
+                });
+                async {}
+            },
+        );
 
         // Off by default in the SDK; without it attachments show no progress.
         client.send_queue().enable_upload_progress(true);

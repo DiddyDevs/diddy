@@ -302,6 +302,11 @@ pub struct Settings {
     pub watch_together_sponsorblock: bool,
     pub call_devices: CallDevicePreferences,
 
+    // Spaces
+    /// Spaces with "Auto-Join Rooms" on, each with the rooms auto-join has
+    /// seen in it so far (see `space_join::unseen`).
+    pub auto_join_spaces: std::collections::BTreeMap<String, Vec<String>>,
+
     // Developer and updates
     pub developer_tools: bool,
     pub check_updates_at_start: bool,
@@ -368,6 +373,7 @@ impl Default for Settings {
             agent_voice_show_others: true,
             watch_together_sponsorblock: false,
             call_devices: CallDevicePreferences::default(),
+            auto_join_spaces: Default::default(),
             developer_tools: false,
             check_updates_at_start: true,
             sync_settings: false,
@@ -376,6 +382,23 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Whether "Auto-Join Rooms" is on for `space_id`.
+    pub fn auto_joins(&self, space_id: &str) -> bool {
+        self.auto_join_spaces.contains_key(space_id)
+    }
+
+    /// Turns "Auto-Join Rooms" on or off for `space_id`. Turning it on again
+    /// keeps what it has seen; off forgets it.
+    pub fn set_auto_join(&mut self, space_id: &str, on: bool) {
+        if on {
+            self.auto_join_spaces
+                .entry(space_id.to_owned())
+                .or_default();
+        } else {
+            self.auto_join_spaces.remove(space_id);
+        }
+    }
+
     /// Whether a press of Enter in the composer sends the message. With
     /// "ENTER for Newline" Enter makes a new line and only Cmd+Enter (macOS)
     /// or Ctrl+Enter sends; otherwise both send.
@@ -776,6 +799,21 @@ mod tests {
         assert_eq!(settings.message_layout, MessageLayout::Bubble);
         let settings = parse(br#"{"compact_layout":false}"#).unwrap();
         assert_eq!(settings.message_layout, MessageLayout::Modern);
+    }
+
+    #[test]
+    fn auto_join_keeps_what_it_saw_until_turned_off() {
+        let mut settings = Settings::default();
+        assert!(!settings.auto_joins("!space"));
+        settings.set_auto_join("!space", true);
+        assert!(settings.auto_joins("!space"));
+        settings
+            .auto_join_spaces
+            .insert("!space".into(), vec!["!room".into()]);
+        settings.set_auto_join("!space", true);
+        assert_eq!(settings.auto_join_spaces["!space"], ["!room"]);
+        settings.set_auto_join("!space", false);
+        assert!(!settings.auto_joins("!space"));
     }
 
     #[test]

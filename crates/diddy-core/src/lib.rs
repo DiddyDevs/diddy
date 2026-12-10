@@ -43,6 +43,7 @@ mod service;
 mod session;
 pub mod settings;
 pub mod space_hierarchy;
+pub mod space_join;
 mod spaces;
 pub mod state_text;
 pub mod stickers;
@@ -115,6 +116,7 @@ pub use service::{
     SwitchedAccount, normalize_registration_username,
 };
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
+pub use space_join::{JoinAll, JoinOutcome};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};
 pub use threads::{
     RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,

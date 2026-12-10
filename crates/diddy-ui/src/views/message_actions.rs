@@ -56,7 +56,6 @@ pub type ActionHandler = Rc<dyn Fn(MessageAction, &mut Window, &mut App)>;
 #[derive(Clone, Debug)]
 pub enum MessageIntent {
     Reply(Box<EventItem>),
-    Edit(Box<EventItem>),
     Delete {
         event: Box<EventItem>,
         /// Set if the message is in the thread panel.
