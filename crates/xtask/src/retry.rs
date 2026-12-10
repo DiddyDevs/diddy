@@ -215,7 +215,7 @@ mod tests {
                 "cancelled",
                 &["The operation was canceled."],
             ),
-            job("macOS / Universal .dmg", "skipped", &[]),
+            job("macOS / .dmg (arm64)", "skipped", &[]),
             job("Publish GitHub release", "skipped", &[]),
         ];
         let decision = retry_decision(1, &jobs);
@@ -253,7 +253,7 @@ mod tests {
             &["The job has exceeded the maximum execution time of 1h30m0s"],
         );
         assert!(!retry_decision(1, &[timeout]).retry);
-        let cancelled = job("macOS / Universal .dmg", "cancelled", &[]);
+        let cancelled = job("macOS / .dmg (arm64)", "cancelled", &[]);
         assert!(!retry_decision(1, &[cancelled]).retry);
         assert!(!retry_decision(1, &[]).retry);
     }
@@ -266,13 +266,13 @@ mod tests {
 
     #[test]
     fn gives_up_after_the_last_attempt() {
-        let jobs = [job("macOS / Universal .dmg", "cancelled", &[NO_RUNNER])];
+        let jobs = [job("macOS / .dmg (arm64)", "cancelled", &[NO_RUNNER])];
         assert!(retry_decision(MAX_ATTEMPTS - 1, &jobs).retry);
         let decision = retry_decision(MAX_ATTEMPTS, &jobs);
         assert!(!decision.retry);
         assert_eq!(
             decision.reason,
-            "Attempt 3 of 3; still no runner for: macOS / Universal .dmg."
+            "Attempt 3 of 3; still no runner for: macOS / .dmg (arm64)."
         );
     }
 }
