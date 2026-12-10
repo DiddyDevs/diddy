@@ -304,23 +304,26 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The reply/edit bar above the composer.
+    /// The reply/edit chip at the top of the composer card.
     pub(super) fn render_mode_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let (label, detail) = match &self.message_ui.mode {
+        let chip = match &self.message_ui.mode {
             ComposerMode::Send => return None,
             ComposerMode::Reply {
-                sender, snippet, ..
-            } => (
-                format!("Replying to {sender}"),
-                Some(snippet.clone()).filter(|snippet| !snippet.is_empty()),
-            ),
-            ComposerMode::Edit { .. } => ("Editing message".to_owned(), None),
+                sender,
+                sender_id,
+                snippet,
+                ..
+            } => bars::ComposerChip::Reply {
+                name: sender.clone(),
+                color: theme.user_color(sender_id),
+                text: snippet.clone(),
+            },
+            ComposerMode::Edit { .. } => bars::ComposerChip::Edit,
         };
         let view = cx.weak_entity();
         Some(bars::composer_bar(
-            label,
-            detail,
+            chip,
             move |window, cx| {
                 view.update(cx, |this, cx| this.cancel_mode(window, cx))
                     .ok();

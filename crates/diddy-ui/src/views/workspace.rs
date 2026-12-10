@@ -78,6 +78,7 @@ impl Workspace {
             TextInput::new(window, cx)
                 .placeholder("Send a message...")
                 .bare(true)
+                .multiline(true)
                 .text_size(15.)
                 .accepts_attachments(true)
         });
@@ -548,6 +549,7 @@ impl Workspace {
                 .id(id)
                 .size(px(32.))
                 .flex_none()
+                .mb(px(8.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -597,12 +599,8 @@ impl Workspace {
             .pb(px(28.))
             .children(toolbar)
             .child(
-                h_flex()
+                v_flex()
                     .relative()
-                    .min_h(px(50.))
-                    .pl(px(8.))
-                    .pr(px(4.))
-                    .gap(px(4.))
                     .rounded(radius::CARD)
                     .border_1()
                     .border_color(theme.foreground.opacity(0.10))
@@ -614,53 +612,66 @@ impl Workspace {
                         spread_radius: px(0.),
                         inset: false,
                     }])
+                    .children(self.render_mode_bar(cx))
                     .child(
-                        button("attach", Icon::PlusCircle, "Add attachment").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.attachments
-                                    .update(cx, |attachments, cx| attachments.pick_files(cx));
-                            },
-                        )),
-                    )
-                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                    .child(self.voice.clone())
-                    .child(
-                        button("format", Icon::Alphabet, "Formatting").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.toolbar_open = !this.toolbar_open;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(button("sticker", Icon::Sticker, "Sticker").on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_sticker_picker(window, cx)),
-                    ))
-                    .child(button("emoji", Icon::Smile, "Emoji").on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_emoji_picker(window, cx)),
-                    ))
-                    .child(
-                        div()
-                            .id("send")
-                            .size(px(32.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .bg(if has_text {
-                                theme.primary
-                            } else {
-                                theme.foreground.opacity(0.10)
-                            })
-                            .text_color(if has_text {
-                                theme.primary_foreground
-                            } else {
-                                theme.foreground.opacity(0.55)
-                            })
-                            .tooltip(|_, cx| Tooltip::text("Send", cx))
-                            .child(icon(Icon::Send, px(24.)))
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        h_flex()
+                            .items_end()
+                            .min_h(px(48.))
+                            .pl(px(8.))
+                            .pr(px(4.))
+                            .gap(px(4.))
+                            .child(
+                                button("attach", Icon::PlusCircle, "Add attachment").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.attachments.update(cx, |attachments, cx| {
+                                            attachments.pick_files(cx)
+                                        });
+                                    }),
+                                ),
+                            )
+                            .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                            .child(div().mb(px(8.)).child(self.voice.clone()))
+                            .child(button("format", Icon::Alphabet, "Formatting").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.toolbar_open = !this.toolbar_open;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(button("sticker", Icon::Sticker, "Sticker").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.toggle_sticker_picker(window, cx)
+                                }),
+                            ))
+                            .child(button("emoji", Icon::Smile, "Emoji").on_click(cx.listener(
+                                |this, _, window, cx| this.toggle_emoji_picker(window, cx),
+                            )))
+                            .child(
+                                div()
+                                    .id("send")
+                                    .size(px(32.))
+                                    .flex_none()
+                                    .mb(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(if has_text {
+                                        theme.primary
+                                    } else {
+                                        theme.foreground.opacity(0.10)
+                                    })
+                                    .text_color(if has_text {
+                                        theme.primary_foreground
+                                    } else {
+                                        theme.foreground.opacity(0.55)
+                                    })
+                                    .tooltip(|_, cx| Tooltip::text("Send", cx))
+                                    .child(icon(Icon::Send, px(24.)))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.send(window, cx)),
+                                    ),
+                            ),
                     )
                     .children(self.sticker_picker.clone().map(|picker| {
                         div()
@@ -722,7 +733,6 @@ impl Workspace {
             .child(self.render_header(&room, cx))
             .child(self.call_panel.clone())
             .child(self.timeline.clone())
-            .children(self.render_mode_bar(cx))
             .child(self.attachments.clone())
             .child(self.render_composer(cx))
             .into_any_element()

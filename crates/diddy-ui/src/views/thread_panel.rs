@@ -750,18 +750,21 @@ impl Render for ThreadPanel {
         let mode_bar = match &self.mode {
             ComposerMode::Send => None,
             ComposerMode::Reply {
-                sender, snippet, ..
-            } => Some((
-                format!("Replying to {sender}"),
-                Some(snippet.clone()).filter(|s| !s.is_empty()),
-            )),
-            ComposerMode::Edit { .. } => Some(("Editing message".to_owned(), None)),
+                sender,
+                sender_id,
+                snippet,
+                ..
+            } => Some(actions::ComposerChip::Reply {
+                name: sender.clone(),
+                color: theme.user_color(sender_id),
+                text: snippet.clone(),
+            }),
+            ComposerMode::Edit { .. } => Some(actions::ComposerChip::Edit),
         }
-        .map(|(label, detail)| {
+        .map(|chip| {
             let view = cx.weak_entity();
             actions::composer_bar(
-                label,
-                detail,
+                chip,
                 move |window, cx| {
                     view.update(cx, |this, cx| this.cancel_mode(window, cx))
                         .ok();
