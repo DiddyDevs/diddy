@@ -116,11 +116,12 @@ impl CallUiState {
         self.error = None;
     }
 
-    /// The switches of the call we are in, if we are in one.
+    /// The switches of the call we are in, once it is up: while it is still
+    /// connecting there is nothing to switch yet.
     pub fn live_audio(&self) -> Option<CallAudio> {
         self.session
             .as_ref()
-            .filter(|s| !matches!(s.status, CallStatus::Ended(_)))
+            .filter(|s| !matches!(s.status, CallStatus::Connecting | CallStatus::Ended(_)))
             .map(|s| CallAudio {
                 muted: s.muted,
                 deafened: s.deafened,
@@ -340,6 +341,22 @@ mod tests {
             state.press_microphone(audio(false, false)),
             audio(true, false)
         );
+    }
+
+    #[test]
+    fn there_are_switches_only_while_the_call_is_up() {
+        let mut state = CallUiState::default();
+        assert_eq!(state.live_audio(), None);
+        for (status, up) in [
+            (CallStatus::Connecting, false),
+            (CallStatus::Ringing, true),
+            (CallStatus::Connected, true),
+            (CallStatus::Reconnecting, true),
+            (CallStatus::Ended(None), false),
+        ] {
+            state.apply(CallEvent::Session(Some(session("!a:x", status))));
+            assert_eq!(state.live_audio().is_some(), up);
+        }
     }
 
     #[test]
