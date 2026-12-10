@@ -23,6 +23,7 @@ use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 mod actions;
 mod membership;
 mod pages;
+mod threads;
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -454,6 +455,7 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap(px(4.))
+                    .child(self.render_threads_button(cx))
                     .child(
                         icon_button("room-members", Icon::User, "Members")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx))),
@@ -786,6 +788,7 @@ impl Render for Workspace {
                                 None => row
                                     .child(self.render_room(cx))
                                     .children(self.thread_panel())
+                                    .children(self.thread_list())
                                     .children(self.member_panel()),
                             }),
                     ),

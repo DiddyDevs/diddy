@@ -186,9 +186,11 @@ impl Core {
         })
     }
 
-    /// Marks the room as read up to its latest event (public read receipt and
-    /// fully-read marker). Calls within a short window are coalesced, so the UI
-    /// may call this on every new item while the user is looking at the end.
+    /// Marks the room's main timeline as read up to its latest event (read
+    /// receipt and fully-read marker). Threads stay unread until they are
+    /// opened, see [`Core::mark_thread_read`]. Calls within a short window are
+    /// coalesced, so the UI may call this on every new item while the user is
+    /// looking at the end.
     pub fn mark_room_read(&self, room_id: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
@@ -313,6 +315,7 @@ impl Core {
                 .await;
         }
         let tasks = vec![
+            self.watch_threads(room.clone(), timeline.clone()),
             self.spawn(
                 self.clone()
                     .forward_timeline(room_id.clone(), timeline, room.clone()),
@@ -369,28 +372,23 @@ impl Core {
     }
 }
 
-/// Public read receipt and fully-read marker on the latest event. The SDK skips
+/// Read receipt and fully-read marker on the latest event. The SDK skips
 /// receipts that would not move forward.
+///
+/// The timeline hides threaded events, so its receipt is for `thread_id:
+/// "main"` (MSC3771). An unthreaded one, as `/read_markers` sends, would mark
+/// the replies in every thread as read along with it.
 async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
-    match timeline.latest_event_id().await {
-        Some(event_id) => {
-            let receipts = Receipts::new().fully_read_marker(event_id.clone());
-            let receipts = if public {
-                receipts.public_read_receipt(event_id)
-            } else {
-                receipts.private_read_receipt(event_id)
-            };
-            timeline.send_multiple_receipts(receipts).await?;
-        }
-        // Nothing to point at: this just clears the manual "unread" flag.
-        None => {
-            let kind = if public {
-                ReceiptType::Read
-            } else {
-                ReceiptType::ReadPrivate
-            };
-            timeline.mark_as_read(kind).await?;
-        }
+    let kind = if public {
+        ReceiptType::Read
+    } else {
+        ReceiptType::ReadPrivate
+    };
+    // Without any event this only clears the manual "unread" flag.
+    timeline.mark_as_read(kind).await?;
+    if let Some(event_id) = timeline.latest_event_id().await {
+        let marker = Receipts::new().fully_read_marker(event_id);
+        timeline.send_multiple_receipts(marker).await?;
     }
     Ok(())
 }

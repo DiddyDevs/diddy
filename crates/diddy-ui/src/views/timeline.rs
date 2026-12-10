@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use diddy_core::{
     CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, PAGINATION_BATCH, RoomPermissions,
-    SendState, TimelineItem, TimelineUpdate, UserRef,
+    SendState, ThreadUnread, TimelineItem, TimelineUpdate, UserRef,
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment,
+    AnyElement, App, ElementId, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment,
     ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
     div, list, px,
 };
@@ -125,6 +125,12 @@ impl TimelineView {
             picker: None,
             covered: false,
         }
+    }
+
+    /// The unread replies of the thread that `root_event_id` started.
+    fn thread_unread(&self, root_event_id: Option<&str>, cx: &App) -> Option<ThreadUnread> {
+        let threads = self.state.read(cx).threads_of(self.room_id.as_deref()?)?;
+        threads.unread.get(root_event_id?).copied()
     }
 
     /// Our newest message that can still be edited (for the Up key).
@@ -641,11 +647,10 @@ impl TimelineView {
             available.react,
             &theme,
         );
-        let thread = event
-            .relations
-            .thread_summary
-            .as_ref()
-            .map(|summary| actions::thread_summary(ix, summary, &handler, &theme));
+        let thread = event.relations.thread_summary.as_ref().map(|summary| {
+            let unread = self.thread_unread(event.event_id.as_deref(), cx);
+            actions::thread_summary(ix, summary, unread, &handler, &theme)
+        });
         let group = SharedString::from(format!("message-{ix}"));
         let context_event = event.clone();
         let hover_bg = theme.list_hover;

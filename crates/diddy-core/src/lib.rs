@@ -36,6 +36,7 @@ pub mod space_hierarchy;
 mod spaces;
 pub mod stickers;
 mod sync_state;
+pub mod threads;
 pub mod timeline;
 mod update;
 pub mod voice;
@@ -92,6 +93,9 @@ pub use service::{
 };
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};
+pub use threads::{
+    RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,
+};
 pub use timeline::{
     EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
     TimelineUpdate, UserRef,

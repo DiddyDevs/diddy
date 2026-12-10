@@ -12,6 +12,7 @@ use crate::message_model::{ComposerMode, message_text, outgoing_text, preview_te
 use crate::theme::ActiveTheme as _;
 use crate::views::media_message::OpenViewer;
 use crate::views::message_actions::{self as bars, MessageIntent};
+use crate::views::thread_list::ThreadList;
 use crate::views::thread_panel::{ThreadPanel, ThreadPanelEvent};
 
 /// A message the user is about to delete, waiting for confirmation.
@@ -29,6 +30,8 @@ pub(super) struct MessageUi {
     /// The room the mode, thread panel and dialog belong to.
     room: Option<String>,
     thread: Option<Entity<ThreadPanel>>,
+    /// Shown in the same place as the thread panel, never along with it.
+    pub(super) thread_list: Option<Entity<ThreadList>>,
     delete: Option<PendingDelete>,
 }
 
@@ -253,7 +256,12 @@ impl Workspace {
         self.close_delete(window, cx);
     }
 
-    fn open_thread(&mut self, root_event_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_thread(
+        &mut self,
+        root_event_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(room_id) = self.message_ui.room.clone() else {
             return;
         };
@@ -266,6 +274,7 @@ impl Workspace {
         }
         // Drop the old panel first: it closes its thread on drop.
         self.message_ui.thread = None;
+        self.message_ui.thread_list = None;
         // There is room for one side panel.
         self.state
             .update(cx, |state, cx| state.set_show_members(false, cx));
@@ -333,8 +342,10 @@ impl Workspace {
         self.message_ui.thread.clone()
     }
 
+    /// Closes the thread panel or the thread list.
     pub(super) fn close_thread_panel(&mut self, cx: &mut Context<Self>) {
         self.message_ui.thread = None;
+        self.message_ui.thread_list = None;
         cx.notify();
     }
 
