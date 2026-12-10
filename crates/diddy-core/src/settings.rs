@@ -257,6 +257,8 @@ pub struct Settings {
     /// Enter inserts a newline, Ctrl+Enter sends.
     pub enter_for_newline: bool,
     pub markdown_formatting: bool,
+    /// Misspelled words in the composer get a red wavy underline.
+    pub spell_check: bool,
     /// Off: only "stopped typing" is sent.
     pub send_typing_notifications: bool,
     /// Off: rooms are marked read with a private receipt.
@@ -342,6 +344,7 @@ impl Default for Settings {
             url_preview_encrypted: true,
             enter_for_newline: false,
             markdown_formatting: true,
+            spell_check: true,
             send_typing_notifications: true,
             send_read_receipts: true,
             hour24_clock: false,

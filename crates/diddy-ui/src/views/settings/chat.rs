@@ -209,6 +209,14 @@ impl SettingsView {
                 ),
                 switch_row(
                     cx,
+                    "spell-check",
+                    "Spell Checking",
+                    Some("Underline misspelled words while you type."),
+                    s.spell_check,
+                    |v, _, cx| prefs::edit(cx, |s| s.spell_check = v),
+                ),
+                switch_row(
+                    cx,
                     "send-typing",
                     "Send Typing Notifications",
                     Some("Let others see when you are typing."),
