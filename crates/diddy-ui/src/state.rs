@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
-    Core, CoreEvent, EncryptionStatus, PresenceSettings, RoomSummary, SessionState, SpaceSummary,
-    SyncState, UserPresence, VerificationFlow, VerificationStage,
+    Core, CoreEvent, EncryptionStatus, InviteSummary, LeftRoomSummary, PresenceSettings,
+    RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence, VerificationFlow,
+    VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -34,6 +35,12 @@ pub struct AppState {
     pub collapsed_spaces: HashSet<String>,
     /// A room we created and want to select as soon as it shows up in `rooms`.
     pending_room: Option<String>,
+    /// Whether the rail should also move to where that room is listed.
+    reveal_pending: bool,
+    pub invites: Vec<InviteSummary>,
+    pub left_rooms: Vec<LeftRoomSummary>,
+    /// Whether the member panel is shown next to the room.
+    pub show_members: bool,
     pub encryption: EncryptionStatus,
     /// Verification flows in the order they started, finished ones included
     /// until the user closes their dialog.
@@ -47,6 +54,7 @@ pub struct AppState {
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
 /// can update its list incrementally instead of re-reading all of the state.
+/// Member lists go straight to the member panel.
 impl EventEmitter<CoreEvent> for AppState {}
 
 impl AppState {
@@ -85,6 +93,10 @@ impl AppState {
             rail: RailSelection::default(),
             collapsed_spaces: HashSet::new(),
             pending_room: None,
+            reveal_pending: false,
+            invites: Vec::new(),
+            left_rooms: Vec::new(),
+            show_members: false,
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
@@ -127,11 +139,40 @@ impl AppState {
 
     /// Selects `room_id`, or as soon as the core reports it if it is new.
     pub fn select_room_when_available(&mut self, room_id: String, cx: &mut Context<Self>) {
+        self.reveal_pending = false;
         if self.rooms.iter().any(|room| room.id == room_id) {
             self.pending_room = None;
             self.select_room(room_id, cx);
         } else {
             self.pending_room = Some(room_id);
+        }
+    }
+
+    /// Opens a room or space that was just joined: moves the rail to where it
+    /// is listed and selects it, now or once the core reports it.
+    pub fn reveal_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+        if self.spaces.iter().any(|space| space.id == room_id) {
+            self.pending_room = None;
+            self.select_rail(RailSelection::Space(room_id), cx);
+            return;
+        }
+        match self.rooms.iter().find(|room| room.id == room_id) {
+            Some(room) => {
+                self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+                self.pending_room = None;
+                self.select_room(room_id, cx);
+            }
+            None => {
+                self.pending_room = Some(room_id);
+                self.reveal_pending = true;
+            }
+        }
+    }
+
+    pub fn set_show_members(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_members != show {
+            self.show_members = show;
+            cx.notify();
         }
     }
 
@@ -171,6 +212,9 @@ impl AppState {
                     self.rail = RailSelection::default();
                     self.collapsed_spaces.clear();
                     self.pending_room = None;
+                    self.invites.clear();
+                    self.left_rooms.clear();
+                    self.show_members = false;
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
@@ -201,13 +245,34 @@ impl AppState {
                     self.rail = RailSelection::default();
                 }
                 self.spaces = spaces;
+                if self.reveal_pending
+                    && let Some(id) = self
+                        .pending_room
+                        .take_if(|id| self.spaces.iter().any(|space| &space.id == id))
+                {
+                    self.rail = RailSelection::Space(id);
+                }
             }
+            CoreEvent::Invites(invites) => {
+                // The entry disappears with the last invite.
+                if invites.is_empty() && self.rail == RailSelection::Invites {
+                    self.rail = RailSelection::default();
+                }
+                self.invites = invites;
+            }
+            CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
             CoreEvent::Rooms(rooms) => {
                 if let Some(id) = self
                     .pending_room
                     .take_if(|id| rooms.iter().any(|r| &r.id == id))
                 {
+                    if self.reveal_pending
+                        && let Some(room) = rooms.iter().find(|room| room.id == id)
+                    {
+                        self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+                    }
                     self.selected_room = Some(id);
+                    self.update_focused_room();
                 }
                 if let Some(id) = &self.selected_room
                     && !rooms.iter().any(|room| &room.id == id)
@@ -268,7 +333,10 @@ impl AppState {
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }
-            CoreEvent::Timeline { .. } | CoreEvent::Typing { .. } | CoreEvent::Thread { .. } => {
+            CoreEvent::Timeline { .. }
+            | CoreEvent::Typing { .. }
+            | CoreEvent::Thread { .. }
+            | CoreEvent::Members { .. } => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;

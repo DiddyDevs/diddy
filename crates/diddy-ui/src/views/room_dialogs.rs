@@ -1,0 +1,559 @@
+//! The dialogs for joining, creating, leaving and forgetting rooms and for
+//! inviting people. One at a time, owned by the workspace; the sidebar, room
+//! header and member panel open them.
+
+use diddy_core::{LeaveWarning, NewRoom, parse_room_address};
+use gpui::prelude::*;
+use gpui::{AnyElement, Entity, Focusable, SharedString, Window, div};
+
+use crate::components::{Button, InputEvent, Modal, TextInput, Toggle, h_flex, v_flex};
+use crate::rail::{self, RailSelection};
+use crate::state::AppState;
+use crate::theme::{ActiveTheme as _, Theme};
+
+pub struct RoomDialogs {
+    state: Entity<AppState>,
+    dialog: Option<Dialog>,
+    /// A command of the open dialog is running.
+    busy: bool,
+    error: Option<SharedString>,
+    /// Changes with every dialog, so a late result of a closed one is ignored.
+    generation: u64,
+}
+
+enum Dialog {
+    Join {
+        address: Entity<TextInput>,
+    },
+    Create(CreateForm),
+    Leave {
+        room_id: String,
+        name: String,
+        check: LeaveCheck,
+    },
+    Forget {
+        room_id: String,
+        name: String,
+    },
+    Invite {
+        room_id: String,
+        name: String,
+        user: Entity<TextInput>,
+    },
+    /// Something failed outside of a dialog; the message is in `error`.
+    Failed {
+        title: SharedString,
+    },
+}
+
+struct CreateForm {
+    name: Entity<TextInput>,
+    topic: Entity<TextInput>,
+    alias: Entity<TextInput>,
+    public: bool,
+    encrypted: bool,
+    /// The selected space, once we know the user may add rooms to it.
+    space: Option<(String, String)>,
+    in_space: bool,
+}
+
+#[derive(Clone, Copy)]
+enum LeaveCheck {
+    Pending,
+    Done(Option<LeaveWarning>),
+    /// Leaving still works; there is just nothing to warn with.
+    Failed,
+}
+
+impl RoomDialogs {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            state: AppState::global(cx),
+            dialog: None,
+            busy: false,
+            error: None,
+            generation: 0,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    fn show(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
+        self.dialog = Some(dialog);
+        self.busy = false;
+        self.error = None;
+        self.generation += 1;
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.busy = false;
+        self.error = None;
+        self.generation += 1;
+        cx.notify();
+    }
+
+    /// Enter submits and Escape closes, from any of the dialog's fields.
+    fn input(
+        &self,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        let input = cx.new(|cx| TextInput::new(window, cx).placeholder(placeholder));
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit(cx),
+                InputEvent::PressEscape => this.close(cx),
+                _ => {}
+            },
+        )
+        .detach();
+        input
+    }
+
+    pub fn open_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.input("#room:example.org or a matrix.to link", window, cx);
+        address.focus_handle(cx).focus(window, cx);
+        self.show(Dialog::Join { address }, cx);
+    }
+
+    pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.input("Name", window, cx);
+        let topic = self.input("Topic (optional)", window, cx);
+        let alias = self.input("my-room", window, cx);
+        name.focus_handle(cx).focus(window, cx);
+        self.show(
+            Dialog::Create(CreateForm {
+                name,
+                topic,
+                alias,
+                public: false,
+                encrypted: true,
+                space: None,
+                in_space: false,
+            }),
+            cx,
+        );
+
+        // Offer the selected space only if the server would accept the child.
+        let state = self.state.read(cx);
+        let RailSelection::Space(space_id) = state.rail.clone() else {
+            return;
+        };
+        let space_name = rail::title(&state.rail, &state.spaces).to_owned();
+        let request = state.core().can_add_to_space(space_id.clone());
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let allowed = request.await.unwrap_or(false);
+            this.update(cx, |this, cx| {
+                if this.generation == generation
+                    && allowed
+                    && let Some(Dialog::Create(form)) = &mut this.dialog
+                {
+                    form.space = Some((space_id, space_name));
+                    form.in_space = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn open_leave(&mut self, room_id: String, name: String, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().leave_check(room_id.clone());
+        self.show(
+            Dialog::Leave {
+                room_id,
+                name,
+                check: LeaveCheck::Pending,
+            },
+            cx,
+        );
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                if let Some(Dialog::Leave { check, .. }) = &mut this.dialog {
+                    *check = match result {
+                        Ok(warning) => LeaveCheck::Done(warning),
+                        Err(err) => {
+                            tracing::warn!("checking before leaving failed: {err:#}");
+                            LeaveCheck::Failed
+                        }
+                    };
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn open_forget(&mut self, room_id: String, name: String, cx: &mut Context<Self>) {
+        self.show(Dialog::Forget { room_id, name }, cx);
+    }
+
+    pub fn open_invite(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .state
+            .read(cx)
+            .rooms
+            .iter()
+            .find(|room| room.id == room_id)
+            .map_or_else(|| "this room".to_owned(), |room| room.title().to_owned());
+        let user = self.input("@user:example.org", window, cx);
+        user.focus_handle(cx).focus(window, cx);
+        self.show(
+            Dialog::Invite {
+                room_id,
+                name,
+                user,
+            },
+            cx,
+        );
+    }
+
+    /// Reports a failure of an action that has no dialog of its own.
+    pub fn show_error(
+        &mut self,
+        title: impl Into<SharedString>,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(
+            Dialog::Failed {
+                title: title.into(),
+            },
+            cx,
+        );
+        self.error = Some(message.into());
+    }
+
+    fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.error = Some(message.into());
+        cx.notify();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        match &self.dialog {
+            Some(Dialog::Join { .. }) => self.join(cx),
+            Some(Dialog::Create(_)) => self.create(cx),
+            Some(Dialog::Leave { room_id, .. }) => {
+                let request = self.state.read(cx).core().leave_room(room_id.clone());
+                self.run(request, cx);
+            }
+            Some(Dialog::Forget { room_id, .. }) => {
+                let request = self.state.read(cx).core().forget_room(room_id.clone());
+                self.run(request, cx);
+            }
+            Some(Dialog::Invite { room_id, user, .. }) => {
+                let user_id = user.read(cx).value().trim().to_owned();
+                if !rail::looks_like_user_id(&user_id) {
+                    self.fail("Enter a Matrix ID like @alice:example.org.", cx);
+                    return;
+                }
+                let request = self
+                    .state
+                    .read(cx)
+                    .core()
+                    .invite_user(room_id.clone(), user_id);
+                self.run(request, cx);
+            }
+            Some(Dialog::Failed { .. }) => self.close(cx),
+            None => {}
+        }
+    }
+
+    /// Waits for a command: closes the dialog on success, shows the error
+    /// otherwise.
+    fn run(&mut self, request: diddy_core::CoreFuture<()>, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(()) => this.close(cx),
+                    Err(err) => this.fail(format!("{err:#}"), cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn join(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Join { address }) = &self.dialog else {
+            return;
+        };
+        let address = address.read(cx).value().trim().to_owned();
+        // Typos are reported without a round trip.
+        if let Err(err) = parse_room_address(&address) {
+            self.fail(err.message(), cx);
+            return;
+        }
+        let request = self.state.read(cx).core().join_room(address);
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(room_id) => {
+                        this.close(cx);
+                        this.state
+                            .update(cx, |state, cx| state.reveal_room(room_id, cx));
+                    }
+                    Err(err) => this.fail(format!("{err:#}"), cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn create(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Create(form)) = &self.dialog else {
+            return;
+        };
+        let space_id = form
+            .space
+            .as_ref()
+            .filter(|_| form.in_space)
+            .map(|(id, _)| id.clone());
+        let new = NewRoom {
+            name: form.name.read(cx).value().trim().to_owned(),
+            topic: form.topic.read(cx).value().trim().to_owned(),
+            public: form.public,
+            alias: form.alias.read(cx).value().trim().to_owned(),
+            encrypted: form.encrypted,
+            space_id: space_id.clone(),
+        };
+        if new.name.is_empty() {
+            self.fail("Give the room a name.", cx);
+            return;
+        }
+        if new.public && new.alias.is_empty() {
+            self.fail("A public room needs an address.", cx);
+            return;
+        }
+        let request = self.state.read(cx).core().create_room(new);
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(created) => {
+                        this.close(cx);
+                        this.state.update(cx, |state, cx| {
+                            // The space lists the room only after the next
+                            // sync, so stay on it rather than looking for it.
+                            match space_id.filter(|_| created.space_error.is_none()) {
+                                Some(space) => {
+                                    state.select_rail(RailSelection::Space(space), cx);
+                                    state.select_room_when_available(created.room_id, cx);
+                                }
+                                None => state.reveal_room(created.room_id, cx),
+                            }
+                        });
+                        if let Some(error) = created.space_error {
+                            this.show_error("Room created", error, cx);
+                        }
+                    }
+                    Err(err) => this.fail(format!("{err:#}"), cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Cancel plus the main action.
+    fn modal(&self, title: String, action: &'static str, cx: &mut Context<Self>) -> Modal {
+        Modal::new("room-dialog", title)
+            .footer(
+                Button::new("room-dialog-cancel", "Cancel")
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+            .footer(
+                Button::new("room-dialog-confirm", action)
+                    .primary()
+                    .loading(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+            )
+    }
+
+    fn render_create(&self, form: &CreateForm, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let view = cx.weak_entity();
+        let toggle = |id: &'static str, checked: bool, change: fn(&mut CreateForm, bool)| {
+            let view = view.clone();
+            Toggle::new(id, checked).on_change(move |on, _, cx| {
+                view.update(cx, |this, cx| {
+                    if let Some(Dialog::Create(form)) = &mut this.dialog {
+                        change(form, on);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+        };
+        let option = |title: String, hint: &'static str, control: Toggle| {
+            h_flex()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(title)
+                        .child(muted(hint, &theme)),
+                )
+                .child(control)
+        };
+
+        let mut body = v_flex()
+            .gap_3()
+            .child(form.name.clone())
+            .child(form.topic.clone())
+            .child(option(
+                "Public room".into(),
+                "Anyone can join with the address. Otherwise people need an invite.",
+                toggle("create-public", form.public, |form, on| form.public = on),
+            ));
+        body = if form.public {
+            body.child(
+                v_flex()
+                    .gap_1()
+                    .child("Address")
+                    .child(form.alias.clone())
+                    .child(muted("The part between # and your server's name.", &theme)),
+            )
+        } else {
+            body.child(option(
+                "End-to-end encryption".into(),
+                "Only members can read messages. It cannot be turned off later.",
+                toggle("create-encrypted", form.encrypted, |form, on| {
+                    form.encrypted = on
+                }),
+            ))
+        };
+        if let Some((_, space)) = &form.space {
+            body = body.child(option(
+                format!("Add to {space}"),
+                "Lists the room in this space.",
+                toggle("create-in-space", form.in_space, |form, on| {
+                    form.in_space = on
+                }),
+            ));
+        }
+        self.modal("Create room".into(), "Create", cx)
+            .child(body)
+            .children(self.render_error(&theme))
+            .into_any_element()
+    }
+
+    fn render_error(&self, theme: &Theme) -> Option<AnyElement> {
+        self.error.clone().map(|error| {
+            div()
+                .text_color(theme.danger)
+                .child(error)
+                .into_any_element()
+        })
+    }
+}
+
+fn muted(text: &'static str, theme: &Theme) -> impl IntoElement + use<> {
+    div()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(text)
+}
+
+impl Render for RoomDialogs {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let Some(dialog) = &self.dialog else {
+            return div().into_any_element();
+        };
+        match dialog {
+            Dialog::Join { address } => self
+                .modal("Join room".into(), "Join", cx)
+                .child("Enter a room's address, its ID or a matrix.to link.")
+                .child(address.clone())
+                .children(self.render_error(&theme))
+                .into_any_element(),
+            Dialog::Create(form) => self.render_create(form, cx),
+            Dialog::Leave { name, check, .. } => {
+                let warning = match check {
+                    LeaveCheck::Pending => {
+                        Some(muted("Checking who else is in the room…", &theme).into_any_element())
+                    }
+                    LeaveCheck::Done(Some(warning)) => Some(
+                        div()
+                            .when(warning.is_severe(), |el| el.text_color(theme.danger))
+                            .child(warning.message())
+                            .into_any_element(),
+                    ),
+                    LeaveCheck::Done(None) | LeaveCheck::Failed => None,
+                };
+                self.modal(format!("Leave {name}?"), "Leave", cx)
+                    .child("You will stop receiving messages from this room.")
+                    .children(warning)
+                    .children(self.render_error(&theme))
+                    .into_any_element()
+            }
+            Dialog::Forget { name, .. } => self
+                .modal(format!("Forget {name}?"), "Forget", cx)
+                .child(
+                    "The room and its history are removed from your account. Joining it again \
+                     may take a new invite.",
+                )
+                .children(self.render_error(&theme))
+                .into_any_element(),
+            Dialog::Invite { name, user, .. } => self
+                .modal(format!("Invite to {name}"), "Invite", cx)
+                .child(user.clone())
+                .children(self.render_error(&theme))
+                .into_any_element(),
+            Dialog::Failed { title } => Modal::new("room-dialog", title.clone())
+                .children(self.render_error(&theme))
+                .footer(
+                    Button::new("room-dialog-ok", "OK")
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                )
+                .into_any_element(),
+        }
+    }
+}

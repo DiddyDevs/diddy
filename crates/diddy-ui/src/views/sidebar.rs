@@ -1,10 +1,14 @@
 //! Space rail, room list and the account footer.
 
+mod membership;
+
 use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
 use gpui::prelude::*;
-use gpui::{ElementId, Entity, FontWeight, SharedString, Window, div, px, svg};
+use gpui::{ElementId, Entity, FontWeight, MouseButton, SharedString, Window, div, px, svg};
 
+use self::membership::{Menu, SidebarMembership};
 use super::SecurityCenter;
+use super::room_dialogs::RoomDialogs;
 use crate::assets::LOGO_MARK;
 use crate::components::{
     Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex, v_flex,
@@ -29,11 +33,14 @@ pub struct Sidebar {
     status_menu: Option<Entity<StatusMenu>>,
     /// Typed but not yet sent; applied when the menu closes or a state is picked.
     pending_status: Option<String>,
+    /// Invites, left rooms and the room menus.
+    membership: SidebarMembership,
 }
 
 impl Sidebar {
     pub fn new(
         security: Entity<SecurityCenter>,
+        dialogs: Entity<RoomDialogs>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -61,6 +68,7 @@ impl Sidebar {
             dm_error: None,
             status_menu: None,
             pending_status: None,
+            membership: SidebarMembership::new(dialogs),
         }
     }
 
@@ -165,6 +173,7 @@ impl Sidebar {
         let selection = state.rail.clone();
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
+        let invite_count = state.invites.len();
 
         let home = self.rail_tile(
             "rail-home".into(),
@@ -192,6 +201,18 @@ impl Sidebar {
             &theme,
             cx,
         );
+        let invites = (invite_count > 0).then(|| {
+            self.rail_tile(
+                "rail-invites".into(),
+                "Invites".into(),
+                selection == RailSelection::Invites,
+                rail::invite_badge(invite_count),
+                div().text_lg().child("✉"),
+                RailSelection::Invites,
+                &theme,
+                cx,
+            )
+        });
         let tiles: Vec<_> = rail::top_level_spaces(&spaces)
             .into_iter()
             .map(|space| {
@@ -221,6 +242,7 @@ impl Sidebar {
             .border_color(theme.sidebar_border)
             .child(home)
             .child(dms)
+            .children(invites)
             .child(div().mx_4().my_1().h(px(1.)).bg(theme.sidebar_border))
             .child(
                 v_flex()
@@ -306,7 +328,8 @@ impl Sidebar {
         let sync = state.sync.clone();
 
         let entries = rail::room_list(&selection, &rooms, &spaces, &collapsed);
-        let empty = entries.is_empty().then(|| {
+        let in_invites = selection == RailSelection::Invites;
+        let empty = (entries.is_empty() && !in_invites).then(|| {
             div()
                 .p_2()
                 .text_sm()
@@ -316,6 +339,11 @@ impl Sidebar {
                     _ => "No rooms here.",
                 })
         });
+        let membership_rows = match selection {
+            RailSelection::Invites => self.render_invites(cx),
+            RailSelection::Home => self.render_left_rooms(cx),
+            _ => Vec::new(),
+        };
         let rows: Vec<_> = entries
             .iter()
             .map(|entry| match entry {
@@ -359,6 +387,13 @@ impl Sidebar {
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_dm_form(cx))),
                         )
                     })
+                    .when(!in_dms && !in_invites, |el| {
+                        el.child(Button::new("add-room", "+").ghost().on_click(cx.listener(
+                            |this, event: &gpui::ClickEvent, _, cx| {
+                                this.open_menu(event.position(), Menu::Add, cx)
+                            },
+                        )))
+                    })
                     .child(sync_badge(&sync, &theme)),
             )
             .when(in_dms && self.dm_form_open, |el| {
@@ -372,7 +407,8 @@ impl Sidebar {
                     .px_2()
                     .gap_0p5()
                     .children(empty)
-                    .children(rows),
+                    .children(rows)
+                    .children(membership_rows),
             )
     }
 
@@ -464,6 +500,10 @@ impl Sidebar {
             highlights: room.unread_highlights,
         };
         let title = room.title().to_owned();
+        let menu = Menu::Room {
+            room_id: room.id.clone(),
+            name: title.clone(),
+        };
 
         h_flex()
             .id(ElementId::Name(SharedString::from(room.id.clone())))
@@ -487,6 +527,12 @@ impl Sidebar {
                 this.state
                     .update(cx, |state, cx| state.select_room(room_id, cx));
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.open_menu(event.position, menu.clone(), cx)
+                }),
+            )
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -575,6 +621,7 @@ impl Render for Sidebar {
                     .clone()
                     .map(|menu| div().absolute().bottom(px(60.)).left(px(8.)).child(menu)),
             )
+            .children(self.render_menu(cx))
     }
 }
 

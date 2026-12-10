@@ -16,6 +16,7 @@ use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
+mod membership;
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -35,6 +36,8 @@ pub struct Workspace {
     attachments: Entity<Attachments>,
     /// The full-size picture overlay, open while the user looks at one.
     viewer: Option<Entity<ImageViewer>>,
+    /// The member panel, the room header menu and the room dialogs.
+    membership: membership::MembershipUi,
 }
 
 impl Workspace {
@@ -43,6 +46,7 @@ impl Workspace {
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.stop_typing_outside_selected_room(cx);
             this.sync_message_room(window, cx);
+            this.sync_member_panel(window, cx);
             cx.notify()
         })
         .detach();
@@ -70,7 +74,9 @@ impl Workspace {
         let security = cx.new(|cx| SecurityCenter::new(window, cx));
         cx.observe(&security, |_, _, cx| cx.notify()).detach();
         let timeline = cx.new(|cx| TimelineView::new(window, cx));
-        let sidebar = cx.new(|cx| Sidebar::new(security.clone(), window, cx));
+        let membership = membership::MembershipUi::new(cx);
+        let sidebar =
+            cx.new(|cx| Sidebar::new(security.clone(), membership.dialogs.clone(), window, cx));
 
         let call_panel = cx.new(CallPanel::new);
         cx.subscribe_in(
@@ -123,9 +129,11 @@ impl Workspace {
             message_ui: Default::default(),
             attachments,
             viewer: None,
+            membership,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
+        this.sync_member_panel(window, cx);
         this
     }
 
@@ -276,7 +284,8 @@ impl Workspace {
                             .child(room.name.clone()),
                     )
                     .child(div().flex_1())
-                    .child(call::header_controls(&self.state, &room.id, cx)),
+                    .child(call::header_controls(&self.state, &room.id, cx))
+                    .child(self.render_room_buttons(cx)),
             )
             .child(self.call_panel.clone())
             .child(self.timeline.clone())
@@ -337,9 +346,12 @@ impl Render for Workspace {
                     .min_h_0()
                     .child(self.sidebar.clone())
                     .child(self.render_room(cx))
-                    .children(self.thread_panel()),
+                    .children(self.thread_panel())
+                    .children(self.member_panel()),
             )
             // Dialogs fill the whole workspace, so they come last.
+            .children(self.render_room_menu(cx))
+            .children(self.room_dialogs(cx))
             .child(self.security.clone())
             .children(self.render_delete_dialog(cx))
             .children(self.viewer.clone())

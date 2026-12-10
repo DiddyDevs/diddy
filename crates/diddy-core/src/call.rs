@@ -75,6 +75,22 @@ impl Calls {
 }
 
 impl Core {
+    /// Leaves the call if it is the one in `room_id`, e.g. before leaving
+    /// that room.
+    pub(crate) async fn leave_call_in(&self, room_id: &str) {
+        #[cfg(feature = "livekit")]
+        if self
+            .calls()
+            .current()
+            .is_some_and(|call| call.room_id() == room_id)
+        {
+            self.leave_call_inner().await;
+        }
+        // Without call support there is never a call to leave.
+        #[cfg(not(feature = "livekit"))]
+        let _ = room_id;
+    }
+
     /// Joins the call in `room_id`, starting it if nobody is in it and leaving
     /// the current call first. Progress arrives as [`CallEvent::Session`];
     /// the future resolves once the call is up, or fails with a message fit

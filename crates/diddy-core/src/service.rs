@@ -33,6 +33,8 @@ pub use register::{
     normalize_registration_username,
 };
 
+mod members;
+mod membership;
 mod message_actions;
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
@@ -74,6 +76,7 @@ struct Inner {
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
     calls: crate::call::Calls,
+    members: members::MemberWatch,
 }
 
 impl Drop for Inner {
@@ -123,6 +126,7 @@ impl Core {
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 calls: Default::default(),
+                members: Default::default(),
             }),
         };
         Ok((core, receiver))
@@ -463,6 +467,8 @@ impl Core {
     /// Spaces first, so the UI never sees rooms that point to unknown spaces.
     async fn emit_room_state(&self, client: &Client) {
         let state = room_state::load(client).await;
+        self.emit(CoreEvent::Invites(state.invites));
+        self.emit(CoreEvent::LeftRooms(state.left_rooms));
         self.emit(CoreEvent::Spaces(state.spaces));
         self.emit(CoreEvent::Rooms(state.rooms));
     }
@@ -507,6 +513,7 @@ impl Core {
         };
         self.inner.timelines.clear();
         self.inner.threads.close();
+        self.inner.members.close();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();
@@ -521,6 +528,8 @@ impl Core {
         if let Err(err) = tokio::fs::remove_dir_all(&active.stored.store_dir).await {
             warn!("failed to delete the store: {err}");
         }
+        self.emit(CoreEvent::Invites(Vec::new()));
+        self.emit(CoreEvent::LeftRooms(Vec::new()));
         self.emit(CoreEvent::Rooms(Vec::new()));
         self.emit(CoreEvent::Session(SessionState::LoggedOut));
         self.inner.is_dnd.store(false, Ordering::Relaxed);

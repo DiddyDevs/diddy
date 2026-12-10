@@ -1,3 +1,4 @@
+use crate::membership::{InviteSummary, LeftRoomSummary, RoomMembers};
 use crate::timeline::TimelineUpdate;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +121,18 @@ pub enum CoreEvent {
         room_id: String,
         root_event_id: String,
         update: TimelineUpdate,
+    },
+    /// All rooms and spaces the user is invited to, most recent first. Sent
+    /// before the matching [`CoreEvent::Rooms`].
+    Invites(Vec<InviteSummary>),
+    /// Rooms the user left or was banned from and has not forgotten, by name.
+    /// Sent before the matching [`CoreEvent::Rooms`].
+    LeftRooms(Vec<LeftRoomSummary>),
+    /// The members of the room opened with `Core::open_members`, or why they
+    /// could not be loaded.
+    Members {
+        room_id: String,
+        result: Result<RoomMembers, String>,
     },
 }
 use crate::presence::Presence;
