@@ -5,8 +5,9 @@
 use std::ops::Range;
 
 use diddy_core::{Mention, Outgoing, TextKind};
+use gpui::Focusable as _;
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, Window, div, px, relative};
+use gpui::{AnyElement, FontWeight, ScrollHandle, Window, div, px, relative};
 
 use super::Workspace;
 use crate::components::{Avatar, h_flex, v_flex};
@@ -171,6 +172,7 @@ pub(super) struct Menu {
     pub query: Query,
     pub items: Vec<Candidate>,
     pub selected: usize,
+    scroll: ScrollHandle,
 }
 
 /// Prefix matches first, then other matches, in the original order within each.
@@ -200,18 +202,26 @@ fn ranked<T>(mut items: Vec<(u8, T)>) -> Vec<T> {
 }
 
 impl Workspace {
+    /// Closes or updates the open menu after the cursor moved or the text was
+    /// replaced, neither of which is an edit.
+    pub(super) fn follow_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &self.autocomplete else {
+            return;
+        };
+        if self.composer_query(cx).as_ref() != Some(&menu.query) {
+            self.update_autocomplete(window, cx);
+        }
+    }
+
+    fn composer_query(&self, cx: &Context<Self>) -> Option<Query> {
+        let composer = self.composer.read(cx);
+        let value = composer.value();
+        value.get(..composer.cursor()).and_then(detect)
+    }
+
     /// Recomputes the menu from the text before the cursor.
     pub(super) fn update_autocomplete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = {
-            let composer = self.composer.read(cx);
-            let value = composer.value();
-            let cursor = composer.cursor().min(value.len());
-            value
-                .is_char_boundary(cursor)
-                .then(|| detect(&value[..cursor]))
-                .flatten()
-        };
-        let Some(query) = query else {
+        let Some(query) = self.composer_query(cx) else {
             self.close_autocomplete(cx);
             return;
         };
@@ -223,14 +233,18 @@ impl Workspace {
             self.close_autocomplete(cx);
             return;
         }
-        let selected = match &self.autocomplete {
-            Some(menu) if menu.query.trigger == query.trigger => menu.selected.min(items.len() - 1),
-            _ => 0,
+        let (selected, scroll) = match &self.autocomplete {
+            Some(menu) if menu.query.trigger == query.trigger => {
+                (menu.selected.min(items.len() - 1), menu.scroll.clone())
+            }
+            _ => (0, ScrollHandle::new()),
         };
+        scroll.scroll_to_item(selected);
         self.autocomplete = Some(Menu {
             query,
             items,
             selected,
+            scroll,
         });
         self.composer
             .update(cx, |input, _| input.set_intercept(true));
@@ -320,6 +334,8 @@ impl Workspace {
                     ));
                 }
             }
+            // An edit does not run commands, so none are offered for it.
+            Trigger::Command if self.is_editing() => {}
             Trigger::Command => {
                 for command in &COMMANDS {
                     let Some(rank) = rank(&[command.name], &query.text) else {
@@ -356,6 +372,10 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let members = request.await;
             this.update_in(cx, |this, window, cx| {
+                // Another room was opened while these loaded.
+                if this.members_room.as_ref() != Some(&room_id) {
+                    return;
+                }
                 match members {
                     Ok(members) => {
                         this.members = Some((room_id, members.members));
@@ -375,6 +395,7 @@ impl Workspace {
         if let Some(menu) = &mut self.autocomplete {
             let len = menu.items.len() as isize;
             menu.selected = (menu.selected as isize + delta).rem_euclid(len) as usize;
+            menu.scroll.scroll_to_item(menu.selected);
             cx.notify();
         }
     }
@@ -392,7 +413,8 @@ impl Workspace {
             .update(cx, |input, _| input.set_intercept(false));
         if let Some(item) = menu.items.get(menu.selected) {
             if let Some(mention) = &item.mention {
-                self.mentions.retain(|known| known != mention);
+                // One label names one target: the one chosen last.
+                self.mentions.retain(|known| known.label != mention.label);
                 self.mentions.push(mention.clone());
             }
             let range = menu.query.range.clone();
@@ -474,11 +496,14 @@ impl Workspace {
                         menu.selected = index;
                     }
                     this.accept_autocomplete(window, cx);
-                    this.composer.update(cx, |_, _| {});
+                    this.composer.focus_handle(cx).focus(window, cx);
                 }))
         });
         Some(
             v_flex()
+                // Clicks and scrolling stay off the timeline underneath.
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_autocomplete(cx)))
                 .absolute()
                 .bottom(relative(1.))
                 .left(px(32.))
@@ -513,6 +538,7 @@ impl Workspace {
                 .child(
                     v_flex()
                         .id("autocomplete-list")
+                        .track_scroll(&menu.scroll)
                         .min_h_0()
                         .p(px(8.))
                         .pt(px(0.))

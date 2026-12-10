@@ -61,6 +61,19 @@ impl EmojiBoard {
         }
     }
 
+    pub fn tab(&self) -> BoardTab {
+        self.tab
+    }
+
+    pub fn show(&mut self, tab: BoardTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if tab == BoardTab::Emoji {
+            self.emoji
+                .update(cx, |picker, cx| picker.focus_search(window, cx));
+        }
+        cx.notify();
+    }
+
     pub fn set_packs(&mut self, packs: Vec<StickerPack>, cx: &mut Context<Self>) {
         self.stickers
             .update(cx, |stickers, cx| stickers.set_packs(packs, cx));
@@ -92,12 +105,11 @@ impl Render for EmojiBoard {
                         .hover(move |el| el.bg(hover))
                 })
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = which;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.show(which, window, cx)))
         };
         v_flex()
+            // Clicks and scrolling stay off the timeline underneath.
+            .occlude()
             .rounded(radius::PANEL)
             .overflow_hidden()
             .border_1()

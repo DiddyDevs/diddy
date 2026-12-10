@@ -39,6 +39,11 @@ impl Workspace {
         if self.message_ui.room == selected {
             return;
         }
+        // What was offered for the old room: its members and sticker packs.
+        self.close_autocomplete(cx);
+        self.members = None;
+        self.members_room = None;
+        self.board = None;
         let was_editing = matches!(self.message_ui.mode, ComposerMode::Edit { .. });
         self.message_ui = MessageUi {
             room: selected,

@@ -70,12 +70,6 @@ impl Workspace {
         let state = AppState::global(cx);
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.stop_typing_outside_selected_room(cx);
-            if this.members.as_ref().map(|(room, _)| room)
-                != this.state.read(cx).selected_room.as_ref()
-            {
-                this.members_room = None;
-                this.close_autocomplete(cx);
-            }
             this.sync_message_room(window, cx);
             this.sync_member_panel(window, cx);
             let selected = this.state.read(cx).selected_room.clone();
@@ -113,7 +107,14 @@ impl Workspace {
                 InputEvent::PressEscape if this.autocomplete.is_some() => {
                     this.close_autocomplete(cx)
                 }
+                InputEvent::PressEscape if this.board.is_some() => {
+                    this.board = None;
+                    cx.notify();
+                }
                 InputEvent::Change => {
+                    if this.composer.read(cx).value().is_empty() {
+                        this.mentions.clear();
+                    }
                     this.on_composer_change(cx);
                     this.update_autocomplete(window, cx);
                 }
@@ -124,6 +125,11 @@ impl Workspace {
                 _ => {}
             },
         )
+        .detach();
+
+        cx.observe_in(&composer, window, |this, _, window, cx| {
+            this.follow_cursor(window, cx)
+        })
         .detach();
 
         let security = cx.new(|cx| SecurityCenter::new(window, cx));
@@ -162,6 +168,15 @@ impl Workspace {
             window,
             |this, attachments, event: &AttachmentsEvent, window, cx| {
                 match event {
+                    // The composer holds the new text of a message, which is
+                    // not a caption: only the files go out.
+                    AttachmentsEvent::SendRequested if this.is_editing() => {
+                        if let Some(room_id) = this.state.read(cx).selected_room.clone() {
+                            attachments.update(cx, |attachments, cx| {
+                                attachments.send(room_id, None, Vec::new(), None, cx)
+                            });
+                        }
+                    }
                     AttachmentsEvent::SendRequested => this.send(window, cx),
                     AttachmentsEvent::Sent => this
                         .timeline
@@ -244,11 +259,16 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens the emoji board on `tab`, or closes it if it is open. An emoji goes
-    /// into the text, a click on a sticker sends it; failures show under the
-    /// composer.
+    /// Opens the emoji board on `tab`, switches to that tab, or closes the
+    /// board if it already shows it. An emoji goes into the text, a click on a
+    /// sticker sends it; failures show under the composer.
     fn toggle_board(&mut self, tab: BoardTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.board.take().is_some() {
+        if let Some(board) = self.board.clone() {
+            if board.read(cx).tab() == tab {
+                self.board = None;
+            } else {
+                board.update(cx, |board, cx| board.show(tab, window, cx));
+            }
             cx.notify();
             return;
         }

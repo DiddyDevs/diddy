@@ -534,6 +534,8 @@ impl Render for Attachments {
                 })
             });
         v_flex()
+            // Clicks and scrolling stay off the timeline underneath.
+            .occlude()
             .absolute()
             .bottom(relative(1.))
             .right(px(32.))
