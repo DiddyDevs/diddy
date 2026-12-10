@@ -293,10 +293,7 @@ impl SettingsView {
                 date_row,
             ],
         );
-        let date_time = section(
-            "Date & Time",
-            vec![date_time, kit::not_applied(cx, "The date format is")],
-        );
+        let date_time = section("Date & Time", vec![date_time]);
         vec![messages, timeline, media, editor, date_time]
     }
 }
