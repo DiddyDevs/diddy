@@ -599,17 +599,16 @@ impl Sidebar {
 
         let entries = rail::room_list(&selection, &rooms, &spaces, &collapsed);
         let in_invites = selection == RailSelection::Invites;
-        let in_home = selection == RailSelection::Home;
-        let empty = (entries.is_empty() && !in_invites).then(|| {
+        let empty_state = rail::empty_list(&selection, &rooms, &spaces);
+        let in_home = selection == RailSelection::Home && empty_state.is_none();
+        let empty = (entries.is_empty() && !in_invites && empty_state.is_none()).then(|| {
             div()
                 .p_2()
                 .text_size(px(font_size::BODY))
                 .text_color(theme.muted_foreground)
-                .child(match selection {
-                    RailSelection::DirectMessages => "No direct messages yet.",
-                    _ => "No rooms here.",
-                })
+                .child("No rooms here.")
         });
+        let empty_state = empty_state.map(|kind| self.render_empty_state(kind, &theme, cx));
         let membership_rows = match selection {
             RailSelection::Invites => self.render_invites(cx),
             RailSelection::Home => self.render_left_rooms(cx),
@@ -766,12 +765,93 @@ impl Sidebar {
                     .px(px(8.))
                     .pt(px(8.))
                     .gap(px(0.))
+                    .children(empty_state)
                     .children(home_actions)
                     .children(space_actions)
                     .children(empty)
                     .children(rows)
                     .children(membership_rows),
             )
+    }
+
+    /// The previous client's "No Rooms" / "No Direct Messages" page
+    /// (`HomeEmpty`, `DirectEmpty` and `NavEmptyLayout`): a centred icon,
+    /// title and line, and the buttons that get the user started.
+    fn render_empty_state(
+        &self,
+        kind: rail::EmptyList,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (glyph, title, line) = match kind {
+            rail::EmptyList::Home => (Icon::Hash, "No Rooms", "You do not have any rooms yet."),
+            rail::EmptyList::DirectMessages => (
+                Icon::Mention,
+                "No Direct Messages",
+                "You do not have any direct messages yet.",
+            ),
+        };
+        let buttons = match kind {
+            rail::EmptyList::Home => {
+                let dialogs = self.membership.dialogs();
+                vec![
+                    Button::new("empty-create-room", "Create Room")
+                        .secondary()
+                        .on_click(move |_, window, cx| {
+                            dialogs.update(cx, |dialogs, cx| dialogs.open_create(window, cx))
+                        })
+                        .into_any_element(),
+                    Button::new("empty-explore", "Explore Community Rooms")
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state
+                                .update(cx, |state, cx| state.open_page(Page::Explore, cx));
+                        }))
+                        .into_any_element(),
+                ]
+            }
+            rail::EmptyList::DirectMessages => vec![
+                Button::new("empty-direct-message", "Direct Message")
+                    .secondary()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.dm_form_open {
+                            this.toggle_dm_form(cx);
+                        }
+                    }))
+                    .into_any_element(),
+            ],
+        };
+        v_flex()
+            .flex_1()
+            .min_h(px(240.))
+            .justify_center()
+            .p(px(20.))
+            .gap(px(16.))
+            .child(
+                h_flex()
+                    .justify_center()
+                    .text_color(theme.foreground)
+                    .child(icon(glyph, px(40.))),
+            )
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(font_size::CALLOUT))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_center()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(font_size::BODY))
+                            .text_center()
+                            .child(line),
+                    ),
+            )
+            .child(v_flex().gap(px(8.)).children(buttons))
     }
 
     fn render_dm_form(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
