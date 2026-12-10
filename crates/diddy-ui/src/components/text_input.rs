@@ -159,6 +159,10 @@ pub struct TextInput {
     content: SharedString,
     placeholder: SharedString,
     masked: bool,
+    /// No border, background or padding: the input sits inside another surface.
+    bare: bool,
+    /// Text size in px; `None` keeps the default small size.
+    text_size: Option<f32>,
     /// Paste hands pictures and files to the owner instead of ignoring them.
     accepts_attachments: bool,
     /// Byte offsets into `content`.
@@ -214,6 +218,8 @@ impl TextInput {
             content: SharedString::default(),
             placeholder: SharedString::default(),
             masked: false,
+            bare: false,
+            text_size: None,
             accepts_attachments: false,
             selected_range: 0..0,
             selection_reversed: false,
@@ -239,6 +245,28 @@ impl TextInput {
         self.content = value.into();
         self.selected_range = self.content.len()..self.content.len();
         self
+    }
+
+    /// Draws only the text, for use inside a row that provides the fill.
+    pub fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
+        self
+    }
+
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size = Some(size);
+        self
+    }
+
+    /// Whether the text is shown as bullets.
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    /// Flips the bullets, for the eye button of a password field.
+    pub fn toggle_masked(&mut self, cx: &mut Context<Self>) {
+        self.masked = !self.masked;
+        cx.notify();
     }
 
     /// Shows a bullet per character and keeps the text off the clipboard.
@@ -997,14 +1025,20 @@ impl Render for TextInput {
             .flex()
             .items_center()
             .w_full()
-            .h(px(36.))
-            .px_3()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.input_border)
-            .bg(theme.input_background)
-            .text_sm()
-            .focus(|style| style.border_color(theme.ring))
+            .when(!self.bare, |el| {
+                el.h(px(36.))
+                    .px_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.input_border)
+                    .bg(theme.input_background)
+                    .focus(|style| style.border_color(theme.ring))
+            })
+            .when(self.bare, |el| el.h(px(48.)))
+            .map(|el| match self.text_size {
+                Some(size) => el.text_size(px(size)),
+                None => el.text_sm(),
+            })
             .child(TextElement { input: cx.entity() })
             .children(menu)
     }
