@@ -12,6 +12,7 @@ mod message_actions;
 mod notification_settings;
 mod oauth;
 mod register;
+mod reset_password;
 mod room_dialogs;
 mod room_menu;
 mod room_settings;
@@ -22,6 +23,7 @@ mod sidebar;
 mod thread_panel;
 mod timeline;
 pub(crate) mod update_banner;
+mod voice_recorder;
 mod workspace;
 
 pub use call::CallPanel;

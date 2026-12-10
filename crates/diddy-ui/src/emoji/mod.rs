@@ -10,7 +10,9 @@ use emojis::{Emoji, Group, SkinTone};
 use serde::{Deserialize, Serialize};
 
 mod picker;
+mod sticker_picker;
 pub use picker::{EmojiPicker, EmojiPickerEvent};
+pub use sticker_picker::{StickerPicker, StickerPickerEvent, sticker_board_packs};
 
 /// A search hit. The emoji reference is static data bundled in the `emojis` crate.
 #[derive(Clone, Copy, Debug)]

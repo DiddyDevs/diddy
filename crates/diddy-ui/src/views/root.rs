@@ -3,8 +3,9 @@ use gpui::prelude::*;
 use gpui::{Entity, Window, div};
 
 use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
-use super::login::CreateAccount;
+use super::login::{CreateAccount, ResetPassword};
 use super::register::{BackToLogin, RegisterView};
+use super::reset_password::ResetPasswordView;
 use super::settings::{OpenSettings, SettingsEvent, SettingsView};
 use super::{LoginView, Workspace};
 use crate::components::{Spinner, v_flex};
@@ -16,6 +17,7 @@ pub struct DiddyRoot {
     state: Entity<AppState>,
     login: Entity<LoginView>,
     register: Option<Entity<RegisterView>>,
+    reset_password: Option<Entity<ResetPasswordView>>,
     workspace: Entity<Workspace>,
     settings: Entity<SettingsView>,
     settings_open: bool,
@@ -36,6 +38,7 @@ impl DiddyRoot {
             }
             if matches!(state.read(cx).session, SessionState::LoggedIn { .. }) {
                 this.register = None;
+                this.reset_password = None;
             }
             let total = state.read(cx).unread_total();
             if unread != total {
@@ -73,6 +76,7 @@ impl DiddyRoot {
             state,
             login,
             register: None,
+            reset_password: None,
             workspace: cx.new(|cx| Workspace::new(window, cx)),
             settings,
             settings_open: false,
@@ -99,6 +103,23 @@ impl DiddyRoot {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &login,
+            window,
+            |this, _, event: &ResetPassword, window, cx| {
+                let reset = cx
+                    .new(|cx| ResetPasswordView::new(&event.homeserver, &event.email, window, cx));
+                cx.subscribe_in(&reset, window, |this, _, _: &BackToLogin, window, cx| {
+                    this.reset_password = None;
+                    this.login.update(cx, |login, cx| login.focus(window, cx));
+                    cx.notify();
+                })
+                .detach();
+                this.reset_password = Some(reset);
+                cx.notify();
+            },
+        )
+        .detach();
         login
     }
 
@@ -106,6 +127,7 @@ impl DiddyRoot {
     /// the sign-in pre-filled with its server.
     fn reset_for_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.register = None;
+        self.reset_password = None;
         self.login = Self::new_login(window, cx);
         let server = self
             .state
@@ -144,10 +166,15 @@ impl Render for DiddyRoot {
         let theme = cx.theme().clone();
         window.set_rem_size(theme::rem_size(prefs::current(cx).font_scale));
         let content = match &self.state.read(cx).session {
-            SessionState::LoggedOut => self.register.as_ref().map_or_else(
-                || self.login.clone().into_any_element(),
-                |register| register.clone().into_any_element(),
-            ),
+            SessionState::LoggedOut => {
+                if let Some(register) = &self.register {
+                    register.clone().into_any_element()
+                } else if let Some(reset) = &self.reset_password {
+                    reset.clone().into_any_element()
+                } else {
+                    self.login.clone().into_any_element()
+                }
+            }
             SessionState::LoggedIn { .. } => self.workspace.clone().into_any_element(),
             SessionState::Restoring => v_flex()
                 .size_full()

@@ -1,0 +1,697 @@
+//! Message search over the homeserver's `/search` API (#46).
+//!
+//! Like the previous client this asks the server (`room_events`, newest first)
+//! instead of keeping a local index. A homeserver can only read unencrypted
+//! events, so **messages in encrypted rooms are not found**; an encrypted room
+//! returns only what was sent before encryption was turned on. A local index
+//! for encrypted rooms is left for later.
+//!
+//! The request and response handling is split into pure functions
+//! ([`resolve_hits`], [`snippet`], [`SearchFailure`]) so the rules are
+//! testable without a server; [`Core::search_messages`] is the glue.
+
+use std::collections::HashSet;
+
+use anyhow::anyhow;
+use matrix_sdk::ruma::api::client::filter::RoomEventFilter;
+use matrix_sdk::ruma::api::client::search::search_events::v3::{
+    Categories, Criteria, EventContext, OrderBy, Request, SearchKeys,
+};
+use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::{RoomId, UInt, UserId};
+use serde::Deserialize;
+
+use crate::message_actions::strip_reply_fallback;
+use crate::service::{Core, CoreFuture};
+
+/// One message found by [`Core::search_messages`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub room_id: String,
+    /// The message the timeline shows: for an edit, the edited original.
+    pub event_id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    /// Milliseconds since the epoch.
+    pub timestamp_ms: u64,
+    /// Plain text around the match.
+    pub snippet: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchResults {
+    /// Newest first. Within one page each message appears once; across pages
+    /// the server may repeat a message (an edit and its original matching on
+    /// different pages), so a view that appends pages dedupes by `event_id`.
+    pub hits: Vec<SearchHit>,
+    /// Pass back to load the next page; `None` at the end.
+    pub next_batch: Option<String>,
+}
+
+/// Hits per page, as in the previous client.
+const PAGE_SIZE: u32 = 20;
+
+/// Longest snippet in characters, ellipses not counted.
+const SNIPPET_CHARS: usize = 160;
+
+/// Characters kept before the first match when a snippet is cut.
+const SNIPPET_LEAD: usize = 40;
+
+impl Core {
+    /// Searches message text, in one room (`room_id`) or in all joined rooms,
+    /// newest first. Pass the previous page's `next_batch` to continue.
+    ///
+    /// Uses the server's `/search` API, so only unencrypted messages are
+    /// found: a homeserver cannot read encrypted rooms. An empty query fails
+    /// with a user-facing message without asking the server; server errors
+    /// (rate limits, servers without search) are turned into sentences the UI
+    /// can show as they are.
+    pub fn search_messages(
+        &self,
+        query: String,
+        room_id: Option<String>,
+        next_batch: Option<String>,
+    ) -> CoreFuture<SearchResults> {
+        let core = self.clone();
+        self.run(async move {
+            let term = query.trim().to_owned();
+            if term.is_empty() {
+                return Err(anyhow!(SearchFailure::EmptyQuery.message()));
+            }
+            let room = match room_id.as_deref() {
+                Some(id) => {
+                    Some(RoomId::parse(id).map_err(|_| anyhow!(SearchFailure::BadRoom.message()))?)
+                }
+                None => None,
+            };
+            let client = core.client().await?;
+
+            let mut filter = RoomEventFilter::default();
+            filter.limit = Some(UInt::from(PAGE_SIZE));
+            filter.rooms = room.clone().map(|room| vec![room]);
+            let mut context = EventContext::new();
+            // Only the sender's profile is wanted, not the messages around it.
+            context.before_limit = UInt::MIN;
+            context.after_limit = UInt::MIN;
+            context.include_profile = true;
+            let mut criteria = Criteria::new(term.clone());
+            // Message text only: room names and topics are not messages.
+            criteria.keys = Some(vec![SearchKeys::ContentBody]);
+            criteria.filter = filter;
+            criteria.order_by = Some(OrderBy::Recent);
+            criteria.event_context = context;
+            criteria.include_state = Some(false);
+            let mut categories = Categories::new();
+            categories.room_events = Some(criteria);
+            let mut request = Request::new(categories);
+            request.next_batch = next_batch.filter(|token| !token.is_empty());
+
+            let response = client.send(request).await.map_err(|err| {
+                let status = err
+                    .as_client_api_error()
+                    .map(|error| error.status_code.as_u16());
+                let failure =
+                    SearchFailure::classify(err.client_api_error_kind(), status, &err.to_string());
+                tracing::warn!("message search failed: {err}");
+                anyhow!(failure.message())
+            })?;
+
+            let events = response.search_categories.room_events;
+            let mut raw_hits = Vec::with_capacity(events.results.len());
+            for result in events.results {
+                let Some(event) = result.result else { continue };
+                let event = match event.deserialize_as_unchecked::<HitEvent>() {
+                    Ok(event) => event,
+                    Err(err) => {
+                        tracing::debug!("skipping unreadable search hit: {err}");
+                        continue;
+                    }
+                };
+                let profile_name = UserId::parse(&event.sender).ok().and_then(|sender| {
+                    result
+                        .context
+                        .profile_info
+                        .get(&sender)
+                        .and_then(|profile| profile.displayname.clone())
+                });
+                raw_hits.push(RawHit {
+                    event,
+                    profile_name,
+                });
+            }
+
+            // Fall back to the locally known member name when the server did
+            // not send a profile (it is optional).
+            for hit in raw_hits.iter_mut().filter(|hit| hit.profile_name.is_none()) {
+                let room_id = hit
+                    .event
+                    .room_id
+                    .as_deref()
+                    .or(room_id.as_deref())
+                    .and_then(|id| RoomId::parse(id).ok());
+                let (Some(room_id), Ok(sender)) = (room_id, UserId::parse(&hit.event.sender))
+                else {
+                    continue;
+                };
+                let Some(room) = client.get_room(&room_id) else {
+                    continue;
+                };
+                hit.profile_name = room
+                    .get_member_no_sync(&sender)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|member| member.display_name().map(str::to_owned));
+            }
+
+            Ok(SearchResults {
+                hits: resolve_hits(raw_hits, room_id.as_deref(), &events.highlights, &term),
+                next_batch: events.next_batch.filter(|token| !token.is_empty()),
+            })
+        })
+    }
+}
+
+/// Why a search did not return results. [`SearchFailure::message`] is shown
+/// to the user as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SearchFailure {
+    EmptyQuery,
+    BadRoom,
+    RateLimited,
+    /// The homeserver has no `/search` endpoint, or has search turned off.
+    Unsupported,
+    /// Searching a room the user is not (or no longer) in.
+    Forbidden,
+    Other(String),
+}
+
+impl SearchFailure {
+    /// `status` is the HTTP status of the error response, if it had one.
+    pub(crate) fn classify(
+        kind: Option<&ErrorKind>,
+        status: Option<u16>,
+        description: &str,
+    ) -> Self {
+        match kind {
+            Some(ErrorKind::LimitExceeded(_)) => Self::RateLimited,
+            Some(ErrorKind::Unrecognized) => Self::Unsupported,
+            Some(ErrorKind::Forbidden) => Self::Forbidden,
+            // A server without the endpoint may answer 404/405 without a
+            // Matrix error code (reverse proxies, some lightweight servers).
+            _ if matches!(status, Some(404 | 405 | 501)) => Self::Unsupported,
+            _ => Self::Other(description.to_owned()),
+        }
+    }
+
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::EmptyQuery => "Enter something to search for.".into(),
+            Self::BadRoom => "That room cannot be searched: its ID is not valid.".into(),
+            Self::RateLimited => "The server asks you to slow down. Try again in a moment.".into(),
+            Self::Unsupported => "Your homeserver does not support message search.".into(),
+            Self::Forbidden => "You cannot search this room. You may have left it.".into(),
+            Self::Other(description) => format!("Message search failed: {description}"),
+        }
+    }
+}
+
+/// The parts of a matched event the conversion reads. Deserialised leniently
+/// (everything but the ids optional) so one odd event does not fail a page.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct HitEvent {
+    event_id: String,
+    #[serde(default)]
+    room_id: Option<String>,
+    sender: String,
+    #[serde(default)]
+    origin_server_ts: u64,
+    #[serde(default)]
+    content: HitContent,
+    #[serde(default)]
+    unsigned: HitUnsigned,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct HitContent {
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default, rename = "m.new_content")]
+    new_content: Option<NewContent>,
+    #[serde(default, rename = "m.relates_to")]
+    relates_to: Option<Relation>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct NewContent {
+    #[serde(default)]
+    body: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct Relation {
+    #[serde(default)]
+    rel_type: Option<String>,
+    #[serde(default)]
+    event_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct HitUnsigned {
+    #[serde(default)]
+    redacted_because: Option<serde_json::Value>,
+    #[serde(default, rename = "m.relations")]
+    relations: Option<Relations>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct Relations {
+    /// The latest edit, bundled by the server (a full event since Matrix 1.7).
+    #[serde(default, rename = "m.replace")]
+    replace: Option<Box<HitEvent>>,
+}
+
+impl HitEvent {
+    /// The event this one edits, if it is an `m.replace` edit.
+    fn replaces(&self) -> Option<&str> {
+        let relation = self.content.relates_to.as_ref()?;
+        (relation.rel_type.as_deref() == Some("m.replace"))
+            .then_some(relation.event_id.as_deref())
+            .flatten()
+    }
+
+    /// The text the timeline shows for this message now.
+    fn current_text(&self) -> Option<&str> {
+        if self.replaces().is_some() {
+            return self.content.new_content.as_ref()?.body.as_deref();
+        }
+        // An edit the server bundled is only trusted from the same sender
+        // (Matrix spec, "Validity of replacement events").
+        let bundled = self
+            .unsigned
+            .relations
+            .as_ref()
+            .and_then(|relations| relations.replace.as_deref())
+            .filter(|edit| edit.sender == self.sender && edit.replaces() == Some(&self.event_id))
+            .and_then(|edit| edit.content.new_content.as_ref()?.body.as_deref());
+        bundled.or(self.content.body.as_deref())
+    }
+}
+
+/// A matched event plus the sender's display name, as far as it is known.
+#[derive(Clone, Debug)]
+pub(crate) struct RawHit {
+    pub(crate) event: HitEvent,
+    pub(crate) profile_name: Option<String>,
+}
+
+/// Turns one page of server results into [`SearchHit`]s.
+///
+/// - An edit stands for the message it edits (`event_id` is the original, so
+///   "jump to message" lands on what the timeline shows) and shows its new
+///   text; an original that the server reports with a bundled edit shows the
+///   edited text too.
+/// - Each message appears once per page: the server may match an edit and
+///   its original, and with newest-first order the first hit is the newest
+///   text.
+/// - Redacted events and events without text are dropped.
+/// - `room_hint` fills in a missing `room_id` (a room-scoped search).
+pub(crate) fn resolve_hits(
+    hits: Vec<RawHit>,
+    room_hint: Option<&str>,
+    highlights: &[String],
+    term: &str,
+) -> Vec<SearchHit> {
+    let mut seen = HashSet::new();
+    let mut resolved = Vec::with_capacity(hits.len());
+    for RawHit {
+        event,
+        profile_name,
+    } in hits
+    {
+        if event.unsigned.redacted_because.is_some() {
+            continue;
+        }
+        let Some(room_id) = event.room_id.as_deref().or(room_hint) else {
+            continue;
+        };
+        let Some(text) = event.current_text() else {
+            continue;
+        };
+        let snippet = snippet(strip_reply_fallback(text), highlights, term);
+        if snippet.is_empty() {
+            continue;
+        }
+        let event_id = event.replaces().unwrap_or(&event.event_id).to_owned();
+        if !seen.insert(event_id.clone()) {
+            continue;
+        }
+        let sender_name = profile_name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| event.sender.clone());
+        resolved.push(SearchHit {
+            room_id: room_id.to_owned(),
+            event_id,
+            sender_id: event.sender,
+            sender_name,
+            timestamp_ms: event.origin_server_ts,
+            snippet,
+        });
+    }
+    resolved
+}
+
+/// One line of plain text, at most [`SNIPPET_CHARS`] long, around the first
+/// match: the server's `highlights` (the words it matched, stemmed forms
+/// included) when one is found, else the words of `term`.
+pub(crate) fn snippet(text: &str, highlights: &[String], term: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = flat.chars().collect();
+    if chars.len() <= SNIPPET_CHARS {
+        return flat;
+    }
+    let start = match_position(&chars, highlights, term)
+        .map_or(0, |at| at.saturating_sub(SNIPPET_LEAD))
+        .min(chars.len() - SNIPPET_CHARS);
+    let end = start + SNIPPET_CHARS;
+    let mut out = String::with_capacity(SNIPPET_CHARS + 8);
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(chars[start..end].iter());
+    let trimmed = out.trim_end().len();
+    out.truncate(trimmed);
+    if end < chars.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// Character index of the earliest case-insensitive match of any highlight or
+/// term word.
+fn match_position(chars: &[char], highlights: &[String], term: &str) -> Option<usize> {
+    let lower: Vec<char> = chars.iter().map(|c| fold(*c)).collect();
+    let find = |needles: &mut dyn Iterator<Item = &str>| {
+        needles
+            .filter(|needle| !needle.is_empty())
+            .filter_map(|needle| {
+                let needle: Vec<char> = needle.chars().map(fold).collect();
+                lower
+                    .windows(needle.len())
+                    .position(|window| window == needle.as_slice())
+            })
+            .min()
+    };
+    find(&mut highlights.iter().map(String::as_str)).or_else(|| {
+        find(&mut term.split_whitespace().map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric())
+                .trim_start_matches('-')
+        }))
+    })
+}
+
+/// Lowercases one character to one character, so indices stay aligned.
+fn fold(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(single), None) => single,
+        _ => c,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::api::error::{ErrorKind, LimitExceededErrorData};
+    use serde_json::json;
+
+    use super::*;
+
+    fn raw(value: serde_json::Value, profile_name: Option<&str>) -> RawHit {
+        RawHit {
+            event: serde_json::from_value(value).unwrap(),
+            profile_name: profile_name.map(str::to_owned),
+        }
+    }
+
+    fn message(id: &str, sender: &str, ts: u64, body: &str) -> serde_json::Value {
+        json!({
+            "type": "m.room.message",
+            "event_id": id,
+            "room_id": "!room:example.org",
+            "sender": sender,
+            "origin_server_ts": ts,
+            "content": { "msgtype": "m.text", "body": body },
+        })
+    }
+
+    fn edit(id: &str, sender: &str, ts: u64, of: &str, body: &str) -> serde_json::Value {
+        json!({
+            "type": "m.room.message",
+            "event_id": id,
+            "room_id": "!room:example.org",
+            "sender": sender,
+            "origin_server_ts": ts,
+            "content": {
+                "msgtype": "m.text",
+                "body": format!("* {body}"),
+                "m.new_content": { "msgtype": "m.text", "body": body },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": of },
+            },
+        })
+    }
+
+    #[test]
+    fn converts_a_plain_hit() {
+        let hits = resolve_hits(
+            vec![raw(
+                message(
+                    "$a",
+                    "@alice:example.org",
+                    1_700_000_000_000,
+                    "hello   world\nagain",
+                ),
+                Some("Alice"),
+            )],
+            None,
+            &[],
+            "hello",
+        );
+        assert_eq!(
+            hits,
+            vec![SearchHit {
+                room_id: "!room:example.org".into(),
+                event_id: "$a".into(),
+                sender_id: "@alice:example.org".into(),
+                sender_name: "Alice".into(),
+                timestamp_ms: 1_700_000_000_000,
+                snippet: "hello world again".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn sender_name_falls_back_to_the_user_id() {
+        let hits = resolve_hits(
+            vec![
+                raw(message("$a", "@alice:example.org", 1, "hi"), None),
+                raw(message("$b", "@bob:example.org", 2, "hi"), Some("  ")),
+            ],
+            None,
+            &[],
+            "hi",
+        );
+        assert_eq!(hits[0].sender_name, "@alice:example.org");
+        assert_eq!(hits[1].sender_name, "@bob:example.org");
+    }
+
+    #[test]
+    fn room_hint_fills_a_missing_room_id() {
+        let mut event = message("$a", "@alice:example.org", 1, "hi");
+        event.as_object_mut().unwrap().remove("room_id");
+        let hits = resolve_hits(
+            vec![raw(event.clone(), None)],
+            Some("!scoped:example.org"),
+            &[],
+            "hi",
+        );
+        assert_eq!(hits[0].room_id, "!scoped:example.org");
+        // Without either the hit cannot be opened, so it is dropped.
+        assert!(resolve_hits(vec![raw(event, None)], None, &[], "hi").is_empty());
+    }
+
+    #[test]
+    fn an_edit_stands_for_its_original_with_the_new_text() {
+        let hits = resolve_hits(
+            vec![raw(
+                edit("$e", "@alice:example.org", 5, "$a", "fixed typo"),
+                None,
+            )],
+            None,
+            &[],
+            "typo",
+        );
+        assert_eq!(hits[0].event_id, "$a");
+        assert_eq!(hits[0].snippet, "fixed typo");
+    }
+
+    #[test]
+    fn a_message_matched_twice_appears_once_with_the_newest_text() {
+        let hits = resolve_hits(
+            vec![
+                raw(edit("$e", "@alice:example.org", 5, "$a", "cats rule"), None),
+                raw(message("$a", "@alice:example.org", 1, "cats drool"), None),
+                raw(message("$b", "@bob:example.org", 0, "cats"), None),
+            ],
+            None,
+            &[],
+            "cats",
+        );
+        let ids: Vec<_> = hits.iter().map(|hit| hit.event_id.as_str()).collect();
+        assert_eq!(ids, ["$a", "$b"]);
+        assert_eq!(hits[0].snippet, "cats rule");
+    }
+
+    #[test]
+    fn a_bundled_edit_from_the_sender_replaces_the_text() {
+        let mut original = message("$a", "@alice:example.org", 1, "old text");
+        original["unsigned"] = json!({
+            "m.relations": {
+                "m.replace": edit("$e", "@alice:example.org", 2, "$a", "new text"),
+            }
+        });
+        let hits = resolve_hits(vec![raw(original.clone(), None)], None, &[], "text");
+        assert_eq!(hits[0].snippet, "new text");
+
+        // Someone else cannot edit Alice's message.
+        original["unsigned"]["m.relations"]["m.replace"] =
+            edit("$e", "@mallory:example.org", 2, "$a", "forged");
+        let hits = resolve_hits(vec![raw(original, None)], None, &[], "text");
+        assert_eq!(hits[0].snippet, "old text");
+    }
+
+    #[test]
+    fn redacted_and_empty_events_are_dropped() {
+        let mut redacted = message("$a", "@alice:example.org", 1, "secret");
+        redacted["unsigned"] = json!({ "redacted_because": { "type": "m.room.redaction" } });
+        let mut bodiless = message("$b", "@alice:example.org", 1, "");
+        bodiless["content"] = json!({});
+        let blank = message("$c", "@alice:example.org", 1, "  \n ");
+        let hits = resolve_hits(
+            vec![raw(redacted, None), raw(bodiless, None), raw(blank, None)],
+            None,
+            &[],
+            "secret",
+        );
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn reply_fallbacks_are_not_part_of_the_snippet() {
+        let mut reply = message(
+            "$r",
+            "@bob:example.org",
+            1,
+            "> <@alice:example.org> where is the key?\n> second line\n\nunder the mat",
+        );
+        reply["content"]["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": "$q" } });
+        let hits = resolve_hits(vec![raw(reply, None)], None, &[], "mat");
+        assert_eq!(hits[0].snippet, "under the mat");
+    }
+
+    #[test]
+    fn short_text_is_the_whole_snippet() {
+        assert_eq!(snippet(" a\n\tb ", &[], "a"), "a b");
+    }
+
+    #[test]
+    fn long_text_is_cut_around_the_first_match() {
+        let text = format!("{} needle {}", "x".repeat(300), "y".repeat(300));
+        let cut = snippet(&text, &["needle".into()], "needle");
+        assert!(cut.starts_with('…') && cut.ends_with('…'));
+        assert!(cut.contains("needle"));
+        assert_eq!(cut.chars().count(), SNIPPET_CHARS + 2);
+        let lead = cut.find("needle").unwrap();
+        assert_eq!(cut[..lead].chars().count(), 1 + SNIPPET_LEAD);
+    }
+
+    #[test]
+    fn matches_are_case_insensitive_and_fall_back_to_term_words() {
+        let text = format!("{} Needle {}", "x".repeat(300), "y".repeat(300));
+        // No highlights from the server: the term's words are used.
+        let cut = snippet(&text, &[], "NEEDLE");
+        assert!(cut.contains("Needle"));
+        // A highlight that is not in the text falls back to the term too.
+        let cut = snippet(&text, &["absent".into()], "needle");
+        assert!(cut.contains("Needle"));
+    }
+
+    #[test]
+    fn a_match_near_the_end_keeps_a_full_snippet() {
+        let text = format!("{} needle", "x".repeat(300));
+        let cut = snippet(&text, &["needle".into()], "needle");
+        assert!(cut.starts_with('…') && cut.ends_with("needle"));
+        assert_eq!(cut.chars().count(), SNIPPET_CHARS + 1);
+    }
+
+    #[test]
+    fn no_match_cuts_from_the_start() {
+        let text = "é".repeat(400);
+        let cut = snippet(&text, &[], "zzz");
+        assert!(!cut.starts_with('…') && cut.ends_with('…'));
+        assert_eq!(cut.chars().count(), SNIPPET_CHARS + 1);
+    }
+
+    #[test]
+    fn failures_are_classified() {
+        use SearchFailure::*;
+        let limit = ErrorKind::LimitExceeded(LimitExceededErrorData::new());
+        assert_eq!(
+            SearchFailure::classify(Some(&limit), Some(429), "x"),
+            RateLimited
+        );
+        assert_eq!(
+            SearchFailure::classify(Some(&ErrorKind::Unrecognized), Some(400), "x"),
+            Unsupported
+        );
+        assert_eq!(SearchFailure::classify(None, Some(404), "x"), Unsupported);
+        assert_eq!(SearchFailure::classify(None, Some(405), "x"), Unsupported);
+        assert_eq!(
+            SearchFailure::classify(Some(&ErrorKind::Forbidden), Some(403), "x"),
+            Forbidden
+        );
+        assert_eq!(
+            SearchFailure::classify(Some(&ErrorKind::Unknown), Some(500), "boom"),
+            Other("boom".into())
+        );
+        assert_eq!(
+            SearchFailure::classify(None, None, "offline"),
+            Other("offline".into())
+        );
+    }
+
+    #[test]
+    fn failure_wording() {
+        use SearchFailure::*;
+        assert_eq!(EmptyQuery.message(), "Enter something to search for.");
+        assert_eq!(
+            BadRoom.message(),
+            "That room cannot be searched: its ID is not valid."
+        );
+        assert_eq!(
+            RateLimited.message(),
+            "The server asks you to slow down. Try again in a moment."
+        );
+        assert_eq!(
+            Unsupported.message(),
+            "Your homeserver does not support message search."
+        );
+        assert_eq!(
+            Forbidden.message(),
+            "You cannot search this room. You may have left it."
+        );
+        assert_eq!(
+            Other("boom".into()).message(),
+            "Message search failed: boom"
+        );
+    }
+}

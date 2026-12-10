@@ -39,6 +39,7 @@ pub use register::{
 };
 
 mod accounts;
+mod create_space;
 pub use accounts::SwitchedAccount;
 
 mod members;
@@ -46,6 +47,7 @@ mod membership;
 mod message_actions;
 mod oauth;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
+mod password_reset;
 
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
@@ -117,6 +119,8 @@ struct Inner {
     calls: crate::call::Calls,
     members: members::MemberWatch,
     notification_rules: NotificationRules,
+    /// A password reset whose mail is out, see [`Core::request_password_reset`].
+    password_reset: Mutex<Option<password_reset::PendingReset>>,
 }
 
 impl Drop for Inner {
@@ -174,6 +178,7 @@ impl Core {
                 calls: Default::default(),
                 members: Default::default(),
                 notification_rules: Default::default(),
+                password_reset: Mutex::new(None),
             }),
         };
         Ok((core, receiver))
@@ -742,6 +747,10 @@ mod tests {
             dm_display_name: None,
             avatar_url: None,
             notification_level: Default::default(),
+            topic: None,
+            member_count: 0,
+            is_encrypted: false,
+            is_public: false,
         }
     }
 

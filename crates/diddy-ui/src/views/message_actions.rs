@@ -9,14 +9,15 @@ use std::rc::Rc;
 use diddy_core::{EventItem, ReactionGroup, ReplyPreview, ReplyState, ThreadSummary};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, ElementId, Entity, Hsla, Pixels, Point, SharedString,
-    Subscription, Window, anchored, deferred, div, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, Hsla, Pixels, Point,
+    SharedString, Subscription, Window, anchored, deferred, div, px,
 };
 
-use crate::components::{ContextMenu, Tooltip, h_flex, v_flex};
+use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon, v_flex};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
-use crate::message_model::{Available, QUICK_REACTIONS, reaction_tooltip, thread_reply_label};
-use crate::theme::Theme;
+use crate::icons::Icon;
+use crate::message_model::{Available, reaction_tooltip, thread_reply_label};
+use crate::theme::{Theme, font_size};
 
 /// What the user asked for on one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,96 +60,130 @@ pub fn copy_text(text: String, cx: &mut App) {
 
 fn bar_button(
     id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
+    glyph: Icon,
     tip: &'static str,
     theme: &Theme,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let hover = theme.list_hover;
     div()
         .id(id)
-        .px_1p5()
-        .py_0p5()
-        .rounded_sm()
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .tooltip(move |_, cx| Tooltip::text(tip, cx))
-        .on_click(move |_, window, cx| {
+        .on_click(move |event, window, cx| {
             cx.stop_propagation();
-            on_click(window, cx);
+            on_click(event, window, cx);
         })
-        .child(label.into())
+        .child(icon(glyph, px(18.)))
         .into_any_element()
 }
 
-/// The floating toolbar over a hovered message. `row` makes ids unique.
+/// Called with the click position when the "more" button of the hover bar is
+/// pressed; the owner opens the message's menu there.
+pub type MoreHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
+
+/// The floating toolbar over a hovered message. `row` makes ids unique. Shows
+/// reaction, reply, thread and edit; the rest (copy, delete) sits behind the
+/// "more" button when the owner gives a handler for it, and next to the others
+/// otherwise.
 pub fn hover_bar(
     row: usize,
     available: Available,
     handler: &ActionHandler,
     theme: &Theme,
 ) -> AnyElement {
-    let button = |name: &'static str,
-                  label: &'static str,
-                  tip: &'static str,
-                  action: MessageAction|
-     -> AnyElement {
-        let handler = handler.clone();
-        bar_button(
-            ElementId::NamedInteger(name.into(), row as u64),
-            label,
-            tip,
-            theme,
-            move |window, cx| handler(action.clone(), window, cx),
-        )
-    };
+    hover_bar_with_more(row, available, handler, None, theme)
+}
+
+pub fn hover_bar_with_more(
+    row: usize,
+    available: Available,
+    handler: &ActionHandler,
+    more: Option<MoreHandler>,
+    theme: &Theme,
+) -> AnyElement {
+    let button =
+        |name: &'static str, glyph: Icon, tip: &'static str, action: MessageAction| -> AnyElement {
+            let handler = handler.clone();
+            bar_button(
+                ElementId::NamedInteger(name.into(), row as u64),
+                glyph,
+                tip,
+                theme,
+                move |_, window, cx| handler(action.clone(), window, cx),
+            )
+        };
     let mut bar = h_flex()
         .gap_0p5()
-        .p_0p5()
-        .rounded_md()
+        .px(px(4.))
+        .h(px(36.))
+        .rounded_full()
         .border_1()
         .border_color(theme.border)
         .bg(theme.popover)
-        .shadow_sm()
-        .text_sm();
+        .shadow(vec![gpui::BoxShadow {
+            color: theme.shadow,
+            offset: gpui::point(px(0.), px(4.)),
+            blur_radius: px(12.),
+            spread_radius: px(0.),
+            inset: false,
+        }]);
     if available.react {
-        for (ix, emoji) in QUICK_REACTIONS.iter().enumerate() {
-            let handler = handler.clone();
-            let emoji = (*emoji).to_owned();
-            bar = bar.child(bar_button(
-                ElementId::NamedInteger("quick-reaction".into(), (row * 10 + ix) as u64),
-                emoji.clone(),
-                "React",
-                theme,
-                move |window, cx| handler(MessageAction::React(emoji.clone()), window, cx),
-            ));
-        }
         bar = bar.child(button(
             "more-reactions",
-            "＋",
-            "More reactions",
+            Icon::Smile,
+            "Add reaction",
             MessageAction::OpenPicker,
         ));
     }
     if available.reply {
-        bar = bar.child(button("reply", "↩", "Reply", MessageAction::Reply));
+        bar = bar.child(button(
+            "reply",
+            Icon::ArrowGoLeft,
+            "Reply",
+            MessageAction::Reply,
+        ));
     }
     if available.thread {
         bar = bar.child(button(
             "reply-in-thread",
-            "🧵",
+            Icon::Message,
             "Reply in thread",
             MessageAction::ReplyInThread,
         ));
     }
     if available.edit {
-        bar = bar.child(button("edit", "✎", "Edit", MessageAction::Edit));
+        bar = bar.child(button("edit", Icon::Pencil, "Edit", MessageAction::Edit));
     }
-    if available.copy {
-        bar = bar.child(button("copy", "⧉", "Copy text", MessageAction::Copy));
-    }
-    if available.delete {
-        bar = bar.child(button("delete", "🗑", "Delete", MessageAction::Delete));
+    match more {
+        Some(more) if available.copy || available.delete => {
+            bar = bar.child(bar_button(
+                ElementId::NamedInteger("more".into(), row as u64),
+                Icon::VerticalDots,
+                "More",
+                theme,
+                move |event, window, cx| more(event.position(), window, cx),
+            ));
+        }
+        _ => {
+            if available.copy {
+                bar = bar.child(button("copy", Icon::File, "Copy text", MessageAction::Copy));
+            }
+            if available.delete {
+                bar = bar.child(button(
+                    "delete",
+                    Icon::Delete,
+                    "Delete",
+                    MessageAction::Delete,
+                ));
+            }
+        }
     }
     bar.into_any_element()
 }
@@ -205,43 +240,48 @@ pub fn reaction_chips(
         let handler = handler.clone();
         let key = group.key.clone();
         let tip: SharedString = reaction_tooltip(group).into();
-        let (hover, own_bg, border) = (
-            theme.list_hover,
-            theme.selection,
-            if group.own {
-                theme.primary
-            } else {
-                theme.border
-            },
-        );
+        // Quiet grey chips; ours in the primary container (previous client).
+        let (fill, fill_hover, border, text) = if group.own {
+            (
+                theme.primary_container,
+                theme.primary_container.opacity(0.85),
+                theme.primary.opacity(0.45),
+                theme.primary_on_container,
+            )
+        } else {
+            (
+                theme.foreground.opacity(0.06),
+                theme.foreground.opacity(0.11),
+                theme.foreground.opacity(0.10),
+                theme.foreground,
+            )
+        };
         h_flex()
             .id(ElementId::NamedInteger(
                 "reaction".into(),
                 (row * 100 + ix) as u64,
             ))
-            .gap_1()
-            .px_1p5()
-            .py_0p5()
+            .gap(px(4.))
+            .min_h(px(26.))
+            .pl(px(8.))
+            .pr(px(10.))
+            .py(px(2.))
             .rounded_full()
             .border_1()
             .border_color(border)
-            .text_sm()
-            .when(group.own, |el| el.bg(own_bg))
+            .bg(fill)
+            .text_color(text)
+            .text_size(px(font_size::BODY))
             .when(interactive, |el| {
                 el.cursor_pointer()
-                    .hover(move |style| style.bg(hover))
+                    .hover(move |style| style.bg(fill_hover))
                     .on_click(move |_, window, cx| {
                         handler(MessageAction::React(key.clone()), window, cx)
                     })
             })
             .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
             .child(group.key.clone())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(group.count.to_string()),
-            )
+            .child(group.count.to_string())
             .into_any_element()
     });
     Some(
@@ -254,41 +294,73 @@ pub fn reaction_chips(
     )
 }
 
-/// The quoted message above a reply. Clicking it scrolls to the original if
-/// it is loaded.
+/// The quoted message above a reply: a small avatar, the sender's name in
+/// their colour and the snippet, with the bend that joins it to the avatar of
+/// the reply below. Clicking it scrolls to the original if it is loaded.
 pub fn reply_quote(
     row: usize,
     reply: &ReplyPreview,
     handler: &ActionHandler,
     theme: &Theme,
 ) -> AnyElement {
-    let muted = theme.muted_foreground;
-    let (who, text) = match &reply.state {
-        ReplyState::Ready { sender, snippet } => (sender.clone(), snippet.clone()),
-        ReplyState::Loading => (String::new(), "Loading…".to_owned()),
-        ReplyState::Unavailable => (String::new(), "Original message not available".to_owned()),
+    let (who, who_id, text) = match &reply.state {
+        ReplyState::Ready {
+            sender,
+            sender_id,
+            snippet,
+        } => (sender.clone(), sender_id.clone(), snippet.clone()),
+        ReplyState::Loading => (String::new(), String::new(), "Loading…".to_owned()),
+        ReplyState::Unavailable => (
+            String::new(),
+            String::new(),
+            "Original message not available".to_owned(),
+        ),
     };
     let event_id = reply.event_id.clone();
     let handler = handler.clone();
-    let hover = theme.list_hover;
+    let color = theme.user_color(&who_id);
     h_flex()
         .id(ElementId::NamedInteger("reply-quote".into(), row as u64))
-        .gap_2()
-        .mb_0p5()
-        .pl_2()
-        .border_l_2()
-        .border_color(theme.border)
-        .text_xs()
-        .text_color(muted)
+        .relative()
+        .gap(px(4.))
+        .mb(px(1.))
+        .min_h(px(16.))
+        .text_size(px(font_size::CAPTION))
         .cursor_pointer()
-        .hover(move |style| style.bg(hover))
+        // The bend: from the reply's avatar up and over to the quote.
+        .child(
+            div()
+                .absolute()
+                .left(px(-33.))
+                .top(px(8.))
+                .w(px(30.))
+                .h(px(12.))
+                .border_l_1()
+                .border_t_1()
+                .border_color(theme.foreground.opacity(0.25))
+                .rounded_tl(px(6.)),
+        )
+        .when(!who.is_empty(), |el| {
+            el.child(Avatar::new(who.clone()).seed(who_id).size(px(16.)))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(who),
+                )
+        })
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .truncate()
+                .text_color(theme.foreground.opacity(0.65))
+                .hover(|s| s.text_color(theme.foreground))
+                .child(text),
+        )
         .on_click(move |_, window, cx| {
             handler(MessageAction::ScrollTo(event_id.clone()), window, cx)
         })
-        .when(!who.is_empty(), |el| {
-            el.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(who))
-        })
-        .child(div().min_w_0().overflow_hidden().child(text))
         .into_any_element()
 }
 

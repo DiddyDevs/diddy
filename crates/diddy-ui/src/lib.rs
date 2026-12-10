@@ -48,7 +48,9 @@ pub fn init(
     theme::init(cx);
     components::init(cx);
     apply_settings_to_core(&core, &settings::current(cx));
+    timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
     cx.observe(&settings::store(cx), move |store, cx| {
+        timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
         // The core of the account on screen, which changes on switching.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {
             let state = state.0.read(cx);
