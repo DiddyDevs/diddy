@@ -4,7 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use diddy_core::{RoomSummary, SpaceSummary};
+use diddy_core::{NotificationLevel, RoomSummary, SpaceSummary};
+
+use crate::icons::Icon;
 
 /// The entry selected in the space rail.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -355,6 +357,29 @@ pub fn looks_like_user_id(input: &str) -> bool {
     }
 }
 
+/// The icon at the start of a room row, from its type and join rule, like
+/// the previous client's `getRoomIconSrc`: a speaker for call rooms, a hash
+/// otherwise, each with a globe when anyone can join.
+pub fn room_icon(room: &RoomSummary) -> Icon {
+    match (room.is_call_room, room.is_public) {
+        (true, true) => Icon::VolumeHighGlobe,
+        (true, false) => Icon::VolumeHigh,
+        (false, true) => Icon::HashGlobe,
+        (false, false) => Icon::Hash,
+    }
+}
+
+/// The bell after a room's name when its notification setting is not the
+/// account default (the previous client's `getRoomNotificationModeIcon`).
+pub fn notification_bell(level: NotificationLevel) -> Option<Icon> {
+    match level {
+        NotificationLevel::Default => None,
+        NotificationLevel::AllMessages => Some(Icon::BellRing),
+        NotificationLevel::MentionsOnly => Some(Icon::BellPing),
+        NotificationLevel::Mute => Some(Icon::BellMute),
+    }
+}
+
 /// Whether a room row shows the typing badge: like the previous client,
 /// only on a row that is neither open nor unread, which show more important
 /// things there.
@@ -379,6 +404,35 @@ mod tests {
 
     use super::*;
     use diddy_core::NotificationLevel;
+
+    #[test]
+    fn room_icons_follow_type_and_join_rule() {
+        let mut room = RoomSummary::default();
+        assert_eq!(room_icon(&room), Icon::Hash);
+        room.is_public = true;
+        assert_eq!(room_icon(&room), Icon::HashGlobe);
+        room.is_call_room = true;
+        assert_eq!(room_icon(&room), Icon::VolumeHighGlobe);
+        room.is_public = false;
+        assert_eq!(room_icon(&room), Icon::VolumeHigh);
+    }
+
+    #[test]
+    fn only_a_room_setting_shows_a_bell() {
+        assert_eq!(notification_bell(NotificationLevel::Default), None);
+        assert_eq!(
+            notification_bell(NotificationLevel::AllMessages),
+            Some(Icon::BellRing)
+        );
+        assert_eq!(
+            notification_bell(NotificationLevel::MentionsOnly),
+            Some(Icon::BellPing)
+        );
+        assert_eq!(
+            notification_bell(NotificationLevel::Mute),
+            Some(Icon::BellMute)
+        );
+    }
 
     fn room(id: &str, parents: &[&str], direct: bool, unread: (u64, u64)) -> RoomSummary {
         RoomSummary {

@@ -47,6 +47,9 @@ pub struct RoomSummary {
     pub is_encrypted: bool,
     /// Anyone can join (shown as a globe on the room icon).
     pub is_public: bool,
+    /// A room made for calls (`org.matrix.msc3417.call`), shown with a
+    /// speaker instead of a hash.
+    pub is_call_room: bool,
 }
 
 impl RoomSummary {
