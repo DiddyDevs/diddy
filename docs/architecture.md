@@ -255,6 +255,18 @@ left who may invite, last admin) and validates new room addresses. A room
 created inside a space gets `m.space.parent` in its initial state and then an
 `m.space.child` in the space.
 
+Creating a space (the rail's "+") is `Core::create_space` in
+[`service/create_space.rs`](../crates/diddy-core/src/service/create_space.rs).
+[`create_space.rs`](../crates/diddy-core/src/create_space.rs) checks the
+request (a name is required, a public space needs an address on the own
+server) and builds the `createRoom` request as the previous client does:
+`creation_content.type = "m.space"`, an explicit `m.room.join_rules` (`invite`
+or `public`) and `m.room.history_visibility` (`shared`), the matching preset
+and `events_default: 50`, so only moderators post into the space room. A public
+space gets its alias but is not published in the room directory. Like room
+creation, the command waits for the create event and re-emits the room state,
+and the UI reveals the new space in the rail.
+
 The member panel is the one view that needs a room's full member list. Opening
 it calls `Core::open_members`;
 [`service/members.rs`](../crates/diddy-core/src/service/members.rs) loads the
@@ -519,6 +531,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/lib.rs`](../crates/diddy-core/src/lib.rs) — Crate docs, public re-exports, the device display name.
 - [`src/service.rs`](../crates/diddy-core/src/service.rs) — `Core`: runtime, `run`/`spawn`/`emit` plumbing, login/restore/logout/activate, the watcher tasks, presence application, room sorting.
 - [`src/service/membership.rs`](../crates/diddy-core/src/service/membership.rs) — Invites, join, leave, forget, create room (optionally in a space) and invite as `Core` commands.
+- [`src/service/create_space.rs`](../crates/diddy-core/src/service/create_space.rs) — Creates a space as a `Core` command.
 - [`src/service/members.rs`](../crates/diddy-core/src/service/members.rs) — Watches the member list of the open member panel (`CoreEvent::Members`).
 - [`src/service/register.rs`](../crates/diddy-core/src/service/register.rs) — Registration: UIAA flow handling (token, terms, captcha/e-mail fallback), browser-signup fallback, username normalisation.
 - [`src/service/oauth.rs`](../crates/diddy-core/src/service/oauth.rs) — Browser login as `Core` commands: login options, begin/complete/cancel, account management link.
@@ -533,6 +546,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/settings.rs`](../crates/diddy-core/src/settings.rs) — `Settings` struct, forward-compatible load/save, font-scale clamping.
 - [`src/room_state.rs`](../crates/diddy-core/src/room_state.rs) — One pass over the known rooms into `RoomState` (names, counts, DM partners, space children, invites, left rooms).
 - [`src/membership.rs`](../crates/diddy-core/src/membership.rs) — Plain-data invites, members and roles; pure rules for leave warnings, join errors and new room addresses.
+- [`src/create_space.rs`](../crates/diddy-core/src/create_space.rs) — The create-space request: pure checks (name, address) and the `createRoom` request it becomes.
 - [`src/room_address.rs`](../crates/diddy-core/src/room_address.rs) — Parses what the "join room" field accepts: alias, room ID or `matrix.to` link with `via` servers.
 - [`src/spaces.rs`](../crates/diddy-core/src/spaces.rs) — Pure space-hierarchy builder: child ordering, dangling/duplicate children, cycle cutting, parent computation.
 - [`src/timeline.rs`](../crates/diddy-core/src/timeline.rs) — Plain-data timeline DTOs and the SDK→DTO conversion (`NameCache`, message/state wording, receipt ordering).
@@ -595,7 +609,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/oauth.rs`](../crates/diddy-ui/src/views/oauth.rs) — Shared by login and register: server lookup while typing, opening the browser, the waiting/cancel state.
 - [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, security, sign out).
 - [`src/views/sidebar/membership.rs`](../crates/diddy-ui/src/views/sidebar/membership.rs) — The invite list, the left rooms and the sidebar's create/join/leave menus.
-- [`src/views/room_dialogs.rs`](../crates/diddy-ui/src/views/room_dialogs.rs) — Dialogs to join, create, leave and forget rooms and to invite someone.
+- [`src/views/room_dialogs.rs`](../crates/diddy-ui/src/views/room_dialogs.rs) — Dialogs to join, create, leave and forget rooms, to create a space and to invite someone.
 - [`src/views/member_panel.rs`](../crates/diddy-ui/src/views/member_panel.rs) — Right-hand member list with search, roles and presence.
 - [`src/views/room_menu.rs`](../crates/diddy-ui/src/views/room_menu.rs) — The notification and settings entries of the room menus (sidebar right-click, header "⋯"), and the dialogs they open.
 - [`src/views/room_settings.rs`](../crates/diddy-ui/src/views/room_settings.rs) — The room settings dialog: General and Security tabs, controls disabled with a reason when not permitted.

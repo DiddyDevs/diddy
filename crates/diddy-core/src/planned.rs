@@ -12,7 +12,6 @@ use crate::service::{Core, CoreFuture};
 /// Issue numbers of the open backends.
 pub mod issue {
     pub const EXPLORE_ROOMS: u32 = 47;
-    pub const CREATE_SPACE: u32 = 48;
     pub const NOTIFICATIONS_INBOX: u32 = 49;
     pub const VOICE_MESSAGES: u32 = 54;
     pub const STICKERS: u32 = 55;
@@ -53,15 +52,6 @@ pub struct ConnectionProfile {
 pub struct PublicRooms {
     pub rooms: Vec<PublicRoom>,
     pub next_batch: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CreateSpaceRequest {
-    pub name: String,
-    pub topic: Option<String>,
-    pub public: bool,
-    /// Local part of the public address; only for public spaces.
-    pub address: Option<String>,
 }
 
 /// A recorded voice message, ready to upload.
@@ -111,11 +101,6 @@ impl Core {
         planned("Connections", issue::CONNECTIONS)
     }
 
-    /// Creates a space and returns its room id (#48).
-    pub fn create_space(&self, _request: CreateSpaceRequest) -> CoreFuture<String> {
-        planned("Creating a space", issue::CREATE_SPACE)
-    }
-
     /// Uploads a recorded clip and sends it as a voice message (#54).
     pub fn send_voice_message(
         &self,
@@ -143,10 +128,10 @@ mod tests {
 
     #[test]
     fn errors_name_the_feature_and_the_issue() {
-        let err = not_implemented("Creating a space", issue::CREATE_SPACE);
+        let err = not_implemented("The room directory", issue::EXPLORE_ROOMS);
         assert_eq!(
             err.to_string(),
-            "Creating a space is not implemented yet (#48)."
+            "The room directory is not implemented yet (#47)."
         );
     }
 }
