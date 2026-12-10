@@ -64,7 +64,7 @@ impl DiddyRoot {
         .detach();
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
-        let settings = cx.new(SettingsView::new);
+        let settings = cx.new(|cx| SettingsView::new(window, cx));
         cx.subscribe(
             &settings,
             |this, _, event: &SettingsEvent, cx| match event {

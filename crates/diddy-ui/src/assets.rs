@@ -7,6 +7,7 @@ use gpui::{AssetSource, SharedString};
 pub const LOGO_MARK: &str = "brand/diddy-mark.svg";
 pub const APP_ICON: &str = "brand/diddy-pink-rounded.svg";
 pub const SPINNER: &str = "icons/spinner.svg";
+pub const BELL_OFF: &str = "icons/bell-off.svg";
 
 const FILES: &[(&str, &[u8])] = &[
     (
@@ -18,6 +19,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/icons/diddy-pink-rounded.svg"),
     ),
     (SPINNER, include_bytes!("../../../assets/icons/spinner.svg")),
+    (
+        BELL_OFF,
+        include_bytes!("../../../assets/icons/bell-off.svg"),
+    ),
 ];
 
 /// Everything is compiled in, so the binary runs without an assets folder.

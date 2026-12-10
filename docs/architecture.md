@@ -84,6 +84,7 @@ plain data — `String`s, `Vec`s, small enums — never matrix-sdk types:
 - `IncomingCall(IncomingCall)`, `IncomingCallEnded { room_id }`
 - `OwnPresence(PresenceSettings)`, `Presence(UserPresence)`
 - `UpdateAvailable { version, notes_url, asset }`
+- `NotificationDefaults(NotificationDefaults)`, `RoomSettings(RoomSettings)`
 
 **Why matrix-sdk never reaches the UI.** Three reasons, all visible in the
 code:
@@ -306,6 +307,39 @@ the [`Audio`](../crates/diddy-ui/src/audio.rs) global. The room in the focused
 window is suppressed through `Core::set_focused_room`, which the UI keeps up
 to date on selection and window activation.
 
+How much a room notifies is not a local setting but the account's push rules,
+so it follows the user to other clients.
+[`room_notifications.rs`](../crates/diddy-core/src/room_notifications.rs)
+maps a `NotificationLevel` (default, all messages, mentions and keywords, mute)
+to the SDK's `NotificationSettings`. The room menu entries in
+[`views/room_menu.rs`](../crates/diddy-ui/src/views/room_menu.rs) call
+`Core::set_room_notification_level`; the core writes the rule, then re-emits
+`Rooms` with each `RoomSummary::notification_level` filled in. It keeps one
+`NotificationSettings` per session because that instance applies its own writes
+at once, while the store only learns of them with the next sync. A watcher
+re-emits `NotificationDefaults` and the room list when sync brings rules changed
+elsewhere. The same module holds the account-wide choices shown in
+Settings → Notifications
+([`views/notification_settings.rs`](../crates/diddy-ui/src/views/notification_settings.rs)):
+the default for direct chats and for group rooms (the underride rules for
+encrypted and unencrypted messages), `@room` and keywords. Muted rooms show an icon in the sidebar and add only their mentions
+to badges, the window title and the tray count
+([`Unread::of`](../crates/diddy-ui/src/rail.rs)).
+
+### Room settings
+
+[`views/room_settings.rs`](../crates/diddy-ui/src/views/room_settings.rs),
+opened from the room menu, calls `Core::watch_room_settings`.
+[`room_settings.rs`](../crates/diddy-core/src/room_settings.rs) then emits a
+`CoreEvent::RoomSettings` snapshot right away and after every sync update that
+changes it, until the returned `RoomSettingsWatch` is dropped with the dialog.
+`AppState` forwards the event, like `Timeline`. The snapshot carries a
+`SettingsAccess`: for each setting the power levels forbid, the reason, which
+the dialog shows below the disabled control. Every edit is one
+`Core::change_room(room_id, RoomChange)`; the core checks the permission again,
+sends the state event and the new value arrives through the watch. Enabling
+encryption cannot be undone, so the dialog asks twice.
+
 ### Encryption and verification
 
 [`encryption.rs`](../crates/diddy-core/src/encryption.rs) is the plain-data
@@ -452,6 +486,8 @@ One line per file. Paths are relative to the repository root.
 - [`src/timeline.rs`](../crates/diddy-core/src/timeline.rs) — Plain-data timeline DTOs and the SDK→DTO conversion (`NameCache`, message/state wording, receipt ordering).
 - [`src/message_actions.rs`](../crates/diddy-core/src/message_actions.rs) — Plain-data `MessageRelations` on each event: grouped reactions, reply previews, thread summaries, edit/delete eligibility and power-level checks.
 - [`src/notifications.rs`](../crates/diddy-core/src/notifications.rs) — Push-rule notification handler: live/own/dedup/focus filters, title/body building.
+- [`src/room_notifications.rs`](../crates/diddy-core/src/room_notifications.rs) — Notification levels per room, account defaults, `@room` and keywords, all as Matrix push rules through the SDK's `NotificationSettings` (`CoreEvent::NotificationDefaults`).
+- [`src/room_settings.rs`](../crates/diddy-core/src/room_settings.rs) — `RoomSettings` snapshot and its watcher, the power-level check per setting, and `change_room` (name, topic, avatar, main address, encryption, join rule, history visibility).
 - [`src/presence.rs`](../crates/diddy-core/src/presence.rs) — Presence presets ↔ Matrix states (DND as `unavailable` + account-data marker), persisted settings.
 - [`src/media.rs`](../crates/diddy-core/src/media.rs) — Authenticated media/thumbnail fetches with a 64 MiB process-wide LRU byte cache.
 - [`src/media_message.rs`](../crates/diddy-core/src/media_message.rs) — Images, stickers, video, audio and files: SDK→DTO conversion, preview choice, upload preparation (size limit, thumbnail, blurhash), `fetch_media_source` and `send_attachment`.
@@ -508,6 +544,8 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/sidebar/membership.rs`](../crates/diddy-ui/src/views/sidebar/membership.rs) — The invite list, the left rooms and the sidebar's create/join/leave menus.
 - [`src/views/room_dialogs.rs`](../crates/diddy-ui/src/views/room_dialogs.rs) — Dialogs to join, create, leave and forget rooms and to invite someone.
 - [`src/views/member_panel.rs`](../crates/diddy-ui/src/views/member_panel.rs) — Right-hand member list with search, roles and presence.
+- [`src/views/room_menu.rs`](../crates/diddy-ui/src/views/room_menu.rs) — The notification and settings entries of the room menus (sidebar right-click, header "⋯"), and the dialogs they open.
+- [`src/views/room_settings.rs`](../crates/diddy-ui/src/views/room_settings.rs) — The room settings dialog: General and Security tabs, controls disabled with a reason when not permitted.
 - [`src/views/timeline.rs`](../crates/diddy-ui/src/views/timeline.rs) — The message list: virtual list, snapshot/diff application, pagination, read receipts, typing line, rich text.
 - [`src/views/workspace.rs`](../crates/diddy-ui/src/views/workspace.rs) — Sidebar + timeline + composer layout; sending, typing notices, emoji picker, banners.
 - [`src/views/workspace/actions.rs`](../crates/diddy-ui/src/views/workspace/actions.rs) — Reply/edit composer modes, Up to edit the last message, delete confirmation, opening the thread panel.
@@ -518,6 +556,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/image_viewer.rs`](../crates/diddy-ui/src/views/image_viewer.rs) — Full-size picture overlay.
 - [`src/views/attachments.rs`](../crates/diddy-ui/src/views/attachments.rs) — Files waiting to be sent (picked, dropped or pasted), in a bar above the composer.
 - [`src/views/security.rs`](../crates/diddy-ui/src/views/security.rs) — Security center: verify banner, verification dialogs (emoji/QR), recovery key and backup dialogs, logout warning.
+- [`src/views/notification_settings.rs`](../crates/diddy-ui/src/views/notification_settings.rs) — The account's notification rules in Settings → Notifications: defaults for direct and group rooms, `@room`, keywords.
 - [`src/views/settings.rs`](../crates/diddy-ui/src/views/settings.rs) — Settings modal: appearance (theme, accent, text size), privacy, notifications, about.
 - [`src/views/call.rs`](../crates/diddy-ui/src/views/call.rs) — Room-header call control and the call panel: participants, video tiles, mute/deafen/share controls.
 - [`src/views/call_devices.rs`](../crates/diddy-ui/src/views/call_devices.rs) — Shared camera/microphone/speaker pickers for the call panel's Devices popover and the Voice & video settings.

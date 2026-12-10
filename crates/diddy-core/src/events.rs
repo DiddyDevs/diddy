@@ -1,4 +1,5 @@
 use crate::membership::{InviteSummary, LeftRoomSummary, RoomMembers};
+use crate::room_notifications::{NotificationDefaults, NotificationLevel};
 use crate::timeline::TimelineUpdate;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,12 +36,18 @@ pub struct RoomSummary {
     pub dm_display_name: Option<String>,
     /// MXC URI for the room avatar, when set.
     pub avatar_url: Option<String>,
+    /// The room's own notification setting.
+    pub notification_level: NotificationLevel,
 }
 
 impl RoomSummary {
     /// What to show in lists: the partner's name for direct chats.
     pub fn title(&self) -> &str {
         self.dm_display_name.as_deref().unwrap_or(&self.name)
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.notification_level == NotificationLevel::Mute
     }
 }
 
@@ -142,5 +149,10 @@ pub enum CoreEvent {
         room_id: String,
         result: Result<RoomMembers, String>,
     },
+    /// The account-wide notification rules, sent after signing in and whenever
+    /// they change.
+    NotificationDefaults(NotificationDefaults),
+    /// The settings of a room watched with `Core::watch_room_settings`.
+    RoomSettings(crate::room_settings::RoomSettings),
 }
 use crate::presence::Presence;

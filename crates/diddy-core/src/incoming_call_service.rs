@@ -11,7 +11,6 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::Context as _;
 use diddy_call::CallMember;
 use matrix_rtc_call::MAX_RING_LIFETIME_MS;
-use matrix_sdk::notification_settings::RoomNotificationMode;
 use matrix_sdk::ruma::events::AnySyncTimelineEvent;
 use matrix_sdk::ruma::events::rtc::decline::RtcDeclineEventContent;
 use matrix_sdk::ruma::serde::Raw;
@@ -161,7 +160,7 @@ impl Core {
         ) else {
             return;
         };
-        if is_muted(room).await {
+        if self.is_room_muted(room.room_id()).await {
             return;
         }
 
@@ -406,14 +405,6 @@ fn legacy_call_members(room: &Room) -> Vec<CallMember> {
             device_id: None,
         })
         .collect()
-}
-
-async fn is_muted(room: &Room) -> bool {
-    let settings = room.client().notification_settings().await;
-    settings
-        .get_user_defined_room_notification_mode(room.room_id())
-        .await
-        == Some(RoomNotificationMode::Mute)
 }
 
 fn now_ms() -> u64 {

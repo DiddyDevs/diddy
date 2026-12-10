@@ -48,7 +48,8 @@ The SDK has no receiving side, so Diddy's is in `diddy-core`
 * An invitation counts if someone else sent it, it mentions us or the room, the
   room is not muted and its lifetime (counted from the sender's timestamp,
   capped at two minutes) has not passed. Old ones arriving with a sync that is
-  catching up are ignored.
+  catching up are ignored. Of the per-room notification levels, only **Mute**
+  holds a call back.
 * A banner offers **Join**, **Dismiss** and, for a ring, **Decline**, which
   sends an MSC4310 decline. A system notification is raised unless the room is
   on screen. A ring also plays the ringtone.

@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
     Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind, InviteSummary,
-    LeftRoomSummary, PresenceSettings, RoomSummary, SessionState, SpaceSummary, SyncState,
-    UserPresence, VerificationFlow, VerificationStage,
+    LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary, SessionState,
+    SpaceSummary, SyncState, UserPresence, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -51,6 +51,8 @@ pub struct AppState {
     window_focused: bool,
     pub(crate) updates: Updates,
     pub calls: CallUiState,
+    /// The account's notification rules; `None` until the core reports them.
+    pub notification_defaults: Option<NotificationDefaults>,
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -104,6 +106,7 @@ impl AppState {
             window_focused: false,
             updates: Updates::default(),
             calls: CallUiState::default(),
+            notification_defaults: None,
         }
     }
 
@@ -252,6 +255,7 @@ impl AppState {
                     self.own_presence = PresenceSettings::default();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
+                    self.notification_defaults = None;
                     self.sync_ringing(cx);
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {
@@ -380,13 +384,17 @@ impl AppState {
                 // Do Not Disturb silences a call that is ringing.
                 self.sync_ringing(cx);
             }
+            CoreEvent::NotificationDefaults(defaults) => {
+                self.notification_defaults = Some(defaults);
+            }
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }
             CoreEvent::Timeline { .. }
             | CoreEvent::Typing { .. }
             | CoreEvent::Thread { .. }
-            | CoreEvent::Members { .. } => {
+            | CoreEvent::Members { .. }
+            | CoreEvent::RoomSettings(_) => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;

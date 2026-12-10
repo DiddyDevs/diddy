@@ -13,6 +13,7 @@ pub struct SegmentedControl {
     id: &'static str,
     options: Vec<SharedString>,
     selected: usize,
+    disabled: bool,
     on_select: Option<SelectHandler>,
 }
 
@@ -22,8 +23,15 @@ impl SegmentedControl {
             id,
             options,
             selected,
+            disabled: false,
             on_select: None,
         }
+    }
+
+    /// Shows the choice without allowing another one.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn on_select(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -43,6 +51,7 @@ impl RenderOnce for SegmentedControl {
             } else {
                 button.ghost()
             };
+            let button = button.disabled(self.disabled);
             let button = match &self.on_select {
                 Some(handler) if !selected => {
                     let handler = handler.clone();
