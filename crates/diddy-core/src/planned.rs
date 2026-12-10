@@ -34,7 +34,6 @@ pub mod issue {
     pub const AGENT_WATCH: u32 = 83;
     pub const PUSH_TO_TALK: u32 = 84;
     pub const SETTINGS_SYNC: u32 = 85;
-    pub const CLEAR_CACHE: u32 = 86;
     pub const CALL_REACTIONS: u32 = 87;
     pub const CALL_VOLUMES: u32 = 88;
     pub const WATCH_TOGETHER: u32 = 89;
@@ -188,11 +187,6 @@ impl Core {
     /// Loads a translated language file; returns the language's name (#82).
     pub fn load_language_file(&self, _path: std::path::PathBuf) -> CoreFuture<String> {
         planned("Translating the interface", issue::TRANSLATIONS)
-    }
-
-    /// Deletes the local copy of the account's data and syncs again (#86).
-    pub fn clear_cache(&self) -> CoreFuture<()> {
-        planned("Clearing the cache", issue::CLEAR_CACHE)
     }
 
     /// Stores the shared settings in account data (#85).
