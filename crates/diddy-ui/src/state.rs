@@ -34,6 +34,16 @@ pub struct GlobalAppState(pub Entity<AppState>);
 
 impl Global for GlobalAppState {}
 
+/// An event some view asked to show, see [`AppState::open_event`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventTarget {
+    pub room_id: String,
+    pub event_id: String,
+    /// Tells a new request apart from one already handled, also for the same
+    /// event.
+    pub seq: u64,
+}
+
 pub struct AppState {
     core: Core,
     pub session: SessionState,
@@ -48,6 +58,9 @@ pub struct AppState {
     /// MXC URI of the user's own avatar, fetched after signing in.
     pub own_avatar_url: Option<String>,
     pub selected_room: Option<String>,
+    /// The latest request to show an event (search results, notifications,
+    /// pins…); the timeline opens its room at it. See [`AppState::open_event`].
+    pub event_target: Option<EventTarget>,
     pub session_expired: bool,
     pub spaces: Vec<SpaceSummary>,
     /// Entry of the space rail; kept for the whole session.
@@ -126,6 +139,7 @@ impl AppState {
             collapsed_spaces: HashSet::new(),
             pending_room: None,
             reveal_pending: false,
+            event_target: None,
             invites: Vec::new(),
             invites_loaded: false,
             left_rooms: Vec::new(),
@@ -270,6 +284,18 @@ impl AppState {
         self.page = None;
         self.update_focused_room();
         cx.notify();
+    }
+
+    /// Selects `room_id` and has the timeline scroll to `event_id` and
+    /// highlight it, loading the messages around it if they are not loaded.
+    pub fn open_event(&mut self, room_id: String, event_id: String, cx: &mut Context<Self>) {
+        let seq = self.event_target.as_ref().map_or(0, |target| target.seq) + 1;
+        self.event_target = Some(EventTarget {
+            room_id: room_id.clone(),
+            event_id,
+            seq,
+        });
+        self.select_room(room_id, cx);
     }
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
