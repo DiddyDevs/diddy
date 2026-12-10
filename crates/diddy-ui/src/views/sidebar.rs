@@ -18,7 +18,7 @@ use super::call_devices::DevicePicker;
 use super::connections::OpenConnections;
 use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
-use super::settings::OpenSettings;
+use super::settings::{OpenDevicesSettings, OpenSettings};
 use crate::components::{
     self, Account, Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip,
     h_flex, icon, icon_20, v_flex,
@@ -310,6 +310,8 @@ impl Sidebar {
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
         let invite_count = state.invites.len();
+        // Other sessions are counted once the device list (#75) is in.
+        let shield = rail::unverified_shield(&state.encryption, 0);
 
         let home = self.rail_tile(
             "rail-home".into(),
@@ -413,6 +415,7 @@ impl Sidebar {
                     .update(cx, |dialogs, cx| dialogs.open_create_space(window, cx));
             }),
         );
+        let shield = shield.map(|shield| self.render_shield(shield, &theme, cx));
         let divider = || {
             h_flex()
                 .h(px(9.))
@@ -444,7 +447,74 @@ impl Sidebar {
             )
             .child(divider())
             .child(group().child(explore).child(create))
+            // The previous client's sticky part: a separator, then the shield.
+            .child(divider())
+            .children(shield.map(|shield| group().child(shield)))
             .into_any_element()
+    }
+
+    /// Red while this session is unverified, amber with a count for other
+    /// sessions; opens Settings on the device list.
+    fn render_shield(
+        &self,
+        shield: rail::UnverifiedShield,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (container, line, glyph) = match shield {
+            rail::UnverifiedShield::ThisDevice => {
+                (theme.critical_container, theme.critical_line, theme.danger)
+            }
+            rail::UnverifiedShield::OtherDevices(_) => {
+                (theme.warning_container, theme.warning_line, theme.warning)
+            }
+        };
+        let count = match shield {
+            rail::UnverifiedShield::OtherDevices(count) => Some(count),
+            rail::UnverifiedShield::ThisDevice => None,
+        };
+        let body = div()
+            .relative()
+            .size(px(TILE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius::ROW)
+            .bg(container)
+            .border_1()
+            .border_color(line)
+            .text_color(glyph)
+            .child(icon(Icon::ShieldUser, px(24.)))
+            .children(count.map(|count| {
+                div()
+                    .absolute()
+                    .top(px(-5.))
+                    .right(px(-5.))
+                    .min_w(px(18.))
+                    .h(px(18.))
+                    .px(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.warning)
+                    .text_color(gpui::black())
+                    .text_size(px(font_size::CAPTION2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(count.to_string())
+            }));
+        self.rail_tile(
+            "rail-unverified".into(),
+            shield.tooltip().into(),
+            false,
+            Unread::default(),
+            body.into_any_element(),
+            theme,
+            cx.listener(|_, _, window, cx| {
+                window.dispatch_action(OpenDevicesSettings.boxed_clone(), cx);
+            }),
+        )
+        .into_any_element()
     }
 
     /// One 42 px button of the space rail, with the selection pill on the left.
