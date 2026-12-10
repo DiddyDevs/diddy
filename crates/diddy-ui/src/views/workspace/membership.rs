@@ -6,6 +6,7 @@ use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
 use super::Workspace;
 use crate::components::ContextMenu;
+use crate::icons::Icon;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
@@ -119,11 +120,12 @@ impl Workspace {
         Some(
             room_menu::settings_item(menu, &self.room_menu, &room_id)
                 .separator()
-                .item("Leave room…", None, false, move |_, _, cx| {
+                .item_with_icon("Leave room…", Icon::ArrowGoLeft, move |_, _, cx| {
                     dialogs.update(cx, |dialogs, cx| {
                         dialogs.open_leave(room_id.clone(), name.clone(), cx)
                     });
-                }),
+                })
+                .danger(),
         )
     }
 

@@ -171,6 +171,19 @@ pub struct Theme {
     pub material: Hsla,
     /// Shadow of the main card and menus (`--diddy-shadow-2`).
     pub shadow: Hsla,
+    /// Edge of floating material such as menus (`--diddy-rim`).
+    pub rim: Hsla,
+    /// Fill of menus and popovers: the previous client's `--diddy-material`
+    /// (`SurfaceVariant` at 78 % in dark themes, `Surface` in light ones)
+    /// over the card. Opaque, because GPUI cannot blur what is behind it.
+    pub menu: Hsla,
+    /// Folds `Warning.Container` / `OnContainer`.
+    pub warning_container: Hsla,
+    pub warning_on_container: Hsla,
+    /// `ContainerLine` of the success, warning and critical containers.
+    pub success_line: Hsla,
+    pub warning_line: Hsla,
+    pub critical_line: Hsla,
 }
 
 impl Global for Theme {}
@@ -283,7 +296,29 @@ impl Theme {
             success_on_container: t(SUCCESS + 9),
             material: t(SURFACE).opacity(0.78),
             shadow,
+            rim: rgba_of(ink, 0.1),
+            menu: if dark {
+                mix(background, def.tokens[VARIANT], 0.78)
+            } else {
+                t(SURFACE)
+            },
+            warning_container: t(WARNING + 5),
+            warning_on_container: t(WARNING + 9),
+            success_line: t(SUCCESS + 8),
+            warning_line: t(WARNING + 8),
+            critical_line: t(CRITICAL + 8),
         }
+    }
+
+    /// The previous client's `--diddy-shadow-2` (menus, popovers and the main
+    /// card): a hairline ring, a near and a far shadow.
+    pub fn shadow_2(&self) -> Vec<gpui::BoxShadow> {
+        let alphas = if self.dark {
+            [0.45, 0.28, 0.36]
+        } else {
+            [0.12, 0.10, 0.14]
+        };
+        layered_shadow(alphas, [(0., 0., 0.5), (4., 12., 0.), (12., 32., 0.)])
     }
 
     /// The palette for the user's settings. `appearance` is the OS setting,
@@ -329,6 +364,21 @@ impl Theme {
         color.a *= 0.8;
         color
     }
+}
+
+/// Black shadows, one per `(y offset, blur, spread)` with its alpha.
+fn layered_shadow(alphas: [f32; 3], layers: [(f32, f32, f32); 3]) -> Vec<gpui::BoxShadow> {
+    alphas
+        .into_iter()
+        .zip(layers)
+        .map(|(alpha, (y, blur, spread))| gpui::BoxShadow {
+            color: rgba_of(0x000000, alpha),
+            offset: gpui::point(gpui::px(0.), gpui::px(y)),
+            blur_radius: gpui::px(blur),
+            spread_radius: gpui::px(spread),
+            inset: false,
+        })
+        .collect()
 }
 
 /// The definition of the theme with this id; the default dark theme for
