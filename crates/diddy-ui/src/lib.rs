@@ -60,8 +60,10 @@ pub fn init(
     apply_settings_to_core(&core, &settings::current(cx));
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
+    timeline_model::set_date_format(&settings::current(cx).date_format);
     cx.observe(&settings::store(cx), move |store, cx| {
         timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
+        timeline_model::set_date_format(&store.read(cx).settings().date_format);
         apply_settings_to_audio(store.read(cx).settings(), cx);
         // The core of the account on screen, which changes on switching.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {

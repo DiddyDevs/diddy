@@ -4,14 +4,30 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, NaiveDate, TimeZone};
-use diddy_core::{EventContent, EventItem, ItemKind, TimelineDiff, TimelineItem, UserRef};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef};
 
 /// Messages of one sender closer together than this share a header.
 pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
 
 /// Other users' avatars shown on one event before collapsing into "+n".
 pub const MAX_RECEIPT_AVATARS: usize = 3;
+
+/// Rows kept above a message that was jumped to, so it does not stick to the
+/// top edge.
+pub const ROWS_ABOVE_JUMP: usize = 2;
+
+/// The row to scroll to the top when jumping to row `target_ix`.
+pub fn jump_offset(target_ix: usize) -> usize {
+    target_ix.saturating_sub(ROWS_ABOVE_JUMP)
+}
+
+/// Whether newer messages should load into a timeline opened at an event:
+/// when `within` rows or fewer of the `len` loaded are below the viewport,
+/// whose rows end at `visible_end`.
+pub fn wants_newer_page(visible_end: usize, len: usize, within: usize) -> bool {
+    visible_end.saturating_add(within) >= len
+}
 
 /// How the list's row bookkeeping must change after a diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,18 +143,32 @@ pub fn neighbours(change: &RowChange, new_len: usize) -> Range<usize> {
     start.saturating_sub(1)..(end + 1).min(new_len)
 }
 
+/// Whether the row at `ix` is drawn. Events the settings hide take no space,
+/// and a date divider only shows above a drawn event of its day.
+pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> bool {
+    match items.get(ix).map(|item| &item.kind) {
+        Some(ItemKind::Event(event)) => filter.shows(event),
+        Some(ItemKind::DateDivider { .. }) => items[ix + 1..]
+            .iter()
+            .take_while(|item| !matches!(item.kind, ItemKind::DateDivider { .. }))
+            .any(|item| matches!(&item.kind, ItemKind::Event(event) if filter.shows(event))),
+        Some(_) => true,
+        None => false,
+    }
+}
+
 /// Whether the event at `ix` starts a group, i.e. shows avatar and name.
 /// Only plain messages are grouped; state lines and virtual items stand alone.
-/// A hidden deleted message still ends the group before it: in the previous
-/// client the deletion itself sits between the two and does the same.
-pub fn is_group_start(items: &[TimelineItem], ix: usize) -> bool {
+/// Hidden events in between do not count.
+pub fn is_group_start(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> bool {
     let Some(ItemKind::Event(event)) = items.get(ix).map(|item| &item.kind) else {
         return true;
     };
-    let Some(ix) = ix.checked_sub(1) else {
-        return true;
-    };
-    let Some(ItemKind::Event(previous)) = items.get(ix).map(|item| &item.kind) else {
+    let previous = items[..ix]
+        .iter()
+        .rev()
+        .find(|item| !matches!(&item.kind, ItemKind::Event(e) if !filter.shows(e)));
+    let Some(ItemKind::Event(previous)) = previous.map(|item| &item.kind) else {
         return true;
     };
     let groupable = |content: &EventContent| !matches!(content, EventContent::State(_));
@@ -146,12 +176,6 @@ pub fn is_group_start(items: &[TimelineItem], ix: usize) -> bool {
         && groupable(&previous.content)
         && previous.sender.id == event.sender.id
         && event.timestamp_ms.abs_diff(previous.timestamp_ms) <= GROUP_WINDOW_MS)
-}
-
-/// Whether an event is left out of the timeline: deleted messages are, unless
-/// "Show hidden events" is on, as in the previous client.
-pub fn is_hidden(event: &EventItem, show_hidden_events: bool) -> bool {
-    !show_hidden_events && matches!(event.content, EventContent::Redacted { .. })
 }
 
 /// Receipts to show as avatars plus how many more there are.
@@ -197,6 +221,43 @@ where
     }
 }
 
+/// The date format of message times (Settings → Chat → Date Format), in the
+/// previous client's day.js tokens. Set by [`set_date_format`].
+static DATE_FORMAT: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn set_date_format(pattern: &str) {
+    if let Ok(mut format) = DATE_FORMAT.write()
+        && *format != pattern
+    {
+        pattern.clone_into(&mut format);
+    }
+}
+
+/// The time next to a message, like the previous client: the clock alone
+/// today, "Yesterday" and the clock yesterday, otherwise the date in
+/// `pattern` and the clock.
+pub fn message_time_label(date: NaiveDate, today: NaiveDate, clock: &str, pattern: &str) -> String {
+    match today.signed_duration_since(date).num_days() {
+        0 => clock.to_owned(),
+        1 => format!("Yesterday {clock}"),
+        _ => {
+            let pattern = if pattern.is_empty() {
+                diddy_core::settings::DATE_FORMAT_DEFAULT
+            } else {
+                pattern
+            };
+            let date = diddy_core::settings::format_date(
+                pattern,
+                date.year(),
+                date.month(),
+                date.day(),
+                date.weekday().num_days_from_sunday(),
+            );
+            format!("{date} {clock}")
+        }
+    }
+}
+
 /// Label of a date divider relative to `today`.
 pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
     match today.signed_duration_since(date).num_days() {
@@ -214,6 +275,19 @@ fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
 
 pub fn local_clock_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| clock_label(&time))
+}
+
+/// [`message_time_label`] for an event, in local time.
+pub fn local_message_time_label(timestamp_ms: u64) -> String {
+    local_time(timestamp_ms).map_or_else(String::new, |time| {
+        let pattern = DATE_FORMAT.read().map(|f| f.clone()).unwrap_or_default();
+        message_time_label(
+            time.date_naive(),
+            Local::now().date_naive(),
+            &clock_label(&time),
+            &pattern,
+        )
+    })
 }
 
 pub fn local_day_label(timestamp_ms: u64) -> String {
@@ -279,7 +353,23 @@ impl TypingNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jump_keeps_two_rows_above_the_target() {
+        assert_eq!(jump_offset(10), 8);
+        assert_eq!(jump_offset(1), 0);
+        assert_eq!(jump_offset(0), 0);
+    }
+
+    #[test]
+    fn newer_messages_load_near_the_end_only() {
+        assert!(wants_newer_page(100, 100, 6));
+        assert!(wants_newer_page(94, 100, 6));
+        assert!(!wants_newer_page(93, 100, 6));
+        assert!(wants_newer_page(0, 0, 6));
+    }
     use chrono::Utc;
+    use diddy_core::EventCategory;
     use diddy_core::{EventItem, MessageStyle, SendState};
 
     fn user(name: &str) -> UserRef {
@@ -307,6 +397,7 @@ mod tests {
                     formatted_html: None,
                     edited: false,
                 },
+                category: Default::default(),
                 relations: Default::default(),
             }),
         }
@@ -319,6 +410,12 @@ mod tests {
         }
         item
     }
+
+    const ALL: &TimelineFilter = &TimelineFilter {
+        hide_membership: false,
+        hide_profile: false,
+        show_hidden: true,
+    };
 
     fn ids(items: &[TimelineItem]) -> Vec<&str> {
         items.iter().map(|i| i.id.as_str()).collect()
@@ -477,10 +574,10 @@ mod tests {
             text("c", "bo", 61_000),
             text("d", "bo", 61_000 + GROUP_WINDOW_MS + 1),
         ];
-        assert!(is_group_start(&items, 0));
-        assert!(!is_group_start(&items, 1));
-        assert!(is_group_start(&items, 2));
-        assert!(is_group_start(&items, 3));
+        assert!(is_group_start(&items, 0, ALL));
+        assert!(!is_group_start(&items, 1, ALL));
+        assert!(is_group_start(&items, 2, ALL));
+        assert!(is_group_start(&items, 3, ALL));
     }
 
     #[test]
@@ -496,26 +593,45 @@ mod tests {
             state("s", "al", 2),
             text("c", "al", 3),
         ];
-        assert!(is_group_start(&items, 2));
-        assert!(is_group_start(&items, 3));
-        assert!(is_group_start(&items, 4));
-        assert!(is_group_start(&items, 99));
+        assert!(is_group_start(&items, 2, ALL));
+        assert!(is_group_start(&items, 3, ALL));
+        assert!(is_group_start(&items, 4, ALL));
+        assert!(is_group_start(&items, 99, ALL));
     }
 
     #[test]
-    fn deleted_messages_are_hidden_unless_hidden_events_are_shown() {
-        let mut deleted = text("b", "bo", 1);
-        if let ItemKind::Event(event) = &mut deleted.kind {
-            event.content = EventContent::Redacted { reason: None };
-        }
-        let items = vec![text("a", "al", 0), deleted, text("c", "al", 2)];
-        let ItemKind::Event(event) = &items[1].kind else {
-            unreachable!()
+    fn hidden_events_neither_show_nor_break_groups() {
+        let divider = |id: &str| TimelineItem {
+            id: id.into(),
+            kind: ItemKind::DateDivider { timestamp_ms: 0 },
         };
-        assert!(is_hidden(event, false));
-        assert!(!is_hidden(event, true));
-        // The deleted message between them still splits al's group.
-        assert!(is_group_start(&items, 2));
+        let mut items = vec![
+            divider("d1"),
+            state("join", "al", 0),
+            divider("d2"),
+            text("a", "al", 1),
+            state("topic", "al", 2),
+            text("b", "al", 3),
+        ];
+        if let ItemKind::Event(event) = &mut items[1].kind {
+            event.category = EventCategory::Membership;
+        }
+        if let ItemKind::Event(event) = &mut items[4].kind {
+            event.category = EventCategory::Hidden;
+        }
+        let filter = TimelineFilter {
+            hide_membership: true,
+            ..TimelineFilter::default()
+        };
+        // A day of hidden joins keeps no divider.
+        assert!(!is_shown(&items, 0, &filter));
+        assert!(!is_shown(&items, 1, &filter));
+        assert!(is_shown(&items, 2, &filter));
+        assert!(!is_shown(&items, 4, &filter));
+        // The hidden state line no longer splits Al's messages.
+        assert!(!is_group_start(&items, 5, &filter));
+        assert!(is_group_start(&items, 5, ALL));
+        assert!(is_shown(&items, 0, ALL));
     }
 
     #[test]
@@ -560,6 +676,28 @@ mod tests {
         assert_eq!(
             day_label(day, NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
             "Thursday, 3 December 2026"
+        );
+    }
+
+    #[test]
+    fn message_times_follow_the_date_format() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let next = |n| day + chrono::Days::new(n);
+        assert_eq!(
+            message_time_label(day, day, "2:05 PM", "YYYY-MM-DD"),
+            "2:05 PM"
+        );
+        assert_eq!(
+            message_time_label(day, next(1), "2:05 PM", "YYYY-MM-DD"),
+            "Yesterday 2:05 PM"
+        );
+        assert_eq!(
+            message_time_label(day, next(2), "14:05", "DD/MM/YYYY"),
+            "03/12/2026 14:05"
+        );
+        assert_eq!(
+            message_time_label(day, next(30), "14:05", ""),
+            "3 Dec 2026 14:05"
         );
     }
 

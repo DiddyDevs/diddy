@@ -9,6 +9,7 @@ use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
+use super::onboarding::OnboardingGuide;
 use super::poll_dialog::PollDialog;
 use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
@@ -80,6 +81,8 @@ pub struct Workspace {
     mentions: Vec<diddy_core::Mention>,
     /// The profile card of the user whose name was clicked.
     profile_card: Option<Entity<ProfileCard>>,
+    /// The "Welcome to Diddy" guide of a new account.
+    onboarding: Entity<OnboardingGuide>,
 }
 
 impl Workspace {
@@ -269,6 +272,7 @@ impl Workspace {
             members_room: None,
             mentions: Vec::new(),
             profile_card: None,
+            onboarding: cx.new(|cx| OnboardingGuide::new(window, cx)),
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -944,13 +948,11 @@ impl Render for Workspace {
             .into_iter()
             .chain(expired)
             .chain(super::update_banner::render(&self.state, cx));
-        let verify_banner = self.security.update(cx, |security, cx| security.banner(cx));
         let page = self.page_view(cx);
         v_flex()
             .size_full()
             .relative()
             .children(notices)
-            .children(verify_banner)
             .child(
                 h_flex()
                     .flex_1()
@@ -998,6 +1000,9 @@ impl Render for Workspace {
             .children(self.render_source_dialog(cx))
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
+            // Over everything, like the previous client's guide; the settings
+            // it opens cover it until they close.
+            .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
     }
 }
 

@@ -13,6 +13,7 @@ mod developer;
 mod devices;
 mod emojis;
 pub(crate) mod kit;
+mod local_backup;
 mod notifications;
 mod plugins;
 mod profile;
@@ -41,7 +42,9 @@ actions!(
     [
         OpenSettings,
         /// Opens the settings on the profile editor.
-        OpenProfileSettings
+        OpenProfileSettings,
+        /// Opens the settings on the device list.
+        OpenDevicesSettings
     ]
 );
 
@@ -143,6 +146,7 @@ pub struct SettingsView {
     pub(super) notifications: notifications::NotificationsState,
     pub(super) account: account::AccountState,
     pub(super) devices_page: devices::DevicesState,
+    pub(super) local_backup: local_backup::LocalBackupState,
     pub(super) developer: developer::DeveloperState,
     pub(super) appearance: appearance::AppearanceState,
     pub(super) chat: chat::ChatState,
@@ -151,6 +155,8 @@ pub struct SettingsView {
     pub(super) plugins: plugins::PluginsState,
     pub(super) profile: profile::ProfileState,
     pub(super) soundboard: soundboard::SoundboardState,
+    /// Why the last own file for an app sound could not be used.
+    pub(super) sound_errors: std::collections::HashMap<diddy_audio::AppSound, gpui::SharedString>,
 }
 
 impl SettingsView {
@@ -215,6 +221,7 @@ impl SettingsView {
             notifications,
             account,
             devices_page: devices::DevicesState::default(),
+            local_backup: local_backup::LocalBackupState::new(window, cx),
             developer,
             appearance: appearance::AppearanceState::new(window, cx),
             chat: chat::ChatState::new(window, cx),
@@ -223,6 +230,7 @@ impl SettingsView {
             plugins: plugins::PluginsState::new(window, cx),
             profile: profile::ProfileState::new(window, cx),
             soundboard: soundboard::SoundboardState::default(),
+            sound_errors: Default::default(),
         }
     }
 
@@ -242,6 +250,7 @@ impl SettingsView {
         self.devices.update(cx, DevicePicker::refresh);
         self.account.refresh(&self.state, window, cx);
         self.devices_page.refresh(&self.state, cx);
+        self.local_backup.reset(window, cx);
         self.notifications.refresh(&self.state, cx);
         self.emojis.refresh(&self.state, cx);
         self.soundboard.refresh(cx);

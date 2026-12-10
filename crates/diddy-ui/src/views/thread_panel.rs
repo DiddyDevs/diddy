@@ -538,14 +538,10 @@ impl ThreadPanel {
         let theme = cx.theme().clone();
         match &item.kind {
             ItemKind::Event(event) => {
-                let show_hidden = crate::settings::current(cx).show_hidden_events;
-                let is_root = event.event_id.as_deref() == Some(self.root_event_id.as_str());
-                if !is_root && model::is_hidden(event, show_hidden) {
-                    return div().into_any_element();
-                }
                 let event = event.clone();
                 let id = item.id.clone();
-                let group_start = is_group_start(&self.items, ix);
+                let group_start =
+                    is_group_start(&self.items, ix, &diddy_core::TimelineFilter::SHOW_ALL);
                 let rich = self.rich_text_for(&id, &event);
                 let row = self.render_event(ix, &event, group_start, rich, cx);
                 if event.event_id.as_deref() != Some(self.root_event_id.as_str()) {
@@ -601,7 +597,7 @@ impl ThreadPanel {
         let available = Available::for_event(event, self.permissions, true);
         let handler = self.action_handler(event, cx);
         let group = SharedString::from(format!("thread-message-{ix}"));
-        let time = model::local_clock_label(event.timestamp_ms);
+        let time = model::local_message_time_label(event.timestamp_ms);
 
         let content: AnyElement = match &event.content {
             EventContent::Message {

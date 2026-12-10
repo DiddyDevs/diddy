@@ -43,6 +43,7 @@ mod accounts;
 mod create_space;
 pub use accounts::SwitchedAccount;
 
+mod ignored_users;
 mod members;
 mod membership;
 mod message_actions;
@@ -290,6 +291,18 @@ impl Core {
     pub fn logout(&self) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.logout_inner().await })
+    }
+
+    /// The access token of the signed-in session, for Settings → Developer
+    /// Tools' "Copy".
+    pub fn access_token(&self) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            core.client()
+                .await?
+                .access_token()
+                .context("The session has no access token.")
+        })
     }
 
     pub fn install_update(&self, asset: UpdateAsset) -> CoreFuture<UpdateOutcome> {
@@ -731,6 +744,17 @@ impl Core {
         Ok(())
     }
 
+    /// What the welcome guide remembers for this account.
+    pub fn onboarding(&self) -> CoreFuture<crate::Onboarding> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(crate::Onboarding::load(&path)) })
+    }
+
+    pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(state.save(&path)?) })
+    }
+
     async fn load_presence(&self) -> PresenceSettings {
         match tokio::fs::read_to_string(self.inner.paths.presence_file()).await {
             Ok(contents) => match PresenceSettings::decode(&contents) {
@@ -829,6 +853,7 @@ mod tests {
             member_count: 0,
             is_encrypted: false,
             is_public: false,
+            is_favourite: false,
         }
     }
 

@@ -7,7 +7,9 @@ use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
 use super::login::{CreateAccount, ResetPassword};
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
-use super::settings::{OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView};
+use super::settings::{
+    OpenDevicesSettings, OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView,
+};
 use super::{LoginView, Workspace, auth};
 use crate::idle;
 use crate::settings as prefs;
@@ -230,6 +232,9 @@ impl Render for DiddyRoot {
             }))
             .on_action(cx.listener(|this, _: &OpenProfileSettings, window, cx| {
                 this.open_settings(Some(Page::Profile), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenDevicesSettings, window, cx| {
+                this.open_settings(Some(Page::Devices), window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
                 this.open_connections(window, cx);

@@ -11,10 +11,13 @@ pub mod directory;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+pub mod ignored_users;
 pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
+pub mod key_export;
 mod keychain;
+pub mod log_file;
 pub mod media;
 pub mod media_message;
 pub mod membership;
@@ -22,6 +25,7 @@ pub mod message_actions;
 mod notifications;
 pub mod notify_modes;
 pub mod oauth;
+pub mod onboarding;
 pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
@@ -65,6 +69,7 @@ pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
 pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
+pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
@@ -80,6 +85,7 @@ pub use message_actions::{
 };
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
+pub use onboarding::Onboarding;
 pub use outgoing::{Mention, Outgoing, TextKind, link_mentions};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
@@ -111,8 +117,8 @@ pub use threads::{
     RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,
 };
 pub use timeline::{
-    EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
-    TimelineUpdate, UserRef,
+    EventCategory, EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff,
+    TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
 pub use voice::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};

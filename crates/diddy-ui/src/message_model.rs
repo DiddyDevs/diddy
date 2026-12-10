@@ -290,6 +290,7 @@ mod tests {
                     formatted_html: None,
                     edited: false,
                 },
+                category: Default::default(),
                 relations: MessageRelations {
                     can_edit: editable,
                     ..MessageRelations::default()
