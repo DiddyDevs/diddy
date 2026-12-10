@@ -21,6 +21,7 @@ use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
+mod autocomplete;
 mod membership;
 mod pages;
 
@@ -57,6 +58,13 @@ pub struct Workspace {
     sticker_picker: Option<Entity<StickerPicker>>,
     /// The pages shown in place of the room.
     pages: pages::Pages,
+    /// The `@`, `#`, `:` and `/` menu above the composer.
+    autocomplete: Option<autocomplete::Menu>,
+    /// Members of the room, for `@`, once loaded.
+    members: Option<(String, Vec<diddy_core::MemberSummary>)>,
+    members_room: Option<String>,
+    /// People and rooms inserted from the menu into the text being written.
+    mentions: Vec<diddy_core::Mention>,
 }
 
 impl Workspace {
@@ -64,6 +72,12 @@ impl Workspace {
         let state = AppState::global(cx);
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.stop_typing_outside_selected_room(cx);
+            if this.members.as_ref().map(|(room, _)| room)
+                != this.state.read(cx).selected_room.as_ref()
+            {
+                this.members_room = None;
+                this.close_autocomplete(cx);
+            }
             this.sync_message_room(window, cx);
             this.sync_member_panel(window, cx);
             let selected = this.state.read(cx).selected_room.clone();
@@ -86,8 +100,25 @@ impl Workspace {
             &composer,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-                InputEvent::Change => this.on_composer_change(cx),
+                InputEvent::PressEnter { shift: false, .. } => {
+                    if !this.accept_autocomplete(window, cx) {
+                        this.send(window, cx)
+                    }
+                }
+                InputEvent::PressTab => {
+                    this.accept_autocomplete(window, cx);
+                }
+                InputEvent::PressDown => this.move_autocomplete(1, cx),
+                InputEvent::PressUp if this.autocomplete.is_some() => {
+                    this.move_autocomplete(-1, cx)
+                }
+                InputEvent::PressEscape if this.autocomplete.is_some() => {
+                    this.close_autocomplete(cx)
+                }
+                InputEvent::Change => {
+                    this.on_composer_change(cx);
+                    this.update_autocomplete(window, cx);
+                }
                 InputEvent::PressUp | InputEvent::PressEscape => {
                     this.on_composer_key(event, window, cx)
                 }
@@ -133,6 +164,7 @@ impl Workspace {
             window,
             |this, attachments, event: &AttachmentsEvent, window, cx| {
                 match event {
+                    AttachmentsEvent::SendRequested => this.send(window, cx),
                     AttachmentsEvent::Sent => this
                         .timeline
                         .update(cx, |timeline, cx| timeline.jump_to_latest(cx)),
@@ -178,6 +210,10 @@ impl Workspace {
             voice,
             sticker_picker: None,
             pages: Default::default(),
+            autocomplete: None,
+            members: None,
+            members_room: None,
+            mentions: Vec::new(),
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -333,6 +369,7 @@ impl Workspace {
             return;
         }
         let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
+        let mentions = std::mem::take(&mut self.mentions);
         let state = self.state.read(cx);
         let Some(room_id) = state.selected_room.clone() else {
             return;
@@ -340,7 +377,13 @@ impl Workspace {
         if body.is_empty() {
             return;
         }
-        let send = state.core().send_text(room_id, body);
+        let send = match autocomplete::parse_command(&body) {
+            Some((kind, body)) => state.core().send_message(room_id, body, kind, Vec::new()),
+            None if mentions.is_empty() => state.core().send_text(room_id, body),
+            None => state
+                .core()
+                .send_message(room_id, body, diddy_core::TextKind::Text, mentions),
+        };
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.stop_typing(cx);
@@ -594,9 +637,12 @@ impl Workspace {
         });
         v_flex()
             .flex_none()
+            .relative()
             .px(px(32.))
             // 28 px below: room for the "Seen by" line of the previous client.
             .pb(px(28.))
+            .child(self.attachments.clone())
+            .children(self.render_autocomplete(cx))
             .children(toolbar)
             .child(
                 v_flex()
@@ -733,7 +779,6 @@ impl Workspace {
             .child(self.render_header(&room, cx))
             .child(self.call_panel.clone())
             .child(self.timeline.clone())
-            .child(self.attachments.clone())
             .child(self.render_composer(cx))
             .into_any_element()
     }

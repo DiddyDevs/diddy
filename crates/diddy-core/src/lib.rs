@@ -20,6 +20,7 @@ pub mod membership;
 pub mod message_actions;
 mod notifications;
 pub mod oauth;
+pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
 pub mod planned;
@@ -71,6 +72,7 @@ pub use message_actions::{
     ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
 };
 pub use oauth::LoginOptions;
+pub use outgoing::{Mention, TextKind, link_mentions};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
 pub use planned::not_implemented;

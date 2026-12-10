@@ -148,6 +148,9 @@ pub enum InputEvent {
     /// Up arrow in a single-line field, or on the first row of a multi-line
     /// one. Owners can use it, e.g. to edit the last message. Still reaches parents.
     PressUp,
+    /// Down arrow, Tab: only while [intercepting](TextInput::set_intercept).
+    PressDown,
+    PressTab,
     /// Escape, when no context menu was open to close. Still reaches parents.
     PressEscape,
     /// Paste found pictures or files on the clipboard on an input that
@@ -194,6 +197,9 @@ pub struct TextInput {
     scroll_y: Pixels,
     /// Scroll to the cursor on the next paint.
     follow_cursor: bool,
+    /// Up, Down and Tab are reported instead of moving the cursor, for an
+    /// autocomplete menu the owner shows.
+    intercept: bool,
     /// Horizontal position kept while moving up and down over short rows.
     goal_x: Option<Pixels>,
     /// From the last paint of a multi-line field.
@@ -253,6 +259,7 @@ impl TextInput {
             multiline: false,
             scroll_y: px(0.),
             follow_cursor: false,
+            intercept: false,
             goal_x: None,
             last_multi: None,
             undo: UndoStack::new(UNDO_STEPS),
@@ -341,6 +348,28 @@ impl TextInput {
         window.notify_text_input_changed(&self.focus_handle);
         self.activity(window, cx);
         cx.notify();
+    }
+
+    /// While set, Up, Down and Tab emit events instead of moving the cursor
+    /// or the focus (see [`InputEvent::PressDown`]).
+    pub fn set_intercept(&mut self, intercept: bool) {
+        self.intercept = intercept;
+    }
+
+    /// The cursor as a byte offset.
+    pub fn cursor(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    /// Replaces `range` with `text` as one undo step and puts the cursor after it.
+    pub fn replace_range(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(range, text, EditKind::Atomic, window, cx);
     }
 
     /// Inserts `text` at the cursor, replacing the selection, as one undo step.
@@ -694,6 +723,10 @@ impl TextInput {
     }
 
     fn move_up(&mut self, _: &MoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.intercept {
+            cx.emit(InputEvent::PressUp);
+            return;
+        }
         if self.is_multiline() {
             if let Some(offset) = self.vertical_target(true) {
                 let goal = self.goal_x;
@@ -709,6 +742,10 @@ impl TextInput {
     }
 
     fn move_down(&mut self, _: &MoveDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.intercept {
+            cx.emit(InputEvent::PressDown);
+            return;
+        }
         if !self.is_multiline() {
             cx.propagate();
             return;
@@ -761,6 +798,10 @@ impl TextInput {
     }
 
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        if self.intercept {
+            cx.emit(InputEvent::PressTab);
+            return;
+        }
         window.focus_next(cx);
     }
 
