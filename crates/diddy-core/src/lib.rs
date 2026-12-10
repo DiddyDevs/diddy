@@ -22,6 +22,7 @@ pub mod message_actions;
 mod notifications;
 pub mod notify_modes;
 pub mod oauth;
+pub mod onboarding;
 pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
@@ -80,6 +81,7 @@ pub use message_actions::{
 };
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
+pub use onboarding::Onboarding;
 pub use outgoing::{Mention, Outgoing, TextKind, link_mentions};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;

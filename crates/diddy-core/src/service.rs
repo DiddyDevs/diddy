@@ -731,6 +731,17 @@ impl Core {
         Ok(())
     }
 
+    /// What the welcome guide remembers for this account.
+    pub fn onboarding(&self) -> CoreFuture<crate::Onboarding> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(crate::Onboarding::load(&path)) })
+    }
+
+    pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(state.save(&path)?) })
+    }
+
     async fn load_presence(&self) -> PresenceSettings {
         match tokio::fs::read_to_string(self.inner.paths.presence_file()).await {
             Ok(contents) => match PresenceSettings::decode(&contents) {
