@@ -29,6 +29,8 @@ finish-args:
   - --talk-name=org.freedesktop.Notifications
   # Store passphrase and tokens in the OS keychain.
   - --talk-name=org.freedesktop.secrets
+  # Automatic idle on GNOME: the time since the last input anywhere in the session.
+  - --talk-name=org.gnome.Mutter.IdleMonitor
 modules:
   - name: diddy
     buildsystem: simple

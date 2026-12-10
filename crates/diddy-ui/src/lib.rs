@@ -9,6 +9,7 @@ mod desktop;
 pub mod emoji;
 pub mod explore_model;
 pub mod icons;
+mod idle;
 mod images;
 mod licenses;
 mod media_cache;
@@ -70,6 +71,7 @@ pub fn init(
     let state = cx.new(|cx| AppState::new(core, events, cx));
     cx.set_global(state::GlobalAppState(state));
     desktop::init(cx);
+    idle::init(cx);
     leave_call_on_quit(cx);
 }
 

@@ -9,6 +9,7 @@ use super::reset_password::ResetPasswordView;
 use super::settings::{OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView};
 use super::{LoginView, Workspace};
 use crate::components::{Spinner, v_flex};
+use crate::idle;
 use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::{self, ActiveTheme as _};
@@ -240,6 +241,8 @@ impl Render for DiddyRoot {
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
                 this.open_connections(window, cx);
             }))
+            // First, so its listeners run before any other can stop the event.
+            .child(idle::mouse_activity(self.state.clone()))
             .child(content)
             .when(self.settings_open, |el| el.child(self.settings.clone()))
             .when_some(self.connections.clone(), |el, connections| {
