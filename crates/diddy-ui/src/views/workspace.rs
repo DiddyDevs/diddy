@@ -26,6 +26,7 @@ mod autocomplete;
 mod membership;
 mod pages;
 mod profiles;
+mod send_later;
 mod threads;
 
 pub struct Workspace {
@@ -72,6 +73,8 @@ pub struct Workspace {
     mentions: Vec<diddy_core::Mention>,
     /// The profile card of the user whose name was clicked.
     profile_card: Option<Entity<ProfileCard>>,
+    /// The Send Later menu and dialog, and the bar of scheduled messages.
+    send_later: send_later::SendLaterUi,
 }
 
 impl Workspace {
@@ -98,6 +101,7 @@ impl Workspace {
             this.voice
                 .update(cx, |voice, cx| voice.room_changed(selected.as_deref(), cx));
             this.sync_pages(window, cx);
+            this.sync_send_later(cx);
             cx.notify()
         })
         .detach();
@@ -225,6 +229,7 @@ impl Workspace {
         )
         .detach();
 
+        let send_later = send_later::SendLaterUi::new(state.clone(), cx);
         let mut this = Self {
             state,
             composer,
@@ -252,11 +257,13 @@ impl Workspace {
             members_room: None,
             mentions: Vec::new(),
             profile_card: None,
+            send_later,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
         this.sync_member_panel(window, cx);
         this.sync_pages(window, cx);
+        this.init_send_later(window, cx);
         this
     }
 
@@ -695,6 +702,7 @@ impl Workspace {
             .child(self.attachments.clone())
             .children(self.render_autocomplete(cx))
             .children(toolbar)
+            .child(self.send_later.bar.clone())
             .child(
                 v_flex()
                     .relative()
@@ -765,7 +773,13 @@ impl Workspace {
                                     } else {
                                         theme.foreground.opacity(0.55)
                                     })
-                                    .tooltip(|_, cx| Tooltip::text("Send", cx))
+                                    .tooltip(|_, cx| Tooltip::text(send_later::SEND_TOOLTIP, cx))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Right,
+                                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                            this.open_send_menu(event.position, cx)
+                                        }),
+                                    )
                                     .child(icon(Icon::Send, px(24.)))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.send(window, cx)),
@@ -964,10 +978,12 @@ impl Render for Workspace {
             .children(super::incoming_call::render(&self.state, cx))
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))
+            .children(self.render_send_menu(cx))
             .children(self.room_dialogs(cx))
             .child(self.room_menu.clone())
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
+            .children(self.send_later_dialog())
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
     }

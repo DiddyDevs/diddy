@@ -19,6 +19,7 @@ pub mod message_model;
 pub mod profile_model;
 pub mod rail;
 pub mod rich_text;
+pub mod send_later_model;
 pub mod settings;
 pub mod space_model;
 pub mod state;

@@ -31,6 +31,7 @@ pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
+pub mod scheduled;
 pub mod search;
 mod service;
 mod session;
@@ -95,12 +96,15 @@ pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
 };
+pub use scheduled::{
+    Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledMention, ScheduledReply, ScheduledRow,
+};
 pub use search::{SearchHit, SearchResults};
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
-    RegistrationRequest, RegistrationStep, RegistrationVerification, SwitchedAccount,
-    normalize_registration_username,
+    RegistrationRequest, RegistrationStep, RegistrationVerification, RoutePreview, ScheduleOutcome,
+    ScheduleRequest, SwitchedAccount, normalize_registration_username,
 };
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};
