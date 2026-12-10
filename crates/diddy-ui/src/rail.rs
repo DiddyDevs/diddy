@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use diddy_core::{RoomSummary, SpaceSummary};
+use diddy_core::{DeviceVerification, EncryptionStatus, RoomSummary, SpaceSummary};
 
 /// The entry selected in the space rail.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -435,8 +435,78 @@ pub fn shows_typing(typing: bool, active: bool, unread: Unread) -> bool {
     typing && !active && unread.notifications == 0
 }
 
+/// The shield at the bottom of the rail, as in the previous client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnverifiedShield {
+    /// Red: this session is not verified.
+    ThisDevice,
+    /// Amber, with a count: other sessions of the account are not verified.
+    OtherDevices(usize),
+}
+
+impl UnverifiedShield {
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::ThisDevice => "Unverified Device",
+            Self::OtherDevices(_) => "Unverified Devices",
+        }
+    }
+}
+
+/// Which shield the rail shows, if any. Only once the account uses
+/// cross-signing, like the old client; this session's own state wins over
+/// the count of other unverified sessions.
+pub fn unverified_shield(
+    status: &EncryptionStatus,
+    other_unverified: usize,
+) -> Option<UnverifiedShield> {
+    if !status.has_identity {
+        None
+    } else if status.device == DeviceVerification::Unverified {
+        Some(UnverifiedShield::ThisDevice)
+    } else {
+        (other_unverified > 0).then_some(UnverifiedShield::OtherDevices(other_unverified))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use diddy_core::EncryptionStatus;
+
+    #[test]
+    fn shield_warns_about_this_session_first() {
+        let status = |has_identity, device| EncryptionStatus {
+            has_identity,
+            device,
+            ..EncryptionStatus::default()
+        };
+        let verified = status(true, DeviceVerification::Verified);
+        let unverified = status(true, DeviceVerification::Unverified);
+        assert_eq!(unverified_shield(&verified, 0), None);
+        assert_eq!(
+            unverified_shield(&verified, 2),
+            Some(UnverifiedShield::OtherDevices(2))
+        );
+        assert_eq!(
+            unverified_shield(&unverified, 2),
+            Some(UnverifiedShield::ThisDevice)
+        );
+        // Still loading, or no cross-signing yet: nothing to warn about.
+        assert_eq!(
+            unverified_shield(&status(true, DeviceVerification::Unknown), 0),
+            None
+        );
+        assert_eq!(
+            unverified_shield(&status(false, DeviceVerification::Unverified), 3),
+            None
+        );
+        assert_eq!(UnverifiedShield::ThisDevice.tooltip(), "Unverified Device");
+        assert_eq!(
+            UnverifiedShield::OtherDevices(1).tooltip(),
+            "Unverified Devices"
+        );
+    }
+
     #[test]
     fn the_typing_badge_only_shows_on_quiet_rows() {
         let quiet = Unread::default();
