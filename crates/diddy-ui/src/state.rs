@@ -28,6 +28,10 @@ pub enum Page {
     Explore,
     /// Everything a space lists, joined or not (its ID).
     Lobby(String),
+    /// The Inbox's pages (see [`rail::INBOX_PAGES`]).
+    Notifications,
+    Invites,
+    Saved,
 }
 
 pub struct GlobalAppState(pub Entity<AppState>);
@@ -74,6 +78,8 @@ pub struct AppState {
     /// What covers the room, if anything. Selecting a room or a rail entry
     /// closes it.
     pub page: Option<Page>,
+    /// The Inbox page shown last, which the Inbox tile opens again.
+    last_inbox_page: Option<Page>,
     pub encryption: EncryptionStatus,
     /// Verification flows in the order they started, finished ones included
     /// until the user closes their dialog.
@@ -150,6 +156,7 @@ impl AppState {
             left_rooms: Vec::new(),
             show_members: false,
             page: None,
+            last_inbox_page: None,
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
@@ -306,6 +313,13 @@ impl AppState {
     }
 
     pub fn select_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+        // The Inbox lists no rooms: a room opened from there (a notification,
+        // a member's direct chat) shows the list that has it.
+        if self.rail == RailSelection::Inbox
+            && let Some(room) = self.rooms.iter().find(|room| room.id == room_id)
+        {
+            self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+        }
         self.selected_room = Some(room_id);
         self.page = None;
         self.update_focused_room();
@@ -322,19 +336,7 @@ impl AppState {
     /// Opens a rail entry the way its tile does: it shows again the room or
     /// lobby it showed when the user left it (see [`rail::view_to_restore`]).
     pub fn open_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
-        let leaving = match &self.page {
-            None => Some(
-                self.selected_room
-                    .clone()
-                    .map_or(RailView::Welcome, RailView::Room),
-            ),
-            Some(Page::Lobby(space)) => Some(RailView::Lobby(space.clone())),
-            // Explore belongs to no rail entry.
-            Some(_) => None,
-        };
-        if let Some(view) = leaving {
-            self.rail_views.insert(self.rail.clone(), view);
-        }
+        self.remember_rail_view();
         let view = rail::view_to_restore(
             &selection,
             self.rail_views.get(&selection),
@@ -360,7 +362,39 @@ impl AppState {
         cx.notify();
     }
 
+    /// Opens the Inbox the way its tile does, on `page` or else the one
+    /// [`rail::inbox_page_to_open`] picks.
+    pub fn open_inbox(&mut self, page: Option<Page>, cx: &mut Context<Self>) {
+        self.remember_rail_view();
+        let page = page.unwrap_or_else(|| {
+            rail::inbox_page_to_open(self.last_inbox_page.as_ref(), self.invites.len())
+        });
+        self.rail = RailSelection::Inbox;
+        self.selected_room = None;
+        self.open_page(page, cx);
+    }
+
+    /// Keeps what the current rail entry shows, for when the user comes back.
+    fn remember_rail_view(&mut self) {
+        let leaving = match &self.page {
+            None => Some(
+                self.selected_room
+                    .clone()
+                    .map_or(RailView::Welcome, RailView::Room),
+            ),
+            Some(Page::Lobby(space)) => Some(RailView::Lobby(space.clone())),
+            // Explore and the Inbox pages belong to no rail entry's view.
+            Some(_) => None,
+        };
+        if let Some(view) = leaving {
+            self.rail_views.insert(self.rail.clone(), view);
+        }
+    }
+
     pub fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if rail::is_inbox_page(&page) {
+            self.last_inbox_page = Some(page.clone());
+        }
         self.page = Some(page);
         self.update_focused_room();
         cx.notify();
@@ -542,6 +576,7 @@ impl AppState {
                     self.left_rooms.clear();
                     self.show_members = false;
                     self.page = None;
+                    self.last_inbox_page = None;
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
@@ -580,10 +615,6 @@ impl AppState {
                 }
             }
             CoreEvent::Invites(invites) => {
-                // The entry disappears with the last invite.
-                if invites.is_empty() && self.rail == RailSelection::Invites {
-                    self.rail = RailSelection::default();
-                }
                 let new = new_invite_count(&self.invites, &invites);
                 if self.invites_loaded
                     && new > 0
@@ -619,7 +650,7 @@ impl AppState {
                     .pending_room
                     .take_if(|id| rooms.iter().any(|r| &r.id == id))
                 {
-                    if self.reveal_pending
+                    if (self.reveal_pending || self.rail == RailSelection::Inbox)
                         && let Some(room) = rooms.iter().find(|room| room.id == id)
                     {
                         self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
