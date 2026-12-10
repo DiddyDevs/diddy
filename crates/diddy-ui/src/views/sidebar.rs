@@ -950,10 +950,12 @@ impl Sidebar {
         let status = components::panel_status(own.presence, own.status_message.as_deref());
         let panel = theme.foreground.opacity(0.05);
         let hover = theme.list_hover;
+        // 26 px like the previous client's buttons, so the name keeps its
+        // room while the device chevrons show.
         let control = |id: &'static str, glyph: Icon, color: gpui::Hsla| {
             div()
                 .id(id)
-                .size(px(28.))
+                .size(px(26.))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1047,7 +1049,7 @@ impl Sidebar {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_device_menu(kind, cx)
                                 }))
-                                .child(icon(Icon::ChevronBottom, px(12.))),
+                                .child(icon(Icon::ChevronBottom, px(16.))),
                         )
                         .children(menu.map(|menu| {
                             above(
@@ -1105,7 +1107,9 @@ impl Sidebar {
                                         .w_full()
                                         .h(px(44.))
                                         .pl(px(4.))
-                                        .pr(px(6.))
+                                        // 6 px in the previous client, whose Inter 4 is about
+                                        // 2 px narrower on a name than the bundled Inter.
+                                        .pr(px(3.))
                                         .gap(px(8.))
                                         .rounded(radius::CONTROL)
                                         .cursor_pointer()

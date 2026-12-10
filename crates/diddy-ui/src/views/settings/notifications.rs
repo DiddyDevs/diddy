@@ -2,21 +2,29 @@
 //! the account's push rules, which live on the homeserver and apply to every
 //! device.
 
-use diddy_core::{
-    CoreFuture, NotificationDefaults, NotificationLevel, NotifyMode, NotifyTarget, RoomKind,
-};
+use diddy_core::{CoreFuture, NotificationDefaults, NotifyMode, NotifyModes, NotifyTarget};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, SharedString, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{
-    self, Tone, button, card, error_line, fs, row, row_with, section_with, segmented, switch_row,
+    self, Tone, button, card, error_line, fs, row, row_between, row_with, section_with, segmented,
+    switch_row,
 };
 use crate::components::{InputEvent, TextInput, h_flex};
+use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 
+/// The labels of [`NotifyMode::ALL`].
 const MODES: [&str; 3] = ["Sound", "Silent", "Off"];
+
+fn mode_index(mode: NotifyMode) -> usize {
+    NotifyMode::ALL
+        .iter()
+        .position(|candidate| *candidate == mode)
+        .unwrap_or(usize::MAX)
+}
 
 /// What the email notification row shows.
 enum Email {
@@ -152,40 +160,26 @@ impl SettingsView {
         )
     }
 
-    /// A default for direct chats or rooms: "Sound" is all messages, "Off"
-    /// leaves mentions and keywords; silent notifications need #79.
-    fn default_row(
+    /// A Sound / Silent / Off row for one push rule, showing its mode.
+    fn mode_row(
         &self,
         cx: &mut Context<Self>,
         id: &'static str,
         title: &'static str,
-        kind: RoomKind,
+        description: Option<SharedString>,
         target: NotifyTarget,
-        current: Option<NotificationLevel>,
+        modes: &NotifyModes,
     ) -> AnyElement {
-        let selected = match current {
-            Some(NotificationLevel::AllMessages) => Some(0),
-            Some(NotificationLevel::MentionsOnly) => Some(2),
-            _ => None,
-        };
-        let switcher = self.mode_switcher(cx, id, selected, move |this, index, cx| match index {
-            0 => this.notification_change(
-                |core| core.set_default_notification_level(kind, NotificationLevel::AllMessages),
-                cx,
-            ),
-            2 => this.notification_change(
-                |core| core.set_default_notification_level(kind, NotificationLevel::MentionsOnly),
-                cx,
-            ),
-            _ => this
-                .notification_change(|core| core.set_notify_mode(target, NotifyMode::Silent), cx),
-        });
-        row(
+        let switcher = self.mode_switcher(
             cx,
-            title,
-            Some("Encrypted and unencrypted.".into()),
-            Some(switcher),
-        )
+            id,
+            modes.get(target).map(mode_index),
+            move |this, index, cx| {
+                let mode = NotifyMode::ALL[index];
+                this.notification_change(move |core| core.set_notify_mode(target, mode), cx);
+            },
+        );
+        row(cx, title, description, Some(switcher))
     }
 
     pub(super) fn notifications_page(
@@ -287,23 +281,39 @@ impl SettingsView {
             ];
         };
 
-        // One default each: Diddy keeps encrypted and unencrypted rooms alike.
+        let modes = &defaults.modes;
         let default_rows = vec![
-            self.default_row(
+            self.mode_row(
                 cx,
                 "default-direct",
                 "1-to-1 Chats",
-                RoomKind::Direct,
+                None,
                 NotifyTarget::DirectChats,
-                defaults.direct,
+                modes,
             ),
-            self.default_row(
+            self.mode_row(
+                cx,
+                "default-direct-encrypted",
+                "1-to-1 Chats (Encrypted)",
+                None,
+                NotifyTarget::DirectChatsEncrypted,
+                modes,
+            ),
+            self.mode_row(
                 cx,
                 "default-group",
                 "Rooms",
-                RoomKind::Group,
+                None,
                 NotifyTarget::Rooms,
-                defaults.group,
+                modes,
+            ),
+            self.mode_row(
+                cx,
+                "default-group-encrypted",
+                "Rooms (Encrypted)",
+                None,
+                NotifyTarget::RoomsEncrypted,
+                modes,
             ),
         ];
         let all_messages = section_with(
@@ -312,103 +322,67 @@ impl SettingsView {
             vec![card(cx, default_rows)],
         );
 
-        // Mentions: only `@room` is readable and writable so far.
         let user_id = match &self.state.read(cx).session {
             diddy_core::SessionState::LoggedIn { user_id, .. } => user_id.clone(),
             _ => String::new(),
         };
+        let display_name = self
+            .state
+            .read(cx)
+            .profile(&user_id)
+            .map(|profile| profile.name().to_owned());
         let local_part = user_id
             .trim_start_matches('@')
             .split(':')
             .next()
             .unwrap_or_default()
             .to_owned();
-        let unread_mode =
-            |this: &Self, cx: &mut Context<Self>, id: &'static str, target: NotifyTarget| {
-                // These rules cannot be read yet, so none is marked.
-                this.mode_switcher(cx, id, None, move |this, index, cx| {
-                    let mode = [NotifyMode::Sound, NotifyMode::Silent, NotifyMode::Off][index];
-                    this.notification_change(move |core| core.set_notify_mode(target, mode), cx);
-                })
-            };
-        let mention_row = |this: &Self,
-                           cx: &mut Context<Self>,
-                           id: &'static str,
-                           title: &'static str,
-                           description: Option<String>,
-                           target: NotifyTarget| {
-            let switcher = unread_mode(this, cx, id, target);
-            row(cx, title, description.map(Into::into), Some(switcher))
-        };
-        let room_mentions = defaults.room_mentions;
-        let room_switcher = self.mode_switcher(
-            cx,
-            "mention-room",
-            room_mentions.map(|on| if on { 0 } else { 2 }),
-            |this, index, cx| match index {
-                0 => this.notification_change(|core| core.set_room_mentions_enabled(true), cx),
-                2 => this.notification_change(|core| core.set_room_mentions_enabled(false), cx),
-                _ => this.notification_change(
-                    |core| core.set_notify_mode(NotifyTarget::MentionRoom, NotifyMode::Silent),
-                    cx,
-                ),
-            },
-        );
         let mention_rows = vec![
-            mention_row(
-                self,
+            self.mode_row(
                 cx,
                 "mention-user-id",
                 "Mention User ID",
-                Some(user_id.clone()),
+                Some(user_id.clone().into()),
                 NotifyTarget::MentionUserId,
+                modes,
             ),
-            mention_row(
-                self,
+            self.mode_row(
                 cx,
                 "mention-display-name",
                 "Contains Display Name",
-                Some(format!("\"{local_part}\"")),
+                display_name.map(|name| format!("\"{name}\"").into()),
                 NotifyTarget::ContainsDisplayName,
+                modes,
             ),
-            mention_row(
-                self,
+            self.mode_row(
                 cx,
                 "mention-username",
                 "Contains Username",
-                Some(format!("\"{local_part}\"")),
+                Some(format!("\"{local_part}\"").into()),
                 NotifyTarget::ContainsUsername,
+                modes,
             ),
-            row(
+            self.mode_row(
                 cx,
+                "mention-room",
                 "Mention @room",
-                room_mentions
-                    .is_none()
-                    .then(|| "Your homeserver does not offer this setting.".into()),
-                Some(room_switcher),
+                None,
+                NotifyTarget::MentionRoom,
+                modes,
             ),
-            mention_row(
-                self,
+            self.mode_row(
                 cx,
                 "contains-room",
                 "Contains @room",
                 None,
                 NotifyTarget::ContainsRoom,
+                modes,
             ),
         ];
         let mentions = section_with(
             "Mentions",
             badge_legend(cx, true),
-            vec![
-                card(cx, mention_rows),
-                kit::hint(
-                    cx,
-                    format!(
-                        "Only “Mention @room” can be changed so far (#{}).",
-                        diddy_core::planned::issue::SILENT_NOTIFICATIONS
-                    ),
-                ),
-            ],
+            vec![card(cx, mention_rows)],
         );
 
         // Keywords.
@@ -436,26 +410,37 @@ impl SettingsView {
         )];
         for (index, keyword) in defaults.keywords.iter().enumerate() {
             let removed = keyword.clone();
-            keyword_rows.push(row(
+            let cross = kit::icon_square(cx, ("remove-keyword", index), Icon::Cross)
+                .size(px(24.))
+                .rounded_full()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let keyword = removed.clone();
+                    this.notification_change(|core| core.remove_notification_keyword(keyword), cx);
+                }))
+                .into_any_element();
+            let changed = keyword.clone();
+            let switcher = div()
+                .id(("keyword-mode", index))
+                .child(self.mode_switcher(
+                    cx,
+                    "keyword-mode",
+                    defaults.modes.keyword(keyword).map(mode_index),
+                    move |this, index, cx| {
+                        let keyword = changed.clone();
+                        let mode = NotifyMode::ALL[index];
+                        this.notification_change(
+                            move |core| core.set_keyword_notify_mode(keyword, mode),
+                            cx,
+                        );
+                    },
+                ))
+                .into_any_element();
+            keyword_rows.push(row_between(
                 cx,
-                keyword.clone(),
+                Some(cross),
+                format!("\"{keyword}\""),
                 None,
-                Some(
-                    kit::pill(
-                        cx,
-                        ("remove-keyword", index),
-                        "Remove",
-                        Tone::Secondary,
-                        cx.listener(move |this, _, _, cx| {
-                            let keyword = removed.clone();
-                            this.notification_change(
-                                |core| core.remove_notification_keyword(keyword),
-                                cx,
-                            );
-                        }),
-                    )
-                    .into_any_element(),
-                ),
+                Some(switcher),
             ));
         }
         let keywords = section_with(
