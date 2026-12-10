@@ -12,10 +12,12 @@ use gpui::{
 };
 
 use super::listing::{Listing, listing_row, note_row};
-use crate::components::{Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
+use super::sidebar::HEADER_HEIGHT;
+use crate::components::{Button, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::explore_model::{DirectoryList, ListStatus, PageRequest, member_count_label};
+use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, font_size, radius};
 
 /// How long the search field has to be quiet before the server is asked.
 const SEARCH_DELAY: Duration = Duration::from_millis(400);
@@ -180,6 +182,7 @@ impl ExploreView {
         };
         listing_row(
             Listing {
+                id: room.room_id.clone().into(),
                 title: room.title().to_owned().into(),
                 avatar_url: room.avatar_url.clone(),
                 badges: room.is_space.then_some("Space").into_iter().collect(),
@@ -237,21 +240,36 @@ impl Render for ExploreView {
             .h_full()
             .child(
                 h_flex()
-                    .h(px(52.))
+                    .h(px(HEADER_HEIGHT))
                     .flex_none()
-                    .px_4()
-                    .gap_3()
+                    .pl(px(16.))
+                    .pr(px(8.))
+                    .gap(px(8.))
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
                         div()
+                            .text_size(px(font_size::CALLOUT))
+                            .line_height(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Explore public rooms"),
                     )
                     .child(div().flex_1())
-                    .child(Button::new("explore-close", "✕").on_click(cx.listener(
-                        |this, _, _, cx| this.state.update(cx, |state, cx| state.close_page(cx)),
-                    ))),
+                    .child(
+                        div()
+                            .id("explore-close")
+                            .size(px(36.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(radius::CONTROL)
+                            .cursor_pointer()
+                            .hover(|el| el.bg(theme.list_hover))
+                            .child(icon(Icon::Cross, px(20.)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.update(cx, |state, cx| state.close_page(cx))
+                            })),
+                    ),
             )
             .child(
                 h_flex()
