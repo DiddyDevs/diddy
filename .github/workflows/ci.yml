@@ -45,12 +45,19 @@ jobs:
       # the runner's shellcheck). Its config is .github/actionlint.yaml.
       - name: actionlint
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: 1.7.12
           SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           archive="actionlint_${VERSION}_linux_amd64.tar.gz"
-          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$RUNNER_TEMP/$archive" \
-            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/$archive"
+          # Signed in and retried, see the cargo-about download in release-inputs.yml.
+          for attempt in 1 2 3 4 5; do
+            gh release download "v$VERSION" --repo rhysd/actionlint --pattern "$archive" \
+              --dir "$RUNNER_TEMP" --clobber && break
+            [ "$attempt" = 5 ] && exit 1
+            echo "::warning::Download of actionlint failed (attempt $attempt)."
+            sleep $((attempt * 10))
+          done
           echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
