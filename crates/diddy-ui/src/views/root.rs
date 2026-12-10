@@ -227,6 +227,11 @@ impl Render for DiddyRoot {
             .bg(theme.window_bg)
             .text_color(theme.foreground)
             .font_family(theme::ui_font())
+            // Emoji are drawn from the system's colour emoji font.
+            .map(|mut root| {
+                root.text_style().font_fallbacks = Some(theme::emoji_fallbacks());
+                root
+            })
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(None, window, cx);
             }))

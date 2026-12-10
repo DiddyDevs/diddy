@@ -57,6 +57,15 @@ pub const fn ui_font() -> &'static str {
     }
 }
 
+/// Colour emoji fonts to fall back to, like the end of the previous client's font
+/// stack. Missing ones are skipped, so each platform finds its own.
+pub const EMOJI_FONTS: [&str; 3] = ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"];
+
+/// [`EMOJI_FONTS`] as the text system's fallback list.
+pub fn emoji_fallbacks() -> gpui::FontFallbacks {
+    gpui::FontFallbacks::from_fonts(EMOJI_FONTS.iter().map(|font| (*font).to_owned()).collect())
+}
+
 /// Radii of the previous client (`--diddy-radius-*` in its `index.css`).
 pub mod radius {
     use gpui::{Pixels, px};

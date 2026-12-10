@@ -220,6 +220,22 @@ pub fn split_pictures(runs: &[InlineRun]) -> Vec<Piece<'_>> {
     pieces
 }
 
+/// Pictures in a message are at most this wide (the previous client's 296 px).
+pub const PICTURE_MAX_WIDTH: f32 = 296.;
+
+/// The size to draw a picture of its own at: its own size, scaled down to fit
+/// [`PICTURE_MAX_WIDTH`]. Without a size from the sender it takes the full width,
+/// and its height follows from the picture.
+pub fn picture_size(image: &InlineImage) -> (f32, Option<f32>) {
+    match image.size {
+        Some((w, h)) if w > 0 && h > 0 => {
+            let width = (w as f32).min(PICTURE_MAX_WIDTH);
+            (width, Some(width * h as f32 / w as f32))
+        }
+        _ => (PICTURE_MAX_WIDTH, None),
+    }
+}
+
 /// Custom emoji are `1.33em` tall.
 pub const EMOTICON_EM: f32 = 1.33;
 
@@ -718,6 +734,22 @@ mod tests {
         assert_eq!(slot.content, SlotContent::Note(" (edited)".into()));
         assert_eq!(slice(&flow, &slot.range), "\u{a0}\u{a0}\u{a0}");
         assert_partition(&flow);
+    }
+
+    #[test]
+    fn pictures_fit_into_the_message_width() {
+        let image = |size| InlineImage {
+            mxc: "mxc://x/y".into(),
+            emoticon: false,
+            size,
+        };
+        assert_eq!(picture_size(&image(Some((100, 50)))), (100., Some(50.)));
+        assert_eq!(picture_size(&image(Some((592, 400)))), (296., Some(200.)));
+        assert_eq!(picture_size(&image(None)), (PICTURE_MAX_WIDTH, None));
+        assert_eq!(
+            picture_size(&image(Some((0, 10)))),
+            (PICTURE_MAX_WIDTH, None)
+        );
     }
 
     #[test]

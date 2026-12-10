@@ -8,15 +8,19 @@ use gpui::{
     linear_color_stop, linear_gradient, px,
 };
 
+use diddy_core::{FetchFormat, MediaSourceRef};
+use gpui::{ImageSource, ObjectFit, img};
+
 use crate::components::icon;
 use crate::icons::Icon;
+use crate::media_cache;
 use crate::theme::Theme;
 
 use super::code::{self, Token};
 use super::flow::{self, MentionContext};
 use super::inline::{Env, InlineFlow, Palette};
 use super::parse::{
-    Block, Document, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
+    Block, Document, InlineImage, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
 };
 
 /// The note after an edited message's text.
@@ -533,10 +537,54 @@ fn flow_element(runs: &[InlineRun], ctx: &Ctx, scope: String, piece: usize) -> g
 
 /// A picture of its own between two flows: its alt text until it can be drawn.
 fn picture(run: &InlineRun, ctx: &Ctx) -> gpui::AnyElement {
-    div()
-        .text_color(ctx.theme.muted_foreground)
-        .child(run.text.clone())
-        .into_any_element()
+    match &run.image {
+        Some(image) => InlinePicture {
+            image: image.clone(),
+            alt: run.text.clone(),
+            muted: ctx.theme.muted_foreground,
+        }
+        .into_any_element(),
+        None => div().child(run.text.clone()).into_any_element(),
+    }
+}
+
+/// An `mxc://` picture in a message, at most 296 px wide with rounded corners.
+#[derive(IntoElement)]
+struct InlinePicture {
+    image: InlineImage,
+    alt: String,
+    muted: gpui::Hsla,
+}
+
+impl RenderOnce for InlinePicture {
+    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let source = MediaSourceRef::Plain(self.image.mxc.clone());
+        let (width, height) = flow::picture_size(&self.image);
+        // A server-scaled copy, twice the drawn size for sharp HiDPI pictures.
+        let side = (flow::PICTURE_MAX_WIDTH * 2.) as u32;
+        let format = FetchFormat::Thumbnail {
+            width: side,
+            height: side,
+        };
+        match media_cache::image(&source, format, cx) {
+            Some(picture) => div()
+                .w(px(width))
+                .when_some(height, |el, height| el.h(px(height)))
+                .rounded(px(8.))
+                .overflow_hidden()
+                .child(
+                    img(ImageSource::from(picture))
+                        .w(px(width))
+                        .when_some(height, |el, height| el.h(px(height)))
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element(),
+            None => div()
+                .text_color(self.muted)
+                .child(self.alt)
+                .into_any_element(),
+        }
+    }
 }
 
 #[cfg(test)]
