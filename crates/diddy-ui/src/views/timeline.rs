@@ -21,6 +21,7 @@ use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
 use super::message_fallback::{fallback_line, location_content};
+use super::poll_card::PollCard;
 use crate::media_model::IMAGE_MAX;
 use crate::message_model::{Available, index_of_event, last_editable, message_text};
 
@@ -72,6 +73,8 @@ pub struct TimelineView {
     /// The right-click menu: where it opened and for which message.
     menu: Option<(Point<Pixels>, Box<EventItem>)>,
     picker: Option<ReactionPicker>,
+    /// Polls whose last vote could not be sent.
+    failed_votes: std::collections::HashSet<String>,
     /// Whether a page hides the room.
     covered: bool,
 }
@@ -124,6 +127,7 @@ impl TimelineView {
             permissions: RoomPermissions::default(),
             menu: None,
             picker: None,
+            failed_votes: Default::default(),
             covered: false,
         }
     }
@@ -164,6 +168,37 @@ impl TimelineView {
                 .core()
                 .toggle_reaction(room_id, None, event_id, key);
             detach_logged(cx, request, "toggling the reaction");
+        }
+    }
+
+    fn vote(&mut self, event_id: String, answers: Vec<String>, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        self.failed_votes.remove(&event_id);
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .vote_poll(room_id, event_id.clone(), answers);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("voting failed: {err:#}");
+                this.update(cx, |this, cx| {
+                    this.failed_votes.insert(event_id);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn end_poll(&self, event_id: String, cx: &mut Context<Self>) {
+        if let Some(room_id) = self.room_id.clone() {
+            let request = self.state.read(cx).core().end_poll(room_id, event_id);
+            detach_logged(cx, request, "ending the poll");
         }
     }
 
@@ -239,6 +274,8 @@ impl TimelineView {
                     cx.emit(MessageIntent::Report { event_id });
                 }
             }
+            MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
+            MessageAction::EndPoll => self.end_poll(event_id, cx),
         }
     }
 
@@ -714,7 +751,20 @@ impl TimelineView {
                     .min_w_0()
                     .children(header)
                     .children(quote)
-                    .child(render_content(event, rich, cx))
+                    .child(match &event.content {
+                        EventContent::Poll(poll) => PollCard {
+                            id: ElementId::named_usize("poll", ix),
+                            poll,
+                            me: self.state.read(cx).own_user_id(),
+                            can_vote: available.react,
+                            failed: event
+                                .event_id
+                                .as_ref()
+                                .is_some_and(|id| self.failed_votes.contains(id)),
+                        }
+                        .render(&theme, handler.clone()),
+                        _ => render_content(event, rich, cx),
+                    })
                     .children(chips)
                     .children(thread)
                     .children(actions)
@@ -807,6 +857,8 @@ fn render_content(
         }
         EventContent::Media(media) => render_media(event, media, IMAGE_MAX.0, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
+        // Drawn by the row, which knows who may vote.
+        EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
         EventContent::Location { geo_uri, live } => location_content(geo_uri, *live, &theme),
         content @ (EventContent::Redacted { .. }
         | EventContent::UnableToDecrypt { .. }

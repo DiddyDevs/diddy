@@ -1,13 +1,23 @@
 use diddy_core::{RoomSummary, SessionState};
 use gpui::{App, SystemNotification, SystemNotificationAction};
 
-use crate::rail::Unread;
+use crate::rail::{RailSelection, Unread};
 use crate::{APP_ID, AppState, show_main_window};
 
 pub(crate) fn init(cx: &mut App) {
     cx.set_app_identity(APP_ID, "Diddy");
     cx.on_system_notification_response(|response, cx| {
         let state = AppState::global(cx);
+        if response.tag.as_ref() == INVITES_TAG {
+            let app = state.read(cx);
+            if matches!(app.session, SessionState::LoggedIn { .. }) && !app.invites.is_empty() {
+                state.update(cx, |state, cx| {
+                    state.select_rail(RailSelection::Invites, cx)
+                });
+            }
+            show_main_window(cx);
+            return;
+        }
         let room_id = response.tag.to_string();
         let app = state.read(cx);
         if matches!(app.session, SessionState::LoggedIn { .. })
@@ -44,6 +54,25 @@ pub(crate) fn show_notification(room_id: String, title: String, body: String, cx
             label: "Open room".into(),
         }],
     });
+}
+
+/// Tag of the notification about new invitations; room ids start with `!`,
+/// so it never names a room.
+const INVITES_TAG: &str = "invites";
+
+/// Tells about new invitations; clicking it opens them. A newer one replaces
+/// it, as in the previous client.
+pub(crate) fn show_invite_notification(title: String, body: String, cx: &App) {
+    cx.show_system_notification(SystemNotification {
+        tag: INVITES_TAG.into(),
+        title: title.into(),
+        body: body.into(),
+        actions: Vec::new(),
+    });
+}
+
+pub(crate) fn dismiss_invite_notification(cx: &App) {
+    cx.dismiss_system_notification(INVITES_TAG).detach();
 }
 
 pub(crate) fn unread_total(rooms: &[RoomSummary]) -> u64 {

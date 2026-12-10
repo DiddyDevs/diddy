@@ -129,6 +129,12 @@ pub enum CoreEvent {
         room_id: String,
         users: Vec<String>,
     },
+    /// Whether someone other than us is typing in a joined room, open or
+    /// not (the room list's typing badge). Sent on every typing update.
+    RoomTyping {
+        room_id: String,
+        typing: bool,
+    },
     /// Group-call state: who is in a room's call, and our own call.
     Call(diddy_call::CallEvent),
     /// Someone is calling us, or started a call in one of our rooms. Replaces

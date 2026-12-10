@@ -2,9 +2,9 @@
 //! creating spaces and for inviting people. One at a time, owned by the workspace; the sidebar, room
 //! header and member panel open them.
 
-use diddy_core::{CreateSpaceRequest, LeaveWarning, NewRoom, parse_room_address};
+use diddy_core::{AddressError, CreateSpaceRequest, LeaveWarning, NewRoom, parse_room_address};
 use gpui::prelude::*;
-use gpui::{AnyElement, Entity, Focusable, SharedString, Window, div};
+use gpui::{AnyElement, Entity, Focusable, FontWeight, SharedString, Window, div};
 
 use crate::components::{Button, InputEvent, Modal, TextInput, Toggle, h_flex, v_flex};
 use crate::rail::{self, RailSelection};
@@ -128,7 +128,7 @@ impl RoomDialogs {
     }
 
     pub fn open_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let address = self.input("#room:example.org or a matrix.to link", window, cx);
+        let address = self.input(JOIN_EXAMPLES[0], window, cx);
         address.focus_handle(cx).focus(window, cx);
         self.show(Dialog::Join { address }, cx);
     }
@@ -336,7 +336,13 @@ impl RoomDialogs {
         let address = address.read(cx).value().trim().to_owned();
         // Typos are reported without a round trip.
         if let Err(err) = parse_room_address(&address) {
-            self.fail(err.message(), cx);
+            match join_address_error(err) {
+                Some(message) => self.fail(message, cx),
+                None => {
+                    self.error = None;
+                    cx.notify();
+                }
+            }
             return;
         }
         let request = self.state.read(cx).core().join_room(address);
@@ -607,6 +613,27 @@ impl RoomDialogs {
     }
 }
 
+/// The previous client's examples under "Join with Address"; the first is
+/// also the field's placeholder.
+const JOIN_EXAMPLES: [&str; 3] = [
+    "#community:server",
+    "https://matrix.to/#/#community:server",
+    "https://matrix.to/#/!xYzAj?via=server",
+];
+
+/// What "Join with Address" says about an address it cannot open. The
+/// previous client has one message for every kind of mistake and none for an
+/// empty field, which it does not submit.
+fn join_address_error(err: AddressError) -> Option<&'static str> {
+    match err {
+        AddressError::Empty => None,
+        AddressError::IsUser
+        | AddressError::MissingServer
+        | AddressError::UnsupportedLink
+        | AddressError::Invalid => Some("Invalid Address"),
+    }
+}
+
 fn muted(text: &'static str, theme: &Theme) -> impl IntoElement + use<> {
     div()
         .text_xs()
@@ -621,12 +648,44 @@ impl Render for RoomDialogs {
             return div().into_any_element();
         };
         match dialog {
-            Dialog::Join { address } => self
-                .modal("Join room".into(), "Join", cx)
-                .child("Enter a room's address, its ID or a matrix.to link.")
-                .child(address.clone())
-                .children(self.render_error(&theme))
-                .into_any_element(),
+            Dialog::Join { address } => {
+                self.modal("Join with Address".into(), "Open", cx)
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(div().child(
+                                "Enter public address to join the community. Addresses looks like:",
+                            ))
+                            .child(
+                                v_flex()
+                                    .pl_4()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .children(JOIN_EXAMPLES.iter().map(|example| {
+                                        h_flex().gap_2().child("•").child(*example)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Address"),
+                            )
+                            .child(address.clone())
+                            .children(self.error.clone().map(|error| {
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.danger)
+                                    .child(error)
+                            })),
+                    )
+                    .into_any_element()
+            }
             Dialog::Create(form) => self.render_create(form, cx),
             Dialog::CreateSpace(form) => self.render_create_space(form, cx),
             Dialog::Leave { name, check, .. } => {
@@ -669,6 +728,37 @@ impl Render for RoomDialogs {
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 )
                 .into_any_element(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_shows_the_old_message_for_every_mistake() {
+        for input in [
+            "@ava:example.org",
+            "#room",
+            "https://example.org/room",
+            "room",
+        ] {
+            let err = parse_room_address(input).unwrap_err();
+            assert_eq!(join_address_error(err), Some("Invalid Address"), "{input}");
+        }
+    }
+
+    #[test]
+    fn join_says_nothing_for_an_empty_field() {
+        let err = parse_room_address("   ").unwrap_err();
+        assert_eq!(join_address_error(err), None);
+    }
+
+    #[test]
+    fn join_examples_parse() {
+        for example in JOIN_EXAMPLES {
+            assert!(parse_room_address(example).is_ok(), "{example}");
         }
     }
 }

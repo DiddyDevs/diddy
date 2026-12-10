@@ -86,6 +86,12 @@ impl AppPaths {
         self.root.join("settings.json")
     }
 
+    /// The main window's size, position and maximised state, see
+    /// [`crate::window_state`]. App-wide.
+    pub fn window_state_file(&self) -> PathBuf {
+        self.root.join("window-state.json")
+    }
+
     /// OAuth client ids registered per issuer, see [`crate::oauth::ClientIds`].
     pub fn oauth_clients_file(&self) -> PathBuf {
         self.data.join("oauth_clients.json")
@@ -121,6 +127,10 @@ mod tests {
         assert_eq!(account.stores_dir(), dir.join("stores"));
         // App-wide files stay in the root.
         assert_eq!(account.settings_file(), Path::new("/data/settings.json"));
+        assert_eq!(
+            account.window_state_file(),
+            Path::new("/data/window-state.json")
+        );
         assert_eq!(account.accounts_file(), Path::new("/data/accounts.json"));
         assert_eq!(account.root_dir(), Path::new("/data"));
     }

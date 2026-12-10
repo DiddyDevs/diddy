@@ -51,7 +51,9 @@ pub enum EventContent {
     },
     /// An image, sticker, video, audio clip or file.
     Media(Box<crate::media_message::MediaContent>),
-    /// Message types we cannot show yet (polls, …) as one line.
+    /// A poll and its votes (#105).
+    Poll(Box<crate::polls::PollContent>),
+    /// Message types we cannot show yet as one line.
     Placeholder(String),
     /// A message type or event this client does not know.
     Unsupported,
@@ -384,7 +386,9 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
                     &content.source.clone().into(),
                 )
             }
-            MsgLikeKind::Poll(_) => EventContent::Placeholder("[Poll]".into()),
+            MsgLikeKind::Poll(poll) => EventContent::Poll(Box::new(
+                crate::polls::PollContent::from_result(poll.results()),
+            )),
             MsgLikeKind::Redacted => EventContent::Redacted { reason: None },
             MsgLikeKind::UnableToDecrypt(message) => EventContent::UnableToDecrypt {
                 waiting_for_key: undecryptable_waits_for_key(message),

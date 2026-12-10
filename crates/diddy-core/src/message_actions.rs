@@ -233,7 +233,10 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
             MsgLikeKind::Redacted => "Message deleted".to_owned(),
             MsgLikeKind::UnableToDecrypt(_) => "Unable to decrypt this message".to_owned(),
             MsgLikeKind::Sticker(_) => "[Sticker]".to_owned(),
-            MsgLikeKind::Poll(_) => "[Poll]".to_owned(),
+            // The previous client's `pollPreview`.
+            MsgLikeKind::Poll(poll) => {
+                quote_snippet(&format!("📊 {}", poll.results().question), SNIPPET_CHARS)
+            }
             MsgLikeKind::LiveLocation(_) => "Live location".to_owned(),
             MsgLikeKind::Other(_) => "Unsupported message".into(),
         },
