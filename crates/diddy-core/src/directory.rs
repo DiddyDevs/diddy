@@ -1,0 +1,244 @@
+//! The public room directory of a homeserver, which Explore lists page by
+//! page.
+
+use anyhow::{Context, anyhow};
+use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
+use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::directory::PublicRoomsChunk;
+use matrix_sdk::ruma::room::{JoinRuleKind, RoomType};
+use matrix_sdk::ruma::{OwnedServerName, ServerName, UInt};
+use tracing::warn;
+
+use crate::room_address::{RoomAddress, route_to};
+use crate::service::{Core, CoreFuture};
+
+/// Rooms asked for at a time.
+const PAGE_SIZE: u32 = 30;
+
+/// One page of the directory to ask for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirectoryQuery {
+    /// Another server's directory, as typed; empty for the user's own.
+    pub server: String,
+    /// Searched for by the server; empty lists everything.
+    pub term: String,
+    /// [`DirectoryPage::next`] of the page before; `None` for the first one.
+    pub since: Option<String>,
+}
+
+/// A room or space listed in a directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicRoom {
+    pub room_id: String,
+    pub name: Option<String>,
+    /// The main address, `#name:server`.
+    pub alias: Option<String>,
+    /// On one line; empty without one.
+    pub topic: String,
+    pub avatar_url: Option<String>,
+    pub member_count: u64,
+    pub is_space: bool,
+    /// Listed, but joining takes an invite.
+    pub invite_only: bool,
+    /// What [`Core::join_room_at`] takes to join it.
+    pub address: RoomAddress,
+}
+
+impl PublicRoom {
+    /// The name, or whatever else identifies the room.
+    pub fn title(&self) -> &str {
+        self.name
+            .as_deref()
+            .or(self.alias.as_deref())
+            .unwrap_or("Unnamed room")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirectoryPage {
+    pub rooms: Vec<PublicRoom>,
+    /// Where the next page starts; `None` on the last one.
+    pub next: Option<String>,
+}
+
+/// The server whose directory to ask, from what the user typed: a server name
+/// or its URL. `None` stands for the user's own server.
+fn directory_server(input: &str, own_server: &str) -> Result<Option<OwnedServerName>, String> {
+    let input = input.trim();
+    let input = input
+        .strip_prefix("https://")
+        .or_else(|| input.strip_prefix("http://"))
+        .unwrap_or(input)
+        .trim_end_matches('/');
+    if input.is_empty() || input.eq_ignore_ascii_case(own_server) {
+        return Ok(None);
+    }
+    ServerName::parse(input)
+        .map(Some)
+        .map_err(|_| "That is not a server name, e.g. matrix.org.".to_owned())
+}
+
+/// One line without the line breaks and runs of spaces topics often have.
+pub(crate) fn one_line(text: Option<&str>) -> String {
+    text.unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn public_room(chunk: PublicRoomsChunk, server: Option<&ServerName>) -> PublicRoom {
+    let alias = chunk.canonical_alias.map(|alias| alias.to_string());
+    let via = server.map(ToOwned::to_owned);
+    let address = route_to(&chunk.room_id, alias.as_deref(), via.as_slice());
+    PublicRoom {
+        room_id: chunk.room_id.to_string(),
+        name: Some(one_line(chunk.name.as_deref())).filter(|name| !name.is_empty()),
+        alias,
+        topic: one_line(chunk.topic.as_deref()),
+        avatar_url: chunk.avatar_url.map(|url| url.to_string()),
+        member_count: u64::from(chunk.num_joined_members),
+        is_space: chunk.room_type == Some(RoomType::Space),
+        invite_only: matches!(
+            chunk.join_rule,
+            JoinRuleKind::Invite | JoinRuleKind::Knock | JoinRuleKind::Private
+        ),
+        address,
+    }
+}
+
+/// `server` is the other server that was asked, if any.
+fn directory_error(kind: Option<&ErrorKind>, server: Option<&str>, description: &str) -> String {
+    let whose = server.unwrap_or("your server");
+    match kind {
+        Some(ErrorKind::Forbidden) => format!("{whose} does not share its room directory."),
+        Some(ErrorKind::LimitExceeded(_)) => {
+            "The server asks you to slow down. Try again in a moment.".to_owned()
+        }
+        _ => format!("Could not load the room directory of {whose}: {description}"),
+    }
+}
+
+impl Core {
+    /// One page of a public room directory.
+    pub fn public_rooms(&self, query: DirectoryQuery) -> CoreFuture<DirectoryPage> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let own = client.user_id().context("not logged in")?.server_name();
+            let server =
+                directory_server(&query.server, own.as_str()).map_err(|err| anyhow!(err))?;
+            let mut request = get_public_rooms_filtered::v3::Request::new();
+            request.server = server.clone();
+            request.limit = Some(UInt::from(PAGE_SIZE));
+            request.since = query.since;
+            let term = query.term.trim();
+            request.filter.generic_search_term = (!term.is_empty()).then(|| term.to_owned());
+
+            let response = client.public_rooms_filtered(request).await.map_err(|err| {
+                warn!("loading the room directory failed: {err:#}");
+                anyhow!(directory_error(
+                    err.client_api_error_kind(),
+                    server.as_deref().map(ServerName::as_str),
+                    &err.to_string(),
+                ))
+            })?;
+            Ok(DirectoryPage {
+                rooms: response
+                    .chunk
+                    .into_iter()
+                    .map(|chunk| public_room(chunk, server.as_deref()))
+                    .collect(),
+                next: response.next_batch,
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(json: serde_json::Value) -> PublicRoomsChunk {
+        let mut full = serde_json::json!({
+            "room_id": "!abc:origin.org",
+            "num_joined_members": 3,
+            "world_readable": false,
+            "guest_can_join": false,
+        });
+        full.as_object_mut()
+            .unwrap()
+            .extend(json.as_object().unwrap().clone());
+        serde_json::from_value(full).unwrap()
+    }
+
+    #[test]
+    fn server_input() {
+        let server = |input| {
+            directory_server(input, "example.org")
+                .map(|server| server.map(|server| server.to_string()))
+        };
+        let other = Ok(Some("matrix.org".to_owned()));
+        assert_eq!(server("matrix.org"), other);
+        assert_eq!(server("  https://matrix.org/ "), other);
+        assert_eq!(server("http://matrix.org"), other);
+        assert_eq!(
+            server("localhost:8008"),
+            Ok(Some("localhost:8008".to_owned()))
+        );
+        // Our own directory is asked without naming a server.
+        assert_eq!(server(""), Ok(None));
+        assert_eq!(server("  "), Ok(None));
+        assert_eq!(server("Example.org"), Ok(None));
+        assert!(server("not a server").is_err());
+        assert!(server("matrix.org/path").is_err());
+        assert!(server("@alice:matrix.org").is_err());
+    }
+
+    #[test]
+    fn rooms_are_converted() {
+        let room = public_room(
+            chunk(serde_json::json!({
+                "name": " Rust ",
+                "canonical_alias": "#rust:origin.org",
+                "topic": "Crates,\n\ncargo   and more",
+                "avatar_url": "mxc://origin.org/pic",
+                "room_type": "m.space",
+            })),
+            None,
+        );
+        assert_eq!(room.title(), "Rust");
+        assert_eq!(room.alias.as_deref(), Some("#rust:origin.org"));
+        assert_eq!(room.topic, "Crates, cargo and more");
+        assert_eq!(room.member_count, 3);
+        assert!(room.is_space);
+        assert!(!room.invite_only);
+        assert_eq!(room.address.target, "#rust:origin.org");
+    }
+
+    #[test]
+    fn a_bare_room_still_has_a_title_and_a_route() {
+        let room = public_room(
+            chunk(serde_json::json!({ "name": "  ", "join_rule": "knock" })),
+            Some(<&ServerName>::try_from("other.net").unwrap()),
+        );
+        assert_eq!(room.title(), "Unnamed room");
+        assert_eq!(room.topic, "");
+        assert!(!room.is_space);
+        assert!(room.invite_only);
+        assert_eq!(room.address.target, "!abc:origin.org");
+        // The server that listed it first, then the one in the ID.
+        assert_eq!(room.address.via, ["other.net", "origin.org"]);
+    }
+
+    #[test]
+    fn errors_name_the_server() {
+        assert_eq!(
+            directory_error(Some(&ErrorKind::Forbidden), Some("other.net"), "403"),
+            "other.net does not share its room directory."
+        );
+        assert_eq!(
+            directory_error(None, None, "timed out"),
+            "Could not load the room directory of your server: timed out"
+        );
+    }
+}

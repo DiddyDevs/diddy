@@ -6,6 +6,7 @@
 pub mod accounts;
 mod call;
 pub mod create_space;
+pub mod directory;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
@@ -45,6 +46,7 @@ pub use diddy_call::{
     AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
     MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
 };
+pub use directory::{DirectoryPage, DirectoryQuery, PublicRoom};
 pub use encryption::{
     BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
     LogoutCheck, PasswordRequired, QrImage, RecoveryStatus, VerificationFlow, VerificationStage,
@@ -70,7 +72,7 @@ pub use message_actions::{
 pub use oauth::LoginOptions;
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
-pub use planned::{PublicRoom, PublicRooms, not_implemented};
+pub use planned::not_implemented;
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{

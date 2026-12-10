@@ -21,13 +21,13 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
-use crate::state::AppState;
+use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
 /// Space rail width, list column width and header height of the previous client.
 pub const RAIL_WIDTH: f32 = 66.;
 const LIST_WIDTH: f32 = 272.;
-const HEADER_HEIGHT: f32 = 54.;
+pub const HEADER_HEIGHT: f32 = 54.;
 /// Rail buttons and the avatars inside them.
 const TILE: f32 = 42.;
 
@@ -225,7 +225,9 @@ impl Sidebar {
     fn render_rail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
-        let selection = state.rail.clone();
+        let exploring = state.page == Some(Page::Explore);
+        // Explore takes the highlight from whatever the list next to it shows.
+        let selection = (!exploring).then(|| state.rail.clone());
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
         let invite_count = state.invites.len();
@@ -233,10 +235,10 @@ impl Sidebar {
         let home = self.rail_tile(
             "rail-home".into(),
             "Home".into(),
-            selection == RailSelection::Home,
+            selection == Some(RailSelection::Home),
             rail::unread_for(&RailSelection::Home, &rooms, &spaces),
             icon(Icon::Home, px(24.))
-                .filled(selection == RailSelection::Home)
+                .filled(selection == Some(RailSelection::Home))
                 .into_any_element(),
             &theme,
             cx.listener(|this, _, _, cx| {
@@ -247,10 +249,10 @@ impl Sidebar {
         let dms = self.rail_tile(
             "rail-dms".into(),
             "Direct messages".into(),
-            selection == RailSelection::DirectMessages,
+            selection == Some(RailSelection::DirectMessages),
             rail::unread_for(&RailSelection::DirectMessages, &rooms, &spaces),
             icon(Icon::Message, px(24.))
-                .filled(selection == RailSelection::DirectMessages)
+                .filled(selection == Some(RailSelection::DirectMessages))
                 .into_any_element(),
             &theme,
             cx.listener(|this, _, _, cx| {
@@ -265,10 +267,10 @@ impl Sidebar {
             self.rail_tile(
                 "rail-invites".into(),
                 "Invites".into(),
-                selection == RailSelection::Invites,
+                selection == Some(RailSelection::Invites),
                 rail::invite_badge(invite_count),
                 icon(Icon::Inbox, px(24.))
-                    .filled(selection == RailSelection::Invites)
+                    .filled(selection == Some(RailSelection::Invites))
                     .into_any_element(),
                 &theme,
                 cx.listener(|this, _, _, cx| {
@@ -286,7 +288,7 @@ impl Sidebar {
                 self.rail_tile(
                     ElementId::Name(format!("rail-{}", space.id).into()),
                     space.name.clone().into(),
-                    selection == target,
+                    selection.as_ref() == Some(&target),
                     rail::unread_for(&target, &rooms, &spaces),
                     Avatar::new(space.name.clone())
                         .seed(space.id.clone())
@@ -308,13 +310,15 @@ impl Sidebar {
         let explore = self.rail_tile(
             "rail-explore".into(),
             "Explore public rooms".into(),
-            false,
+            exploring,
             Unread::default(),
-            icon(Icon::Explore, px(24.)).into_any_element(),
+            icon(Icon::Explore, px(24.))
+                .filled(exploring)
+                .into_any_element(),
             &theme,
             cx.listener(|this, _, _, cx| {
-                let request = this.state.read(cx).core().public_rooms(None, None, None);
-                this.show_not_implemented(request, cx);
+                this.state
+                    .update(cx, |state, cx| state.open_page(Page::Explore, cx));
             }),
         );
         let create = self.rail_tile(

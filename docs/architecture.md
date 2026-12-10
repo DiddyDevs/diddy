@@ -602,7 +602,8 @@ One line per file. Paths are relative to the repository root.
 - [`src/room_state.rs`](../crates/diddy-core/src/room_state.rs) — One pass over the known rooms into `RoomState` (names, counts, DM partners, space children, invites, left rooms).
 - [`src/membership.rs`](../crates/diddy-core/src/membership.rs) — Plain-data invites, members and roles; pure rules for leave warnings, join errors and new room addresses.
 - [`src/create_space.rs`](../crates/diddy-core/src/create_space.rs) — The create-space request: pure checks (name, address) and the `createRoom` request it becomes.
-- [`src/room_address.rs`](../crates/diddy-core/src/room_address.rs) — Parses what the "join room" field accepts: alias, room ID or `matrix.to` link with `via` servers.
+- [`src/room_address.rs`](../crates/diddy-core/src/room_address.rs) — Parses what the "join room" field accepts: alias, room ID or `matrix.to` link with `via` servers; `route_to` builds the join route for rooms listed by a directory or a space.
+- [`src/directory.rs`](../crates/diddy-core/src/directory.rs) — `Core::public_rooms`: one page of a server's public room directory (search term, other servers, `since` paging) as plain `PublicRoom`s with a join route.
 - [`src/spaces.rs`](../crates/diddy-core/src/spaces.rs) — Pure space-hierarchy builder: child ordering, dangling/duplicate children, cycle cutting, parent computation.
 - [`src/stickers.rs`](../crates/diddy-core/src/stickers.rs) — MSC2545 image packs (`im.ponies.user_emotes`, `im.ponies.room_emotes` of the room and its spaces, global packs from `im.ponies.emote_rooms`): pure parsing and merging into stickers and custom emoji, `sticker_packs` and `send_sticker` (`m.sticker`).
 - [`src/timeline.rs`](../crates/diddy-core/src/timeline.rs) — Plain-data timeline DTOs and the SDK→DTO conversion (`NameCache`, message/state wording, receipt ordering).
@@ -632,6 +633,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/settings.rs`](../crates/diddy-ui/src/settings.rs) — `SettingsStore` global: load, edit-and-save, theme re-apply, window refresh.
 - [`src/theme.rs`](../crates/diddy-ui/src/theme.rs) — Light/dark palettes, accent colours, system-appearance following, rem size for font scaling.
 - [`src/rail.rs`](../crates/diddy-ui/src/rail.rs) — Pure rail/room-list logic: selection validity, list rows, unread aggregation, Matrix-ID shape check.
+- [`src/explore_model.rs`](../crates/diddy-ui/src/explore_model.rs) — Pure paging state of the Explore directory list: stale-answer guard, dedupe, retry, end detection.
 - [`src/timeline_model.rs`](../crates/diddy-ui/src/timeline_model.rs) — Pure timeline view-model: diff application, row bookkeeping, grouping, receipt collapsing, typing sentences, date labels, `TypingNotifier`.
 - [`src/membership_model.rs`](../crates/diddy-ui/src/membership_model.rs) — Pure view-model for invites and the member list: grouping, wording, ordering, filtering.
 - [`src/message_model.rs`](../crates/diddy-ui/src/message_model.rs) — Pure view-model for message actions: composer modes (reply/edit), last editable message, reaction tooltips, available actions.
@@ -671,6 +673,8 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/reset_password.rs`](../crates/diddy-ui/src/views/reset_password.rs) — The reset-password page behind "Forget Password?": email and new password, "Verification Request Sent" with Continue, or the account website on OAuth servers.
 - [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, security, sign out).
 - [`src/views/sidebar/membership.rs`](../crates/diddy-ui/src/views/sidebar/membership.rs) — The invite list, the left rooms and the sidebar's create/join/leave menus.
+- [`src/views/explore.rs`](../crates/diddy-ui/src/views/explore.rs) — Explore page (rail compass): search, other servers, endless scroll, join/open per row.
+- [`src/views/listing.rs`](../crates/diddy-ui/src/views/listing.rs) — Shared row of rooms one may not be in yet (directory, space browser).
 - [`src/views/room_dialogs.rs`](../crates/diddy-ui/src/views/room_dialogs.rs) — Dialogs to join, create, leave and forget rooms, to create a space and to invite someone.
 - [`src/views/member_panel.rs`](../crates/diddy-ui/src/views/member_panel.rs) — Right-hand member list with search, roles and presence.
 - [`src/views/room_menu.rs`](../crates/diddy-ui/src/views/room_menu.rs) — The notification and settings entries of the room menus (sidebar right-click, header "⋯"), and the dialogs they open.
