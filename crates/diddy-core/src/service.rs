@@ -43,6 +43,7 @@ mod accounts;
 mod create_space;
 pub use accounts::SwitchedAccount;
 
+mod ignored_users;
 mod members;
 mod membership;
 mod message_actions;
