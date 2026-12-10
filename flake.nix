@@ -110,7 +110,7 @@
                 "calloop-0.14.3" = nixpkgs.lib.fakeHash;
                 "khronos-egl-6.0.0" = "sha256-VeDtEMFI7C9b5INaIIVI3AO9akPxXiE11TiM3Gw/knU=";
                 # matrix-org/matrix-rust-sdk (all matrix-sdk* crates)
-                "matrix-sdk-0.19.1" = nixpkgs.lib.fakeHash;
+                "matrix-sdk-0.19.1" = "sha256-24bOX2XhFLRqNzRhGhIykAeX8Vfjif8EzZGXRqSnlCc=";
                 # ruma/ruma (all ruma* crates)
                 "ruma-0.17.2" = "sha256-UYt5NBV6elBcObGI4ywX3CfFlbH5iuHLPAmE8TJzY1M=";
                 # element-hq/matrix-rust-rtc (all matrix-rtc* crates)
