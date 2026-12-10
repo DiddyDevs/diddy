@@ -381,21 +381,29 @@ fn notice_bar(
 ) -> impl IntoElement {
     let state = state.clone();
     h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
         .px_4()
         .py_2()
         .gap_3()
         .bg(theme.danger)
         .text_color(theme.danger_foreground)
-        .child(div().flex_1().child(message))
+        // A long message wraps inside the bar rather than running off the
+        // window: the text may shrink below its longest line, and the button
+        // keeps its width.
+        .child(div().flex_1().min_w_0().whitespace_normal().child(message))
         .child(
-            Button::new("call-error-dismiss", "Dismiss")
-                .ghost()
-                .on_click(move |_, _, cx| {
-                    state.update(cx, |state, cx| {
-                        state.calls.dismiss();
-                        cx.notify();
-                    });
-                }),
+            div().flex_none().child(
+                Button::new("call-error-dismiss", "Dismiss")
+                    .ghost()
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |state, cx| {
+                            state.calls.dismiss();
+                            cx.notify();
+                        });
+                    }),
+            ),
         )
 }
 
