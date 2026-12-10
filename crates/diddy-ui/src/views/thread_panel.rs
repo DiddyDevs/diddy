@@ -109,7 +109,11 @@ impl ThreadPanel {
         })
         .detach();
 
-        let composer = cx.new(|cx| TextInput::new(window, cx).placeholder("Reply in thread"));
+        let composer = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Reply in thread")
+                .multiline(true)
+        });
         cx.subscribe_in(
             &composer,
             window,
