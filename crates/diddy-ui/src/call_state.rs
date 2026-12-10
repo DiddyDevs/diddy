@@ -25,6 +25,16 @@ impl Default for CallPrefs {
     }
 }
 
+impl CallPrefs {
+    /// What answering an incoming call starts with: microphone and sound on,
+    /// camera off, whatever the last prescreen or call button chose.
+    pub const ANSWER: Self = Self {
+        microphone: true,
+        video: false,
+        sound: true,
+    };
+}
+
 #[derive(Default)]
 pub struct CallUiState {
     /// Switches of the prescreen and the header's "Start call" menu.

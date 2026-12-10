@@ -86,9 +86,8 @@ pub(super) fn run_command(
     .detach();
 }
 
-/// Joins the call of `room_id` with the switches of the prescreen.
-pub fn join_call(state: &Entity<AppState>, room_id: String, cx: &mut App) {
-    let prefs = state.read(cx).calls.prefs;
+/// Joins the call of `room_id` with the switches in `prefs`.
+pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx: &mut App) {
     state.update(cx, |state, cx| {
         state.calls.start_join(&room_id);
         // The call view shows the join in progress.
@@ -122,15 +121,13 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, cx: &mut App) {
 }
 
 /// Starts a call from the header: microphone and sound on, camera as asked.
+/// The prescreen's own switches stay as they are.
 pub fn start_call(state: &Entity<AppState>, room_id: String, video: bool, cx: &mut App) {
-    state.update(cx, |state, _| {
-        state.calls.prefs = CallPrefs {
-            microphone: true,
-            video,
-            sound: true,
-        };
-    });
-    join_call(state, room_id, cx);
+    let prefs = CallPrefs {
+        video,
+        ..CallPrefs::default()
+    };
+    join_call(state, room_id, prefs, cx);
 }
 
 /// A person on the call as the room knows them.

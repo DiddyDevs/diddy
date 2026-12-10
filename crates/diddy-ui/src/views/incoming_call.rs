@@ -8,7 +8,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Entity, FontWeight, SharedString, Window, div, px, rgb};
 
 use super::call::join_call;
-use crate::call_state::incoming_text;
+use crate::call_state::{CallPrefs, incoming_text};
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
@@ -68,7 +68,7 @@ fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement
             let room_id = call.room_id.clone();
             move |_, _, cx| {
                 state.update(cx, |state, cx| state.reveal_room(room_id.clone(), cx));
-                join_call(&state, room_id.clone(), cx);
+                join_call(&state, room_id.clone(), CallPrefs::ANSWER, cx);
             }
         });
     let reject = if ring {
@@ -102,6 +102,8 @@ fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement
     };
 
     h_flex()
+        // The banner floats over the header: clicks must not reach it.
+        .occlude()
         .w(px(420.))
         .max_w_full()
         .h(px(CARD_HEIGHT))

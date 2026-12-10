@@ -289,7 +289,7 @@ impl CallView {
                                 .on_click({
                                     let state = state.clone();
                                     let room_id = room_id.to_owned();
-                                    move |_, _, cx| join_call(&state, room_id.clone(), cx)
+                                    move |_, _, cx| join_call(&state, room_id.clone(), prefs, cx)
                                 })
                         })
                         .child(if connecting {
