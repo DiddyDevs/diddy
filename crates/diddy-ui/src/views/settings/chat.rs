@@ -314,6 +314,14 @@ impl SettingsView {
                 ),
                 switch_row(
                     cx,
+                    "spell-check",
+                    "Spell Checking",
+                    Some("Underline misspelled words while you type."),
+                    s.spell_check,
+                    |v, _, cx| prefs::edit(cx, |s| s.spell_check = v),
+                ),
+                switch_row(
+                    cx,
                     "hide-activity",
                     "Hide Typing & Read Receipts",
                     Some(
