@@ -12,7 +12,6 @@ use crate::service::{Core, CoreFuture};
 /// Issue numbers of the open backends.
 pub mod issue {
     pub const EXPLORE_ROOMS: u32 = 47;
-    pub const CONNECTIONS: u32 = 58;
 }
 
 /// The error every planned command returns. The text is shown to the user.
@@ -36,14 +35,6 @@ pub struct PublicRoom {
     pub is_space: bool,
 }
 
-/// One saved connection profile of [`Core::connection_profiles`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConnectionProfile {
-    pub id: String,
-    pub name: String,
-    pub server: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublicRooms {
     pub rooms: Vec<PublicRoom>,
@@ -59,11 +50,6 @@ impl Core {
         _next_batch: Option<String>,
     ) -> CoreFuture<PublicRooms> {
         planned("The room directory", issue::EXPLORE_ROOMS)
-    }
-
-    /// Lists the saved connection profiles (#58).
-    pub fn connection_profiles(&self) -> CoreFuture<Vec<ConnectionProfile>> {
-        planned("Connections", issue::CONNECTIONS)
     }
 }
 

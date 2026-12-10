@@ -2,6 +2,7 @@ mod attachments;
 mod auth;
 mod call;
 mod call_devices;
+mod connections;
 mod image_viewer;
 mod incoming_call;
 mod login;
@@ -26,6 +27,7 @@ mod voice_recorder;
 mod workspace;
 
 pub use call::CallPanel;
+pub use connections::OpenConnections;
 pub use login::LoginView;
 pub use root::DiddyRoot;
 pub use security::SecurityCenter;

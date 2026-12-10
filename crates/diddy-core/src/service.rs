@@ -38,7 +38,10 @@ pub use register::{
     normalize_registration_username,
 };
 
+mod accounts;
 mod create_space;
+pub use accounts::SwitchedAccount;
+
 mod members;
 mod membership;
 mod message_actions;
@@ -549,6 +552,7 @@ impl Core {
         // Only now: the UI issues commands as soon as it sees this, and they
         // need the active client.
         self.emit(CoreEvent::Session(logged_in));
+        self.record_account_login().await;
         Ok(())
     }
 
@@ -614,11 +618,12 @@ impl Core {
         }
     }
 
-    async fn logout_inner(&self) -> Result<()> {
+    /// Leaves the call and stops sync, the watchers and everything else that
+    /// uses the session, then hands it over. Shared by logging out and by
+    /// switching to another account, which keeps the session.
+    async fn stop_session(&self) -> Option<Active> {
         self.leave_call_inner().await;
-        let Some(active) = self.inner.active.lock().await.take() else {
-            return Ok(());
-        };
+        let active = self.inner.active.lock().await.take()?;
         self.inner.timelines.clear();
         self.inner.threads.close();
         self.inner.members.close();
@@ -629,6 +634,13 @@ impl Core {
         self.reset_encryption();
         self.clear_incoming_calls();
         self.inner.notification_rules.detach();
+        Some(active)
+    }
+
+    async fn logout_inner(&self) -> Result<()> {
+        let Some(active) = self.stop_session().await else {
+            return Ok(());
+        };
         if active.stored.session.is_oauth() {
             // Logging out revokes the access token, and issuers ignore the
             // revocation of an expired one. Any request refreshes it first.

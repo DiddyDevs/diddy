@@ -7,6 +7,7 @@ use gpui::{
     SharedString, Task, Window, div, px,
 };
 
+use super::connections::OpenConnections;
 use super::{auth, oauth};
 
 use crate::components::{Button, ContextMenu, InputEvent, TextInput, icon, v_flex};
@@ -184,6 +185,17 @@ impl LoginView {
         }
     }
 
+    /// Pre-fills the homeserver, for an account added for that server.
+    pub(super) fn set_homeserver(
+        &mut self,
+        server: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.homeserver
+            .update(cx, |input, cx| input.set_value(server, window, cx));
+    }
+
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.username.focus_handle(cx), cx);
     }
@@ -231,25 +243,6 @@ impl LoginView {
                 }
                 cx.notify();
             })
-        })
-        .detach();
-    }
-
-    /// Runs a command whose backend is still open and shows its message.
-    fn report_planned<T: Send + 'static>(
-        &mut self,
-        future: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            let error = future.await.err();
-            this.update(cx, |this, cx| {
-                if let Some(error) = error {
-                    this.error = Some(format!("{error:#}").into());
-                }
-                cx.notify();
-            })
-            .ok();
         })
         .detach();
     }
@@ -411,10 +404,9 @@ impl Render for LoginView {
             .ghost()
             .pill()
             .before(icon(Icon::Link, px(16.)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                let core = AppState::global(cx).read(cx).core().clone();
-                this.report_planned(core.connection_profiles(), cx);
-            }));
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(OpenConnections), cx);
+            });
 
         let browser: Option<AnyElement> = if waiting {
             Some(oauth::waiting("login-browser-cancel", muted).into_any_element())

@@ -10,6 +10,7 @@ use diddy_core::{PasswordResetStart, check_new_password, normalize_reset_email};
 use gpui::prelude::*;
 use gpui::{Div, Entity, EventEmitter, Focusable as _, FontWeight, SharedString, Window, div, px};
 
+use super::connections::OpenConnections;
 use super::register::{BackToLogin, account_link};
 use super::{auth, oauth};
 use crate::components::{Button, InputEvent, TextInput, icon, v_flex};
@@ -331,20 +332,9 @@ impl Render for ResetPasswordView {
             .ghost()
             .pill()
             .before(icon(Icon::Link, px(16.)))
-            .on_click(cx.listener(|_this, _, _, cx| {
-                let core = AppState::global(cx).read(cx).core().clone();
-                cx.spawn(async move |this, cx| {
-                    let error = core.connection_profiles().await.err();
-                    this.update(cx, |this, cx| {
-                        if let Some(error) = error {
-                            this.error = Some(format!("{error:#}").into());
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .detach();
-            }));
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(OpenConnections), cx);
+            });
 
         let editing = matches!(self.stage, Stage::Form);
         let mut content = v_flex().gap(px(44.));
