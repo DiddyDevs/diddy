@@ -14,7 +14,6 @@ pub mod issue {
     pub const MESSAGE_SEARCH: u32 = 46;
     pub const EXPLORE_ROOMS: u32 = 47;
     pub const CREATE_SPACE: u32 = 48;
-    pub const NOTIFICATIONS_INBOX: u32 = 49;
 }
 
 /// The error every planned command returns. The text is shown to the user.

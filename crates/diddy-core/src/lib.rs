@@ -7,6 +7,7 @@ mod call;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
 mod keychain;
@@ -23,6 +24,7 @@ pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
+pub mod saved_messages;
 mod service;
 mod session;
 pub mod settings;
@@ -43,6 +45,7 @@ pub use encryption::{
 };
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
@@ -71,6 +74,7 @@ pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
 };
+pub use saved_messages::{SAVED_MESSAGES_LIMIT, SavedMessage};
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,

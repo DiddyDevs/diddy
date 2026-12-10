@@ -539,6 +539,8 @@ One line per file. Paths are relative to the repository root.
 - [`src/message_actions.rs`](../crates/diddy-core/src/message_actions.rs) — Plain-data `MessageRelations` on each event: grouped reactions, reply previews, thread summaries, edit/delete eligibility and power-level checks.
 - [`src/notifications.rs`](../crates/diddy-core/src/notifications.rs) — Push-rule notification handler: live/own/dedup/focus filters, title/body building.
 - [`src/room_notifications.rs`](../crates/diddy-core/src/room_notifications.rs) — Notification levels per room, account defaults, `@room` and keywords, all as Matrix push rules through the SDK's `NotificationSettings` (`CoreEvent::NotificationDefaults`).
+- [`src/inbox.rs`](../crates/diddy-core/src/inbox.rs) — Inbox > Notifications: pages of `GET /notifications` (all or highlights only) as plain `InboxNotification`s, local decryption, the plain-text body labels.
+- [`src/saved_messages.rs`](../crates/diddy-core/src/saved_messages.rs) — Saved messages in the previous client's `app.diddy.saved_messages` account data: parse, merge with removal markers, limits, read-change-write with a re-merge when another device wrote in between.
 - [`src/room_settings.rs`](../crates/diddy-core/src/room_settings.rs) — `RoomSettings` snapshot and its watcher, the power-level check per setting, and `change_room` (name, topic, avatar, main address, encryption, join rule, history visibility).
 - [`src/presence.rs`](../crates/diddy-core/src/presence.rs) — Presence presets ↔ Matrix states (DND as `unavailable` + account-data marker), persisted settings.
 - [`src/media.rs`](../crates/diddy-core/src/media.rs) — Authenticated media/thumbnail fetches with a 64 MiB process-wide LRU byte cache.
