@@ -18,6 +18,10 @@ use crate::components::{Glyph, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{self, ActiveTheme as _};
 
+/// What Diddy says about itself under the sign-in card, on the welcome page
+/// and in About.
+pub const TAGLINE: &str = "Pure Rust. Blazing Fast. No Rug.";
+
 /// Width of the sign-in card (folds `AuthCard` maxWidth).
 pub const CARD_WIDTH: Pixels = px(460.);
 /// Width of the form column inside the card.
@@ -220,7 +224,7 @@ fn footer(cx: &App) -> Div {
         .pb(px(8.))
         .text_size(px(13.))
         .text_color(theme.foreground)
-        .child("Based on Cinny")
+        .child(TAGLINE)
         .child(format!("v{}", env!("CARGO_PKG_VERSION")))
         .child("Powered by Matrix")
 }

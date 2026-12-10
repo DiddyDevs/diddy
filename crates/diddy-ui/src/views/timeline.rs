@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use diddy_core::{
     CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, PAGINATION_BATCH, RoomPermissions,
-    SendState, ThreadUnread, TimelineItem, TimelineUpdate, UserRef,
+    SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -21,6 +21,7 @@ use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::poll_card::PollCard;
 use crate::media_model::IMAGE_MAX;
 use crate::message_model::{Available, index_of_event, last_editable, message_text};
 
@@ -89,8 +90,12 @@ pub struct TimelineView {
     /// The right-click menu: where it opened and for which message.
     menu: Option<(Point<Pixels>, Box<EventItem>)>,
     picker: Option<ReactionPicker>,
+    /// Polls whose last vote could not be sent.
+    failed_votes: std::collections::HashSet<String>,
     /// Whether a page hides the room.
     covered: bool,
+    /// Which events the timeline settings hide.
+    filter: TimelineFilter,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -118,6 +123,15 @@ impl TimelineView {
         .detach();
 
         let handled_target = state.read(cx).event_target.as_ref().map_or(0, |t| t.seq);
+        cx.observe(&crate::settings::store(cx), |this, _, cx| {
+            let filter = TimelineFilter::from_settings(&crate::settings::current(cx));
+            if std::mem::replace(&mut this.filter, filter) != filter {
+                this.list.reset(this.items.len());
+                cx.notify();
+            }
+        })
+        .detach();
+
         let list = ListState::new(0, ListAlignment::Bottom, OVERDRAW);
         list.set_follow_mode(FollowMode::Tail);
         let view = cx.weak_entity();
@@ -149,7 +163,9 @@ impl TimelineView {
             permissions: RoomPermissions::default(),
             menu: None,
             picker: None,
+            failed_votes: Default::default(),
             covered: false,
+            filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
         }
     }
 
@@ -189,6 +205,37 @@ impl TimelineView {
                 .core()
                 .toggle_reaction(room_id, None, event_id, key);
             detach_logged(cx, request, "toggling the reaction");
+        }
+    }
+
+    fn vote(&mut self, event_id: String, answers: Vec<String>, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        self.failed_votes.remove(&event_id);
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .vote_poll(room_id, event_id.clone(), answers);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("voting failed: {err:#}");
+                this.update(cx, |this, cx| {
+                    this.failed_votes.insert(event_id);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn end_poll(&self, event_id: String, cx: &mut Context<Self>) {
+        if let Some(room_id) = self.room_id.clone() {
+            let request = self.state.read(cx).core().end_poll(room_id, event_id);
+            detach_logged(cx, request, "ending the poll");
         }
     }
 
@@ -344,6 +391,8 @@ impl TimelineView {
                 }
             }
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
+            MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
+            MessageAction::EndPoll => self.end_poll(event_id, cx),
         }
     }
 
@@ -655,12 +704,15 @@ impl TimelineView {
         let Some(item) = self.items.get(ix) else {
             return div().into_any_element();
         };
+        if !model::is_shown(&self.items, ix, &self.filter) {
+            return div().into_any_element();
+        }
         let theme = cx.theme().clone();
         match &item.kind {
             ItemKind::Event(event) => {
                 let event = event.clone();
                 let id = item.id.clone();
-                let group_start = is_group_start(&self.items, ix);
+                let group_start = is_group_start(&self.items, ix, &self.filter);
                 let rich = self.rich_text_for(id, &event);
                 self.render_event(ix, &event, group_start, rich, cx)
             }
@@ -903,7 +955,20 @@ impl TimelineView {
                     .min_w_0()
                     .children(header)
                     .children(quote)
-                    .child(render_content(event, rich, cx))
+                    .child(match &event.content {
+                        EventContent::Poll(poll) => PollCard {
+                            id: ElementId::named_usize("poll", ix),
+                            poll,
+                            me: self.state.read(cx).own_user_id(),
+                            can_vote: available.react,
+                            failed: event
+                                .event_id
+                                .as_ref()
+                                .is_some_and(|id| self.failed_votes.contains(id)),
+                        }
+                        .render(&theme, handler.clone()),
+                        _ => render_content(event, rich, cx),
+                    })
                     .children(chips)
                     .children(thread)
                     .children(actions)
@@ -996,6 +1061,8 @@ fn render_content(
         }
         EventContent::Media(media) => render_media(event, media, IMAGE_MAX.0, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
+        // Drawn by the row, which knows who may vote.
+        EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
         EventContent::Redacted => italic_line("Message deleted".into(), muted),
         EventContent::UnableToDecrypt => italic_line(
             "Unable to decrypt this message. Waiting for the key…".into(),

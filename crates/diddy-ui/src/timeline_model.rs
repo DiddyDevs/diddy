@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
-use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineItem, UserRef};
+use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef};
 
 /// Messages of one sender closer together than this share a header.
 pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
@@ -143,16 +143,32 @@ pub fn neighbours(change: &RowChange, new_len: usize) -> Range<usize> {
     start.saturating_sub(1)..(end + 1).min(new_len)
 }
 
+/// Whether the row at `ix` is drawn. Events the settings hide take no space,
+/// and a date divider only shows above a drawn event of its day.
+pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> bool {
+    match items.get(ix).map(|item| &item.kind) {
+        Some(ItemKind::Event(event)) => filter.shows(event),
+        Some(ItemKind::DateDivider { .. }) => items[ix + 1..]
+            .iter()
+            .take_while(|item| !matches!(item.kind, ItemKind::DateDivider { .. }))
+            .any(|item| matches!(&item.kind, ItemKind::Event(event) if filter.shows(event))),
+        Some(_) => true,
+        None => false,
+    }
+}
+
 /// Whether the event at `ix` starts a group, i.e. shows avatar and name.
 /// Only plain messages are grouped; state lines and virtual items stand alone.
-pub fn is_group_start(items: &[TimelineItem], ix: usize) -> bool {
+/// Hidden events in between do not count.
+pub fn is_group_start(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> bool {
     let Some(ItemKind::Event(event)) = items.get(ix).map(|item| &item.kind) else {
         return true;
     };
-    let Some(ix) = ix.checked_sub(1) else {
-        return true;
-    };
-    let Some(ItemKind::Event(previous)) = items.get(ix).map(|item| &item.kind) else {
+    let previous = items[..ix]
+        .iter()
+        .rev()
+        .find(|item| !matches!(&item.kind, ItemKind::Event(e) if !filter.shows(e)));
+    let Some(ItemKind::Event(previous)) = previous.map(|item| &item.kind) else {
         return true;
     };
     let groupable = |content: &EventContent| !matches!(content, EventContent::State(_));
@@ -303,6 +319,7 @@ mod tests {
         assert!(wants_newer_page(0, 0, 6));
     }
     use chrono::Utc;
+    use diddy_core::EventCategory;
     use diddy_core::{EventItem, MessageStyle, SendState};
 
     fn user(name: &str) -> UserRef {
@@ -330,6 +347,7 @@ mod tests {
                     formatted_html: None,
                     edited: false,
                 },
+                category: Default::default(),
                 relations: Default::default(),
             }),
         }
@@ -342,6 +360,12 @@ mod tests {
         }
         item
     }
+
+    const ALL: &TimelineFilter = &TimelineFilter {
+        hide_membership: false,
+        hide_profile: false,
+        show_hidden: true,
+    };
 
     fn ids(items: &[TimelineItem]) -> Vec<&str> {
         items.iter().map(|i| i.id.as_str()).collect()
@@ -500,10 +524,10 @@ mod tests {
             text("c", "bo", 61_000),
             text("d", "bo", 61_000 + GROUP_WINDOW_MS + 1),
         ];
-        assert!(is_group_start(&items, 0));
-        assert!(!is_group_start(&items, 1));
-        assert!(is_group_start(&items, 2));
-        assert!(is_group_start(&items, 3));
+        assert!(is_group_start(&items, 0, ALL));
+        assert!(!is_group_start(&items, 1, ALL));
+        assert!(is_group_start(&items, 2, ALL));
+        assert!(is_group_start(&items, 3, ALL));
     }
 
     #[test]
@@ -519,10 +543,45 @@ mod tests {
             state("s", "al", 2),
             text("c", "al", 3),
         ];
-        assert!(is_group_start(&items, 2));
-        assert!(is_group_start(&items, 3));
-        assert!(is_group_start(&items, 4));
-        assert!(is_group_start(&items, 99));
+        assert!(is_group_start(&items, 2, ALL));
+        assert!(is_group_start(&items, 3, ALL));
+        assert!(is_group_start(&items, 4, ALL));
+        assert!(is_group_start(&items, 99, ALL));
+    }
+
+    #[test]
+    fn hidden_events_neither_show_nor_break_groups() {
+        let divider = |id: &str| TimelineItem {
+            id: id.into(),
+            kind: ItemKind::DateDivider { timestamp_ms: 0 },
+        };
+        let mut items = vec![
+            divider("d1"),
+            state("join", "al", 0),
+            divider("d2"),
+            text("a", "al", 1),
+            state("topic", "al", 2),
+            text("b", "al", 3),
+        ];
+        if let ItemKind::Event(event) = &mut items[1].kind {
+            event.category = EventCategory::Membership;
+        }
+        if let ItemKind::Event(event) = &mut items[4].kind {
+            event.category = EventCategory::Hidden;
+        }
+        let filter = TimelineFilter {
+            hide_membership: true,
+            ..TimelineFilter::default()
+        };
+        // A day of hidden joins keeps no divider.
+        assert!(!is_shown(&items, 0, &filter));
+        assert!(!is_shown(&items, 1, &filter));
+        assert!(is_shown(&items, 2, &filter));
+        assert!(!is_shown(&items, 4, &filter));
+        // The hidden state line no longer splits Al's messages.
+        assert!(!is_group_start(&items, 5, &filter));
+        assert!(is_group_start(&items, 5, ALL));
+        assert!(is_shown(&items, 0, ALL));
     }
 
     #[test]
