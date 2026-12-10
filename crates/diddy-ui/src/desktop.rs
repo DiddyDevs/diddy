@@ -1,7 +1,8 @@
 use diddy_core::{RoomSummary, SessionState};
 use gpui::{App, SystemNotification, SystemNotificationAction};
 
-use crate::rail::{RailSelection, Unread};
+use crate::rail::Unread;
+use crate::state::Page;
 use crate::{APP_ID, AppState, show_main_window};
 
 pub(crate) fn init(cx: &mut App) {
@@ -28,10 +29,8 @@ pub(crate) fn init(cx: &mut App) {
         }
         if target == INVITES_TAG {
             let app = state.read(cx);
-            if matches!(app.session, SessionState::LoggedIn { .. }) && !app.invites.is_empty() {
-                state.update(cx, |state, cx| {
-                    state.select_rail(RailSelection::Invites, cx)
-                });
+            if matches!(app.session, SessionState::LoggedIn { .. }) {
+                state.update(cx, |state, cx| state.open_inbox(Some(Page::Invites), cx));
             }
             show_main_window(cx);
             return;

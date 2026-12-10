@@ -4,7 +4,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use diddy_core::{DeviceVerification, EncryptionStatus, RoomSummary, SpaceSummary};
+use diddy_core::{
+    DeviceVerification, EncryptionStatus, NotificationLevel, RoomSummary, SpaceSummary,
+};
+
+use crate::icons::Icon;
+
+use crate::state::Page;
 
 /// The entry selected in the space rail.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -14,8 +20,9 @@ pub enum RailSelection {
     Home,
     DirectMessages,
     Space(String),
-    /// Rooms the user is invited to. Only offered while there are any.
-    Invites,
+    /// Notifications, invites and saved messages; always offered, like the
+    /// previous client's Inbox.
+    Inbox,
 }
 
 /// Unread counters, summed over several rooms.
@@ -166,8 +173,8 @@ pub fn room_list<'a>(
             .filter(|room| room.is_direct)
             .map(|room| ListEntry::Room { room, depth: 0 })
             .collect(),
-        // Invites are not joined rooms; the sidebar lists them itself.
-        RailSelection::Invites => Vec::new(),
+        // The Inbox lists its pages, not rooms; the sidebar draws them itself.
+        RailSelection::Inbox => Vec::new(),
         RailSelection::Space(id) => {
             let spaces_by_id: HashMap<&str, &SpaceSummary> =
                 spaces.iter().map(|s| (s.id.as_str(), s)).collect();
@@ -298,7 +305,7 @@ pub fn empty_list(
         RailSelection::DirectMessages => {
             (!rooms.iter().any(|room| room.is_direct)).then_some(EmptyList::DirectMessages)
         }
-        RailSelection::Space(_) | RailSelection::Invites => None,
+        RailSelection::Space(_) | RailSelection::Inbox => None,
     }
 }
 
@@ -331,17 +338,69 @@ pub fn unread_for(
                 unread = aggregate(space, &rooms_by_id, &spaces_by_id);
             }
         }
-        RailSelection::Invites => {}
+        RailSelection::Inbox => {}
     }
     unread
 }
 
-/// Every invite counts like a mention, on its own rail entry only. As in
-/// Cinny, invites are not part of the unread total in the title and tray.
+/// Every invite counts like a mention, on the Inbox's "Invites" row only. As
+/// in Cinny, invites are not part of the unread total in the title and tray.
 pub fn invite_badge(invites: usize) -> Unread {
     Unread {
         notifications: invites as u64,
         highlights: invites as u64,
+    }
+}
+
+/// The rows of the Inbox list, in the previous client's order
+/// (`app/pages/client/inbox/Inbox.tsx`).
+pub const INBOX_PAGES: [Page; 3] = [Page::Notifications, Page::Invites, Page::Saved];
+
+/// Whether `page` is one of the Inbox's.
+pub fn is_inbox_page(page: &Page) -> bool {
+    INBOX_PAGES.contains(page)
+}
+
+/// Label of an Inbox row, also the title of its page.
+pub fn inbox_page_title(page: &Page) -> Option<&'static str> {
+    match page {
+        Page::Notifications => Some("Notifications"),
+        Page::Invites => Some("Invites"),
+        Page::Saved => Some("Saved"),
+        _ => None,
+    }
+}
+
+/// What the Inbox tile opens: the Inbox page shown last, as the previous
+/// client remembers it; the first time, Invites while there are any and
+/// Notifications otherwise.
+pub fn inbox_page_to_open(last: Option<&Page>, invites: usize) -> Page {
+    match last {
+        Some(page) if is_inbox_page(page) => page.clone(),
+        _ if invites > 0 => Page::Invites,
+        _ => Page::Notifications,
+    }
+}
+
+/// The badge of the Inbox tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InboxBadge {
+    None,
+    /// The number of invites, in the mention colour.
+    Invites(usize),
+    /// No invites, but a mention is unread somewhere.
+    MentionDot,
+}
+
+/// The Inbox badge of the previous client: the invite count, or without
+/// invites a dot for an unread mention in any room, muted ones included.
+pub fn inbox_badge(invites: usize, rooms: &[RoomSummary]) -> InboxBadge {
+    if invites > 0 {
+        InboxBadge::Invites(invites)
+    } else if rooms.iter().any(|room| room.unread_highlights > 0) {
+        InboxBadge::MentionDot
+    } else {
+        InboxBadge::None
     }
 }
 
@@ -418,7 +477,7 @@ pub fn title<'a>(selection: &RailSelection, spaces: &'a [SpaceSummary]) -> &'a s
     match selection {
         RailSelection::Home => "Home",
         RailSelection::DirectMessages => "Direct messages",
-        RailSelection::Invites => "Invites",
+        RailSelection::Inbox => "Inbox",
         RailSelection::Space(id) => spaces
             .iter()
             .find(|space| &space.id == id)
@@ -437,6 +496,29 @@ pub fn looks_like_user_id(input: &str) -> bool {
             !local.is_empty() && !server.is_empty() && !input.trim().contains(char::is_whitespace)
         }
         None => false,
+    }
+}
+
+/// The icon at the start of a room row, from its type and join rule, like
+/// the previous client's `getRoomIconSrc`: a speaker for call rooms, a hash
+/// otherwise, each with a globe when anyone can join.
+pub fn room_icon(room: &RoomSummary) -> Icon {
+    match (room.is_call_room, room.is_public) {
+        (true, true) => Icon::VolumeHighGlobe,
+        (true, false) => Icon::VolumeHigh,
+        (false, true) => Icon::HashGlobe,
+        (false, false) => Icon::Hash,
+    }
+}
+
+/// The bell after a room's name when its notification setting is not the
+/// account default (the previous client's `getRoomNotificationModeIcon`).
+pub fn notification_bell(level: NotificationLevel) -> Option<Icon> {
+    match level {
+        NotificationLevel::Default => None,
+        NotificationLevel::AllMessages => Some(Icon::BellRing),
+        NotificationLevel::MentionsOnly => Some(Icon::BellPing),
+        NotificationLevel::Mute => Some(Icon::BellMute),
     }
 }
 
@@ -534,6 +616,35 @@ mod tests {
 
     use super::*;
     use diddy_core::NotificationLevel;
+
+    #[test]
+    fn room_icons_follow_type_and_join_rule() {
+        let mut room = RoomSummary::default();
+        assert_eq!(room_icon(&room), Icon::Hash);
+        room.is_public = true;
+        assert_eq!(room_icon(&room), Icon::HashGlobe);
+        room.is_call_room = true;
+        assert_eq!(room_icon(&room), Icon::VolumeHighGlobe);
+        room.is_public = false;
+        assert_eq!(room_icon(&room), Icon::VolumeHigh);
+    }
+
+    #[test]
+    fn only_a_room_setting_shows_a_bell() {
+        assert_eq!(notification_bell(NotificationLevel::Default), None);
+        assert_eq!(
+            notification_bell(NotificationLevel::AllMessages),
+            Some(Icon::BellRing)
+        );
+        assert_eq!(
+            notification_bell(NotificationLevel::MentionsOnly),
+            Some(Icon::BellPing)
+        );
+        assert_eq!(
+            notification_bell(NotificationLevel::Mute),
+            Some(Icon::BellMute)
+        );
+    }
 
     fn room(id: &str, parents: &[&str], direct: bool, unread: (u64, u64)) -> RoomSummary {
         RoomSummary {
@@ -651,7 +762,7 @@ mod tests {
         // A space keeps its own line; invites are hidden when there are none.
         let space = RailSelection::Space("!top".into());
         assert_eq!(empty_list(&space, &[], &spaces), None);
-        assert_eq!(empty_list(&RailSelection::Invites, &[], &[]), None);
+        assert_eq!(empty_list(&RailSelection::Inbox, &[], &[]), None);
     }
 
     #[test]
@@ -920,11 +1031,11 @@ mod tests {
     }
 
     #[test]
-    fn invites_list_no_rooms_and_count_as_mentions() {
+    fn inbox_lists_no_rooms_and_invites_count_as_mentions() {
         let (rooms, spaces) = fixture();
-        let list = room_list(&RailSelection::Invites, &rooms, &spaces, &HashSet::new());
+        let list = room_list(&RailSelection::Inbox, &rooms, &spaces, &HashSet::new());
         assert!(list.is_empty());
-        assert!(unread_for(&RailSelection::Invites, &rooms, &spaces).is_empty());
+        assert!(unread_for(&RailSelection::Inbox, &rooms, &spaces).is_empty());
         assert_eq!(
             invite_badge(2),
             Unread {
@@ -933,6 +1044,53 @@ mod tests {
             }
         );
         assert!(invite_badge(0).is_empty());
+    }
+
+    #[test]
+    fn inbox_rows_keep_the_previous_order_and_wording() {
+        let titles: Vec<_> = INBOX_PAGES
+            .iter()
+            .map(|page| inbox_page_title(page).unwrap())
+            .collect();
+        assert_eq!(titles, ["Notifications", "Invites", "Saved"]);
+        assert!(INBOX_PAGES.iter().all(is_inbox_page));
+        assert!(!is_inbox_page(&Page::Explore));
+        assert!(!is_inbox_page(&Page::Lobby("!s".into())));
+        assert_eq!(inbox_page_title(&Page::Explore), None);
+    }
+
+    #[test]
+    fn inbox_opens_invites_while_there_are_any() {
+        assert_eq!(inbox_page_to_open(None, 0), Page::Notifications);
+        assert_eq!(inbox_page_to_open(None, 3), Page::Invites);
+        // The page shown last wins, invites or not.
+        assert_eq!(inbox_page_to_open(Some(&Page::Saved), 3), Page::Saved);
+        assert_eq!(
+            inbox_page_to_open(Some(&Page::Notifications), 1),
+            Page::Notifications
+        );
+        assert_eq!(inbox_page_to_open(Some(&Page::Invites), 0), Page::Invites);
+        // A page outside the Inbox is not remembered for it.
+        assert_eq!(inbox_page_to_open(Some(&Page::Explore), 2), Page::Invites);
+    }
+
+    #[test]
+    fn inbox_badge_counts_invites_else_marks_a_mention() {
+        let rooms = vec![
+            room("!quiet", &[], false, (4, 0)),
+            room("!mention", &["!top"], false, (2, 1)),
+        ];
+        assert_eq!(inbox_badge(2, &rooms), InboxBadge::Invites(2));
+        assert_eq!(inbox_badge(0, &rooms), InboxBadge::MentionDot);
+        // Plain unread messages are no news for the Inbox.
+        assert_eq!(inbox_badge(0, &rooms[..1]), InboxBadge::None);
+        assert_eq!(inbox_badge(0, &[]), InboxBadge::None);
+        // A muted room's mention still counts.
+        let muted = RoomSummary {
+            notification_level: NotificationLevel::Mute,
+            ..room("!muted", &[], true, (1, 1))
+        };
+        assert_eq!(inbox_badge(0, &[muted]), InboxBadge::MentionDot);
     }
 
     #[test]
@@ -948,7 +1106,7 @@ mod tests {
         let sub = RailSelection::Space("!sub".into());
         assert_eq!(showing("!c", sub.clone()), sub);
         assert_eq!(
-            showing("!dm", RailSelection::Invites),
+            showing("!dm", RailSelection::Inbox),
             RailSelection::DirectMessages
         );
     }

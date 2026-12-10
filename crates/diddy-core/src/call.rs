@@ -153,6 +153,21 @@ impl Core {
         self.run(async move { core.with_call(|call| call.set_deafened(deafened)) })
     }
 
+    /// Sets how loud `member_id`'s voice (or with `screen_share` their screen
+    /// share) plays for us, 0 to 1 (#88). Local playback only, nothing is
+    /// sent; it lasts until we leave the call.
+    pub fn set_call_participant_volume(
+        &self,
+        member_id: String,
+        screen_share: bool,
+        volume: f32,
+    ) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            core.with_call(|call| call.set_participant_volume(member_id, screen_share, volume))
+        })
+    }
+
     /// Plays a soundboard clip into the call we are in and to us. Fails with a
     /// message fit for the user: one clip at a time, a second apart, and none
     /// while deafened.
@@ -759,6 +774,15 @@ impl CallHandle {
     }
 
     fn stop_screen_share(&self) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    fn set_participant_volume(
+        &self,
+        _member_id: String,
+        _screen_share: bool,
+        _volume: f32,
+    ) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 }
