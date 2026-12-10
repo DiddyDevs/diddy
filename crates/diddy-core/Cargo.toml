@@ -25,6 +25,7 @@ matrix-rtc-call.workspace = true
 # so one has to be installed explicitly before the first TLS connection.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 matrix-sdk.workspace = true
+matrix-sdk-base.workspace = true
 matrix-sdk-ui.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process"] }
 async-channel.workspace = true

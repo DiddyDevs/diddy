@@ -1859,6 +1859,7 @@ dependencies = [
  "keyring",
  "matrix-rtc-call",
  "matrix-sdk",
+ "matrix-sdk-base",
  "matrix-sdk-ui",
  "mime",
  "mime_guess",

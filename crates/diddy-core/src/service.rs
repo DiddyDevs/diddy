@@ -13,7 +13,10 @@ use matrix_sdk::ruma::{
 use matrix_sdk::{Client, SessionChange};
 use matrix_sdk_ui::sync_service::{self, SyncService};
 use tokio::runtime::Runtime;
-use tokio::sync::{Mutex, broadcast::error::RecvError};
+use tokio::sync::{
+    Mutex,
+    broadcast::error::{RecvError, TryRecvError},
+};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -46,6 +49,10 @@ pub use timelines::PAGINATION_BATCH;
 
 /// How long logging out of an OAuth session waits for a fresh access token.
 const REFRESH_BEFORE_LOGOUT: Duration = Duration::from_secs(10);
+
+/// How long the room list waits after new unread counts before it is rebuilt,
+/// so that the counts of one sync response are shown together.
+const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -542,8 +549,31 @@ impl Core {
 
     async fn watch_rooms(self, client: Client) {
         let mut updates = client.subscribe_to_all_room_updates();
+        // The SDK counts unread messages itself (see `room_state::select_counts`)
+        // once the event cache has processed a sync response, which is after
+        // the response went out as a room update.
+        let mut infos = client.room_info_notable_update_receiver();
         self.emit_room_state(&client).await;
-        while let Ok(_) | Err(RecvError::Lagged(_)) = updates.recv().await {
+        loop {
+            tokio::select! {
+                update = updates.recv() => match update {
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                },
+                info = infos.recv() => match info {
+                    Ok(info) if !room_state::counts_may_have_changed(info.reasons) => continue,
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        // A sync response changes the counts of many rooms in a
+                        // row; show them once.
+                        tokio::time::sleep(COUNT_UPDATE_DELAY).await;
+                        while !matches!(
+                            infos.try_recv(),
+                            Err(TryRecvError::Empty | TryRecvError::Closed)
+                        ) {}
+                    }
+                    Err(RecvError::Closed) => break,
+                },
+            }
             self.emit_room_state(&client).await;
         }
     }
