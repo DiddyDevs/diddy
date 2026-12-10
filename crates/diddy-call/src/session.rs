@@ -773,6 +773,7 @@ impl Actor {
                     .find(|p| p.member_id == member)
                     .map(|p| p.user_id)
                     .unwrap_or_default();
+                call.set_constraints(member, kind, model::remote_video_constraints());
                 let slot = FrameSlot::new();
                 let task_slot = slot.clone();
                 let task = tokio::spawn(async move {
