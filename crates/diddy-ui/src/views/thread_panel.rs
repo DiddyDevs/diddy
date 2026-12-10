@@ -624,7 +624,7 @@ impl ThreadPanel {
         let available = Available::for_event(event, self.permissions, true);
         let handler = self.action_handler(event, cx);
         let group = SharedString::from(format!("thread-message-{ix}"));
-        let time = model::local_clock_label(event.timestamp_ms);
+        let time = model::local_message_time_label(event.timestamp_ms);
 
         let content: AnyElement = match &event.content {
             EventContent::Message {

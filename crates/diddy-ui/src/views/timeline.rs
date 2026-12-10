@@ -906,12 +906,12 @@ impl TimelineView {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(text.clone())
-                .child(model::local_clock_label(event.timestamp_ms))
+                .child(model::local_message_time_label(event.timestamp_ms))
                 .into_any_element();
         }
 
         let sending = event.send_state == SendState::Sending;
-        let time = model::local_clock_label(event.timestamp_ms);
+        let time = model::local_message_time_label(event.timestamp_ms);
 
         let gutter = if group_start {
             div().w(GUTTER).flex_none().pt(px(2.)).child(

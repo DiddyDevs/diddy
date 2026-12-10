@@ -13,6 +13,7 @@ mod developer;
 mod devices;
 mod emojis;
 pub(crate) mod kit;
+mod local_backup;
 mod notifications;
 mod plugins;
 mod profile;
@@ -145,6 +146,7 @@ pub struct SettingsView {
     pub(super) notifications: notifications::NotificationsState,
     pub(super) account: account::AccountState,
     pub(super) devices_page: devices::DevicesState,
+    pub(super) local_backup: local_backup::LocalBackupState,
     pub(super) developer: developer::DeveloperState,
     pub(super) appearance: appearance::AppearanceState,
     pub(super) chat: chat::ChatState,
@@ -219,6 +221,7 @@ impl SettingsView {
             notifications,
             account,
             devices_page: devices::DevicesState::default(),
+            local_backup: local_backup::LocalBackupState::new(window, cx),
             developer,
             appearance: appearance::AppearanceState::new(window, cx),
             chat: chat::ChatState::new(window, cx),
@@ -247,6 +250,7 @@ impl SettingsView {
         self.devices.update(cx, DevicePicker::refresh);
         self.account.refresh(&self.state, window, cx);
         self.devices_page.refresh(&self.state, cx);
+        self.local_backup.reset(window, cx);
         self.notifications.refresh(&self.state, cx);
         self.emojis.refresh(&self.state, cx);
         self.soundboard.refresh(cx);

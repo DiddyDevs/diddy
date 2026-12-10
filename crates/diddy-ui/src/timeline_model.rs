@@ -430,6 +430,12 @@ pub fn local_header_time_label(timestamp_ms: u64) -> String {
     })
 }
 
+/// The time of a state line or a thread message: the same words as a
+/// message header.
+pub fn local_message_time_label(timestamp_ms: u64) -> String {
+    local_header_time_label(timestamp_ms)
+}
+
 /// The tooltip of a header time: see [`full_time_label`].
 pub fn local_full_time_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| {
