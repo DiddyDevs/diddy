@@ -79,7 +79,7 @@ pub use membership::{
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
-    ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
+    ThreadSummary, can_delete_message, is_pinned, quote_snippet, strip_reply_fallback,
 };
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
