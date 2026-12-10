@@ -4,6 +4,7 @@ use diddy_core::settings::{Accent, Settings, ThemeMode};
 use gpui::{App, Global, Hsla, Window, WindowAppearance, rgb};
 
 use crate::settings;
+use crate::theme_data::{THEMES, ThemeDef};
 
 /// Browser-style default: 16 px is 100 % text size.
 const BASE_REM_PX: f32 = 16.;
@@ -167,113 +168,118 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
+    /// The previous client's default light theme.
     pub fn light(accent: Option<Hsla>) -> Self {
-        let primary = accent.unwrap_or_else(|| rgb(0x1858d5).into());
-        let (hover, active) = match accent {
-            Some(_) => (primary.opacity(0.9), primary.opacity(0.8)),
-            None => (rgb(0x164fc0).into(), rgb(0x144bb5).into()),
-        };
-        Self {
-            dark: false,
-            window: rgb(0xf2f2f2).into(),
-            background: rgb(0xffffff).into(),
-            foreground: rgb(0x000000).into(),
-            muted_foreground: rgba_of(0x000000, 0.6),
-            border: rgba_of(0x000000, 0.09),
-            popover: rgb(0xffffff).into(),
-            sidebar: mix(0xf2f2f2, 0xffffff, 0.45),
-            sidebar_foreground: rgb(0x000000).into(),
-            sidebar_border: rgba_of(0x000000, 0.09),
-            list_hover: rgba_of(0x000000, 0.045),
-            list_active: rgba_of(0x000000, 0.06),
-            surface_variant: rgb(0xf2f2f2).into(),
-            surface_variant_line: rgb(0xcccccc).into(),
-            secondary: rgb(0xd9d9d9).into(),
-            secondary_hover: rgb(0xcccccc).into(),
-            secondary_active: rgb(0xbfbfbf).into(),
-            secondary_line: rgb(0xb2b2b2).into(),
-            card_line: rgb(0xd9d9d9).into(),
-            link: gpui::hsla(213. / 360., 1., 0.45, 1.),
-            primary,
-            primary_hover: hover,
-            primary_active: active,
-            primary_foreground: rgb(0xffffff).into(),
-            primary_container: rgb(0xe8eefb).into(),
-            primary_on_container: rgb(0x113e95).into(),
-            ghost_hover: rgba_of(0x000000, 0.045),
-            ghost_active: rgba_of(0x000000, 0.08),
-            input_background: rgb(0xf2f2f2).into(),
-            input_border: rgb(0xcccccc).into(),
-            ring: primary.opacity(0.55),
-            selection: primary.opacity(0.24),
-            danger: rgb(0xc40e0e).into(),
-            danger_foreground: rgb(0xffffff).into(),
-            success: rgb(0x00844c).into(),
-            warning: rgb(0xa85400).into(),
-            shadow: rgba_of(0x000000, 0.1),
-        }
+        Self::from_def(def("light"), accent)
     }
 
+    /// The previous client's default dark theme.
     pub fn dark(accent: Option<Hsla>) -> Self {
-        let primary = accent.unwrap_or_else(|| rgb(0xbdb6ec).into());
-        let (hover, active) = match accent {
+        Self::from_def(def("dark"), accent)
+    }
+
+    /// Builds the palette of one of the previous client's themes from its
+    /// folds colour tokens ([`ThemeDef::tokens`]); what folds derives per kind
+    /// (hover fills, hairlines, shadows) follows `index.css`. `accent`
+    /// replaces the primary colour.
+    pub fn from_def(def: &ThemeDef, accent: Option<Hsla>) -> Self {
+        let t = |index: usize| -> Hsla { rgb(def.tokens[index]).into() };
+        let dark = def.dark;
+        // Token groups in the order of folds' contract.
+        const BACKGROUND: usize = 0;
+        const SURFACE: usize = 5;
+        const VARIANT: usize = 10;
+        const PRIMARY: usize = 15;
+        const SECONDARY: usize = 25;
+        const SUCCESS: usize = 35;
+        const WARNING: usize = 45;
+        const CRITICAL: usize = 55;
+
+        let primary = accent.unwrap_or_else(|| t(PRIMARY));
+        let (primary_hover, primary_active) = match accent {
             Some(_) => (primary.opacity(0.9), primary.opacity(0.8)),
-            None => (rgb(0xb2aae9).into(), rgb(0xada3e8).into()),
+            None => (t(PRIMARY + 1), t(PRIMARY + 2)),
         };
-        let on_primary = match accent {
+        let primary_foreground = match accent {
             Some(_) => rgb(0xffffff).into(),
-            None => rgb(0x2c2843).into(),
+            None => t(PRIMARY + 4),
         };
+        // `--diddy-*` tokens that only depend on the kind of theme.
+        let (ink, hover, active, list_active, border, shadow, ring, selection, link) = if dark {
+            (
+                0xffffff,
+                0.06,
+                0.10,
+                rgba_of(0xf2f2f2, 0.10),
+                rgba_of(0xffffff, 0.08),
+                rgba_of(0x000000, 0.28),
+                0.65,
+                0.34,
+                gpui::hsla(213. / 360., 1., 0.80, 1.),
+            )
+        } else {
+            (
+                0x000000,
+                0.045,
+                0.08,
+                rgba_of(0x000000, 0.06),
+                rgba_of(0x000000, 0.09),
+                rgba_of(0x000000, 0.1),
+                0.55,
+                0.24,
+                gpui::hsla(213. / 360., 1., 0.45, 1.),
+            )
+        };
+        let window = def.tokens[BACKGROUND];
+        let background = def.tokens[SURFACE];
         Self {
-            dark: true,
-            window: rgb(0x1a1a1a).into(),
-            background: rgb(0x262626).into(),
-            foreground: rgb(0xf2f2f2).into(),
-            muted_foreground: rgba_of(0xf2f2f2, 0.6),
-            border: rgba_of(0xffffff, 0.08),
-            popover: rgb(0x262626).into(),
-            sidebar: mix(0x1a1a1a, 0x262626, 0.45),
-            sidebar_foreground: rgb(0xf2f2f2).into(),
-            sidebar_border: rgba_of(0xffffff, 0.08),
-            list_hover: rgba_of(0xffffff, 0.06),
-            list_active: rgba_of(0xf2f2f2, 0.10),
-            surface_variant: rgb(0x333333).into(),
-            surface_variant_line: rgb(0x595959).into(),
-            secondary: rgb(0x404040).into(),
-            secondary_hover: rgb(0x4d4d4d).into(),
-            secondary_active: rgb(0x595959).into(),
-            secondary_line: rgb(0x666666).into(),
-            card_line: rgb(0x4d4d4d).into(),
-            link: gpui::hsla(213. / 360., 1., 0.80, 1.),
+            dark,
+            window: t(BACKGROUND),
+            background: t(SURFACE),
+            foreground: t(SURFACE + 4),
+            muted_foreground: t(SURFACE + 4).opacity(0.6),
+            border,
+            popover: t(SURFACE),
+            sidebar: mix(window, background, 0.45),
+            sidebar_foreground: t(SURFACE + 4),
+            sidebar_border: border,
+            list_hover: rgba_of(ink, hover),
+            list_active,
+            surface_variant: t(VARIANT),
+            surface_variant_line: t(VARIANT + 3),
+            secondary: t(SECONDARY + 5),
+            secondary_hover: t(SECONDARY + 6),
+            secondary_active: t(SECONDARY + 7),
+            secondary_line: t(SECONDARY + 8),
+            card_line: t(SURFACE + 3),
+            link,
             primary,
-            primary_hover: hover,
-            primary_active: active,
-            primary_foreground: on_primary,
-            primary_container: rgb(0x413c65).into(),
-            primary_on_container: rgb(0xe3e1f7).into(),
-            ghost_hover: rgba_of(0xffffff, 0.06),
-            ghost_active: rgba_of(0xffffff, 0.10),
-            input_background: rgb(0x333333).into(),
-            input_border: rgb(0x595959).into(),
-            ring: primary.opacity(0.65),
-            selection: primary.opacity(0.34),
-            danger: rgb(0xe69d9d).into(),
-            danger_foreground: rgb(0x401c1c).into(),
-            success: rgb(0x85e0ba).into(),
-            warning: rgb(0xe3ba91).into(),
-            shadow: rgba_of(0x000000, 0.28),
+            primary_hover,
+            primary_active,
+            primary_foreground,
+            primary_container: t(PRIMARY + 5),
+            primary_on_container: t(PRIMARY + 9),
+            ghost_hover: rgba_of(ink, hover),
+            ghost_active: rgba_of(ink, active),
+            input_background: t(VARIANT),
+            input_border: t(VARIANT + 3),
+            ring: primary.opacity(ring),
+            selection: primary.opacity(selection),
+            danger: t(CRITICAL),
+            danger_foreground: t(CRITICAL + 4),
+            success: t(SUCCESS),
+            warning: t(WARNING),
+            shadow,
         }
     }
 
     /// The palette for the user's settings. `appearance` is the OS setting,
     /// used only when the mode is [`ThemeMode::System`].
     pub fn resolve(settings: &Settings, appearance: WindowAppearance) -> Self {
-        let accent = accent_color(settings.accent);
-        if is_dark(settings.theme_mode, appearance) {
-            Self::dark(accent)
-        } else {
-            Self::light(accent)
-        }
+        Self::from_def(
+            theme_for(settings, appearance),
+            accent_color(settings.accent),
+        )
     }
 
     /// The sender / avatar colour of a Matrix ID or room ID: one of eight
@@ -309,6 +315,33 @@ impl Theme {
         let mut color = self.muted_foreground;
         color.a *= 0.8;
         color
+    }
+}
+
+/// The definition of the theme with this id; the default dark theme for
+/// unknown ids (a settings file of a newer version).
+pub fn def(id: &str) -> &'static ThemeDef {
+    THEMES.iter().find(|def| def.id == id).unwrap_or_else(|| {
+        THEMES
+            .iter()
+            .find(|def| def.id == diddy_core::settings::THEME_DARK)
+            .expect("the dark theme exists")
+    })
+}
+
+/// The theme the settings ask for: with "Match System Appearance" the light
+/// or dark theme of the operating system's appearance, otherwise the chosen
+/// one.
+pub fn theme_for(settings: &Settings, appearance: WindowAppearance) -> &'static ThemeDef {
+    match settings.theme_mode {
+        ThemeMode::System => {
+            if is_dark(ThemeMode::System, appearance) {
+                def(&settings.dark_theme)
+            } else {
+                def(&settings.light_theme)
+            }
+        }
+        ThemeMode::Light | ThemeMode::Dark => def(&settings.theme),
     }
 }
 
