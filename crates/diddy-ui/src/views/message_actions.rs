@@ -9,15 +9,18 @@ use std::rc::Rc;
 use diddy_core::{EventItem, ReactionGroup, ReplyPreview, ReplyState, ThreadSummary, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, Hsla, Pixels, Point,
-    SharedString, Subscription, Window, anchored, deferred, div, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
+    FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Subscription, Window, anchored,
+    deferred, div, px,
 };
 
 use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon, v_flex};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::message_model::{Available, reaction_tooltip, thread_reply_label};
-use crate::theme::{Theme, font_size};
+use crate::profile_model::name_color;
+use crate::state::AppState;
+use crate::theme::{ActiveTheme as _, Theme, font_size};
 
 /// What the user asked for on one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -338,6 +341,7 @@ pub fn reply_quote(
     reply: &ReplyPreview,
     handler: &ActionHandler,
     theme: &Theme,
+    cx: &App,
 ) -> AnyElement {
     let (who, who_id, text) = match &reply.state {
         ReplyState::Ready {
@@ -354,7 +358,8 @@ pub fn reply_quote(
     };
     let event_id = reply.event_id.clone();
     let handler = handler.clone();
-    let color = theme.user_color(&who_id);
+    let profile = AppState::global(cx).read(cx).profile(&who_id);
+    let color = name_color(&who_id, profile, theme);
     h_flex()
         .id(ElementId::NamedInteger("reply-quote".into(), row as u64))
         .relative()

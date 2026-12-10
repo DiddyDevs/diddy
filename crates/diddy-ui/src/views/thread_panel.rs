@@ -605,7 +605,7 @@ impl ThreadPanel {
             .relations
             .in_reply_to
             .as_ref()
-            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme));
+            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme, cx));
         let chips = actions::reaction_chips(
             ix,
             &event.relations.reactions,
@@ -658,6 +658,7 @@ impl ThreadPanel {
                 .size(AVATAR_SIZE)
                 .child(
                     Avatar::new(event.sender.name.clone())
+                        .seed(event.sender.id.clone())
                         .image(event.sender.avatar_url.clone())
                         .size(AVATAR_SIZE),
                 ),

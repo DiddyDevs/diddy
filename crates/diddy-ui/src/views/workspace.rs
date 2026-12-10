@@ -9,6 +9,7 @@ use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
+use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
@@ -23,6 +24,7 @@ use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 mod actions;
 mod membership;
 mod pages;
+mod profiles;
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -60,6 +62,8 @@ pub struct Workspace {
     sticker_picker: Option<Entity<StickerPicker>>,
     /// The pages shown in place of the room.
     pages: pages::Pages,
+    /// The profile card of the user whose name was clicked.
+    profile_card: Option<Entity<ProfileCard>>,
 }
 
 impl Workspace {
@@ -194,6 +198,7 @@ impl Workspace {
             voice,
             sticker_picker: None,
             pages: Default::default(),
+            profile_card: None,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -813,7 +818,7 @@ impl Render for Workspace {
             .child(self.room_menu.clone())
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
-            .children(self.render_profile_dialog())
+            .children(self.profile_card.clone())
             .children(self.viewer.clone())
     }
 }

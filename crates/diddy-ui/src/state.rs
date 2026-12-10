@@ -4,15 +4,10 @@ use std::time::Instant;
 
 use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
-<<<<<<< HEAD
     ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
     InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary,
-    SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, VerificationFlow,
-    VerificationStage,
-=======
-    Core, CoreEvent, EncryptionStatus, PresenceSettings, RoomSummary, SessionState, SpaceSummary,
-    SyncState, UserPresence, UserProfile, VerificationFlow, VerificationStage,
->>>>>>> 5d248f1 (WIP: Profile card, profile editor and name colours)
+    SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, UserProfile,
+    VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -406,17 +401,9 @@ impl AppState {
                 }
                 if let SessionState::LoggedIn { user_id, .. } = &session {
                     self.session_expired = false;
-                    let request = self.core.user_avatar_url(user_id.clone());
-                    cx.spawn(async move |this, cx| {
-                        if let Ok(url) = request.await {
-                            this.update(cx, |state, cx| {
-                                state.own_avatar_url = url;
-                                cx.notify();
-                            })
-                            .ok();
-                        }
-                    })
-                    .detach();
+                    // Name, picture and name colour; the answer is applied
+                    // below like any other profile.
+                    self.request_profile(user_id.clone(), false, cx);
                 }
                 self.session = session;
             }
@@ -537,23 +524,19 @@ impl AppState {
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }
-<<<<<<< HEAD
+            CoreEvent::Profile { user_id, profile } => {
+                // No avatar can also mean the server did not answer, then the
+                // known one stays.
+                if self.own_user_id() == Some(user_id.as_str()) && profile.matrix_loaded {
+                    self.own_avatar_url = profile.avatar_url.clone();
+                }
+                self.profiles.insert(user_id, profile);
+            }
             CoreEvent::Timeline { .. }
             | CoreEvent::Typing { .. }
             | CoreEvent::Thread { .. }
             | CoreEvent::Members { .. }
             | CoreEvent::RoomSettings(_) => {
-=======
-            CoreEvent::Profile { user_id, profile } => {
-                // No avatar can also mean the server did not answer, so the
-                // known one stays.
-                if self.own_user_id() == Some(user_id.as_str()) && profile.avatar_url.is_some() {
-                    self.own_avatar_url = profile.avatar_url.clone();
-                }
-                self.profiles.insert(user_id, profile);
-            }
-            CoreEvent::Timeline { .. } | CoreEvent::Typing { .. } | CoreEvent::Thread { .. } => {
->>>>>>> 5d248f1 (WIP: Profile card, profile editor and name colours)
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;

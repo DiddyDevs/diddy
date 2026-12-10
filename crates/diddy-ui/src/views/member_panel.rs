@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use diddy_core::{Core, CoreEvent, RoomMembers};
+use diddy_core::{Core, CoreEvent, RoomMembers, UserRef};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Entity, EventEmitter, FontWeight, Pixels, SharedString, UniformListScrollHandle,
@@ -21,10 +21,8 @@ const ROW_HEIGHT: Pixels = px(40.);
 pub enum MemberPanelEvent {
     Close,
     Invite,
-    /// A member was clicked. Profile cards will hang off this.
-    MemberClicked {
-        user_id: String,
-    },
+    /// A member was clicked; their profile card opens.
+    MemberClicked(UserRef),
 }
 
 pub struct MemberPanel {
@@ -147,6 +145,11 @@ impl MemberPanel {
                             Some(presence) => avatar.presence(presence),
                             None => avatar,
                         };
+                        let user = UserRef {
+                            id: user_id,
+                            name: name.clone(),
+                            avatar_url: member.avatar_url.clone(),
+                        };
                         let panel = panel.clone();
                         h_flex()
                             .id(("member", index))
@@ -177,10 +180,10 @@ impl MemberPanel {
                                     .child(label)
                             }))
                             .on_click(move |_, _, cx| {
-                                let user_id = user_id.clone();
+                                let user = user.clone();
                                 panel
                                     .update(cx, |_, cx| {
-                                        cx.emit(MemberPanelEvent::MemberClicked { user_id })
+                                        cx.emit(MemberPanelEvent::MemberClicked(user))
                                     })
                                     .ok();
                             })

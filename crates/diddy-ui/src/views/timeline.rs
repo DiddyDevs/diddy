@@ -11,8 +11,9 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, FollowMode, ListAlignment, ListScrollEvent,
-    ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window, div, list, px,
+    AnyElement, ElementId, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment,
+    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
+    div, list, px,
 };
 
 use super::media_message::render_media;
@@ -551,14 +552,21 @@ impl TimelineView {
         let sending = event.send_state == SendState::Sending;
         let time = model::local_clock_label(event.timestamp_ms);
 
-        let sender_color = theme.user_color(&event.sender.id);
         let gutter = if group_start {
             div().w(GUTTER).flex_none().pt(px(2.)).child(
-                Avatar::new(event.sender.name.clone())
-                    .seed(event.sender.id.clone())
-                    .image(event.sender.avatar_url.clone())
-                    .person()
-                    .size(AVATAR_SIZE),
+                actions::sender_link(
+                    ElementId::named_usize("sender-avatar", ix),
+                    &event.sender,
+                    cx,
+                )
+                .size(AVATAR_SIZE)
+                .child(
+                    Avatar::new(event.sender.name.clone())
+                        .seed(event.sender.id.clone())
+                        .image(event.sender.avatar_url.clone())
+                        .person()
+                        .size(AVATAR_SIZE),
+                ),
             )
         } else {
             // Follow-up messages show their time in the avatar column while hovered.
@@ -581,11 +589,8 @@ impl TimelineView {
                 .gap(px(8.))
                 .h(px(22.))
                 .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(sender_color)
-                        .child(event.sender.name.clone()),
+                    actions::sender_name(ElementId::named_usize("sender", ix), &event.sender, cx)
+                        .text_size(px(15.)),
                 )
                 .child(
                     div()
@@ -632,7 +637,7 @@ impl TimelineView {
             .relations
             .in_reply_to
             .as_ref()
-            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme));
+            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme, cx));
         let chips = actions::reaction_chips(
             ix,
             &event.relations.reactions,
