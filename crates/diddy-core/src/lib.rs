@@ -30,6 +30,7 @@ mod spaces;
 mod sync_state;
 pub mod timeline;
 mod update;
+pub mod voice;
 
 pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
@@ -61,7 +62,7 @@ pub use oauth::LoginOptions;
 pub use paths::AppPaths;
 pub use planned::{
     CreateSpaceRequest, PublicRoom, PublicRooms, SearchHit, SearchResults, StickerPack, StickerRef,
-    VoiceClip, not_implemented,
+    not_implemented,
 };
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
@@ -83,6 +84,7 @@ pub use timeline::{
     TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
+pub use voice::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};
 
 /// Shown in the user's device list on the homeserver.
 pub const DEVICE_DISPLAY_NAME: &str = "Diddy Desktop";

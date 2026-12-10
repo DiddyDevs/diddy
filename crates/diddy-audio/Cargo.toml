@@ -13,6 +13,9 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# Voice messages: pure-Rust Opus encoder and Ogg writer. No C and no second
+# libopus beside the one inside libwebrtc.
+opus-pure = "0.2.6"
 rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
 serde.workspace = true
 serde_json.workspace = true
