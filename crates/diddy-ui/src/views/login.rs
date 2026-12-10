@@ -152,7 +152,7 @@ impl LoginView {
         window.focus(&self.username.focus_handle(cx), cx);
     }
 
-    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.waiting_for_browser {
             return;
         }
@@ -179,12 +179,19 @@ impl LoginView {
         cx.notify();
 
         let login = AppState::global(cx).read(cx).core().login(request);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = login.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                if let Err(err) = result {
-                    this.error = Some(format!("{err:#}").into());
+                match result {
+                    Ok(()) => {
+                        // The form outlives the session: after signing out it
+                        // would otherwise still hold the password, one Enter
+                        // away from signing back in.
+                        this.password
+                            .update(cx, |password, cx| password.set_value("", window, cx));
+                    }
+                    Err(err) => this.error = Some(format!("{err:#}").into()),
                 }
                 cx.notify();
             })

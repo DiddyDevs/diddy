@@ -3,13 +3,17 @@
 mod membership;
 
 use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
+use gpui::Action as _;
 use gpui::prelude::*;
-use gpui::{ElementId, Entity, FontWeight, MouseButton, SharedString, Window, div, px, svg};
+use gpui::{
+    ElementId, Entity, FocusHandle, FontWeight, MouseButton, SharedString, Window, div, px, svg,
+};
 
 use self::membership::{Menu, SidebarMembership};
 use super::SecurityCenter;
 use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
+use super::settings::OpenSettings;
 use crate::assets::{BELL_OFF, LOGO_MARK};
 use crate::components::{
     Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex, v_flex,
@@ -38,6 +42,9 @@ pub struct Sidebar {
     membership: SidebarMembership,
     /// Provides the notification and settings entries of a room's menu.
     room_menu: Entity<RoomMenu>,
+    /// An anchor for actions dispatched from here: with nothing focused they
+    /// would never reach the handlers on the window's root view.
+    focus_handle: FocusHandle,
 }
 
 impl Sidebar {
@@ -74,6 +81,7 @@ impl Sidebar {
             pending_status: None,
             membership: SidebarMembership::new(dialogs),
             room_menu,
+            focus_handle: cx.focus_handle(),
         }
     }
 
@@ -87,15 +95,28 @@ impl Sidebar {
         self.pending_status = None;
         let menu =
             cx.new(|cx| StatusMenu::new(window, cx, own.presence, own.status_message.as_deref()));
-        cx.subscribe(&menu, |this, _, event: &StatusMenuEvent, cx| match event {
-            StatusMenuEvent::PresenceSelected(presence) => this.apply_status(Some(*presence), cx),
-            // Sending on every keystroke would spam the server.
-            StatusMenuEvent::StatusMessageChanged(text) => this.pending_status = Some(text.clone()),
-            StatusMenuEvent::ClearStatus => {
-                this.pending_status = Some(String::new());
-                this.apply_status(None, cx);
-            }
-        })
+        cx.subscribe_in(
+            &menu,
+            window,
+            |this, _, event: &StatusMenuEvent, window, cx| match event {
+                StatusMenuEvent::PresenceSelected(presence) => {
+                    this.apply_status(Some(*presence), cx)
+                }
+                // Sending on every keystroke would spam the server.
+                StatusMenuEvent::StatusMessageChanged(text) => {
+                    this.pending_status = Some(text.clone())
+                }
+                StatusMenuEvent::ClearStatus => {
+                    this.pending_status = Some(String::new());
+                    this.apply_status(None, cx);
+                }
+                StatusMenuEvent::OpenSettings => {
+                    this.status_menu = None;
+                    window.dispatch_action(OpenSettings.boxed_clone(), cx);
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         self.status_menu = Some(menu);
         cx.notify();
@@ -610,6 +631,7 @@ impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         v_flex()
+            .track_focus(&self.focus_handle)
             .relative()
             .h_full()
             .flex_none()
