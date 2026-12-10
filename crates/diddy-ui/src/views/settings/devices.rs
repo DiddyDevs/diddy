@@ -113,7 +113,12 @@ impl SettingsView {
         .detach();
     }
 
-    fn start_rename(&mut self, device: &DeviceInfo, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_device_rename(
+        &mut self,
+        device: &DeviceInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = device.display_name.clone().unwrap_or_default();
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -126,7 +131,7 @@ impl SettingsView {
             &input,
             window,
             |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::PressEnter { .. } => this.save_rename(cx),
+                InputEvent::PressEnter { .. } => this.save_device_rename(cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}
             },
@@ -140,7 +145,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn save_rename(&mut self, cx: &mut Context<Self>) {
+    fn save_device_rename(&mut self, cx: &mut Context<Self>) {
         let page = &mut self.devices_page;
         if page.rename_busy {
             return;
@@ -179,7 +184,7 @@ impl SettingsView {
         .detach();
     }
 
-    fn toggle_sign_out(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn toggle_device_sign_out(&mut self, id: &str, cx: &mut Context<Self>) {
         let page = &mut self.devices_page;
         if page.deleting {
             return;
@@ -198,7 +203,7 @@ impl SettingsView {
     }
 
     /// OAuth sessions log a device out on the issuer's account page.
-    fn sign_out_in_browser(&mut self, id: String, cx: &mut Context<Self>) {
+    fn device_sign_out_in_browser(&mut self, id: String, cx: &mut Context<Self>) {
         let url = self
             .state
             .read(cx)
@@ -219,7 +224,7 @@ impl SettingsView {
         .detach();
     }
 
-    fn sign_out_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sign_out_selected_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = &mut self.devices_page;
         if page.deleting || page.selected.is_empty() {
             return;
@@ -257,7 +262,9 @@ impl SettingsView {
                             &input,
                             window,
                             |this, _, event: &InputEvent, window, cx| match event {
-                                InputEvent::PressEnter { .. } => this.sign_out_selected(window, cx),
+                                InputEvent::PressEnter { .. } => {
+                                    this.sign_out_selected_devices(window, cx)
+                                }
                                 InputEvent::Change => cx.notify(),
                                 _ => {}
                             },
@@ -281,7 +288,7 @@ impl SettingsView {
     }
 
     /// The red bar under the other devices while some are selected.
-    fn sign_out_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn device_sign_out_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let page = &self.devices_page;
         let cancel = button(
@@ -308,7 +315,7 @@ impl SettingsView {
                 "devices-sign-out",
                 "Logout",
                 Tone::Critical,
-                cx.listener(|this, _, window, cx| this.sign_out_selected(window, cx)),
+                cx.listener(|this, _, window, cx| this.sign_out_selected_devices(window, cx)),
             )
         };
         h_flex()
@@ -347,7 +354,7 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn rename_form(&self, cx: &mut Context<Self>, input: &Entity<TextInput>) -> AnyElement {
+    fn device_rename_form(&self, cx: &mut Context<Self>, input: &Entity<TextInput>) -> AnyElement {
         let theme = cx.theme().clone();
         let page = &self.devices_page;
         let save = if page.rename_busy {
@@ -358,7 +365,7 @@ impl SettingsView {
                 "device-rename-save",
                 "Save",
                 Tone::Primary,
-                cx.listener(|this, _, _, cx| this.save_rename(cx)),
+                cx.listener(|this, _, _, cx| this.save_device_rename(cx)),
             )
         };
         let cancel = if page.rename_busy {
@@ -452,7 +459,7 @@ impl SettingsView {
                 Tone::Secondary,
                 cx.listener({
                     let device = device.clone();
-                    move |this, _, window, cx| this.start_rename(&device, window, cx)
+                    move |this, _, window, cx| this.start_device_rename(&device, window, cx)
                 }),
             )
         });
@@ -503,9 +510,9 @@ impl SettingsView {
                 let id = id.clone();
                 move |this, _, _, cx| {
                     if oauth {
-                        this.sign_out_in_browser(id.clone(), cx);
+                        this.device_sign_out_in_browser(id.clone(), cx);
                     } else {
-                        this.toggle_sign_out(&id, cx);
+                        this.toggle_device_sign_out(&id, cx);
                     }
                 }
             }));
@@ -578,7 +585,9 @@ impl SettingsView {
                         })),
                 )
             })
-            .when_some(editing, |el, input| el.child(self.rename_form(cx, &input)))
+            .when_some(editing, |el, input| {
+                el.child(self.device_rename_form(cx, &input))
+            })
             .when(selected, |el| el.bg(theme.danger.opacity(0.1)))
             .into_any_element()
     }
@@ -698,7 +707,7 @@ impl SettingsView {
             other_cards.push(error_line(cx, error));
         }
         if !self.devices_page.selected.is_empty() {
-            other_cards.push(self.sign_out_bar(cx));
+            other_cards.push(self.device_sign_out_bar(cx));
         }
         let other_devices = section("Other Devices", other_cards);
 
