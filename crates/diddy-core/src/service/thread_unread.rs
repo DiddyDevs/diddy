@@ -571,10 +571,11 @@ impl Watch {
             for reply in &replies {
                 latest = Some(newer(latest, *reply));
             }
-            if let Some(read) = read_up_to_ms
-                && !replies.is_empty()
-            {
-                after_read = Some(count_replies_after(replies, read));
+            // Without any receipt of ours everything is after the read
+            // position; the SDK also counts the root message then, which is
+            // not a reply.
+            if !replies.is_empty() {
+                after_read = Some(count_replies_after(replies, read_up_to_ms.unwrap_or(0)));
             }
         }
         thread_unread(ThreadReadState {
