@@ -234,6 +234,8 @@ pub(crate) struct Pending {
 /// Why an incoming call stopped being offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndReason {
+    /// Only a build with call support can join.
+    #[cfg_attr(not(feature = "livekit"), allow(dead_code))]
     Joined,
     Declined,
     Dismissed,
