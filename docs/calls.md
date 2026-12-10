@@ -73,6 +73,21 @@ Two shapes of invitation are in use, both under the type
 `RtcNotificationEventContent` requires `notification_type`) will not ring for a
 call Diddy starts.
 
+## Timeline
+
+The room timeline does not show call plumbing: the slot
+(`org.matrix.msc4143.rtc.slot`) and the membership of each participant
+(`org.matrix.msc3401.call.member`) are filtered out in the timeline builder
+([`service/timelines.rs`](../crates/diddy-core/src/service/timelines.rs)).
+A call shows as one line, "alice started a call", where its invitation was
+sent, whichever shape it has. The invitation the SDK cannot parse yet (the
+current-format `m.rtc.invite`) arrives as a failed event and is matched by
+event type in [`timeline.rs`](../crates/diddy-core/src/timeline.rs).
+
+A withdrawn invitation has the same shape, so it also reads as "started a call".
+The SDK keeps no raw JSON for failed events, so telling them apart needs a change
+upstream.
+
 ## Requirements
 
 * The homeserver must advertise a LiveKit transport

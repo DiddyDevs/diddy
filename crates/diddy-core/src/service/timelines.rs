@@ -16,14 +16,14 @@ use matrix_sdk::ruma::{OwnedRoomId, OwnedTransactionId, RoomId};
 use matrix_sdk::{Room, RoomState};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, SendTarget, Timeline, TimelineEventItemId, TimelineFocus,
-    TimelineReadReceiptTracking,
+    TimelineReadReceiptTracking, default_event_filter,
 };
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 use tracing::debug;
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::timeline::{NameCache, TimelineUpdate};
+use crate::timeline::{NameCache, TimelineUpdate, is_call_plumbing_event};
 
 /// Built timelines kept alive after the UI leaves a room, so coming back is
 /// instant and keeps the loaded history. Others are dropped.
@@ -283,6 +283,12 @@ impl Core {
             // root with a summary.
             .with_focus(TimelineFocus::Live {
                 hide_threaded_events: true,
+            })
+            // Keeps the SDK's default filter and drops call slot and membership
+            // events, which would otherwise show as "updated the room settings".
+            .event_filter(|event, rules| {
+                default_event_filter(event, rules)
+                    && !is_call_plumbing_event(&event.event_type().to_string())
             })
             .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
             .build()
