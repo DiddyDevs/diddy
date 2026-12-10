@@ -283,6 +283,17 @@ impl Core {
         ));
     }
 
+    /// Whether the user muted this room.
+    pub(crate) async fn is_room_muted(&self, room_id: &RoomId) -> bool {
+        let Some(settings) = self.notification_rules().get() else {
+            return false;
+        };
+        let mode = settings
+            .get_user_defined_room_notification_mode(room_id)
+            .await;
+        level_from_mode(mode) == NotificationLevel::Mute
+    }
+
     /// Fills in each room's level from the push rules.
     pub(crate) async fn apply_notification_levels(&self, rooms: &mut [RoomSummary]) {
         let Some(settings) = self.notification_rules().get() else {

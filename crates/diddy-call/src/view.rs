@@ -154,6 +154,14 @@ pub struct ShareSource {
     pub is_window: bool,
 }
 
+/// One device in a room's call, seen without joining it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallMember {
+    pub user_id: String,
+    /// Not known for every membership, e.g. in unencrypted rooms.
+    pub device_id: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum CallEvent {
     /// Who is in a room's call right now (Matrix user IDs, one per device);

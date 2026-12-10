@@ -13,7 +13,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use crate::CoreEvent;
 
 const RECENT_EVENTS: usize = 512;
-const NAME_LIMIT: usize = 60;
+pub(crate) const NAME_LIMIT: usize = 60;
 const PREVIEW_LIMIT: usize = 160;
 
 struct Preferences {
@@ -49,6 +49,13 @@ impl Notifications {
             .lock()
             .expect("notification preferences")
             .focused_room = room_id;
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.preferences
+            .lock()
+            .expect("notification preferences")
+            .enabled
     }
 
     pub(crate) fn allows_room(&self, room_id: &str) -> bool {
@@ -182,7 +189,7 @@ fn notification_text(sender: &str, room: Option<&str>, preview: &str) -> (String
     (title, body)
 }
 
-fn single_line(text: &str, limit: usize) -> String {
+pub(crate) fn single_line(text: &str, limit: usize) -> String {
     let text: String = text
         .chars()
         .filter(|character| !character.is_control() || character.is_whitespace())

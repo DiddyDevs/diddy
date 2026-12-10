@@ -122,6 +122,14 @@ pub enum CoreEvent {
     },
     /// Group-call state: who is in a room's call, and our own call.
     Call(diddy_call::CallEvent),
+    /// Someone is calling us, or started a call in one of our rooms. Replaces
+    /// an earlier one for the same room.
+    IncomingCall(crate::IncomingCall),
+    /// The room's incoming call is over: answered, declined, dismissed,
+    /// lapsed or hung up.
+    IncomingCallEnded {
+        room_id: String,
+    },
     /// Items of the open thread's timeline changed. Only sent after
     /// `Core::open_thread`, for that thread.
     Thread {

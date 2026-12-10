@@ -81,6 +81,7 @@ plain data — `String`s, `Vec`s, small enums — never matrix-sdk types:
 - `Notification { room_id, event_id, title, body, is_highlight }`
 - `Encryption(EncryptionStatus)`, `Verification(VerificationFlow)`
 - `Call(diddy_call::CallEvent)`
+- `IncomingCall(IncomingCall)`, `IncomingCallEnded { room_id }`
 - `OwnPresence(PresenceSettings)`, `Presence(UserPresence)`
 - `UpdateAvailable { version, notes_url, asset }`
 - `NotificationDefaults(NotificationDefaults)`, `RoomSettings(RoomSettings)`
@@ -378,6 +379,25 @@ control and the call panel; remote video arrives as BGRA `FrameSlot`s the view
 polls at ~15 fps. Camera capture is not wired up
 (`CAMERA_CAPTURE_AVAILABLE = false`).
 
+**Outgoing invitations.** `join_call` tells the SDK whether the room is a
+one-to-one chat and whether this join starts the call
+([`model.rs`](../crates/diddy-call/src/model.rs) `call_kind`); the SDK then
+rings or notifies.
+
+**Incoming calls.**
+[`incoming_call_service.rs`](../crates/diddy-core/src/incoming_call_service.rs)
+handles every synced timeline event of the call types. The pure rules in
+[`incoming_call.rs`](../crates/diddy-core/src/incoming_call.rs) decide whether
+an invitation is live and for us, whether it rings, and when it is over
+(expiry, withdrawal, everyone leaving, another device answering or declining).
+The core emits `IncomingCall` and later `IncomingCallEnded`.
+[`CallUiState`](../crates/diddy-ui/src/call_state.rs) keeps what is on offer,
+[`views/incoming_call.rs`](../crates/diddy-ui/src/views/incoming_call.rs) draws
+the banner, and [`AppState`](../crates/diddy-ui/src/state.rs) raises the system
+notification and keeps the ringtone in step. Joining a room that is calling
+answers it; `Core::decline_call` and `Core::dismiss_incoming_call` are the
+other two ways out. See [calls.md](calls.md#ringing-and-notifications).
+
 ### Settings and theme
 
 [`diddy-core/src/settings.rs`](../crates/diddy-core/src/settings.rs) defines
@@ -474,6 +494,8 @@ One line per file. Paths are relative to the repository root.
 - [`src/encryption.rs`](../crates/diddy-core/src/encryption.rs) — Plain-data encryption model: status enums, verification stages, recovery-key helpers, QR image, cancel messages.
 - [`src/encryption_service.rs`](../crates/diddy-core/src/encryption_service.rs) — `impl Core`: status watcher, verification flows (SAS/QR), recovery commands, logout check.
 - [`src/call.rs`](../crates/diddy-core/src/call.rs) — `impl Core`: call commands (join/leave/mute/deafen/share/devices), room-call indicator, TLS provider installation; the join and media paths are `livekit`-gated.
+- [`src/incoming_call.rs`](../crates/diddy-core/src/incoming_call.rs) — Pure rules for incoming calls: parsing MSC4075/MSC4310 events, live-and-for-us, ring or notify, expiry, and the state of the calls on offer.
+- [`src/incoming_call_service.rs`](../crates/diddy-core/src/incoming_call_service.rs) — `impl Core`: the sync event handler, the `IncomingCall` events, expiry timers, call-membership watching, decline and dismiss.
 - [`src/update.rs`](../crates/diddy-core/src/update.rs) — GitHub release checker: semver comparison, platform asset selection, `UpdateAvailable`.
 - [`src/update/install.rs`](../crates/diddy-core/src/update/install.rs) — Update installation: SHA-256 verification, AppImage replacement, Windows installer, macOS disk image.
 
@@ -493,7 +515,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/audio.rs`](../crates/diddy-ui/src/audio.rs) — `Audio` global wrapping the `diddy-audio` player and soundboard.
 - [`src/desktop.rs`](../crates/diddy-ui/src/desktop.rs) — App identity, system notifications (tagged per room), unread totals, window title.
 - [`src/assets.rs`](../crates/diddy-ui/src/assets.rs) — Compiled-in SVG assets (logo, app icon, spinner) as a GPUI `AssetSource`.
-- [`src/call_state.rs`](../crates/diddy-ui/src/call_state.rs) — `CallUiState`: which rooms have calls, our session, join/error state from `CallEvent`s.
+- [`src/call_state.rs`](../crates/diddy-ui/src/call_state.rs) — `CallUiState`: which rooms have calls, our session, join/error state from `CallEvent`s, and the incoming calls on offer.
 - [`src/components/mod.rs`](../crates/diddy-ui/src/components/mod.rs) — Widget re-exports, `v_flex`/`h_flex` helpers, text-input key binding.
 - [`src/components/avatar.rs`](../crates/diddy-ui/src/components/avatar.rs) — Avatar: image or initials, presence dot.
 - [`src/components/blink.rs`](../crates/diddy-ui/src/components/blink.rs) — Blinking cursor for text inputs (adapted from GPUI Kit, Apache-2.0).
@@ -538,6 +560,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/settings.rs`](../crates/diddy-ui/src/views/settings.rs) — Settings modal: appearance (theme, accent, text size), privacy, notifications, about.
 - [`src/views/call.rs`](../crates/diddy-ui/src/views/call.rs) — Room-header call control and the call panel: participants, video tiles, mute/deafen/share controls.
 - [`src/views/call_devices.rs`](../crates/diddy-ui/src/views/call_devices.rs) — Shared camera/microphone/speaker pickers for the call panel's Devices popover and the Voice & video settings.
+- [`src/views/incoming_call.rs`](../crates/diddy-ui/src/views/incoming_call.rs) — Incoming-call banner: caller, room, Join / Decline / Dismiss.
 - [`src/views/update_banner.rs`](../crates/diddy-ui/src/views/update_banner.rs) — Update banner and its install/download/restart state machine.
 
 ### `crates/diddy-call` (call adapter)
@@ -549,6 +572,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/video.rs`](../crates/diddy-call/src/video.rs) — Pure I420→BGRA conversion with subsampling of large frames.
 - [`src/session.rs`](../crates/diddy-call/src/session.rs) — The call actor (`livekit`): joins through the MatrixRTC SDK, owns the audio and screen pipelines, serves commands and SDK events, emits `CallEvent`s.
 - [`src/session/camera_track.rs`](../crates/diddy-call/src/session/camera_track.rs) — The published camera track: feeds captured I420 frames to LiveKit at the frame interval and keeps the local preview slot.
+- [`src/observe.rs`](../crates/diddy-call/src/observe.rs) — Watches who is in a room's call without joining it (`livekit`).
 - [`src/audio.rs`](../crates/diddy-call/src/audio.rs) — Microphone capture and participant playback on dedicated threads (`rodio`/`cpal`), libwebrtc echo cancellation and noise suppression in between.
 - [`src/screen.rs`](../crates/diddy-call/src/screen.rs) — Screen/window capture via libwebrtc's desktop capturer (X11/PipeWire, ScreenCaptureKit, DXGI/GDI), converted to I420.
 - [`src/camera.rs`](../crates/diddy-call/src/camera.rs) — Camera capture via `camera-rs` (V4L2, AVFoundation, Media Foundation), device listing, JPEG/RGB decoding and I420 conversion.

@@ -49,6 +49,10 @@ pub fn init(
     let settings_core = core.clone();
     cx.observe(&settings::store(cx), move |store, cx| {
         apply_settings_to_core(&settings_core, store.read(cx).settings());
+        // Turning notifications off silences a call that is ringing.
+        if let Some(state) = cx.try_global::<state::GlobalAppState>() {
+            state.0.read(cx).sync_ringing(cx);
+        }
     })
     .detach();
     let state = cx.new(|cx| AppState::new(core, events, cx));
