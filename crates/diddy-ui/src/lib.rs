@@ -49,7 +49,9 @@ pub fn init(
     components::init(cx);
     apply_settings_to_core(&core, &settings::current(cx));
     let settings_core = core.clone();
+    timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
     cx.observe(&settings::store(cx), move |store, cx| {
+        timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
         apply_settings_to_core(&settings_core, store.read(cx).settings());
         // Turning notifications off silences a call that is ringing.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {

@@ -6,15 +6,15 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    Div, ElementId, Entity, EventEmitter, Focusable as _, FontWeight, Role, SharedString, Stateful,
-    Task, Window, div, px, svg,
+    Div, ElementId, Entity, EventEmitter, Focusable as _, Role, SharedString, Stateful, Task,
+    Window, div, px,
 };
 
-use super::oauth;
-use crate::assets::LOGO_MARK;
-use crate::components::{Button, InputEvent, TextInput, v_flex};
+use super::{auth, oauth};
+use crate::components::{Button, InputEvent, TextInput, icon, v_flex};
+use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{self, ActiveTheme as _};
+use crate::theme::ActiveTheme as _;
 
 pub(super) struct BackToLogin;
 
@@ -43,26 +43,40 @@ impl EventEmitter<BackToLogin> for RegisterView {}
 
 impl RegisterView {
     pub fn new(homeserver: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The sign-in inputs sit in the grey rows of [`auth`].
         let homeserver = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Homeserver, e.g. matrix.org")
                 .default_value(homeserver.to_owned())
+                .bare(true)
+                .text_size(15.)
         });
-        let username = cx.new(|cx| TextInput::new(window, cx).placeholder("Username"));
+        let username = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Username")
+                .bare(true)
+                .text_size(15.)
+        });
         let password = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Password")
                 .masked(true)
+                .bare(true)
+                .text_size(15.)
         });
         let confirmation = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Confirm password")
                 .masked(true)
+                .bare(true)
+                .text_size(15.)
         });
         let token = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Registration token")
                 .masked(true)
+                .bare(true)
+                .text_size(15.)
         });
 
         window.focus(&username.focus_handle(cx), cx);
@@ -278,7 +292,10 @@ impl RegisterView {
         let mut content = v_flex().gap_3();
         match &self.step {
             None => {
-                content = content.child(self.homeserver.clone());
+                content = content.child(auth::field(
+                    "Homeserver",
+                    auth::input_row(cx, self.homeserver.clone(), None),
+                ));
                 content = match self.browser_only() {
                     // Asking for a username and password before we know the
                     // server wants them would be wasted typing.
@@ -294,15 +311,27 @@ impl RegisterView {
                         cx,
                     )),
                     None => content
-                        .child(self.username.clone())
-                        .child(self.password.clone())
-                        .child(self.confirmation.clone()),
+                        .child(auth::field(
+                            "Username",
+                            auth::input_row(cx, self.username.clone(), None),
+                        ))
+                        .child(auth::field(
+                            "Password",
+                            auth::input_row(cx, self.password.clone(), None),
+                        ))
+                        .child(auth::field(
+                            "Confirm password",
+                            auth::input_row(cx, self.confirmation.clone(), None),
+                        )),
                 };
             }
             Some(RegistrationStep::Token) => {
                 content = content
                     .child("This server requires a registration token.")
-                    .child(self.token.clone());
+                    .child(auth::field(
+                        "Registration token",
+                        auth::input_row(cx, self.token.clone(), None),
+                    ));
             }
             Some(RegistrationStep::Terms { policies }) => {
                 content = content
@@ -419,69 +448,60 @@ impl RegisterView {
 
 impl Render for RegisterView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("registration")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .min_h_full()
-                    .items_center()
-                    .justify_center()
-                    .p_4()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(360.))
-                            .gap_3()
-                            .child(
-                                v_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .pb_4()
-                                    .child(
-                                        svg()
-                                            .path(LOGO_MARK)
-                                            .size(px(56.))
-                                            .text_color(theme::brand()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xl()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Create a Matrix account"),
-                                    ),
-                            )
-                            .child(self.render_step(cx))
-                            .when(
-                                self.step.is_some() && self.step != Some(RegistrationStep::Done),
-                                |el| {
-                                    el.child(
-                                        account_link(
-                                            "edit-account",
-                                            "Edit account details",
-                                            self.busy || self.waiting_for_browser,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.leave_step(false, window, cx)
-                                            }),
-                                        ),
-                                    )
-                                },
-                            )
-                            .child(
-                                account_link(
-                                    "back-to-login",
-                                    "Back to login",
-                                    self.busy || self.waiting_for_browser,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| this.leave_step(true, window, cx),
-                                )),
-                            ),
-                    ),
+        let theme = cx.theme();
+        let connections = Button::new("connections", "Connections")
+            .ghost()
+            .pill()
+            .before(icon(Icon::Link, px(16.)))
+            .on_click(cx.listener(|_this, _, _, cx| {
+                let core = AppState::global(cx).read(cx).core().clone();
+                cx.spawn(async move |this, cx| {
+                    let error = core.connection_profiles().await.err();
+                    this.update(cx, |this, cx| {
+                        if let Some(error) = error {
+                            this.error = Some(format!("{error:#}").into());
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }));
+
+        let server = oauth::server_label(self.homeserver.read(cx).value());
+        let mut content = v_flex().gap(px(44.));
+        content = content.child(
+            v_flex()
+                .gap(px(4.))
+                .child(auth::heading("Create an account"))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Your account lives on {server}.")),
+                ),
+        );
+        content = content.child(self.render_step(cx));
+        if self.step.is_some() && self.step != Some(RegistrationStep::Done) {
+            content = content.child(
+                account_link(
+                    "edit-account",
+                    "Edit account details",
+                    self.busy || self.waiting_for_browser,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.leave_step(false, window, cx))),
+            );
+        }
+        content = content.child(
+            account_link(
+                "back-to-login",
+                "Back to login",
+                self.busy || self.waiting_for_browser,
             )
+            .on_click(cx.listener(|this, _, window, cx| this.leave_step(true, window, cx))),
+        );
+
+        auth::page(cx, connections.into_any_element(), content).id("registration")
     }
 }
 
