@@ -45,6 +45,8 @@ pub struct AppState {
     pub profiles: HashMap<String, Arc<UserProfile>>,
     /// When each profile was last asked for, so rendering does not ask again.
     profile_requests: HashMap<String, Instant>,
+    /// Direct-chat partners whose presence has been asked for this session.
+    presence_requests: HashSet<String>,
     /// MXC URI of the user's own avatar, fetched after signing in.
     pub own_avatar_url: Option<String>,
     pub selected_room: Option<String>,
@@ -118,6 +120,7 @@ impl AppState {
             own_presence: PresenceSettings::default(),
             profiles: HashMap::new(),
             profile_requests: HashMap::new(),
+            presence_requests: HashSet::new(),
             own_avatar_url: None,
             selected_room: None,
             session_expired: false,
@@ -249,6 +252,27 @@ impl AppState {
             }
         })
         .detach();
+    }
+
+    /// Asks once for the presence of every new direct-chat partner, for the
+    /// badge on their avatar in the room list. Updates arrive as presence
+    /// events afterwards.
+    fn request_dm_presence(&mut self, cx: &mut Context<Self>) {
+        let new: Vec<String> = rail::dm_presence_to_request(&self.rooms, &self.presence_requests)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for user_id in new {
+            self.presence_requests.insert(user_id.clone());
+            let request = self.core.request_presence(user_id);
+            cx.background_spawn(async move {
+                // Common: many servers do not share presence.
+                if let Err(err) = request.await {
+                    tracing::debug!("no presence: {err:#}");
+                }
+            })
+            .detach();
+        }
     }
 
     pub fn selected_room(&self) -> Option<&RoomSummary> {
@@ -466,6 +490,7 @@ impl AppState {
                     self.own_presence = PresenceSettings::default();
                     self.profiles.clear();
                     self.profile_requests.clear();
+                    self.presence_requests.clear();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
                     self.notification_defaults = None;
@@ -533,6 +558,7 @@ impl AppState {
                     self.update_focused_room();
                 }
                 self.rooms = rooms;
+                self.request_dm_presence(cx);
             }
             CoreEvent::SessionExpired => {
                 self.session_expired = true;
