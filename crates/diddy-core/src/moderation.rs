@@ -230,7 +230,10 @@ mod tests {
             event_types: vec!["m.sticker".into()],
             ..filter()
         };
-        assert_eq!(select_for_redaction(&events, &filter).event_ids, ["$sticker"]);
+        assert_eq!(
+            select_for_redaction(&events, &filter).event_ids,
+            ["$sticker"]
+        );
     }
 
     #[test]

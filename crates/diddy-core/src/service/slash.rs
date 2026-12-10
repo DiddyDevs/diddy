@@ -84,8 +84,7 @@ impl Core {
             }
             let mut report = ModerationReport::default();
             for user in users {
-                let result = with_retry(|| apply(&room, action, &user, reason.as_deref()))
-                    .await;
+                let result = with_retry(|| apply(&room, action, &user, reason.as_deref())).await;
                 match result {
                     Ok(()) => report.done.push(user),
                     Err(err) => report.failed.push((user, failure_text(&err))),
@@ -179,7 +178,10 @@ impl Core {
                 let Some(partner) = direct::guess_partner(&facts, &own) else {
                     bail!("There is nobody else in this room to chat with.");
                 };
-                (direct::mark_direct(&current, &room_id, &partner), Some(partner))
+                (
+                    direct::mark_direct(&current, &room_id, &partner),
+                    Some(partner),
+                )
             } else {
                 (direct::unmark_direct(&current, &room_id), None)
             };
@@ -207,8 +209,8 @@ impl Core {
             let room = joined_room(&client, &room_id)?;
             let own = room.own_user_id().to_owned();
             let levels = room.power_levels_or_default().await;
-            let only_own = targets.servers.is_empty()
-                && targets.users.iter().all(|user| user == own.as_str());
+            let only_own =
+                targets.servers.is_empty() && targets.users.iter().all(|user| user == own.as_str());
             if !only_own && !levels.user_can_redact_event_of_other(&own) {
                 bail!("You are not allowed to delete other people's messages in this room.");
             }
@@ -410,7 +412,9 @@ async fn own_member_content(room: &Room) -> Result<RoomMemberEventContent> {
     };
     Ok(match raw.deserialize()? {
         SyncStateEvent::Original(original) => original.content,
-        SyncStateEvent::Redacted(redacted) => RoomMemberEventContent::new(redacted.content.membership),
+        SyncStateEvent::Redacted(redacted) => {
+            RoomMemberEventContent::new(redacted.content.membership)
+        }
     })
 }
 
@@ -539,4 +543,3 @@ fn failure_text(err: &matrix_sdk::Error) -> String {
         _ => err.to_string(),
     }
 }
-

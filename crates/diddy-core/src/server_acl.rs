@@ -39,8 +39,13 @@ impl ServerAcl {
 
     /// Whether `server` may take part.
     pub fn permits(&self, server: &str) -> bool {
-        self.allow.iter().any(|pattern| glob_matches(pattern, server))
-            && !self.deny.iter().any(|pattern| glob_matches(pattern, server))
+        self.allow
+            .iter()
+            .any(|pattern| glob_matches(pattern, server))
+            && !self
+                .deny
+                .iter()
+                .any(|pattern| glob_matches(pattern, server))
     }
 }
 
@@ -84,8 +89,10 @@ pub fn apply_change(current: Option<&ServerAcl>, change: &AclChange) -> ServerAc
             acl.deny.push(server.clone());
         }
     }
-    acl.allow.retain(|server| !change.remove_allow.contains(server));
-    acl.deny.retain(|server| !change.remove_deny.contains(server));
+    acl.allow
+        .retain(|server| !change.remove_allow.contains(server));
+    acl.deny
+        .retain(|server| !change.remove_deny.contains(server));
     acl.allow.sort();
     acl.deny.sort();
     acl

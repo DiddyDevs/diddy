@@ -357,7 +357,9 @@ mod tests {
 
     #[test]
     fn at_most_a_hundred_commands() {
-        let commands: Vec<Value> = (0..150).map(|i| json!({ "name": format!("c{i}") })).collect();
+        let commands: Vec<Value> = (0..150)
+            .map(|i| json!({ "name": format!("c{i}") }))
+            .collect();
         let list = parse_bot_commands(&json!({ "v": 1, "prefix": "!", "commands": commands }))
             .expect("a list");
         assert_eq!(list.commands.len(), 100);

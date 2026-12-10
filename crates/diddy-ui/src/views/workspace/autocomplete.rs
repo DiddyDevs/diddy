@@ -346,8 +346,7 @@ impl Workspace {
                 }
             }
             // An edit does not run commands, so none are offered for it.
-            Trigger::Command | Trigger::BotCommand | Trigger::BotArgument
-                if self.is_editing() => {}
+            Trigger::Command | Trigger::BotCommand | Trigger::BotArgument if self.is_editing() => {}
             Trigger::BotCommand | Trigger::BotArgument => {
                 return self.bot_candidates(query, cx);
             }

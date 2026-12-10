@@ -501,9 +501,9 @@ pub fn parse_past(input: &str) -> Option<u64> {
     let number = &input[..input.len() - 1];
     let valid = !number.is_empty()
         && number.split('.').count() <= 2
-        && number.split('.').all(|part| {
-            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
-        });
+        && number
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
     if !valid {
         return None;
     }
@@ -598,7 +598,10 @@ mod tests {
         assert!(!is_server_name("example.org:"));
         assert!(!is_server_name("exa mple.org"));
         assert!(!is_server_name("example.1"));
-        assert_eq!(parse_servers("@a:x.org evil.example kick"), ["evil.example"]);
+        assert_eq!(
+            parse_servers("@a:x.org evil.example kick"),
+            ["evil.example"]
+        );
     }
 
     #[test]

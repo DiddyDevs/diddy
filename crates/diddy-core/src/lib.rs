@@ -106,10 +106,9 @@ pub use room_settings::{
 pub use search::{SearchHit, SearchResults};
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
-    RedactReport, RoomAvatar,
-    RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
-    RegistrationRequest, RegistrationStep, RegistrationVerification, SwitchedAccount,
-    normalize_registration_username,
+    RedactReport, RegistrationAction, RegistrationCommand, RegistrationPolicy,
+    RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,
+    RoomAvatar, SwitchedAccount, normalize_registration_username,
 };
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};

@@ -10,9 +10,7 @@ use diddy_core::bot_commands::{
     BotCommandList, MAX_SUGGESTIONS, match_bot_arguments, match_bot_commands,
 };
 use diddy_core::moderation::ModerationAction;
-use diddy_core::slash_commands::{
-    SlashCommand, Targets, describe_past, parse_slash_command,
-};
+use diddy_core::slash_commands::{SlashCommand, Targets, describe_past, parse_slash_command};
 use diddy_core::{CoreFuture, Mention, RoomAvatar};
 use gpui::prelude::*;
 use gpui::{AnyElement, PathPromptOptions, SharedString, Window, div};
@@ -113,7 +111,11 @@ fn delete_prompt(targets: &Targets, past_ms: u64, reason: Option<&str>) -> Strin
 impl Workspace {
     /// Runs the composer's text if it is a command that acts on the room. Returns
     /// whether it was one, in which case it is not sent as a message.
-    pub(super) fn run_slash_command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn run_slash_command(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // An edit does not run commands.
         if self.is_editing() {
             return false;
@@ -205,9 +207,14 @@ impl Workspace {
                 }
                 Ok(batch_summary("Left", "room", left, &failures))
             }),
-            SlashCommand::Invite { users, reason } => {
-                self.moderate(ModerationAction::Invite, room_id, users, Vec::new(), reason, cx)
-            }
+            SlashCommand::Invite { users, reason } => self.moderate(
+                ModerationAction::Invite,
+                room_id,
+                users,
+                Vec::new(),
+                reason,
+                cx,
+            ),
             SlashCommand::Disinvite { users, reason } => self.moderate(
                 ModerationAction::Disinvite,
                 room_id,
@@ -232,9 +239,14 @@ impl Workspace {
                 reason,
                 cx,
             ),
-            SlashCommand::Unban { users } => {
-                self.moderate(ModerationAction::Unban, room_id, users, Vec::new(), None, cx)
-            }
+            SlashCommand::Unban { users } => self.moderate(
+                ModerationAction::Unban,
+                room_id,
+                users,
+                Vec::new(),
+                None,
+                cx,
+            ),
             SlashCommand::Ignore { users } => Box::pin(async move {
                 let mut done = 0;
                 for user in users {
@@ -256,7 +268,8 @@ impl Workspace {
                 Ok(format!("Your name in this room is now {nick}."))
             }),
             SlashCommand::MyRoomAvatar { mxc: Some(mxc) } => Box::pin(async move {
-                core.set_own_room_avatar(room_id, RoomAvatar::Mxc(mxc)).await?;
+                core.set_own_room_avatar(room_id, RoomAvatar::Mxc(mxc))
+                    .await?;
                 Ok("Your picture in this room was changed.".to_owned())
             }),
             SlashCommand::MyRoomAvatar { mxc: None } => {
@@ -302,9 +315,9 @@ impl Workspace {
                 });
                 return;
             }
-            SlashCommand::Acl(change) if change.is_empty() => Box::pin(async move {
-                Ok(core.server_acl(room_id).await?.summary())
-            }),
+            SlashCommand::Acl(change) if change.is_empty() => {
+                Box::pin(async move { Ok(core.server_acl(room_id).await?.summary()) })
+            }
             SlashCommand::Acl(change) => Box::pin(async move {
                 let acl = core.change_server_acl(room_id, change).await?;
                 Ok(format!("The server list was changed. {}", acl.summary()))
@@ -401,10 +414,7 @@ impl Workspace {
             pending.reason,
         );
         self.set_notice("Deleting messages…".to_owned(), true, cx);
-        self.report(
-            Box::pin(async move { Ok(request.await?.summary()) }),
-            cx,
-        );
+        self.report(Box::pin(async move { Ok(request.await?.summary()) }), cx);
     }
 
     /// The confirmation of `/delete`, to be a child of the workspace.
@@ -421,16 +431,16 @@ impl Workspace {
         Some(
             Modal::new("slash-delete", "Delete messages?")
                 .child(
-                    v_flex().gap_2().child(prompt).when(
-                        !pending.event_types.is_empty(),
-                        |el| {
+                    v_flex()
+                        .gap_2()
+                        .child(prompt)
+                        .when(!pending.event_types.is_empty(), |el| {
                             el.child(
                                 div()
                                     .text_color(theme.muted_foreground)
                                     .child(format!("Only: {}", pending.event_types.join(", "))),
                             )
-                        },
-                    ),
+                        }),
                 )
                 .footer(cancel)
                 .footer(confirm)
@@ -488,7 +498,8 @@ impl Workspace {
                 .into_iter()
                 .map(|matched| Candidate {
                     label: matched.command.usage.clone(),
-                    detail: Some(matched.command.description.clone()).filter(|text| !text.is_empty()),
+                    detail: Some(matched.command.description.clone())
+                        .filter(|text| !text.is_empty()),
                     insert: format!("{}{} ", matched.prefix, matched.command.name),
                     mention: None,
                     visual: Visual::Glyph(matched.prefix),
