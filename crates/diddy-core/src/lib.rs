@@ -35,6 +35,7 @@ pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
 pub mod search;
+pub mod senders;
 mod service;
 mod session;
 pub mod settings;
@@ -100,6 +101,7 @@ pub use room_settings::{
     SettingsAccess,
 };
 pub use search::{SearchHit, SearchResults};
+pub use senders::{PowerTag, RoomSenders};
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
