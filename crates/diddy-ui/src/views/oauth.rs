@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use diddy_core::{LoginOptions, OAuthLoginRequest};
 use gpui::prelude::*;
-use gpui::{App, Context, Div, ElementId, Hsla, SharedString, Task, div};
+use gpui::{App, Context, Div, ElementId, Hsla, SharedString, Task, div, px};
 
 use crate::components::{Button, v_flex};
 use crate::state::AppState;
@@ -78,9 +78,19 @@ pub(super) fn cancel(cx: &mut App) {
 /// What a view shows while the browser is open: a hint and a way out.
 pub(super) fn waiting(cancel_id: impl Into<ElementId>, hint_color: Hsla) -> Div {
     v_flex()
-        .gap_2()
-        .child(div().text_sm().text_color(hint_color).child(WAITING_HINT))
-        .child(Button::new(cancel_id, "Cancel").on_click(|_, _, cx| cancel(cx)))
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(hint_color)
+                .child(WAITING_HINT),
+        )
+        .child(
+            Button::new(cancel_id, "Cancel")
+                .secondary()
+                .large()
+                .on_click(|_, _, cx| cancel(cx)),
+        )
 }
 
 /// "matrix.org" for `https://matrix.org/`, for button labels.

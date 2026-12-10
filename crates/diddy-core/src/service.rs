@@ -38,6 +38,7 @@ pub use register::{
     normalize_registration_username,
 };
 
+mod create_space;
 mod members;
 mod membership;
 mod message_actions;
