@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
-    UserId,
-    events::{AnyGlobalAccountDataEventContent, presence::PresenceEvent},
+    OwnedUserId, UserId,
+    events::{AnyGlobalAccountDataEventContent, presence::PresenceEvent, typing::SyncTypingEvent},
     serde::Raw,
 };
-use matrix_sdk::{Client, SessionChange};
+use matrix_sdk::{Client, Room, SessionChange};
 use matrix_sdk_ui::sync_service::SyncService;
 use tokio::runtime::Runtime;
 use tokio::sync::{
@@ -556,6 +556,17 @@ impl Core {
             }
         });
 
+        let events = self.inner.events.clone();
+        let own_user = client.user_id().map(ToOwned::to_owned);
+        client.add_event_handler(move |event: SyncTypingEvent, room: Room| {
+            let typing = others_typing(&event.content.user_ids, own_user.as_deref());
+            let _ = events.try_send(CoreEvent::RoomTyping {
+                room_id: room.room_id().to_string(),
+                typing,
+            });
+            async {}
+        });
+
         // Off by default in the SDK; without it attachments show no progress.
         client.send_queue().enable_upload_progress(true);
 
@@ -783,9 +794,24 @@ pub(crate) fn sort_rooms(rooms: &mut [RoomSummary]) {
     });
 }
 
+/// Whether anyone but `own` is among the users typing in a room.
+fn others_typing(user_ids: &[OwnedUserId], own: Option<&UserId>) -> bool {
+    user_ids.iter().any(|user| Some(user.as_ref()) != own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_someone_else_typing_counts() {
+        let me = matrix_sdk::ruma::owned_user_id!("@me:example.org");
+        let them = matrix_sdk::ruma::owned_user_id!("@them:example.org");
+        assert!(!others_typing(&[], Some(&me)));
+        assert!(!others_typing(std::slice::from_ref(&me), Some(&me)));
+        assert!(others_typing(&[me.clone(), them.clone()], Some(&me)));
+        assert!(others_typing(&[them], None));
+    }
 
     fn room(name: &str, recency: Option<u64>) -> RoomSummary {
         RoomSummary {

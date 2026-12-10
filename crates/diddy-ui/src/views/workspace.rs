@@ -9,12 +9,15 @@ use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
+use super::poll_dialog::PollDialog;
 use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
 use super::{CallHeaderButton, CallView, SecurityCenter, Sidebar, SpaceRail};
-use crate::components::{Avatar, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex};
+use crate::components::{
+    Avatar, ContextMenu, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex,
+};
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
 use crate::state::AppState;
@@ -49,6 +52,10 @@ pub struct Workspace {
     message_ui: actions::MessageUi,
     /// Files waiting to be sent, shown above the composer.
     attachments: Entity<Attachments>,
+    /// The composer's add menu (file or poll), open at this position.
+    add_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// The "Create Poll" dialog.
+    poll_dialog: Entity<PollDialog>,
     /// The full-size picture overlay, open while the user looks at one.
     viewer: Option<Entity<ImageViewer>>,
     /// The member panel, the room header menu and the room dialogs.
@@ -114,9 +121,16 @@ impl Workspace {
             &composer,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => {
-                    if !this.accept_autocomplete(window, cx) {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => {
+                    if this.accept_autocomplete(window, cx) {
+                    } else if crate::settings::current(cx).enter_sends(*secondary) {
                         this.send(window, cx)
+                    } else {
+                        this.composer
+                            .update(cx, |input, cx| input.insert("\n", window, cx));
                     }
                 }
                 InputEvent::PressTab => {
@@ -240,6 +254,8 @@ impl Workspace {
             call_button,
             message_ui: Default::default(),
             attachments,
+            add_menu: None,
+            poll_dialog: cx.new(PollDialog::new),
             viewer: None,
             membership,
             room_menu,
@@ -397,7 +413,8 @@ impl Workspace {
         if body.is_empty() {
             return;
         }
-        let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions));
+        let markdown = crate::settings::current(cx).markdown_formatting;
+        let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions), markdown);
         let send = self.state.read(cx).core().send_message(room_id, message);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -718,13 +735,19 @@ impl Workspace {
                             .pr(px(4.))
                             .gap(px(4.))
                             .child(
-                                button("attach", Icon::PlusCircle, "Add attachment").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.attachments.update(cx, |attachments, cx| {
-                                            attachments.pick_files(cx)
-                                        });
-                                    }),
-                                ),
+                                button("attach", Icon::PlusCircle, "Add attachment or poll")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_menu = match this.add_menu {
+                                            Some(_) => None,
+                                            // 10 px above the pointer, opening
+                                            // upwards like the previous client's.
+                                            None => Some(
+                                                window.mouse_position()
+                                                    - gpui::point(px(0.), px(16.)),
+                                            ),
+                                        };
+                                        cx.notify();
+                                    })),
                             )
                             .child(div().flex_1().min_w_0().child(self.composer.clone()))
                             .child(div().mb(px(8.)).child(self.voice.clone()))
@@ -965,6 +988,8 @@ impl Render for Workspace {
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))
             .children(self.room_dialogs(cx))
+            .children(self.render_add_menu(cx))
+            .child(self.poll_dialog.clone())
             .child(self.room_menu.clone())
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
@@ -975,6 +1000,38 @@ impl Render for Workspace {
 
 /// Sending and receiving media: attachments and the picture viewer.
 impl Workspace {
+    /// The previous client's add menu next to the composer: a file or a poll.
+    fn render_add_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let position = self.add_menu?;
+        let room_id = self.state.read(cx).selected_room.clone()?;
+        let close = |view: gpui::WeakEntity<Self>, cx: &mut gpui::App| {
+            view.update(cx, |this, cx| {
+                this.add_menu = None;
+                cx.notify();
+            })
+            .ok();
+        };
+        let view = cx.weak_entity();
+        let menu = ContextMenu::new(position, {
+            let view = view.clone();
+            move |_, cx| close(view.clone(), cx)
+        })
+        .above();
+        let attachments = self.attachments.clone();
+        let polls = self.poll_dialog.clone();
+        let file_view = view.clone();
+        Some(
+            menu.item("Attach file", None, false, move |_, _, cx| {
+                close(file_view.clone(), cx);
+                attachments.update(cx, |attachments, cx| attachments.pick_files(cx));
+            })
+            .item("📊 Poll", None, false, move |_, window, cx| {
+                close(view.clone(), cx);
+                polls.update(cx, |dialog, cx| dialog.open(room_id.clone(), window, cx));
+            }),
+        )
+    }
+
     /// Sends the staged files with the composer text as caption, as a reply
     /// if one is being written. Returns whether it did, in which case the text
     /// is not sent as a separate message. While a message is being edited,

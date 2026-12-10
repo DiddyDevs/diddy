@@ -42,6 +42,10 @@ pub enum MessageAction {
     ScrollTo(String),
     /// Open the thread that this message started.
     OpenThread,
+    /// Vote for these answers of the poll; an empty list withdraws the vote.
+    Vote(Vec<String>),
+    /// End the poll.
+    EndPoll,
 }
 
 pub type ActionHandler = Rc<dyn Fn(MessageAction, &mut Window, &mut App)>;
@@ -261,6 +265,9 @@ pub fn context_menu(
     }
     if available.copy {
         menu = add(menu, "Copy text", MessageAction::Copy);
+    }
+    if available.end_poll {
+        menu = add(menu, "End Poll", MessageAction::EndPoll);
     }
     if available.delete {
         menu = menu.separator();

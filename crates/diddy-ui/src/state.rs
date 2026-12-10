@@ -18,7 +18,7 @@ use crate::call_state::{self, CallUiState};
 use crate::components::IdleTracker;
 use crate::desktop;
 use crate::idle;
-use crate::rail::{self, RailSelection};
+use crate::rail::{self, RailSelection, RailView};
 use crate::views::update_banner::Updates;
 
 /// A page shown in place of the selected room.
@@ -45,6 +45,8 @@ pub struct AppState {
     pub profiles: HashMap<String, Arc<UserProfile>>,
     /// When each profile was last asked for, so rendering does not ask again.
     profile_requests: HashMap<String, Instant>,
+    /// Direct-chat partners whose presence has been asked for this session.
+    presence_requests: HashSet<String>,
     /// MXC URI of the user's own avatar, fetched after signing in.
     pub own_avatar_url: Option<String>,
     pub selected_room: Option<String>,
@@ -52,6 +54,8 @@ pub struct AppState {
     pub spaces: Vec<SpaceSummary>,
     /// Entry of the space rail; kept for the whole session.
     pub rail: RailSelection,
+    /// What each rail entry showed when the user last left it.
+    rail_views: HashMap<RailSelection, RailView>,
     /// Sub-spaces the user folded in the room list.
     pub collapsed_spaces: HashSet<String>,
     /// A room we created and want to select as soon as it shows up in `rooms`.
@@ -59,6 +63,8 @@ pub struct AppState {
     /// Whether the rail should also move to where that room is listed.
     reveal_pending: bool,
     pub invites: Vec<InviteSummary>,
+    /// Rooms where someone else is typing right now.
+    pub typing_rooms: HashSet<String>,
     /// Whether the invitations of this session have arrived once; only later
     /// ones are news.
     invites_loaded: bool,
@@ -89,10 +95,20 @@ pub struct AppState {
     threads: Option<(String, Rc<RoomThreads>)>,
 }
 
-/// Whether `now` has an invitation that `before` did not.
-fn has_new_invite(before: &[InviteSummary], now: &[InviteSummary]) -> bool {
+/// How many invitations `now` has that `before` did not.
+fn new_invite_count(before: &[InviteSummary], now: &[InviteSummary]) -> usize {
     now.iter()
-        .any(|invite| before.iter().all(|old| old.room_id != invite.room_id))
+        .filter(|invite| before.iter().all(|old| old.room_id != invite.room_id))
+        .count()
+}
+
+/// Title and body of the system notification for `count` new invitations,
+/// worded like the previous client's.
+fn invite_notification(count: usize) -> (String, String) {
+    (
+        "Invitation".to_owned(),
+        format!("You have {count} new invitation request."),
+    )
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -118,15 +134,18 @@ impl AppState {
             own_presence: PresenceSettings::default(),
             profiles: HashMap::new(),
             profile_requests: HashMap::new(),
+            presence_requests: HashSet::new(),
             own_avatar_url: None,
             selected_room: None,
             session_expired: false,
             spaces: Vec::new(),
             rail: RailSelection::default(),
+            rail_views: HashMap::new(),
             collapsed_spaces: HashSet::new(),
             pending_room: None,
             reveal_pending: false,
             invites: Vec::new(),
+            typing_rooms: HashSet::new(),
             invites_loaded: false,
             left_rooms: Vec::new(),
             show_members: false,
@@ -251,6 +270,27 @@ impl AppState {
         .detach();
     }
 
+    /// Asks once for the presence of every new direct-chat partner, for the
+    /// badge on their avatar in the room list. Updates arrive as presence
+    /// events afterwards.
+    fn request_dm_presence(&mut self, cx: &mut Context<Self>) {
+        let new: Vec<String> = rail::dm_presence_to_request(&self.rooms, &self.presence_requests)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for user_id in new {
+            self.presence_requests.insert(user_id.clone());
+            let request = self.core.request_presence(user_id);
+            cx.background_spawn(async move {
+                // Common: many servers do not share presence.
+                if let Err(err) = request.await {
+                    tracing::debug!("no presence: {err:#}");
+                }
+            })
+            .detach();
+        }
+    }
+
     pub fn selected_room(&self) -> Option<&RoomSummary> {
         let id = self.selected_room.as_ref()?;
         self.rooms.iter().find(|room| &room.id == id)
@@ -275,6 +315,47 @@ impl AppState {
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.rail = selection;
         self.page = None;
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    /// Opens a rail entry the way its tile does: it shows again the room or
+    /// lobby it showed when the user left it (see [`rail::view_to_restore`]).
+    pub fn open_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
+        let leaving = match &self.page {
+            None => Some(
+                self.selected_room
+                    .clone()
+                    .map_or(RailView::Welcome, RailView::Room),
+            ),
+            Some(Page::Lobby(space)) => Some(RailView::Lobby(space.clone())),
+            // Explore belongs to no rail entry.
+            Some(_) => None,
+        };
+        if let Some(view) = leaving {
+            self.rail_views.insert(self.rail.clone(), view);
+        }
+        let view = rail::view_to_restore(
+            &selection,
+            self.rail_views.get(&selection),
+            &self.rooms,
+            &self.spaces,
+        );
+        self.rail = selection;
+        match view {
+            RailView::Welcome => {
+                self.selected_room = None;
+                self.page = None;
+            }
+            RailView::Room(room_id) => {
+                self.selected_room = Some(room_id);
+                self.page = None;
+            }
+            RailView::Lobby(space) => {
+                self.selected_room = None;
+                self.page = Some(Page::Lobby(space));
+            }
+        }
         self.update_focused_room();
         cx.notify();
     }
@@ -452,10 +533,12 @@ impl AppState {
                     self.sync = SyncState::Idle;
                     self.spaces.clear();
                     self.rail = RailSelection::default();
+                    self.rail_views.clear();
                     self.collapsed_spaces.clear();
                     self.pending_room = None;
                     self.invites.clear();
                     self.invites_loaded = false;
+                    self.typing_rooms.clear();
                     self.left_rooms.clear();
                     self.show_members = false;
                     self.page = None;
@@ -466,6 +549,7 @@ impl AppState {
                     self.own_presence = PresenceSettings::default();
                     self.profiles.clear();
                     self.profile_requests.clear();
+                    self.presence_requests.clear();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
                     self.notification_defaults = None;
@@ -500,16 +584,34 @@ impl AppState {
                 if invites.is_empty() && self.rail == RailSelection::Invites {
                     self.rail = RailSelection::default();
                 }
+                let new = new_invite_count(&self.invites, &invites);
                 if self.invites_loaded
-                    && has_new_invite(&self.invites, &invites)
+                    && new > 0
                     && !self.session_expired
                     && self.core.call_alerts_allowed()
-                    && let Some(audio) = cx.try_global::<Audio>()
                 {
-                    audio.player.play(AppSound::Invitation);
+                    let (title, body) = invite_notification(new);
+                    desktop::show_invite_notification(title, body, cx);
+                    if let Some(audio) = cx.try_global::<Audio>() {
+                        audio.player.play(AppSound::Invitation);
+                    }
+                } else if invites.len() < self.invites.len() {
+                    // Accepted or declined, here or elsewhere: the notice is stale.
+                    desktop::dismiss_invite_notification(cx);
                 }
                 self.invites_loaded = true;
                 self.invites = invites;
+            }
+            CoreEvent::RoomTyping { room_id, typing } => {
+                let changed = if typing {
+                    self.typing_rooms.insert(room_id)
+                } else {
+                    self.typing_rooms.remove(&room_id)
+                };
+                // Every keystroke elsewhere repeats the update; only a change redraws.
+                if !changed {
+                    return;
+                }
             }
             CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
             CoreEvent::Rooms(rooms) => {
@@ -533,6 +635,7 @@ impl AppState {
                     self.update_focused_room();
                 }
                 self.rooms = rooms;
+                self.request_dm_presence(cx);
             }
             CoreEvent::SessionExpired => {
                 self.session_expired = true;
@@ -661,16 +764,31 @@ mod tests {
 
     #[test]
     fn only_an_invitation_not_seen_before_is_news() {
-        let (a, b) = (invite("!a:x"), invite("!b:x"));
-        assert!(has_new_invite(&[], std::slice::from_ref(&a)));
-        assert!(has_new_invite(
-            std::slice::from_ref(&a),
-            &[a.clone(), b.clone()]
-        ));
-        assert!(!has_new_invite(
-            &[a.clone(), b.clone()],
-            std::slice::from_ref(&a)
-        ));
-        assert!(!has_new_invite(&[a], &[]));
+        let (a, b, c) = (invite("!a:x"), invite("!b:x"), invite("!c:x"));
+        assert_eq!(new_invite_count(&[], std::slice::from_ref(&a)), 1);
+        assert_eq!(
+            new_invite_count(std::slice::from_ref(&a), &[a.clone(), b.clone(), c]),
+            2
+        );
+        assert_eq!(
+            new_invite_count(&[a.clone(), b.clone()], std::slice::from_ref(&a)),
+            0
+        );
+        assert_eq!(new_invite_count(&[a], &[]), 0);
+    }
+
+    #[test]
+    fn invite_notification_is_worded_like_the_previous_client() {
+        assert_eq!(
+            invite_notification(1),
+            (
+                "Invitation".to_owned(),
+                "You have 1 new invitation request.".to_owned()
+            )
+        );
+        assert_eq!(
+            invite_notification(3).1,
+            "You have 3 new invitation request."
+        );
     }
 }
