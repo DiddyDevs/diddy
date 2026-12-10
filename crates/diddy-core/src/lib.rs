@@ -17,6 +17,8 @@ pub mod oauth;
 pub mod paths;
 pub mod presence;
 pub mod room_address;
+pub mod room_notifications;
+pub mod room_settings;
 mod room_state;
 mod service;
 mod session;
@@ -54,6 +56,13 @@ pub use oauth::LoginOptions;
 pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
+pub use room_notifications::{
+    NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
+};
+pub use room_settings::{
+    HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
+    SettingsAccess,
+};
 pub use service::{
     Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,

@@ -26,9 +26,24 @@ pub struct Unread {
 }
 
 impl Unread {
+    /// What one room contributes to badges. A muted room only counts its
+    /// mentions.
+    pub fn of(room: &RoomSummary) -> Self {
+        let notifications = if room.is_muted() {
+            room.unread_highlights
+        } else {
+            room.unread_notifications
+        };
+        Self {
+            notifications,
+            highlights: room.unread_highlights,
+        }
+    }
+
     fn add(&mut self, room: &RoomSummary) {
-        self.notifications += room.unread_notifications;
-        self.highlights += room.unread_highlights;
+        let room = Self::of(room);
+        self.notifications += room.notifications;
+        self.highlights += room.highlights;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -300,6 +315,7 @@ pub fn looks_like_user_id(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diddy_core::NotificationLevel;
 
     fn room(id: &str, parents: &[&str], direct: bool, unread: (u64, u64)) -> RoomSummary {
         RoomSummary {
@@ -485,6 +501,41 @@ mod tests {
             }
         );
         assert!(unread(RailSelection::Space("!gone".into())).is_empty());
+    }
+
+    #[test]
+    fn muted_rooms_only_count_mentions() {
+        let muted = |id, unread| RoomSummary {
+            notification_level: NotificationLevel::Mute,
+            ..room(id, &[], false, unread)
+        };
+        let rooms = vec![
+            muted("!quiet", (5, 0)),
+            muted("!mentioned", (4, 1)),
+            room("!loud", &[], false, (2, 0)),
+        ];
+        assert!(Unread::of(&rooms[0]).is_empty());
+        assert_eq!(
+            unread_for(&RailSelection::Home, &rooms, &[]),
+            Unread {
+                notifications: 3,
+                highlights: 1
+            }
+        );
+    }
+
+    #[test]
+    fn other_levels_keep_the_full_count() {
+        for level in NotificationLevel::ALL {
+            if level == NotificationLevel::Mute {
+                continue;
+            }
+            let room = RoomSummary {
+                notification_level: level,
+                ..room("!r", &[], false, (3, 1))
+            };
+            assert_eq!(Unread::of(&room).notifications, 3, "{level:?}");
+        }
     }
 
     #[test]

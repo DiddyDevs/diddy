@@ -12,6 +12,7 @@ use crate::components::{Avatar, Button, ContextMenu, h_flex, v_flex};
 use crate::membership_model::{InviteRow, invite_description, invite_rows, inviter};
 use crate::theme::ActiveTheme as _;
 use crate::views::room_dialogs::RoomDialogs;
+use crate::views::room_menu;
 
 pub(super) struct SidebarMembership {
     dialogs: Entity<RoomDialogs>,
@@ -323,13 +324,15 @@ impl Sidebar {
             Menu::Room { room_id, name } => {
                 let state = self.state.clone();
                 let members_of = room_id.clone();
-                context
+                let context = room_menu::notification_items(context, &self.room_menu, &room_id, cx)
+                    .separator()
                     .item("Members", None, false, move |_, _, cx| {
                         state.update(cx, |state, cx| {
                             state.select_room(members_of.clone(), cx);
                             state.set_show_members(true, cx);
                         });
-                    })
+                    });
+                room_menu::settings_item(context, &self.room_menu, &room_id)
                     .separator()
                     .item("Leave room…", None, false, move |_, _, cx| {
                         dialogs.update(cx, |dialogs, cx| {

@@ -8,6 +8,7 @@ use super::Workspace;
 use crate::components::{Button, ContextMenu, h_flex};
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::room_dialogs::RoomDialogs;
+use crate::views::room_menu;
 
 pub(super) struct MembershipUi {
     pub(super) dialogs: Entity<RoomDialogs>,
@@ -116,19 +117,22 @@ impl Workspace {
         let dialogs = self.membership.dialogs.clone();
         // Inviting lives in the member panel, which knows whether the user
         // may.
-        Some(
-            ContextMenu::new(position, move |_, cx| {
-                view.update(cx, |this, cx| {
-                    this.membership.menu = None;
-                    cx.notify();
-                })
-                .ok();
+        let menu = ContextMenu::new(position, move |_, cx| {
+            view.update(cx, |this, cx| {
+                this.membership.menu = None;
+                cx.notify();
             })
-            .item("Leave room…", None, false, move |_, _, cx| {
-                dialogs.update(cx, |dialogs, cx| {
-                    dialogs.open_leave(room_id.clone(), name.clone(), cx)
-                });
-            }),
+            .ok();
+        });
+        let menu = room_menu::notification_items(menu, &self.room_menu, &room_id, cx).separator();
+        Some(
+            room_menu::settings_item(menu, &self.room_menu, &room_id)
+                .separator()
+                .item("Leave room…", None, false, move |_, _, cx| {
+                    dialogs.update(cx, |dialogs, cx| {
+                        dialogs.open_leave(room_id.clone(), name.clone(), cx)
+                    });
+                }),
         )
     }
 

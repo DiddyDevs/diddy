@@ -9,7 +9,8 @@ use gpui::{ElementId, Entity, FontWeight, MouseButton, SharedString, Window, div
 use self::membership::{Menu, SidebarMembership};
 use super::SecurityCenter;
 use super::room_dialogs::RoomDialogs;
-use crate::assets::LOGO_MARK;
+use super::room_menu::RoomMenu;
+use crate::assets::{BELL_OFF, LOGO_MARK};
 use crate::components::{
     Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip, h_flex, v_flex,
 };
@@ -35,12 +36,15 @@ pub struct Sidebar {
     pending_status: Option<String>,
     /// Invites, left rooms and the room menus.
     membership: SidebarMembership,
+    /// Provides the notification and settings entries of a room's menu.
+    room_menu: Entity<RoomMenu>,
 }
 
 impl Sidebar {
     pub fn new(
         security: Entity<SecurityCenter>,
         dialogs: Entity<RoomDialogs>,
+        room_menu: Entity<RoomMenu>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -69,6 +73,7 @@ impl Sidebar {
             status_menu: None,
             pending_status: None,
             membership: SidebarMembership::new(dialogs),
+            room_menu,
         }
     }
 
@@ -495,10 +500,8 @@ impl Sidebar {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let room_id = room.id.clone();
-        let unread = Unread {
-            notifications: room.unread_notifications,
-            highlights: room.unread_highlights,
-        };
+        let unread = Unread::of(room);
+        let muted = room.is_muted();
         let title = room.title().to_owned();
         let menu = Menu::Room {
             room_id: room.id.clone(),
@@ -521,6 +524,13 @@ impl Sidebar {
                     .size(px(28.)),
             )
             .child(div().flex_1().min_w_0().truncate().child(title))
+            .children(muted.then(|| {
+                svg()
+                    .path(BELL_OFF)
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+            }))
             .children((unread.notifications > 0).then(|| unread_badge(unread, &theme)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();

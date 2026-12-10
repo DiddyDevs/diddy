@@ -71,9 +71,9 @@ impl Notifications {
                 let events = events.clone();
                 let recent = recent.clone();
                 async move {
-                    if room.state() != RoomState::Joined
-                        || !notification.actions.iter().any(Action::should_notify)
-                    {
+                    // The actions come from the push rules, so a muted or
+                    // mentions-only room is already filtered here.
+                    if room.state() != RoomState::Joined || !should_notify(&notification.actions) {
                         return;
                     }
 
@@ -129,6 +129,10 @@ impl Notifications {
             })
             .await;
     }
+}
+
+fn should_notify(actions: &[Action]) -> bool {
+    actions.iter().any(Action::should_notify)
 }
 
 fn is_live(
@@ -199,7 +203,18 @@ fn single_line(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matrix_sdk::ruma::{event_id, uint};
+    use crate::NotificationLevel;
+    use matrix_sdk::ruma::{
+        RoomId, UserId, event_id,
+        push::{
+            EventMatchConditionData, NewConditionalPushRule, NewPatternedPushRule, NewPushRule,
+            NewSimplePushRule, PredefinedUnderrideRuleId, PushCondition, PushConditionRoomCtx,
+            RuleKind, Ruleset,
+        },
+        room_id,
+        serde::Raw,
+        uint,
+    };
 
     #[test]
     fn only_live_messages_from_other_users_are_eligible() {
@@ -253,6 +268,109 @@ mod tests {
             ("Alice".into(), "Encrypted message".into()),
         );
         assert_eq!(notification_text("Alice", None, " \n ").1, "New message");
+    }
+
+    const ME: &str = "@me:example.org";
+
+    /// The server's default rules, a keyword, and what the SDK writes for a
+    /// room set to `level`.
+    fn push_rules(room_id: &RoomId, level: NotificationLevel) -> Ruleset {
+        let mut rules = Ruleset::server_default(&UserId::parse(ME).unwrap());
+        let keyword = NewPatternedPushRule::new("deploy".into(), "deploy".into(), notify());
+        rules
+            .insert(NewPushRule::Content(keyword), None, None)
+            .unwrap();
+        let room_rule = match level {
+            NotificationLevel::Default => return rules,
+            NotificationLevel::AllMessages => {
+                NewPushRule::Room(NewSimplePushRule::new(room_id.to_owned(), notify()))
+            }
+            NotificationLevel::MentionsOnly => {
+                NewPushRule::Room(NewSimplePushRule::new(room_id.to_owned(), Vec::new()))
+            }
+            NotificationLevel::Mute => NewPushRule::Override(NewConditionalPushRule::new(
+                room_id.to_string(),
+                vec![PushCondition::EventMatch(EventMatchConditionData::new(
+                    "room_id".into(),
+                    room_id.to_string(),
+                ))],
+                Vec::new(),
+            )),
+        };
+        rules.insert(room_rule, None, None).unwrap();
+        rules
+    }
+
+    fn notify() -> Vec<Action> {
+        vec![Action::Notify]
+    }
+
+    /// Whether a plain message, a mention and a keyword message notify.
+    async fn notifies(rules: &Ruleset, room_id: &RoomId) -> [bool; 3] {
+        let context = PushConditionRoomCtx::new(
+            room_id.to_owned(),
+            uint!(5),
+            UserId::parse(ME).unwrap(),
+            "Me".into(),
+        );
+        let mut results = [false; 3];
+        let messages = [
+            ("hello", false),
+            ("look at this", true),
+            ("deploy is done", false),
+        ];
+        for (result, (body, mentions_me)) in results.iter_mut().zip(messages) {
+            let mentions = if mentions_me {
+                serde_json::json!({ "user_ids": [ME] })
+            } else {
+                serde_json::json!({})
+            };
+            let event = serde_json::json!({
+                "type": "m.room.message",
+                "event_id": "$event",
+                "room_id": room_id,
+                "sender": "@bob:example.org",
+                "origin_server_ts": 1,
+                "content": { "msgtype": "m.text", "body": body, "m.mentions": mentions },
+            });
+            let event = Raw::<()>::from_json_string(event.to_string()).unwrap();
+            *result = should_notify(rules.get_actions(&event, &context).await);
+        }
+        results
+    }
+
+    #[tokio::test]
+    async fn notifications_follow_the_room_level() {
+        let room = room_id!("!room:example.org");
+        for (level, expected) in [
+            (NotificationLevel::Default, [true, true, true]),
+            (NotificationLevel::AllMessages, [true, true, true]),
+            (NotificationLevel::MentionsOnly, [false, true, true]),
+            (NotificationLevel::Mute, [false, false, false]),
+        ] {
+            let rules = push_rules(room, level);
+            assert_eq!(notifies(&rules, room).await, expected, "{level:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_room_level_overrides_the_account_default() {
+        let room = room_id!("!room:example.org");
+        let quiet = |level| {
+            let mut rules = push_rules(room, level);
+            rules
+                .set_actions(
+                    RuleKind::Underride,
+                    PredefinedUnderrideRuleId::Message,
+                    Vec::new(),
+                )
+                .unwrap();
+            rules
+        };
+        let default = quiet(NotificationLevel::Default);
+        assert_eq!(notifies(&default, room).await, [false, true, true]);
+        let loud = quiet(NotificationLevel::AllMessages);
+        assert_eq!(notifies(&loud, room).await, [true, true, true]);
     }
 
     #[test]
