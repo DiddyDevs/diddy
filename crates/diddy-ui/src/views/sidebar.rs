@@ -21,7 +21,7 @@ use super::room_menu::RoomMenu;
 use super::settings::{OpenDevicesSettings, OpenSettings};
 use crate::components::{
     self, Account, Avatar, Button, InputEvent, StatusMenu, StatusMenuEvent, TextInput, Tooltip,
-    h_flex, icon, icon_20, v_flex,
+    h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
@@ -1140,8 +1140,9 @@ impl Sidebar {
         let theme = cx.theme().clone();
         let room_id = room.id.clone();
         let unread = Unread::of(room);
+        let bell = rail::notification_bell(room.notification_level);
+        let room_icon = rail::room_icon(room);
         let typing = self.state.read(cx).typing_rooms.contains(&room.id);
-        let muted = room.is_muted();
         let title = room.title().to_owned();
         let menu = Menu::Room {
             room_id: room.id.clone(),
@@ -1179,7 +1180,15 @@ impl Sidebar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon_20(Icon::Hash))
+                .child(
+                    // 18 px (folds `size="100"`), filled on the open room and
+                    // dimmed on rooms without unread messages, like before.
+                    icon(room_icon, px(18.)).filled(active).color(
+                        theme
+                            .foreground
+                            .opacity(if unread.notifications > 0 { 1. } else { 0.75 }),
+                    ),
+                )
                 .into_any_element()
         };
 
@@ -1204,11 +1213,11 @@ impl Sidebar {
             })
             .child(leading)
             .child(div().flex_1().min_w_0().truncate().child(title))
-            .children(muted.then(|| icon(Icon::BellMute, px(14.)).color(theme.muted_foreground)))
             .children((unread.notifications > 0).then(|| room_badge(unread, &theme)))
             .when(rail::shows_typing(typing, active, unread), |el| {
                 el.child(typing_badge(&theme))
             })
+            .children(bell.map(|bell| icon(bell, px(16.)).color(theme.foreground)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
                 this.state

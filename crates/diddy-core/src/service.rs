@@ -853,6 +853,7 @@ mod tests {
             member_count: 0,
             is_encrypted: false,
             is_public: false,
+            is_call_room: false,
             is_favourite: false,
         }
     }
