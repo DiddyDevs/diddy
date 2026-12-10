@@ -59,6 +59,10 @@ pub(crate) async fn load(client: &Client) -> RoomState {
             avatar_url: room.avatar_url().map(|url| url.to_string()),
             // Filled in by the core, which holds the push rules.
             notification_level: Default::default(),
+            topic: room.topic().filter(|topic| !topic.trim().is_empty()),
+            member_count: room.joined_members_count(),
+            is_encrypted: room.encryption_state().is_encrypted(),
+            is_public: room.is_public().unwrap_or(false),
         });
     }
 

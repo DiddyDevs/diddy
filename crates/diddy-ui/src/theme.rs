@@ -130,6 +130,10 @@ pub struct Theme {
     pub list_active: Hsla,
     /// Raised panels and chips: folds `SurfaceVariant`.
     pub surface_variant: Hsla,
+    /// Its line colour (`ContainerLine`): borders of code, chips.
+    pub surface_variant_line: Hsla,
+    /// Links in messages (`--tc-link`).
+    pub link: Hsla,
     pub primary: Hsla,
     pub primary_hover: Hsla,
     pub primary_active: Hsla,
@@ -174,6 +178,8 @@ impl Theme {
             list_hover: rgba_of(0x000000, 0.045),
             list_active: rgba_of(0x000000, 0.06),
             surface_variant: rgb(0xf2f2f2).into(),
+            surface_variant_line: rgb(0xcccccc).into(),
+            link: gpui::hsla(213. / 360., 1., 0.45, 1.),
             primary,
             primary_hover: hover,
             primary_active: active,
@@ -218,6 +224,8 @@ impl Theme {
             list_hover: rgba_of(0xffffff, 0.06),
             list_active: rgba_of(0xf2f2f2, 0.10),
             surface_variant: rgb(0x333333).into(),
+            surface_variant_line: rgb(0x595959).into(),
+            link: gpui::hsla(213. / 360., 1., 0.80, 1.),
             primary,
             primary_hover: hover,
             primary_active: active,
