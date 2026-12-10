@@ -145,7 +145,7 @@ a vanished UI receiver can never block the core.
 ### Start-up, login and restore
 
 1. [`main.rs`](../crates/diddy/src/main.rs) initialises `tracing` (filter from
-   `DIDDY_LOG`, default `info,matrix_sdk=warn,matrix_sdk_ui=warn`), resolves
+   `DIDDY_LOG`, default `info,matrix_sdk=warn,matrix_sdk_ui=warn,matrix_sdk::http_client=off`), resolves
    the data directory (`DIDDY_PROFILE_DIR` or the system one via
    [`AppPaths`](../crates/diddy-core/src/paths.rs)), creates the
    [`Audio`](../crates/diddy-ui/src/audio.rs) global and `Core::new`.
