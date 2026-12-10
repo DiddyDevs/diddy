@@ -103,9 +103,16 @@ fn known_spaces(spaces: &[SpaceSummary]) -> HashSet<&str> {
     spaces.iter().map(|space| space.id.as_str()).collect()
 }
 
-/// The rows to show for `selection`. `rooms` keeps its order (most recent
-/// first) for Home and direct messages; inside a space the space's own child
-/// order wins.
+/// How Home orders its rooms, like the old client: A to Z by title, ignoring
+/// case and any "#", so a row does not move when a message arrives. The sort
+/// is stable, so rooms with the same title keep their recency order.
+fn home_sort_key(room: &RoomSummary) -> String {
+    room.title().replace('#', "").to_lowercase()
+}
+
+/// The rows to show for `selection`. Home lists its rooms A to Z (see
+/// [`home_sort_key`]); direct messages keep `rooms`' order (most recent
+/// first); inside a space the space's own child order wins.
 pub fn room_list<'a>(
     selection: &RailSelection,
     rooms: &'a [RoomSummary],
@@ -115,9 +122,12 @@ pub fn room_list<'a>(
     match selection {
         RailSelection::Home => {
             let known = known_spaces(spaces);
-            rooms
+            let mut home: Vec<&RoomSummary> = rooms
                 .iter()
                 .filter(|room| is_home_room(room, &known))
+                .collect();
+            home.sort_by_cached_key(|room| home_sort_key(room));
+            home.into_iter()
                 .map(|room| ListEntry::Room { room, depth: 0 })
                 .collect()
         }
@@ -453,10 +463,31 @@ mod tests {
     }
 
     #[test]
+    fn home_sorts_a_to_z_ignoring_case_and_hashes() {
+        let mut rooms = vec![
+            room("!z", &[], false, (0, 0)),
+            room("!b", &[], false, (0, 0)),
+            room("!hash", &[], false, (0, 0)),
+            room("!upper", &[], false, (0, 0)),
+            room("!dm", &[], true, (0, 0)),
+            room("!b2", &[], false, (0, 0)),
+        ];
+        rooms[0].name = "zebra".into();
+        rooms[1].name = "beta".into();
+        rooms[2].name = "#alpha".into();
+        rooms[3].name = "Gamma".into();
+        rooms[4].name = "aaa direct".into();
+        // Same title as "beta": keeps its place after it (recency order).
+        rooms[5].name = "Beta".into();
+        let list = room_list(&RailSelection::Home, &rooms, &[], &HashSet::new());
+        assert_eq!(ids(&list), ["0:!hash", "0:!b", "0:!b2", "0:!upper", "0:!z"]);
+    }
+
+    #[test]
     fn room_whose_parent_is_gone_falls_back_to_home() {
         let (rooms, _) = fixture();
         let list = room_list(&RailSelection::Home, &rooms, &[], &HashSet::new());
-        assert_eq!(ids(&list), ["0:!loose", "0:!a", "0:!b", "0:!c"]);
+        assert_eq!(ids(&list), ["0:!a", "0:!b", "0:!c", "0:!loose"]);
     }
 
     #[test]
