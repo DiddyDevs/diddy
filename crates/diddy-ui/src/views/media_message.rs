@@ -15,7 +15,7 @@ use gpui::{
 use super::file_card::{self, download_label};
 use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
-use crate::components::{Button, Spinner, h_flex, v_flex};
+use crate::components::{Button, Spinner, Tooltip, h_flex, v_flex};
 use crate::media_cache::{self, SaveState};
 use crate::media_model::{
     detail_line, file_badge, fit_within, inline_box, upload_fraction, upload_label,
@@ -86,15 +86,18 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let (width, height) = fit_within(inline_box(media), (max_width, f32::MAX));
+    let hidden = media.spoiler.is_some() && !media_cache::is_revealed(key, cx);
+    // A spoiler is not even downloaded until it is clicked open.
     let image = media
         .preview
         .as_ref()
+        .filter(|_| !hidden)
         .and_then(|p| media_cache::image(&p.source, p.format, cx));
     let failed = media
         .preview
         .as_ref()
         .is_some_and(|p| media_cache::failed(&p.source, p.format, cx));
-    if failed {
+    if failed && !hidden {
         // Not a picture we can decode (SVG, HEIC, …): offer it as a file.
         return render_card(key, media, max_width, cx);
     }
@@ -108,7 +111,8 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .flatten();
     let uploading = media.upload;
     let owned = media.clone();
-    let loading = image.is_none() && blur.is_none();
+    let loading = image.is_none() && blur.is_none() && !hidden;
+    let reveal_key = key.to_owned();
     div()
         .id(ElementId::Name(SharedString::from(format!(
             "picture-{key}"
@@ -154,11 +158,63 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
                     .child(Spinner::new().size(px(20.))),
             )
         })
+        .when(hidden, |el| {
+            el.child(spoiler_cover(key, media.spoiler.as_ref(), &theme))
+        })
         .when_some(uploading, |el, progress| {
             el.child(upload_overlay(progress, &theme))
         })
-        // A picture that has not loaded yet opens in the viewer too.
-        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenViewer(owned.clone()))))
+        // A picture that has not loaded yet opens in the viewer too; a
+        // spoiler is clicked open first.
+        .on_click(cx.listener(move |_, _, _, cx| {
+            if hidden {
+                media_cache::reveal(&reveal_key, cx);
+            } else {
+                cx.emit(OpenViewer(owned.clone()));
+            }
+        }))
+        .into_any_element()
+}
+
+/// The "Spoiler" chip in the middle of a hidden picture or video, with the
+/// sender's reason as its tooltip.
+fn spoiler_cover(
+    key: &str,
+    spoiler: Option<&diddy_core::Spoiler>,
+    theme: &crate::theme::Theme,
+) -> AnyElement {
+    let reason = spoiler.and_then(|s| s.reason.clone());
+    let hover = theme.secondary_hover;
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "spoiler-{key}"
+                ))))
+                .h(px(32.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.secondary_line)
+                .bg(theme.secondary)
+                .text_color(theme.foreground)
+                .hover(move |el| el.bg(hover))
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .when_some(reason, |el, reason| {
+                    el.tooltip(move |_, cx| Tooltip::text(reason.clone(), cx))
+                })
+                .child("Spoiler"),
+        )
         .into_any_element()
 }
 
@@ -172,15 +228,38 @@ fn render_poster<V: 'static>(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let (width, height) = fit_within(inline_box(media), (max_width, f32::MAX));
+    let hidden = media.spoiler.is_some() && !media_cache::is_revealed(key, cx);
     let image = media
         .preview
         .as_ref()
+        .filter(|_| !hidden)
         .and_then(|p| media_cache::image(&p.source, p.format, cx));
+    let blur = hidden
+        .then(|| {
+            media
+                .blurhash
+                .as_deref()
+                .and_then(|hash| media_cache::blurhash_image(hash, (width, height), cx))
+        })
+        .flatten();
+    let reveal_key = key.to_owned();
     v_flex()
         .gap_1()
         .child(
             div()
                 .id(ElementId::Name(SharedString::from(format!("poster-{key}"))))
+                .when(hidden, |el| {
+                    el.cursor_pointer()
+                        .on_click(move |_, _, cx| media_cache::reveal(&reveal_key, cx))
+                })
+                .when_some(blur, |el, blur| {
+                    el.child(
+                        img(ImageSource::from(blur))
+                            .w(px(width))
+                            .h(px(height))
+                            .object_fit(ObjectFit::Fill),
+                    )
+                })
                 .relative()
                 .w(px(width))
                 .h(px(height))
@@ -195,26 +274,31 @@ fn render_poster<V: 'static>(
                             .object_fit(ObjectFit::Contain),
                     )
                 })
-                .child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .size(px(44.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(gpui::hsla(0., 0., 0., 0.55))
-                                .text_color(gpui::white())
-                                .text_lg()
-                                .child("▶"),
-                        ),
-                ),
+                .when(hidden, |el| {
+                    el.child(spoiler_cover(key, media.spoiler.as_ref(), &theme))
+                })
+                .when(!hidden, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .size(px(44.))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(gpui::hsla(0., 0., 0., 0.55))
+                                    .text_color(gpui::white())
+                                    .text_lg()
+                                    .child("▶"),
+                            ),
+                    )
+                }),
         )
         .child(file_row(key, media, cx))
         .into_any_element()

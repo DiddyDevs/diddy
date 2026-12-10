@@ -31,7 +31,7 @@ pub(super) struct PendingDelete {
 
 #[derive(Default)]
 pub(super) struct MessageUi {
-    mode: ComposerMode,
+    pub(super) mode: ComposerMode,
     /// The room the mode, thread panel and dialog belong to.
     pub(super) room: Option<String>,
     thread: Option<Entity<ThreadPanel>>,

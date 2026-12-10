@@ -29,6 +29,7 @@ mod room_menu;
 mod room_settings;
 mod root;
 mod security;
+mod send_later;
 pub mod settings;
 mod sidebar;
 mod sync_banner;

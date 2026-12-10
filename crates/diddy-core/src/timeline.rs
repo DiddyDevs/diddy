@@ -380,6 +380,19 @@ impl NameCache {
         if let EventContent::Redacted { reason } = &mut content {
             *reason = non_blank(event.redaction_reason());
         }
+        if let EventContent::Media(media) = &mut content {
+            media.spoiler = match event.original_json() {
+                Some(raw) => raw
+                    .get_field::<serde_json::Value>("content")
+                    .ok()
+                    .flatten()
+                    .and_then(|content| crate::media_message::spoiler_of(&content)),
+                None => event
+                    .transaction_id()
+                    .is_some_and(|txn| crate::media_message::is_spoiler_echo(txn.as_str()))
+                    .then(Default::default),
+            };
+        }
         if let Some(EventSendState::NotSentYet {
             progress: Some(progress),
         }) = event.send_state()
