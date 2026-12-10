@@ -29,5 +29,5 @@ pub use login::LoginView;
 pub use root::DiddyRoot;
 pub use security::SecurityCenter;
 pub use settings::OpenSettings;
-pub use sidebar::Sidebar;
+pub use sidebar::{Sidebar, SpaceRail};
 pub use workspace::Workspace;

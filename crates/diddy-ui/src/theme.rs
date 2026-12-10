@@ -8,20 +8,35 @@ use crate::settings;
 /// Browser-style default: 16 px is 100 % text size.
 const BASE_REM_PX: f32 = 16.;
 
-/// The default brand colour. Code with a theme at hand should use
-/// `Theme::primary`, which follows the chosen accent.
+/// The Diddy brand colour (logo, marketing). Not a theme colour: the app's
+/// primary colour follows the theme, see [`Theme::primary`].
 pub fn brand() -> Hsla {
-    accent_color(Accent::Pink)
+    rgb(0xe5517c).into()
 }
 
-pub fn accent_color(accent: Accent) -> Hsla {
+/// The primary colour of an accent preset; `None` keeps the theme's own, as
+/// in the previous client.
+pub fn accent_color(accent: Accent) -> Option<Hsla> {
     match accent {
-        Accent::Pink => rgb(0xe5517c).into(),
-        Accent::Blue => rgb(0x2563eb).into(),
-        Accent::Green => rgb(0x15803d).into(),
-        Accent::Violet => rgb(0x7c3aed).into(),
-        Accent::Orange => rgb(0xea580c).into(),
+        Accent::Default => None,
+        Accent::Pink => Some(rgb(0xe5517c).into()),
+        Accent::Blue => Some(rgb(0x2563eb).into()),
+        Accent::Green => Some(rgb(0x15803d).into()),
+        Accent::Violet => Some(rgb(0x7c3aed).into()),
+        Accent::Orange => Some(rgb(0xea580c).into()),
     }
+}
+
+/// The swatch colour of an accent preset in the settings: the theme's own
+/// primary for [`Accent::Default`].
+pub fn swatch_color(accent: Accent, dark: bool) -> Hsla {
+    accent_color(accent).unwrap_or_else(|| {
+        if dark {
+            rgb(0xbdb6ec).into()
+        } else {
+            rgb(0x1858d5).into()
+        }
+    })
 }
 
 /// Size of one rem for a font scale in percent. Text sizes are rem based, so
@@ -30,24 +45,98 @@ pub fn rem_size(font_scale: u16) -> gpui::Pixels {
     gpui::px(BASE_REM_PX * f32::from(font_scale) / 100.)
 }
 
+/// The UI font family. The previous client used the system font on macOS and
+/// Inter everywhere else; GPUI has no system UI font on Linux and Windows
+/// that we could rely on, so Inter is bundled (`assets.rs`).
+pub const fn ui_font() -> &'static str {
+    if cfg!(target_os = "macos") {
+        ".SystemUIFont"
+    } else {
+        "Inter"
+    }
+}
+
+/// Radii of the previous client (`--diddy-radius-*` in its `index.css`).
+pub mod radius {
+    use gpui::{Pixels, px};
+
+    /// Cards and dialogs.
+    pub const CARD: Pixels = px(18.);
+    /// Panels.
+    pub const PANEL: Pixels = px(16.);
+    /// List rows and rail buttons.
+    pub const ROW: Pixels = px(12.);
+    /// Buttons and inputs.
+    pub const CONTROL: Pixels = px(10.);
+}
+
+/// Type scale of the previous client (`--diddy-fs-*`), in px at 100 % text size.
+pub mod font_size {
+    pub const CAPTION2: f32 = 11.;
+    pub const CAPTION: f32 = 12.;
+    pub const BODY: f32 = 13.;
+    pub const CALLOUT: f32 = 15.;
+    pub const HEADLINE: f32 = 17.;
+    pub const TITLE2: f32 = 22.;
+    pub const TITLE1: f32 = 28.;
+}
+
+/// Mixes two colours in sRGB, `t` of `b` and the rest of `a`.
+fn mix(a: u32, b: u32, t: f32) -> Hsla {
+    let channel = |shift: u32| {
+        let a = ((a >> shift) & 0xff) as f32;
+        let b = ((b >> shift) & 0xff) as f32;
+        (a + (b - a) * t) / 255.
+    };
+    gpui::Rgba {
+        r: channel(16),
+        g: channel(8),
+        b: channel(0),
+        a: 1.,
+    }
+    .into()
+}
+
+/// `0xRRGGBB` colour with an alpha.
+fn rgba_of(hex: u32, alpha: f32) -> Hsla {
+    Hsla::from(rgb(hex)).opacity(alpha)
+}
+
+/// Colours of the previous client's two default themes: the folds `Light`
+/// theme with Diddy's primary, and its `Dark` theme (`cinny/src/colors.css.ts`
+/// and `index.css`). Names follow its tokens: `Background` is the window
+/// behind the card and the navigation, `Surface` the main area.
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
+    /// Window background, visible around the card and behind the space rail.
+    pub window: Hsla,
+    /// Main area (timeline, dialogs): folds `Surface`.
     pub background: Hsla,
     pub foreground: Hsla,
+    /// Secondary text (timestamps, topics).
     pub muted_foreground: Hsla,
+    /// Hairlines: `--diddy-separator`.
     pub border: Hsla,
     /// Menus and other floating surfaces.
     pub popover: Hsla,
+    /// Navigation column (room list): a mix of `Background` and `Surface`.
     pub sidebar: Hsla,
     pub sidebar_foreground: Hsla,
     pub sidebar_border: Hsla,
+    /// Quiet fill under the pointer: `--diddy-hover`.
     pub list_hover: Hsla,
+    /// Selected row: `--diddy-selected`.
     pub list_active: Hsla,
+    /// Raised panels and chips: folds `SurfaceVariant`.
+    pub surface_variant: Hsla,
     pub primary: Hsla,
     pub primary_hover: Hsla,
     pub primary_active: Hsla,
     pub primary_foreground: Hsla,
+    /// Tinted container for secondary actions: folds `Primary.Container`.
+    pub primary_container: Hsla,
+    pub primary_on_container: Hsla,
     pub ghost_hover: Hsla,
     pub ghost_active: Hsla,
     pub input_background: Hsla,
@@ -58,70 +147,94 @@ pub struct Theme {
     pub danger_foreground: Hsla,
     pub success: Hsla,
     pub warning: Hsla,
+    /// Shadow of the main card and menus (`--diddy-shadow-2`).
+    pub shadow: Hsla,
 }
 
 impl Global for Theme {}
 
 impl Theme {
-    pub fn light(accent: Hsla) -> Self {
-        let brand = accent;
+    pub fn light(accent: Option<Hsla>) -> Self {
+        let primary = accent.unwrap_or_else(|| rgb(0x1858d5).into());
+        let (hover, active) = match accent {
+            Some(_) => (primary.opacity(0.9), primary.opacity(0.8)),
+            None => (rgb(0x164fc0).into(), rgb(0x144bb5).into()),
+        };
         Self {
             dark: false,
+            window: rgb(0xf2f2f2).into(),
             background: rgb(0xffffff).into(),
-            foreground: rgb(0x18181b).into(),
-            muted_foreground: rgb(0x71717a).into(),
-            border: rgb(0xe4e4e7).into(),
+            foreground: rgb(0x000000).into(),
+            muted_foreground: rgba_of(0x000000, 0.6),
+            border: rgba_of(0x000000, 0.09),
             popover: rgb(0xffffff).into(),
-            sidebar: rgb(0xfafafa).into(),
-            sidebar_foreground: rgb(0x18181b).into(),
-            sidebar_border: rgb(0xe4e4e7).into(),
-            list_hover: rgb(0xf0f0f2).into(),
-            list_active: rgb(0xe9e9ec).into(),
-            primary: brand,
-            primary_hover: brand.opacity(0.9),
-            primary_active: brand.opacity(0.8),
+            sidebar: mix(0xf2f2f2, 0xffffff, 0.45),
+            sidebar_foreground: rgb(0x000000).into(),
+            sidebar_border: rgba_of(0x000000, 0.09),
+            list_hover: rgba_of(0x000000, 0.045),
+            list_active: rgba_of(0x000000, 0.06),
+            surface_variant: rgb(0xf2f2f2).into(),
+            primary,
+            primary_hover: hover,
+            primary_active: active,
             primary_foreground: rgb(0xffffff).into(),
-            ghost_hover: rgb(0xf0f0f2).into(),
-            ghost_active: rgb(0xe4e4e7).into(),
+            primary_container: rgb(0xe8eefb).into(),
+            primary_on_container: rgb(0x113e95).into(),
+            ghost_hover: rgba_of(0x000000, 0.045),
+            ghost_active: rgba_of(0x000000, 0.08),
             input_background: rgb(0xffffff).into(),
-            input_border: rgb(0xd4d4d8).into(),
-            ring: brand,
-            selection: brand.opacity(0.25),
-            danger: rgb(0xdc2626).into(),
+            input_border: rgb(0xcccccc).into(),
+            ring: primary.opacity(0.55),
+            selection: primary.opacity(0.24),
+            danger: rgb(0xc40e0e).into(),
             danger_foreground: rgb(0xffffff).into(),
-            success: rgb(0x16a34a).into(),
-            warning: rgb(0xd97706).into(),
+            success: rgb(0x00844c).into(),
+            warning: rgb(0xa85400).into(),
+            shadow: rgba_of(0x000000, 0.1),
         }
     }
 
-    pub fn dark(accent: Hsla) -> Self {
-        let brand = accent;
+    pub fn dark(accent: Option<Hsla>) -> Self {
+        let primary = accent.unwrap_or_else(|| rgb(0xbdb6ec).into());
+        let (hover, active) = match accent {
+            Some(_) => (primary.opacity(0.9), primary.opacity(0.8)),
+            None => (rgb(0xb2aae9).into(), rgb(0xada3e8).into()),
+        };
+        let on_primary = match accent {
+            Some(_) => rgb(0xffffff).into(),
+            None => rgb(0x2c2843).into(),
+        };
         Self {
             dark: true,
-            background: rgb(0x18181b).into(),
-            foreground: rgb(0xf4f4f5).into(),
-            muted_foreground: rgb(0xa1a1aa).into(),
-            border: rgb(0x2e2e33).into(),
-            popover: rgb(0x26262b).into(),
-            sidebar: rgb(0x1f1f23).into(),
-            sidebar_foreground: rgb(0xf4f4f5).into(),
-            sidebar_border: rgb(0x2e2e33).into(),
-            list_hover: rgb(0x2a2a2f).into(),
-            list_active: rgb(0x34343a).into(),
-            primary: brand,
-            primary_hover: brand.opacity(0.9),
-            primary_active: brand.opacity(0.8),
-            primary_foreground: rgb(0xffffff).into(),
-            ghost_hover: rgb(0x2a2a2f).into(),
-            ghost_active: rgb(0x34343a).into(),
-            input_background: rgb(0x1f1f23).into(),
-            input_border: rgb(0x3f3f46).into(),
-            ring: brand,
-            selection: brand.opacity(0.35),
-            danger: rgb(0xef4444).into(),
-            danger_foreground: rgb(0xffffff).into(),
-            success: rgb(0x22c55e).into(),
-            warning: rgb(0xf59e0b).into(),
+            window: rgb(0x1a1a1a).into(),
+            background: rgb(0x262626).into(),
+            foreground: rgb(0xf2f2f2).into(),
+            muted_foreground: rgba_of(0xf2f2f2, 0.6),
+            border: rgba_of(0xffffff, 0.08),
+            popover: rgb(0x262626).into(),
+            sidebar: mix(0x1a1a1a, 0x262626, 0.45),
+            sidebar_foreground: rgb(0xf2f2f2).into(),
+            sidebar_border: rgba_of(0xffffff, 0.08),
+            list_hover: rgba_of(0xffffff, 0.06),
+            list_active: rgba_of(0xf2f2f2, 0.10),
+            surface_variant: rgb(0x333333).into(),
+            primary,
+            primary_hover: hover,
+            primary_active: active,
+            primary_foreground: on_primary,
+            primary_container: rgb(0x413c65).into(),
+            primary_on_container: rgb(0xe3e1f7).into(),
+            ghost_hover: rgba_of(0xffffff, 0.06),
+            ghost_active: rgba_of(0xffffff, 0.10),
+            input_background: rgb(0x262626).into(),
+            input_border: rgb(0x4d4d4d).into(),
+            ring: primary.opacity(0.65),
+            selection: primary.opacity(0.34),
+            danger: rgb(0xe69d9d).into(),
+            danger_foreground: rgb(0x401c1c).into(),
+            success: rgb(0x85e0ba).into(),
+            warning: rgb(0xe3ba91).into(),
+            shadow: rgba_of(0x000000, 0.28),
         }
     }
 
@@ -136,12 +249,53 @@ impl Theme {
         }
     }
 
+    /// The sender / avatar colour of a Matrix ID or room ID: one of eight
+    /// hues picked by the previous client's hash (`--mx-uc-1..8`).
+    pub fn user_color(&self, seed: &str) -> Hsla {
+        // (hue, saturation %, lightness %) for light, then dark.
+        const LIGHT: [(f32, f32, f32); 8] = [
+            (208., 70., 40.),
+            (302., 50., 38.),
+            (163., 70., 27.),
+            (343., 62., 44.),
+            (24., 75., 38.),
+            (181., 70., 27.),
+            (242., 50., 52.),
+            (94., 60., 29.),
+        ];
+        const DARK: [(f32, f32, f32); 8] = [
+            (208., 100., 75.),
+            (301., 100., 80.),
+            (163., 100., 70.),
+            (343., 100., 75.),
+            (24., 100., 70.),
+            (181., 100., 60.),
+            (243., 100., 80.),
+            (94., 100., 80.),
+        ];
+        let (h, s, l) = if self.dark { DARK } else { LIGHT }[color_index(seed)];
+        gpui::hsla(h / 360., s / 100., l / 100., 1.)
+    }
+
     /// Placeholder text and other de-emphasised text inside inputs.
     pub fn placeholder(&self) -> Hsla {
         let mut color = self.muted_foreground;
         color.a *= 0.8;
         color
     }
+}
+
+/// Which of the eight user colours a Matrix ID gets: the previous client's
+/// `hashCode(id) % 8` (a 32-bit hash over UTF-16 code units, then `abs`).
+pub fn color_index(seed: &str) -> usize {
+    let mut hash: i32 = 0;
+    for unit in seed.encode_utf16() {
+        hash = hash
+            .wrapping_shl(5)
+            .wrapping_sub(hash)
+            .wrapping_add(i32::from(unit));
+    }
+    (hash.unsigned_abs() % 8) as usize
 }
 
 /// Whether the palette is dark. Forced modes win; `System` follows the OS.
@@ -207,11 +361,27 @@ mod tests {
 
     #[test]
     fn accent_applies_to_primary_colours() {
-        let violet = accent_color(Accent::Violet);
-        for theme in [Theme::light(violet), Theme::dark(violet)] {
+        let violet = accent_color(Accent::Violet).unwrap();
+        for theme in [Theme::light(Some(violet)), Theme::dark(Some(violet))] {
             assert_eq!(theme.primary, violet);
-            assert_eq!(theme.ring, violet);
         }
+    }
+
+    #[test]
+    fn default_accent_keeps_the_previous_clients_primary() {
+        assert_eq!(Theme::light(None).primary, Hsla::from(rgb(0x1858d5)));
+        assert_eq!(Theme::dark(None).primary, Hsla::from(rgb(0xbdb6ec)));
+    }
+
+    #[test]
+    fn color_index_matches_the_previous_clients_hash() {
+        // hashCode("@a:b") in the old client: ((h << 5) - h) + c over the code units.
+        assert_eq!(color_index(""), 0);
+        let mut hash: i64 = 0;
+        for unit in "@ava:localhost".encode_utf16() {
+            hash = ((hash << 5) - hash + i64::from(unit)) as i32 as i64;
+        }
+        assert_eq!(color_index("@ava:localhost"), (hash.abs() % 8) as usize);
     }
 
     #[test]
@@ -223,7 +393,7 @@ mod tests {
 
     #[test]
     fn text_contrasts_with_background() {
-        for theme in [Theme::light(brand()), Theme::dark(brand())] {
+        for theme in [Theme::light(None), Theme::dark(None)] {
             let delta = (theme.foreground.l - theme.background.l).abs();
             assert!(delta > 0.7, "dark={} delta={delta}", theme.dark);
         }

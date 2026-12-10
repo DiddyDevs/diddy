@@ -5,12 +5,14 @@ use gpui::prelude::*;
 use gpui::{App, Div, FontWeight, Pixels, SharedString, div, px};
 
 use crate::components::{Avatar, h_flex, v_flex};
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, radius};
 
 /// All rows share it: the lists are virtualised with uniform rows.
 pub const ROW_HEIGHT: Pixels = px(72.);
 
 pub struct Listing {
+    /// The room ID; colours the avatar like everywhere else.
+    pub id: SharedString,
     pub title: SharedString,
     pub avatar_url: Option<String>,
     /// Short markers behind the title.
@@ -31,7 +33,10 @@ pub fn listing_row(listing: Listing, depth: usize, cx: &App) -> Div {
         .gap_3()
         .child(
             Avatar::new(listing.title.clone())
+                .seed(listing.id)
                 .image(listing.avatar_url)
+                .tinted()
+                .radius(radius::ROW)
                 .size(px(40.)),
         )
         .child(
@@ -52,7 +57,7 @@ pub fn listing_row(listing: Listing, depth: usize, cx: &App) -> Div {
                             div()
                                 .flex_none()
                                 .px_1p5()
-                                .rounded_md()
+                                .rounded(radius::CONTROL)
                                 .border_1()
                                 .border_color(theme.border)
                                 .text_xs()
