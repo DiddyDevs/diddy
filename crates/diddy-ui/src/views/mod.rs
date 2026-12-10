@@ -7,6 +7,7 @@ mod login;
 mod media_message;
 mod member_panel;
 mod message_actions;
+mod oauth;
 mod register;
 mod room_dialogs;
 mod root;

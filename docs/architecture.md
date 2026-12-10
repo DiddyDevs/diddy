@@ -151,8 +151,10 @@ a vanished UI receiver can never block the core.
    background.
 4. [`Core::restore`](../crates/diddy-core/src/service.rs): if `session.json`
    exists, build a `Client` with the encrypted SQLite store and passphrase
-   from the store, `restore_session`, then `activate`. Failures resolve to
-   `SessionState::LoggedOut` and the login view.
+   from the store, `restore_session` (Matrix or OAuth), then `activate`.
+   Failures resolve to `SessionState::LoggedOut` and the login view. Rotated
+   tokens are saved from the SDK's session callback, set before the restore
+   because the first request may already refresh them.
 5. `Core::login` (password sign-in, [`views/login.rs`](../crates/diddy-ui/src/views/login.rs))
    builds a fresh client (`server_name_or_homeserver_url`, `sqlite_store`,
    `handle_refresh_tokens`, encryption settings from
@@ -162,6 +164,26 @@ a vanished UI receiver can never block the core.
    ([`service/register.rs`](../crates/diddy-core/src/service/register.rs))
    walks the server's UIAA flow (dummy, registration token, terms, captcha or
    e-mail fallback, browser signup) and finishes the same way.
+
+   Browser login (OAuth 2.0, MSC3861;
+   [`service/oauth.rs`](../crates/diddy-core/src/service/oauth.rs), shared UI
+   in [`views/oauth.rs`](../crates/diddy-ui/src/views/oauth.rs)):
+
+   - Both views ask `Core::login_options` what the typed homeserver offers
+     (the server's OAuth metadata and its classic login flows,
+     [`oauth.rs`](../crates/diddy-core/src/oauth.rs) `discover`). The login
+     view hides the password form on OAuth-only servers. Where the issuer owns
+     the accounts, the register view asks for no username or password and goes
+     straight to the browser, with `prompt=create`.
+   - `Core::oauth_begin` binds a listener on a random port of `127.0.0.1`,
+     registers Diddy with the issuer (once per issuer, remembered in
+     `oauth_clients.json`) and returns the authorization URL, which the UI
+     opens in the system browser. matrix-sdk adds PKCE and the `state`.
+   - `Core::oauth_complete` waits up to five minutes for the redirect. Only a
+     request carrying our `state` counts; anything else gets a 404 and the
+     wait goes on. It then exchanges the code, saves the session and calls
+     `activate`. `Core::oauth_cancel` ends either step and the unused store is
+     deleted.
 6. `activate` loads the persisted presence, applies it (plus the DND marker in
    `app.diddy.presence` account data), registers a presence-event handler,
    builds a `SyncService` (`with_offline_mode`, room-list timeline limit 20),
@@ -169,6 +191,11 @@ a vanished UI receiver can never block the core.
    *before* the first sync, spawns the watcher tasks and starts sync. Only
    then does it emit `Session(LoggedIn)` — the UI issues commands as soon as
    it sees that event and they need the active client.
+7. `Core::logout` stops sync, ends the session on the server
+   (`Client::logout`; for OAuth sessions that revokes the tokens at the
+   issuer, after refreshing them so that a live one is revoked), then deletes
+   the session file, the keychain entry and the store. A server that cannot be
+   reached does not stop the local part.
 
 ### Sync → room list and spaces
 
@@ -374,11 +401,12 @@ which is how two accounts run side by side.
 
 | File | Written by | Contents |
 |---|---|---|
-| `session.json` | [`session.rs`](../crates/diddy-core/src/session.rs) | Homeserver URL, store directory, user/device id — and, only when the keychain is unavailable, the tokens and store passphrase (file mode 0600). Atomic write via temp file + rename. |
+| `session.json` | [`session.rs`](../crates/diddy-core/src/session.rs) | Homeserver URL, store directory, user/device id, the OAuth client id for browser logins — and, only when the keychain is unavailable, the tokens and store passphrase (file mode 0600). Atomic write via temp file + rename. |
 | OS keychain | [`keychain.rs`](../crates/diddy-core/src/keychain.rs) | Access token, refresh token, store passphrase under service `app.diddy.Diddy`, account `<user_id>/<device_id>` (so profiles do not collide). Keychain Services / Credential Manager / Secret Service via the `keyring` crate. Saving migrates old secret-carrying files. |
+| `oauth_clients.json` | [`oauth.rs`](../crates/diddy-core/src/oauth.rs) | The client id each OAuth issuer gave Diddy (not a secret). Safe to delete; the next login registers again. |
 | `settings.json` | [`settings.rs`](../crates/diddy-core/src/settings.rs) | User preferences, forward compatible. |
 | `presence.json` | [`service.rs`](../crates/diddy-core/src/service.rs) | The selected presence preset and status message (automatic idle is not persisted). |
-| `stores/<random>/` | login/registration | One encrypted SQLite store per login (passphrase in the keychain). Deleted on logout and on failed login. |
+| `stores/<name>/` | login/registration | One encrypted SQLite store per login (passphrase in the keychain). Deleted on logout and on failed login. |
 | `emoji-recents.json` | [`emoji/mod.rs`](../crates/diddy-ui/src/emoji/mod.rs) | The 30 most used emoji, ranked by frequency then recency. |
 | `soundboard/` | [`soundboard.rs`](../crates/diddy-audio/src/soundboard.rs) | `soundboard.json` metadata plus `<uuid>.<ogg|mp3|wav|flac>` clip files (≤ 1 MB each), guarded by a lock file. |
 
@@ -407,11 +435,14 @@ One line per file. Paths are relative to the repository root.
 - [`src/service/membership.rs`](../crates/diddy-core/src/service/membership.rs) — Invites, join, leave, forget, create room (optionally in a space) and invite as `Core` commands.
 - [`src/service/members.rs`](../crates/diddy-core/src/service/members.rs) — Watches the member list of the open member panel (`CoreEvent::Members`).
 - [`src/service/register.rs`](../crates/diddy-core/src/service/register.rs) — Registration: UIAA flow handling (token, terms, captcha/e-mail fallback), browser-signup fallback, username normalisation.
+- [`src/service/oauth.rs`](../crates/diddy-core/src/service/oauth.rs) — Browser login as `Core` commands: login options, begin/complete/cancel, account management link.
+- [`src/service/oauth/tests.rs`](../crates/diddy-core/src/service/oauth/tests.rs) — Browser login, restore, token rotation and logout against a mock homeserver and issuer.
 - [`src/service/timelines.rs`](../crates/diddy-core/src/service/timelines.rs) — Room timelines: build/cache (LRU 3), open/close, back-pagination, read receipts (debounced), typing, send/retry/abort.
 - [`src/service/message_actions.rs`](../crates/diddy-core/src/service/message_actions.rs) — Replies, edits, deletions, reactions and threads as `Core` commands; open/close/paginate the thread timeline (`CoreEvent::Thread`), room permissions.
 - [`src/events.rs`](../crates/diddy-core/src/events.rs) — `CoreEvent` and the plain-data summaries (`RoomSummary`, `SpaceSummary`, `SessionState`, `SyncState`, `UserPresence`).
 - [`src/paths.rs`](../crates/diddy-core/src/paths.rs) — `AppPaths`: data directory and the locations of every persisted file.
-- [`src/session.rs`](../crates/diddy-core/src/session.rs) — `StoredSession`, `session.json` load/save/remove with keychain integration and atomic writes.
+- [`src/session.rs`](../crates/diddy-core/src/session.rs) — `StoredSession` (Matrix or OAuth tokens), `session.json` load/save/remove with keychain integration and atomic writes.
+- [`src/oauth.rs`](../crates/diddy-core/src/oauth.rs) — OAuth building blocks: client metadata, server discovery (`LoginOptions`), the loopback redirect listener, the per-issuer client id store.
 - [`src/keychain.rs`](../crates/diddy-core/src/keychain.rs) — `Keychain` trait (testable) and `OsKeychain` over the `keyring` crate.
 - [`src/settings.rs`](../crates/diddy-core/src/settings.rs) — `Settings` struct, forward-compatible load/save, font-scale clamping.
 - [`src/room_state.rs`](../crates/diddy-core/src/room_state.rs) — One pass over the known rooms into `RoomState` (names, counts, DM partners, space children, invites, left rooms).
@@ -470,8 +501,9 @@ One line per file. Paths are relative to the repository root.
 - [`src/rich_text/render.rs`](../crates/diddy-ui/src/rich_text/render.rs) — Renders the document as GPUI elements; spoiler reveal state; emoji-only enlargement.
 - [`src/views/mod.rs`](../crates/diddy-ui/src/views/mod.rs) — View re-exports.
 - [`src/views/root.rs`](../crates/diddy-ui/src/views/root.rs) — `DiddyRoot`: switches between login, registration, workspace and the settings overlay; window title and focus handling.
-- [`src/views/login.rs`](../crates/diddy-ui/src/views/login.rs) — Password login form.
-- [`src/views/register.rs`](../crates/diddy-ui/src/views/register.rs) — Registration wizard UI driven by `RegistrationStep`s.
+- [`src/views/login.rs`](../crates/diddy-ui/src/views/login.rs) — Login form: password and/or "Continue with <server>", depending on what the homeserver offers.
+- [`src/views/register.rs`](../crates/diddy-ui/src/views/register.rs) — Registration wizard UI driven by `RegistrationStep`s, or just the browser sign-up where the server requires it.
+- [`src/views/oauth.rs`](../crates/diddy-ui/src/views/oauth.rs) — Shared by login and register: server lookup while typing, opening the browser, the waiting/cancel state.
 - [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, security, sign out).
 - [`src/views/sidebar/membership.rs`](../crates/diddy-ui/src/views/sidebar/membership.rs) — The invite list, the left rooms and the sidebar's create/join/leave menus.
 - [`src/views/room_dialogs.rs`](../crates/diddy-ui/src/views/room_dialogs.rs) — Dialogs to join, create, leave and forget rooms and to invite someone.

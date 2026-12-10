@@ -61,6 +61,8 @@ pub struct SecurityCenter {
     flow_error: Option<SharedString>,
     /// Opened from the Security panel, so Cancel goes back to it.
     from_panel: bool,
+    /// The issuer's account page; only OAuth sessions have one.
+    account_url: Option<String>,
 }
 
 impl SecurityCenter {
@@ -102,11 +104,23 @@ impl SecurityCenter {
             banner_dismissed: false,
             flow_error: None,
             from_panel: false,
+            account_url: None,
         }
     }
 
     pub fn open_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.from_panel = true;
+        self.account_url = None;
+        let account_url = self.state.read(cx).core().account_management_url();
+        cx.spawn(async move |this, cx| {
+            let account_url = account_url.await.ok().flatten();
+            this.update(cx, |this, cx| {
+                this.account_url = account_url;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         self.open(Dialog::Panel, window, cx);
     }
 
@@ -494,6 +508,15 @@ impl SecurityCenter {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open(Dialog::ResetIdentity, window, cx)
                     }))
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(url) = self.account_url.clone() {
+            // Devices, password and email live on the issuer's page.
+            actions.push(
+                Button::new("panel-account", "Manage account")
+                    .on_click(move |_, _, cx| cx.open_url(&url))
                     .into_any_element(),
             );
         }

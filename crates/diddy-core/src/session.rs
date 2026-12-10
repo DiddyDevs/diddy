@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use matrix_sdk::SessionMeta;
-use matrix_sdk::authentication::SessionTokens;
 use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::authentication::oauth::{ClientId, OAuthSession, UserSession};
+use matrix_sdk::authentication::{AuthSession, SessionTokens};
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId};
 use rand::distr::{Alphanumeric, SampleString};
 use serde::{Deserialize, Serialize};
@@ -13,13 +14,93 @@ use tracing::warn;
 
 use crate::keychain::{Keychain, KeychainSecrets, OsKeychain};
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct StoredSession {
     /// Resolved homeserver URL (after `.well-known` discovery).
     pub homeserver: String,
     pub store_dir: PathBuf,
     pub store_passphrase: String,
-    pub session: MatrixSession,
+    pub session: StoredAuth,
+}
+
+/// How a session authenticates: classic Matrix access tokens, or OAuth 2.0
+/// tokens issued to a registered client (MSC3861, "next-gen auth").
+#[derive(Clone, PartialEq)]
+pub enum StoredAuth {
+    Matrix(MatrixSession),
+    OAuth {
+        /// The client id the issuer registered for Diddy; refreshing tokens
+        /// and revoking them on logout need it.
+        client_id: String,
+        meta: SessionMeta,
+        tokens: SessionTokens,
+    },
+}
+
+impl StoredAuth {
+    pub fn meta(&self) -> &SessionMeta {
+        match self {
+            Self::Matrix(session) => &session.meta,
+            Self::OAuth { meta, .. } => meta,
+        }
+    }
+
+    pub fn tokens(&self) -> &SessionTokens {
+        match self {
+            Self::Matrix(session) => &session.tokens,
+            Self::OAuth { tokens, .. } => tokens,
+        }
+    }
+
+    /// The same session with new tokens, as after a token refresh.
+    pub fn with_tokens(&self, tokens: SessionTokens) -> Self {
+        match self {
+            Self::Matrix(session) => Self::Matrix(MatrixSession {
+                meta: session.meta.clone(),
+                tokens,
+            }),
+            Self::OAuth {
+                client_id, meta, ..
+            } => Self::OAuth {
+                client_id: client_id.clone(),
+                meta: meta.clone(),
+                tokens,
+            },
+        }
+    }
+
+    pub fn is_oauth(&self) -> bool {
+        matches!(self, Self::OAuth { .. })
+    }
+
+    /// What `Client::restore_session` takes.
+    pub fn auth_session(&self) -> AuthSession {
+        match self {
+            Self::Matrix(session) => AuthSession::Matrix(session.clone()),
+            Self::OAuth {
+                client_id,
+                meta,
+                tokens,
+            } => AuthSession::OAuth(Box::new(OAuthSession {
+                client_id: ClientId::new(client_id.clone()),
+                user: UserSession {
+                    meta: meta.clone(),
+                    tokens: tokens.clone(),
+                },
+            })),
+        }
+    }
+}
+
+impl std::fmt::Debug for StoredAuth {
+    // Never prints the tokens.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = if self.is_oauth() { "OAuth" } else { "Matrix" };
+        f.debug_struct("StoredAuth")
+            .field("kind", &kind)
+            .field("user_id", &self.meta().user_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for StoredSession {
@@ -28,7 +109,8 @@ impl std::fmt::Debug for StoredSession {
         f.debug_struct("StoredSession")
             .field("homeserver", &self.homeserver)
             .field("store_dir", &self.store_dir)
-            .field("user_id", &self.session.meta.user_id)
+            .field("user_id", &self.session.meta().user_id)
+            .field("oauth", &self.session.is_oauth())
             .finish_non_exhaustive()
     }
 }
@@ -58,6 +140,11 @@ struct FileSession {
     access_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refresh_token: Option<String>,
+    /// Set for OAuth sessions and absent in every file written before OAuth
+    /// support, which is how old files keep loading as Matrix sessions. The
+    /// client id identifies Diddy to the issuer; it is not a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth_client_id: Option<String>,
 }
 
 /// The keychain account of a session: user id plus device id, so that
@@ -101,20 +188,27 @@ fn load_with(keychain: &dyn Keychain, path: &Path) -> Result<Option<StoredSessio
         )
     };
 
+    let meta = SessionMeta {
+        user_id: file.session.user_id,
+        device_id: file.session.device_id,
+    };
+    let tokens = SessionTokens {
+        access_token,
+        refresh_token,
+    };
+    let session = match file.session.oauth_client_id {
+        Some(client_id) => StoredAuth::OAuth {
+            client_id,
+            meta,
+            tokens,
+        },
+        None => StoredAuth::Matrix(MatrixSession { meta, tokens }),
+    };
     Ok(Some(StoredSession {
         homeserver: file.homeserver,
         store_dir: file.store_dir,
         store_passphrase,
-        session: MatrixSession {
-            meta: SessionMeta {
-                user_id: file.session.user_id,
-                device_id: file.session.device_id,
-            },
-            tokens: SessionTokens {
-                access_token,
-                refresh_token,
-            },
-        },
+        session,
     }))
 }
 
@@ -126,13 +220,12 @@ pub fn save(path: &Path, session: &StoredSession) -> Result<()> {
 }
 
 fn save_with(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> Result<()> {
-    let account = keychain_account(
-        session.session.meta.user_id.as_str(),
-        session.session.meta.device_id.as_str(),
-    );
+    let meta = session.session.meta();
+    let tokens = session.session.tokens();
+    let account = keychain_account(meta.user_id.as_str(), meta.device_id.as_str());
     let secrets = KeychainSecrets {
-        access_token: session.session.tokens.access_token.clone(),
-        refresh_token: session.session.tokens.refresh_token.clone(),
+        access_token: tokens.access_token.clone(),
+        refresh_token: tokens.refresh_token.clone(),
         store_passphrase: session.store_passphrase.clone(),
     };
     let in_keychain = match keychain.store(&account, &secrets) {
@@ -145,6 +238,33 @@ fn save_with(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> R
         }
     };
     write_file(path, session, in_keychain)
+}
+
+/// Persists tokens the server rotated, if the file still belongs to that
+/// session: a refresh that finishes during logout, or after another sign-in,
+/// must not bring the old session back.
+pub fn save_refreshed(path: &Path, session: &StoredSession, tokens: SessionTokens) -> Result<()> {
+    save_refreshed_with(&OsKeychain, path, session, tokens)
+}
+
+fn save_refreshed_with(
+    keychain: &dyn Keychain,
+    path: &Path,
+    session: &StoredSession,
+    tokens: SessionTokens,
+) -> Result<()> {
+    let meta = session.session.meta();
+    let still_current = read_file(path)?.is_some_and(|file| {
+        file.session.user_id == meta.user_id && file.session.device_id == meta.device_id
+    });
+    if !still_current {
+        return Ok(());
+    }
+    let refreshed = StoredSession {
+        session: session.session.with_tokens(tokens),
+        ..session.clone()
+    };
+    save_with(keychain, path, &refreshed)
 }
 
 /// Deletes the session file and the keychain entry that belongs to it.
@@ -190,15 +310,22 @@ fn read_file(path: &Path) -> Result<Option<SessionFile>> {
 
 /// Writes atomically and readable by the owner only.
 fn write_file(path: &Path, session: &StoredSession, in_keychain: bool) -> Result<()> {
+    let meta = session.session.meta();
+    let tokens = session.session.tokens();
+    let oauth_client_id = match &session.session {
+        StoredAuth::Matrix(_) => None,
+        StoredAuth::OAuth { client_id, .. } => Some(client_id.clone()),
+    };
     let contents = if in_keychain {
         SessionFile {
             homeserver: session.homeserver.clone(),
             store_dir: session.store_dir.clone(),
             session: FileSession {
-                user_id: session.session.meta.user_id.clone(),
-                device_id: session.session.meta.device_id.clone(),
+                user_id: meta.user_id.clone(),
+                device_id: meta.device_id.clone(),
                 access_token: None,
                 refresh_token: None,
+                oauth_client_id,
             },
             secrets_in_keychain: true,
             store_passphrase: None,
@@ -208,10 +335,11 @@ fn write_file(path: &Path, session: &StoredSession, in_keychain: bool) -> Result
             homeserver: session.homeserver.clone(),
             store_dir: session.store_dir.clone(),
             session: FileSession {
-                user_id: session.session.meta.user_id.clone(),
-                device_id: session.session.meta.device_id.clone(),
-                access_token: Some(session.session.tokens.access_token.clone()),
-                refresh_token: session.session.tokens.refresh_token.clone(),
+                user_id: meta.user_id.clone(),
+                device_id: meta.device_id.clone(),
+                access_token: Some(tokens.access_token.clone()),
+                refresh_token: tokens.refresh_token.clone(),
+                oauth_client_id,
             },
             secrets_in_keychain: false,
             store_passphrase: Some(session.store_passphrase.clone()),
@@ -247,7 +375,7 @@ pub fn random_string(len: usize) -> String {
 mod tests {
     use super::*;
     use anyhow::bail;
-    use matrix_sdk::authentication::SessionTokens;
+    use matrix_sdk::authentication::{AuthSession, SessionTokens};
     use matrix_sdk::{SessionMeta, ruma::owned_device_id, ruma::owned_user_id};
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -257,7 +385,7 @@ mod tests {
             homeserver: "https://matrix.example.org/".into(),
             store_dir: dir.join("stores/abc"),
             store_passphrase: random_string(32),
-            session: MatrixSession {
+            session: StoredAuth::Matrix(MatrixSession {
                 meta: SessionMeta {
                     user_id: owned_user_id!("@alice:example.org"),
                     device_id: owned_device_id!("DEVICE"),
@@ -266,8 +394,21 @@ mod tests {
                     access_token: "secret-token".into(),
                     refresh_token: None,
                 },
-            },
+            }),
         }
+    }
+
+    fn sample_oauth(dir: &Path) -> StoredSession {
+        let mut stored = sample(dir);
+        stored.session = StoredAuth::OAuth {
+            client_id: "01HCLIENT".into(),
+            meta: stored.session.meta().clone(),
+            tokens: SessionTokens {
+                access_token: "oauth-access".into(),
+                refresh_token: Some("oauth-refresh".into()),
+            },
+        };
+        stored
     }
 
     const ACCOUNT: &str = "@alice:example.org/DEVICE";
@@ -409,9 +550,9 @@ mod tests {
         let loaded = load_with(&keychain, &path)
             .unwrap()
             .expect("old session loads");
-        assert_eq!(loaded.session.tokens.access_token, "secret-token");
+        assert_eq!(loaded.session.tokens().access_token, "secret-token");
         assert_eq!(
-            loaded.session.tokens.refresh_token.as_deref(),
+            loaded.session.tokens().refresh_token.as_deref(),
             Some("secret-refresh")
         );
 
@@ -434,10 +575,148 @@ mod tests {
             .unwrap()
             .expect("session was saved");
         assert_eq!(
-            loaded.session.tokens.refresh_token.as_deref(),
+            loaded.session.tokens().refresh_token.as_deref(),
             Some("secret-refresh")
         );
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oauth_session_round_trips_through_keychain_and_file() {
+        let dir = temp_dir();
+        let path = dir.join("session.json");
+        let stored = sample_oauth(&dir);
+
+        let keychain = MemoryKeychain::default();
+        save_with(&keychain, &path, &stored).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"oauth_client_id\": \"01HCLIENT\""));
+        assert!(!text.contains("oauth-access") && !text.contains("oauth-refresh"));
+        let loaded = load_with(&keychain, &path).unwrap().expect("saved");
+        assert_eq!(loaded.session, stored.session);
+        let AuthSession::OAuth(oauth) = loaded.session.auth_session() else {
+            panic!("an OAuth session restores through the OAuth API");
+        };
+        assert_eq!(oauth.client_id.as_str(), "01HCLIENT");
+        assert_eq!(
+            oauth.user.tokens.refresh_token.as_deref(),
+            Some("oauth-refresh")
+        );
+        assert!(matches!(
+            sample(&dir).session.auth_session(),
+            AuthSession::Matrix(_)
+        ));
+
+        // Without a keychain the tokens live in the file, client id included.
+        save_with(&UnavailableKeychain, &path, &stored).unwrap();
+        let loaded = load_with(&UnavailableKeychain, &path)
+            .unwrap()
+            .expect("saved");
+        assert_eq!(loaded.session, stored.session);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refreshed_tokens_keep_the_session_kind_and_client_id() {
+        let dir = temp_dir();
+        let refreshed = SessionTokens {
+            access_token: "new-access".into(),
+            refresh_token: Some("new-refresh".into()),
+        };
+
+        let oauth = sample_oauth(&dir).session.with_tokens(refreshed.clone());
+        assert!(matches!(&oauth, StoredAuth::OAuth { client_id, .. } if client_id == "01HCLIENT"));
+        assert_eq!(oauth.tokens().access_token, "new-access");
+        assert_eq!(oauth.meta().device_id.as_str(), "DEVICE");
+
+        let matrix = sample(&dir).session.with_tokens(refreshed);
+        assert!(!matrix.is_oauth());
+        assert_eq!(
+            matrix.tokens().refresh_token.as_deref(),
+            Some("new-refresh")
+        );
+    }
+
+    /// Session files exactly as written before OAuth support, with the
+    /// secrets in the keychain: they must keep restoring as Matrix sessions.
+    #[test]
+    fn session_files_without_an_oauth_client_id_restore_as_matrix() {
+        let dir = temp_dir();
+        let path = dir.join("session.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            r#"{
+              "homeserver": "https://matrix.example.org/",
+              "store_dir": "/data/stores/abc",
+              "session": { "user_id": "@alice:example.org", "device_id": "DEVICE" },
+              "secrets_in_keychain": true
+            }"#,
+        )
+        .unwrap();
+        let keychain = MemoryKeychain::default();
+        keychain
+            .store(
+                ACCOUNT,
+                &KeychainSecrets {
+                    access_token: "secret-token".into(),
+                    refresh_token: Some("secret-refresh".into()),
+                    store_passphrase: "passphrase".into(),
+                },
+            )
+            .unwrap();
+
+        let loaded = load_with(&keychain, &path).unwrap().expect("loads");
+        let AuthSession::Matrix(session) = loaded.session.auth_session() else {
+            panic!("an old session is a Matrix session");
+        };
+        assert_eq!(session.tokens.access_token, "secret-token");
+        assert_eq!(
+            session.tokens.refresh_token.as_deref(),
+            Some("secret-refresh")
+        );
+
+        // Saving it again does not add anything an older version would trip on.
+        save_with(&keychain, &path, &loaded).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("oauth"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn refreshed_tokens_are_saved_only_while_the_session_is_current() {
+        let dir = temp_dir();
+        let path = dir.join("session.json");
+        let keychain = MemoryKeychain::default();
+        let stored = sample_oauth(&dir);
+        let tokens = SessionTokens {
+            access_token: "new-access".into(),
+            refresh_token: Some("new-refresh".into()),
+        };
+
+        // Logged out: nothing comes back.
+        save_refreshed_with(&keychain, &path, &stored, tokens.clone()).unwrap();
+        assert!(!path.exists());
+        assert!(keychain.entries.lock().unwrap().is_empty());
+
+        save_with(&keychain, &path, &stored).unwrap();
+        save_refreshed_with(&keychain, &path, &stored, tokens.clone()).unwrap();
+        let loaded = load_with(&keychain, &path).unwrap().expect("saved");
+        assert_eq!(loaded.session, stored.session.with_tokens(tokens.clone()));
+
+        // Another sign-in took over: the old client must not overwrite it.
+        let mut other = sample(&dir);
+        other.session = StoredAuth::Matrix(MatrixSession {
+            meta: SessionMeta {
+                user_id: owned_user_id!("@alice:example.org"),
+                device_id: owned_device_id!("OTHER"),
+            },
+            tokens: other.session.tokens().clone(),
+        });
+        save_with(&keychain, &path, &other).unwrap();
+        save_refreshed_with(&keychain, &path, &stored, tokens).unwrap();
+        let loaded = load_with(&keychain, &path).unwrap().expect("saved");
+        assert_eq!(loaded.session, other.session);
         let _ = fs::remove_dir_all(dir);
     }
 
