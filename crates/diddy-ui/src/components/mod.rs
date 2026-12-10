@@ -24,7 +24,10 @@ pub use modal::Modal;
 pub use qr_code::qr_code;
 pub use segmented::SegmentedControl;
 pub use spinner::Spinner;
-pub use status_menu::{IdleTracker, StatusMenu, StatusMenuEvent};
+pub use status_menu::{
+    Account, IdleTracker, STATUS_OPTIONS, StatusMenu, StatusMenuEvent, account_subtitle,
+    panel_status,
+};
 pub use text_input::{InputEvent, TextInput};
 pub use toggle::Toggle;
 pub use tooltip::Tooltip;
