@@ -213,6 +213,39 @@ fn aggregate(
     unread
 }
 
+/// The old client's empty states of the room list. Home counts its direct
+/// chats too (it lists them as a category there), so it is only empty
+/// without any room at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyList {
+    /// "No Rooms", with Create Room and Explore Community Rooms.
+    Home,
+    /// "No Direct Messages", with Direct Message.
+    DirectMessages,
+}
+
+/// Which empty state the list for `selection` shows, if any. Spaces keep
+/// their plain line, and invites are only offered while there are any.
+pub fn empty_list(
+    selection: &RailSelection,
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+) -> Option<EmptyList> {
+    match selection {
+        RailSelection::Home => {
+            let known = known_spaces(spaces);
+            let empty = !rooms
+                .iter()
+                .any(|room| room.is_direct || is_home_room(room, &known));
+            empty.then_some(EmptyList::Home)
+        }
+        RailSelection::DirectMessages => {
+            (!rooms.iter().any(|room| room.is_direct)).then_some(EmptyList::DirectMessages)
+        }
+        RailSelection::Space(_) | RailSelection::Invites => None,
+    }
+}
+
 /// Badge of a rail entry: Home and DMs sum their own rooms, a space sums all
 /// rooms below it, including sub-spaces. Every room counts once.
 pub fn unread_for(
@@ -376,6 +409,40 @@ mod tests {
             ),
         ];
         (rooms, spaces)
+    }
+
+    #[test]
+    fn empty_states_follow_the_old_client() {
+        let (rooms, spaces) = fixture();
+        // Rooms exist: no empty state anywhere.
+        assert_eq!(empty_list(&RailSelection::Home, &rooms, &spaces), None);
+        assert_eq!(
+            empty_list(&RailSelection::DirectMessages, &rooms, &spaces),
+            None
+        );
+        // Only rooms inside spaces: Home is empty, unless there are DMs.
+        let in_spaces: Vec<_> = rooms
+            .iter()
+            .filter(|room| !room.parent_space_ids.is_empty())
+            .cloned()
+            .collect();
+        assert_eq!(empty_list(&RailSelection::Home, &in_spaces, &spaces), None);
+        let no_dms: Vec<_> = in_spaces
+            .into_iter()
+            .filter(|room| !room.is_direct)
+            .collect();
+        assert_eq!(
+            empty_list(&RailSelection::Home, &no_dms, &spaces),
+            Some(EmptyList::Home)
+        );
+        assert_eq!(
+            empty_list(&RailSelection::DirectMessages, &no_dms, &spaces),
+            Some(EmptyList::DirectMessages)
+        );
+        // A space keeps its own line; invites are hidden when there are none.
+        let space = RailSelection::Space("!top".into());
+        assert_eq!(empty_list(&space, &[], &spaces), None);
+        assert_eq!(empty_list(&RailSelection::Invites, &[], &[]), None);
     }
 
     #[test]
