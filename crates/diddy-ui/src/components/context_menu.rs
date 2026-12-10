@@ -8,8 +8,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Hsla, IntoElement, ParentElement, Pixels, Point, RenderOnce,
-    SharedString, Styled, Window, anchored, deferred, div, prelude::*, px,
+    AnchoredPositionMode, AnyElement, App, ClickEvent, Hsla, IntoElement, ParentElement, Pixels,
+    Point, RenderOnce, SharedString, Styled, Window, anchored, deferred, div, point, prelude::*,
+    px,
 };
 
 use super::{h_flex, icon, v_flex};
@@ -28,6 +29,9 @@ const ITEM_HEIGHT: Pixels = px(32.);
 const ITEM_RADIUS: Pixels = px(6.);
 /// Padding around each group and the gap between its rows (folds `S100`).
 const GROUP_PADDING: Pixels = px(4.);
+/// Gap between a row and the menu it opens beside it (folds `PopOut`
+/// `offset={5}` of `RoomNotificationSwitcher.tsx`).
+const SUBMENU_GAP: Pixels = px(5.);
 
 /// The colour of a row: folds' `Surface`, `Primary` and `Critical` menu items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,6 +53,12 @@ struct Item {
     disabled: bool,
     /// A click runs the handler and leaves the menu open.
     keeps_open: bool,
+    /// Drawn as pressed, while the menu it opened is shown.
+    pressed: bool,
+    /// Its icon is drawn filled (the star of a favourite).
+    filled: bool,
+    /// A menu shown beside the row, to its right.
+    submenu: Option<AnyElement>,
     handler: Handler,
 }
 
@@ -109,6 +119,9 @@ impl ContextMenu {
             tone: Tone::Default,
             disabled,
             keeps_open: false,
+            pressed: false,
+            filled: false,
+            submenu: None,
             handler: Rc::new(handler),
         }));
         self
@@ -130,6 +143,9 @@ impl ContextMenu {
             tone: Tone::Default,
             disabled: false,
             keeps_open: false,
+            pressed: false,
+            filled: false,
+            submenu: None,
             handler: Rc::new(handler),
         }));
         self
@@ -155,6 +171,23 @@ impl ContextMenu {
     /// they did ("Join All Rooms") or switch something ("Auto-Join Rooms").
     pub fn keep_open(self) -> Self {
         self.with_last(|item| item.keeps_open = true)
+    }
+
+    /// Draws the last row as pressed when `pressed`.
+    pub fn pressed(self, pressed: bool) -> Self {
+        self.with_last(|item| item.pressed = pressed)
+    }
+
+    /// Draws the icon of the last row filled when `filled`.
+    pub fn filled(self, filled: bool) -> Self {
+        self.with_last(|item| item.filled = filled)
+    }
+
+    /// Shows `submenu` beside the last row, its top at the row's top and
+    /// 5 px to the right of it, like folds' `PopOut position="Right"`.
+    pub fn submenu(self, submenu: impl IntoElement) -> Self {
+        let submenu = submenu.into_any_element();
+        self.with_last(|item| item.submenu = Some(submenu))
     }
 
     /// Greys out the last row; it ignores clicks.
@@ -240,6 +273,7 @@ fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyEle
     let keeps_open = item.keeps_open;
     h_flex()
         .id(("context-menu-item", ix))
+        .relative()
         .h(ITEM_HEIGHT)
         .flex_none()
         .gap(px(8.))
@@ -247,6 +281,7 @@ fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyEle
         .rounded(ITEM_RADIUS)
         .text_color(color)
         .when(item.disabled, |el| el.opacity(0.5))
+        .when(item.pressed, |el| el.bg(active))
         .when(!item.disabled, |el| {
             el.cursor_pointer()
                 .hover(move |el| el.bg(hover))
@@ -266,7 +301,23 @@ fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyEle
                 .text_color(theme.muted_foreground)
                 .child(keys)
         }))
-        .children(trailing.map(|glyph| icon(glyph, px(16.)).color(color)))
+        .children(trailing.map(|glyph| {
+            icon(glyph, px(16.))
+                .filled(item.filled && !item.checked)
+                .color(color)
+        }))
+        .children(item.submenu.map(|submenu| {
+            div().absolute().top_0().left_full().child(
+                deferred(
+                    anchored()
+                        .position_mode(AnchoredPositionMode::Local)
+                        .position(point(SUBMENU_GAP, px(0.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(submenu),
+                )
+                .with_priority(2),
+            )
+        }))
         .into_any_element()
 }
 
