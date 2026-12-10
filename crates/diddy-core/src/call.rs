@@ -5,6 +5,15 @@
 //! The protocol and media work is in `diddy-call` on top of Element's
 //! MatrixRTC SDK; this module only connects it to the logged-in client and the
 //! event channel.
+//!
+//! What a call needs outside this code, the usual answers to "nobody shows up"
+//! or "nobody hears me":
+//! - the homeserver advertises a LiveKit transport (`/_matrix/client/v1/rtc/transports`
+//!   or `rtc_foci` in `.well-known`) and supports MSC4195 `get_token`;
+//! - the device is cross-signed: media keys are accepted only from verified
+//!   devices (MSC4153), both ways;
+//! - sliding sync delivers sticky events (`matrix-sdk-ui/unstable-msc4354`),
+//!   which carry the current-format memberships.
 
 use std::sync::Mutex as StdMutex;
 
@@ -441,6 +450,54 @@ fn starts_call(participants: &[String], own_user_id: &str) -> bool {
     participants.iter().all(|user| user == own_user_id)
 }
 
+/// How a join goes: the membership format and whether it tells the room.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct JoinPlan {
+    /// Join in the pre-2026 membership format (room state).
+    pub legacy_format: bool,
+    /// Ring or notify the others: only when this join starts the call.
+    pub announce: bool,
+}
+
+/// Picks the format and the announcement for a join.
+///
+/// * Answering an invitation, and joining a call that is running, use the
+///   format the others are in, or they would not see us, and announce nothing.
+/// * Starting a call uses the pre-2026 format. Element X and Element Web only
+///   ring and show the call (membership in `org.matrix.msc3401.call.member`,
+///   notification with `notification_type`) in that format, so a call started
+///   in the current one is silent there and cannot be joined from there.
+///   Diddy reads both formats, so nothing is lost on our side. Start in the
+///   current format again once Element's clients read it (Element X's ruma
+///   requires `notification_type`, Element Web reads no `m.rtc.invite` yet).
+///   The research is in #21 and #24.
+///
+/// `answering` is whether the invitation being answered is in the legacy format.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+pub(crate) fn plan_join(
+    answering: Option<bool>,
+    in_legacy_call: bool,
+    in_current_call: bool,
+) -> JoinPlan {
+    if let Some(legacy_format) = answering {
+        return JoinPlan {
+            legacy_format,
+            announce: false,
+        };
+    }
+    if in_legacy_call || in_current_call {
+        return JoinPlan {
+            legacy_format: in_legacy_call,
+            announce: false,
+        };
+    }
+    JoinPlan {
+        legacy_format: true,
+        announce: true,
+    }
+}
+
 /// Matrix IDs of everyone in the room's call, sorted, from the SDK's own
 /// reading of the membership events (current and pre-2026 formats).
 fn room_call_participants(room: &Room) -> Vec<String> {
@@ -486,18 +543,29 @@ impl Core {
             room.active_members_count(),
         );
         let answering = self.begin_joining_call(room.room_id().as_str());
-        // matrix-sdk only lists calls in the legacy format; the MatrixRTC SDK
-        // notices the others itself and then announces nothing.
-        let legacy_call = !starts_call(&room_call_participants(&room), room.own_user_id().as_str());
-        let announce = answering.is_none() && !legacy_call;
-        // Join in the format the others are in, or they would not see us.
-        let legacy_format = answering.map_or(legacy_call, |invite| invite.legacy_format);
+        let own_user = room.own_user_id().to_string();
+        // matrix-sdk only lists calls in the pre-2026 format; the current one
+        // takes a look through the MatrixRTC SDK, and only when it matters.
+        let in_legacy_call = !starts_call(&room_call_participants(&room), &own_user);
+        let in_current_call = if answering.is_none() && !in_legacy_call {
+            let members = diddy_call::observe::current_call_members(room.clone())
+                .await
+                .unwrap_or_default();
+            members.iter().any(|member| member.user_id != own_user)
+        } else {
+            false
+        };
+        let plan = plan_join(
+            answering.as_ref().map(|invite| invite.legacy_format),
+            in_legacy_call,
+            in_current_call,
+        );
         let joined = session::join(
             room,
             JoinOptions {
-                legacy_format,
+                legacy_format: plan.legacy_format,
                 direct,
-                announce,
+                announce: plan.announce,
                 input_device: devices.microphone,
                 output_device: devices.speakers,
                 camera_device: devices.camera,
@@ -656,5 +724,37 @@ mod tests {
         assert!(starts_call(&[], me));
         assert!(starts_call(&[me.into()], me));
         assert!(!starts_call(&[me.into(), "@bob:example.org".into()], me));
+    }
+
+    #[test]
+    fn starting_a_call_uses_the_format_element_understands_and_announces() {
+        assert_eq!(
+            plan_join(None, false, false),
+            JoinPlan {
+                legacy_format: true,
+                announce: true
+            }
+        );
+    }
+
+    #[test]
+    fn joining_a_running_call_follows_its_format_and_says_nothing() {
+        let quiet = |legacy_format| JoinPlan {
+            legacy_format,
+            announce: false,
+        };
+        assert_eq!(plan_join(None, true, false), quiet(true));
+        assert_eq!(plan_join(None, false, true), quiet(false));
+    }
+
+    #[test]
+    fn answering_follows_the_invitation_whatever_else_is_seen() {
+        let quiet = |legacy_format| JoinPlan {
+            legacy_format,
+            announce: false,
+        };
+        assert_eq!(plan_join(Some(true), false, false), quiet(true));
+        assert_eq!(plan_join(Some(false), false, false), quiet(false));
+        assert_eq!(plan_join(Some(false), true, false), quiet(false));
     }
 }

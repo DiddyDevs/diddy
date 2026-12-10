@@ -1,4 +1,4 @@
-//! `cargo xtask plan`: decides what a run of `release.yml` releases (see docs/RELEASING.md).
+//! `cargo xtask plan`: decides what a run of `release.yml` releases.
 //!
 //! The decision itself lives in [`crate::gate`] and [`crate::version`]; this module reads the
 //! workflow's environment and asks GitHub (through the `gh` CLI) for releases and CI runs.

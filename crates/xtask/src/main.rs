@@ -1,4 +1,4 @@
-//! Release tooling for `.github/workflows/release.yml`; the runbook is docs/RELEASING.md.
+//! Release tooling for `.github/workflows/release.yml` (its header has the runbook).
 //!
 //! ```text
 //! cargo xtask plan                 decide channel, commit, version and tag of this run

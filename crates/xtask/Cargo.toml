@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Release tooling for Diddy, run as `cargo xtask`"
+description = "Release tooling for Diddy, run as `cargo xtask`, and tests of the workspace rules"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

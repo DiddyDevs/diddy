@@ -1,6 +1,13 @@
 name: Release
 
-# Three channels (docs/RELEASING.md has the runbook):
+# Runbook:
+#   gh workflow run release.yml --ref <branch> -f channel=preview   whole pipeline, draft release
+#   gh workflow run release.yml -f channel=nightly                  nightly now, skips the 6 h gate
+#   gh workflow run release.yml -f channel=stable [-f version=X.Y.Z]  promote the latest nightly
+#   git tag vX.Y.Z <sha> && git push origin vX.Y.Z                  stable from that exact commit
+# Repository variable PAUSE_NIGHTLY=true stops the automatic nightlies; manual runs still work.
+#
+# Three channels:
 #
 #   nightly  automatic: whenever CI passed on main and on a schedule (the catch-up, GitHub
 #            delivers scheduled runs best effort and may drop them). Publishes when main moved
@@ -149,7 +156,6 @@ jobs:
     with:
       ref: ${{ needs.plan.outputs.ref }}
       version: ${{ needs.plan.outputs.version }}
-    secrets: inherit
 
   windows:
     name: Windows
@@ -159,7 +165,6 @@ jobs:
     with:
       ref: ${{ needs.plan.outputs.ref }}
       version: ${{ needs.plan.outputs.version }}
-    secrets: inherit
 
   # Only after every check and every installer build passed. A skipped `checks` job counts
   # only when plan verified the commit. The explicit conditions are needed because a skipped
@@ -238,9 +243,9 @@ jobs:
           \`.dmg\` (macOS, universal), \`-setup.exe\` (Windows), \`.deb\`, \`.rpm\`, \`.AppImage\` and
           \`.flatpak\` (Linux, x86_64). Checksums are in \`SHA256SUMS\`.
 
-          Without signing certificates the installers are not signed. macOS: right-click → Open the
-          first time, or \`xattr -dr com.apple.quarantine /Applications/Diddy.app\`. Windows
-          SmartScreen: "More info" → "Run anyway".
+          The installers are not code-signed. macOS: open Diddy once, then System Settings →
+          Privacy & Security → "Open Anyway" (or \`xattr -dr com.apple.quarantine /Applications/Diddy.app\`).
+          Windows SmartScreen: "More info" → "Run anyway".
 
           EOF
           fi
