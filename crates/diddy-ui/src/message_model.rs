@@ -21,6 +21,8 @@ pub enum ComposerMode {
     Reply {
         event_id: String,
         sender: String,
+        /// For the colour of the name.
+        sender_id: String,
         snippet: String,
     },
     /// Replace the text of `event_id`; `original` is what it said before, to
@@ -33,6 +35,7 @@ impl ComposerMode {
         Some(Self::Reply {
             event_id: event.event_id.clone()?,
             sender: event.sender.name.clone(),
+            sender_id: event.sender.id.clone(),
             snippet: preview_text(event)
                 .map(|text| {
                     diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS)
@@ -307,6 +310,7 @@ mod tests {
             Some(ComposerMode::Reply {
                 event_id: "$hello".into(),
                 sender: "Alice".into(),
+                sender_id: "@alice:example.org".into(),
                 snippet: "hello".into(),
             })
         );
