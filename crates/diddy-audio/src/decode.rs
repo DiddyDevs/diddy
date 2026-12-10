@@ -26,6 +26,11 @@ impl PcmClip {
 }
 
 pub(crate) fn decode(bytes: Vec<u8>, extension: &str) -> Result<PcmClip> {
+    decode_up_to(bytes, extension, MAX_SECONDS)
+}
+
+/// Like [`decode`], with another length limit.
+pub(crate) fn decode_up_to(bytes: Vec<u8>, extension: &str, max_seconds: usize) -> Result<PcmClip> {
     let input = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(extension);
@@ -62,10 +67,10 @@ pub(crate) fn decode(bytes: Vec<u8>, extension: &str) -> Result<PcmClip> {
             "audio sample rate or channels changed within the clip"
         );
         let channels = current.channels.count();
-        let max_frames = (current.rate as usize).saturating_mul(MAX_SECONDS);
+        let max_frames = (current.rate as usize).saturating_mul(max_seconds);
         ensure!(
             audio.frames() <= max_frames - samples.len() / channels,
-            "soundboard clips must be at most {MAX_SECONDS} seconds"
+            "clips must be at most {max_seconds} seconds"
         );
         let mut buffer = SampleBuffer::<f32>::new(audio.frames() as u64, current);
         buffer.copy_interleaved_ref(audio);
