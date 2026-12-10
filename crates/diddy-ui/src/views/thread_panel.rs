@@ -115,6 +115,7 @@ impl ThreadPanel {
             TextInput::new(window, cx)
                 .placeholder("Reply in thread")
                 .multiline(true)
+                .spell_check(true)
         });
         cx.subscribe_in(
             &composer,
