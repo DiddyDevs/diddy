@@ -62,18 +62,26 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
 
     // Two restarts, each with an access token that expired meanwhile. The
     // second one only works if the refresh token from the first was saved.
-    server.expire_access_token();
+    server.expire_access_token_after_quit();
     let (core, _events) = Core::new(paths.clone()).unwrap();
     assert!(wait(core.restore()).unwrap());
     let first = server.refreshes();
     assert!(first >= 1);
     quit(core);
 
-    server.expire_access_token();
+    server.expire_access_token_after_quit();
     let (core, _events) = Core::new(paths.clone()).unwrap();
     assert!(wait(core.restore()).unwrap());
     let second = server.refreshes();
     assert!(second > first);
+
+    // Several requests run into the expired token at once, as sync and the UI
+    // do. They share one refresh; a request that was turned down before it
+    // finished may cause another, but never with a token that was replaced.
+    server.expire_access_token();
+    send_concurrent_requests(&core, 8);
+    let third = server.refreshes();
+    assert!(third > second);
 
     // The access token expired since the last request. Logging out has to
     // get a live one to revoke, or the session stays signed in at the issuer.
@@ -81,7 +89,7 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
     // not stop the local logout.
     server.expire_access_token();
     wait(core.logout()).unwrap();
-    assert!(server.refreshes() > second);
+    assert!(server.refreshes() > third);
     assert!(!paths.session_file().exists());
 }
 
@@ -175,6 +183,20 @@ fn quit(core: Core) {
     .unwrap();
 }
 
+/// Sends `count` requests at once, from the client the core is signed in with.
+fn send_concurrent_requests(core: &Core, count: usize) {
+    let handle = core.clone();
+    wait(core.run(async move {
+        let client = handle.client().await?;
+        let results = futures_util::future::join_all((0..count).map(|_| client.whoami())).await;
+        for result in results {
+            result?;
+        }
+        Ok(())
+    }))
+    .unwrap();
+}
+
 fn query_of(url: &str) -> HashMap<String, String> {
     Url::parse(url)
         .unwrap()
@@ -201,6 +223,8 @@ fn redirect(authorization: &HashMap<String, String>, answer: &str) -> TcpStream 
 
 #[derive(Default)]
 struct ServerState {
+    /// When the last request came in.
+    last_request: Option<std::time::Instant>,
     registrations: u32,
     /// Number of the valid token pair; 0 before anybody signed in.
     generation: u32,
@@ -244,11 +268,33 @@ impl MockServer {
         self.state().access_expired = true;
     }
 
+    /// Expires the access token of an app that was quit. Quitting ends the
+    /// process in real life; here the client of the finished session may still
+    /// have a request on its way, or one it is handling the answer to. Such a
+    /// request would run into the expired token and refresh it with the token
+    /// that the session being started is about to use too, and one of the two
+    /// is turned away. So this waits until the old client is silent.
+    fn expire_access_token_after_quit(&self) {
+        const QUIET: Duration = Duration::from_secs(1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let last = self.state().last_request;
+            let idle = last.is_none_or(|last| last.elapsed() >= QUIET);
+            if idle || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.expire_access_token();
+    }
+
     /// How often the tokens were refreshed. Fails the test if any refresh
     /// used something else than the token the one before it returned.
     ///
     /// The exact number varies: a request that was sent with the old access
-    /// token may be turned down after the refresh, and cause another one.
+    /// token may be turned down after the refresh, and cause another one. That
+    /// one uses the new refresh token, though; a repeated one means that two
+    /// clients, or one client twice, refreshed with the same token.
     fn refreshes(&self) -> usize {
         let used = self.state().refreshed_with.clone();
         for (index, token) in used.iter().enumerate() {
@@ -304,6 +350,7 @@ fn answer(
     state: &Mutex<ServerState>,
 ) -> (&'static str, Value) {
     let mut state = state.lock().unwrap();
+    state.last_request = Some(std::time::Instant::now());
     let form = || query_of(&format!("http://form/?{}", String::from_utf8_lossy(body)));
     let tokens = |generation| {
         json!({
