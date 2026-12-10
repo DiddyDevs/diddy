@@ -11,6 +11,7 @@ pub mod explore_model;
 pub mod icons;
 mod idle;
 mod images;
+mod licenses;
 mod media_cache;
 pub mod media_model;
 pub mod membership_model;

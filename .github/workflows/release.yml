@@ -195,6 +195,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The same notices that the installers contain; each platform workflow writes its own copy.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notices-linux
+          path: dist
+
       # A release without one of its installers is worse than none: the updater and the release
       # notes promise all of them.
       - name: Check the installers
@@ -202,7 +208,7 @@ jobs:
         run: |
           missing=0
           for pattern in '*_amd64.deb' '*.x86_64.rpm' '*-x86_64.AppImage' '*-x86_64.flatpak' \
-            '*-macos-universal.dmg' '*-windows-x64-setup.exe'; do
+            '*-macos-universal.dmg' '*-windows-x64-setup.exe' 'THIRD_PARTY_NOTICES.md'; do
             if ! compgen -G "$pattern" > /dev/null; then
               echo "::error::No $pattern among the build artifacts."
               missing=1
@@ -246,6 +252,10 @@ jobs:
           The installers are not code-signed. macOS: open Diddy once, then System Settings →
           Privacy & Security → "Open Anyway" (or \`xattr -dr com.apple.quarantine /Applications/Diddy.app\`).
           Windows SmartScreen: "More info" → "Run anyway".
+
+          Diddy is licensed under AGPL-3.0-only. Source code of this release:
+          [\`${REF:0:12}\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$REF) (also as the archives
+          below). Third-party licenses are in \`THIRD_PARTY_NOTICES.md\`.
 
           EOF
           fi

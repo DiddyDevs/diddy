@@ -1,0 +1,20 @@
+## Rust crates
+
+Diddy's Cargo dependencies, each under the license named with it, and Diddy's own crates under
+AGPL-3.0-only. Generated from `Cargo.lock` by
+[cargo-about](https://github.com/EmbarkStudios/cargo-about).
+
+{{#each overview}}
+- {{{name}}}: {{{count}}}
+{{/each}}
+
+{{#each licenses}}
+### {{{name}}} (`{{{id}}}`)
+
+Used by: {{#each used_by}}{{{crate.name}}} {{{crate.version}}}{{#unless @last}}, {{/unless}}{{/each}}
+
+````text
+{{{text}}}
+````
+
+{{/each}}

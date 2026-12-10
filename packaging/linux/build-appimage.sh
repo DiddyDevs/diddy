@@ -7,6 +7,9 @@
 # The binary is expected to be a plain Linux ELF executable, e.g.
 #   cargo build --release && packaging/linux/build-appimage.sh target/release/diddy
 #
+# The AppImage ships THIRD_PARTY_NOTICES.md from the repository root: write it first with
+# `cargo xtask notices`.
+#
 # Requirements:
 #   - rsvg-convert (from librsvg2-bin) to rasterise the SVG icon, AppImages
 #     need a PNG for the desktop entry.
@@ -37,6 +40,8 @@ VERSION="${DIDDY_VERSION:-$(sed -n -E 's/^version = "([^"]+)"/\1/p' "$REPO_ROOT/
 [ -n "$VERSION" ] || { echo "could not determine the version from Cargo.toml" >&2; exit 1; }
 
 [ -x "$BINARY" ] || { echo "not an executable: $BINARY" >&2; exit 1; }
+NOTICES="$REPO_ROOT/THIRD_PARTY_NOTICES.md"
+[ -f "$NOTICES" ] || { echo "no $NOTICES: run 'cargo xtask notices' first" >&2; exit 1; }
 
 # The pinned tools below are x86_64 only.
 ARCH="$(uname -m)"
@@ -104,9 +109,11 @@ APPDIR="$WORK_DIR/Diddy.AppDir"
 mkdir -p "$APPDIR/usr/bin" \
     "$APPDIR/usr/share/metainfo" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
-    "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+    "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+    "$APPDIR/usr/share/doc/diddy"
 
 cp "$BINARY" "$APPDIR/usr/bin/diddy"
+cp "$REPO_ROOT/LICENSE" "$NOTICES" "$APPDIR/usr/share/doc/diddy/"
 cp "$REPO_ROOT/packaging/linux/app.diddy.Diddy.desktop" "$APPDIR/"
 cp "$REPO_ROOT/packaging/linux/app.diddy.Diddy.metainfo.xml" "$APPDIR/usr/share/metainfo/"
 cp "$REPO_ROOT/assets/icons/diddy-pink-rounded.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/app.diddy.Diddy.svg"

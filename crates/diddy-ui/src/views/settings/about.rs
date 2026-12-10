@@ -149,35 +149,53 @@ impl SettingsView {
             "Options",
             vec![card(
                 cx,
-                vec![row(
-                    cx,
-                    "Clear Cache & Reload",
-                    Some("Clear all your locally stored data and reload from server.".into()),
-                    Some(
-                        pill(cx, "clear-cache", "Clear Cache", Tone::Secondary, {
-                            let view = view.clone();
-                            move |_, _, cx| {
-                                view.update(cx, |this, cx| {
-                                    let request = this.state.read(cx).core().clear_cache();
-                                    cx.spawn(async move |this, cx| {
-                                        let result = request.await;
-                                        this.update(cx, |this, cx| {
-                                            this.about.error =
-                                                result.err().map(|e| format!("{e:#}").into());
-                                            cx.notify();
+                vec![
+                    row(
+                        cx,
+                        "Clear Cache & Reload",
+                        Some("Clear all your locally stored data and reload from server.".into()),
+                        Some(
+                            pill(cx, "clear-cache", "Clear Cache", Tone::Secondary, {
+                                let view = view.clone();
+                                move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        let request = this.state.read(cx).core().clear_cache();
+                                        cx.spawn(async move |this, cx| {
+                                            let result = request.await;
+                                            this.update(cx, |this, cx| {
+                                                this.about.error =
+                                                    result.err().map(|e| format!("{e:#}").into());
+                                                cx.notify();
+                                            })
+                                            .ok();
                                         })
-                                        .ok();
+                                        .detach();
                                     })
-                                    .detach();
-                                })
-                                .ok();
-                            }
-                        })
-                        .h(px(32.))
-                        .px(px(16.))
-                        .into_any_element(),
+                                    .ok();
+                                }
+                            })
+                            .h(px(32.))
+                            .px(px(16.))
+                            .into_any_element(),
+                        ),
                     ),
-                )],
+                    row(
+                        cx,
+                        "Open-source licenses",
+                        Some(
+                            "Diddy comes with no warranty. It includes third-party software."
+                                .into(),
+                        ),
+                        Some(
+                            pill(cx, "open-licenses", "Open", Tone::Secondary, |_, _, cx| {
+                                crate::licenses::open(cx)
+                            })
+                            .h(px(32.))
+                            .px(px(16.))
+                            .into_any_element(),
+                        ),
+                    ),
+                ],
             )],
         );
         let updates = section(
