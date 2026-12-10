@@ -36,6 +36,7 @@ pub mod issue {
     pub const SETTINGS_SYNC: u32 = 85;
     pub const CLEAR_CACHE: u32 = 86;
     pub const CALL_REACTIONS: u32 = 87;
+    /// The backend is in; the right-click menu that sets it is #290.
     pub const CALL_VOLUMES: u32 = 88;
     pub const WATCH_TOGETHER: u32 = 89;
     pub const CALL_COMPANION: u32 = 90;
@@ -236,17 +237,6 @@ impl Core {
     /// Raises or lowers our hand in the call (#87).
     pub fn set_call_hand_raised(&self, _raised: bool) -> CoreFuture<()> {
         planned("Raising a hand", issue::CALL_REACTIONS)
-    }
-
-    /// Sets, for us only, how loud a participant's voice (`screen_share`
-    /// false) or screen share is, from 0.0 to 1.0 (#88).
-    pub fn set_call_participant_volume(
-        &self,
-        _member_id: String,
-        _screen_share: bool,
-        _volume: f32,
-    ) -> CoreFuture<()> {
-        planned("Per-person volume", issue::CALL_VOLUMES)
     }
 
     /// Starts watching a video together with the call (#89).
