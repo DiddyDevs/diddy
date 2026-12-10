@@ -40,6 +40,11 @@ impl AppPaths {
         self.data.join("settings.json")
     }
 
+    /// OAuth client ids registered per issuer, see [`crate::oauth::ClientIds`].
+    pub fn oauth_clients_file(&self) -> PathBuf {
+        self.data.join("oauth_clients.json")
+    }
+
     /// One encrypted SQLite store per login lives below this directory.
     pub fn stores_dir(&self) -> PathBuf {
         self.data.join("stores")

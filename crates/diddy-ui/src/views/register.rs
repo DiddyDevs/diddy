@@ -1,13 +1,16 @@
+use std::time::Duration;
+
 use diddy_core::{
-    RegistrationAction, RegistrationCommand, RegistrationRequest, RegistrationStep,
-    RegistrationVerification, normalize_registration_username,
+    LoginOptions, OAuthLoginRequest, RegistrationAction, RegistrationCommand, RegistrationRequest,
+    RegistrationStep, RegistrationVerification, normalize_registration_username,
 };
 use gpui::prelude::*;
 use gpui::{
     Div, ElementId, Entity, EventEmitter, Focusable as _, FontWeight, Role, SharedString, Stateful,
-    Window, div, px, svg,
+    Task, Window, div, px, svg,
 };
 
+use super::oauth;
 use crate::assets::LOGO_MARK;
 use crate::components::{Button, InputEvent, TextInput, v_flex};
 use crate::state::AppState;
@@ -23,6 +26,16 @@ pub(super) struct RegisterView {
     token: Entity<TextInput>,
     step: Option<RegistrationStep>,
     busy: bool,
+    /// What the homeserver offers; `None` if it could not be asked, which
+    /// shows the form.
+    options: Option<LoginOptions>,
+    /// The lookup is still running, so it is not known yet whether there is a
+    /// form to fill in.
+    checking: bool,
+    /// The lookup for the homeserver as currently typed.
+    discovery: Option<Task<()>>,
+    /// The browser is open for an OAuth sign-up and Diddy waits for it.
+    waiting_for_browser: bool,
     error: Option<SharedString>,
 }
 
@@ -68,8 +81,18 @@ impl RegisterView {
             }
         })
         .detach();
+        cx.subscribe(&homeserver, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                // A browser sign-up for the previous server is moot.
+                if this.waiting_for_browser {
+                    oauth::cancel(cx);
+                }
+                this.discover(oauth::DISCOVERY_DELAY, cx);
+            }
+        })
+        .detach();
 
-        Self {
+        let mut this = Self {
             homeserver,
             username,
             password,
@@ -77,12 +100,77 @@ impl RegisterView {
             token,
             step: None,
             busy: false,
+            options: None,
+            checking: true,
+            discovery: None,
+            waiting_for_browser: false,
             error: None,
+        };
+        this.discover(Duration::ZERO, cx);
+        this
+    }
+
+    /// Asks the homeserver (after `delay`) whether accounts are made in the
+    /// browser, in which case there is no form to fill in.
+    fn discover(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.options = None;
+        self.checking = true;
+        let homeserver = self.homeserver.read(cx).value().trim().to_owned();
+        self.discovery = Some(oauth::discover(
+            homeserver,
+            delay,
+            cx,
+            |this, options, cx| {
+                this.options = options;
+                this.checking = false;
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    /// Set while the first step should send people to the browser.
+    fn browser_only(&self) -> Option<&LoginOptions> {
+        self.options
+            .as_ref()
+            .filter(|options| self.step.is_none() && options.registers_in_browser())
+    }
+
+    /// Signs up through the OAuth login: the issuer shows its own sign-up form.
+    fn create_in_browser(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.waiting_for_browser {
+            return;
         }
+        self.waiting_for_browser = true;
+        self.error = None;
+        cx.notify();
+        oauth::start(
+            OAuthLoginRequest {
+                homeserver: self.homeserver.read(cx).value().trim().to_owned(),
+                create_account: true,
+            },
+            cx,
+            |this, result, cx| {
+                this.waiting_for_browser = false;
+                // Success switches the app to the signed-in view; cancelling
+                // just returns to this step.
+                if let Err(err) = result {
+                    this.error = Some(format!("{err:#}").into());
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.step.is_some() {
+        if self.busy || self.checking || self.step.is_some() {
+            return;
+        }
+        // Enter on a server without a form of ours.
+        if let Some(options) = self.browser_only() {
+            if options.oauth_registration {
+                self.create_in_browser(cx);
+            }
             return;
         }
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
@@ -159,7 +247,7 @@ impl RegisterView {
     }
 
     fn leave_step(&mut self, back_to_login: bool, window: &Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.waiting_for_browser {
             return;
         }
         self.busy = true;
@@ -190,11 +278,26 @@ impl RegisterView {
         let mut content = v_flex().gap_3();
         match &self.step {
             None => {
-                content = content
-                    .child(self.homeserver.clone())
-                    .child(self.username.clone())
-                    .child(self.password.clone())
-                    .child(self.confirmation.clone());
+                content = content.child(self.homeserver.clone());
+                content = match self.browser_only() {
+                    // Asking for a username and password before we know the
+                    // server wants them would be wasted typing.
+                    _ if self.checking => content.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Checking the server…"),
+                    ),
+                    Some(options) => content.child(self.render_browser_signup(
+                        options.account_url.as_deref(),
+                        options.oauth_registration,
+                        cx,
+                    )),
+                    None => content
+                        .child(self.username.clone())
+                        .child(self.password.clone())
+                        .child(self.confirmation.clone()),
+                };
             }
             Some(RegistrationStep::Token) => {
                 content = content
@@ -229,12 +332,9 @@ impl RegisterView {
                     self.busy,
                 ));
             }
-            Some(RegistrationStep::BrowserSignup { url }) => {
-                content = content
-                    .child("This server requires signing up in the browser.")
-                    .children(url.as_deref().map(|url| {
-                        browser_link("browser-signup", "Open account website", url, self.busy)
-                    }));
+            Some(RegistrationStep::BrowserSignup { url, can_create }) => {
+                content =
+                    content.child(self.render_browser_signup(url.as_deref(), *can_create, cx));
             }
             Some(RegistrationStep::Done) => {}
         }
@@ -248,8 +348,46 @@ impl RegisterView {
             .children(self.render_continue(cx))
     }
 
+    /// Signing up on the server's pages: through Diddy where the issuer can
+    /// send people back (`can_create`), else only a link to its website.
+    fn render_browser_signup(
+        &self,
+        account_url: Option<&str>,
+        can_create: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let message = if can_create || account_url.is_some() {
+            "This server requires signing up in the browser."
+        } else {
+            "This server does not allow signing up from Diddy. Ask its administrator for an account."
+        };
+        let mut content = v_flex().gap_3().child(message);
+        if self.waiting_for_browser {
+            content = content.child(oauth::waiting(
+                "browser-signup-cancel",
+                cx.theme().muted_foreground,
+            ));
+        } else if can_create {
+            content = content.child(
+                Button::new("browser-signup-create", "Create account in browser")
+                    .primary()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.create_in_browser(cx))),
+            );
+        }
+        content.children(account_url.map(|url| {
+            browser_link(
+                "browser-signup",
+                "Open account website",
+                url,
+                self.busy || self.waiting_for_browser,
+            )
+        }))
+    }
+
     fn render_continue(&self, cx: &Context<Self>) -> Option<Button> {
         let button = match &self.step {
+            None if self.checking || self.browser_only().is_some() => return None,
             None => Button::new("register", "Create account")
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
             Some(RegistrationStep::Token) => Button::new("register-token", "Continue")
@@ -322,7 +460,7 @@ impl Render for RegisterView {
                                         account_link(
                                             "edit-account",
                                             "Edit account details",
-                                            self.busy,
+                                            self.busy || self.waiting_for_browser,
                                         )
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
@@ -333,11 +471,14 @@ impl Render for RegisterView {
                                 },
                             )
                             .child(
-                                account_link("back-to-login", "Back to login", self.busy).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.leave_step(true, window, cx)
-                                    }),
-                                ),
+                                account_link(
+                                    "back-to-login",
+                                    "Back to login",
+                                    self.busy || self.waiting_for_browser,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.leave_step(true, window, cx),
+                                )),
                             ),
                     ),
             )
