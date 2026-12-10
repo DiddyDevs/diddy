@@ -59,6 +59,8 @@ pub struct AppState {
     /// Whether the rail should also move to where that room is listed.
     reveal_pending: bool,
     pub invites: Vec<InviteSummary>,
+    /// Rooms where someone else is typing right now.
+    pub typing_rooms: HashSet<String>,
     /// Whether the invitations of this session have arrived once; only later
     /// ones are news.
     invites_loaded: bool,
@@ -127,6 +129,7 @@ impl AppState {
             pending_room: None,
             reveal_pending: false,
             invites: Vec::new(),
+            typing_rooms: HashSet::new(),
             invites_loaded: false,
             left_rooms: Vec::new(),
             show_members: false,
@@ -456,6 +459,7 @@ impl AppState {
                     self.pending_room = None;
                     self.invites.clear();
                     self.invites_loaded = false;
+                    self.typing_rooms.clear();
                     self.left_rooms.clear();
                     self.show_members = false;
                     self.page = None;
@@ -510,6 +514,17 @@ impl AppState {
                 }
                 self.invites_loaded = true;
                 self.invites = invites;
+            }
+            CoreEvent::RoomTyping { room_id, typing } => {
+                let changed = if typing {
+                    self.typing_rooms.insert(room_id)
+                } else {
+                    self.typing_rooms.remove(&room_id)
+                };
+                // Every keystroke elsewhere repeats the update; only a change redraws.
+                if !changed {
+                    return;
+                }
             }
             CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
             CoreEvent::Rooms(rooms) => {

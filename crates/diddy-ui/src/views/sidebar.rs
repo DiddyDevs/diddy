@@ -947,6 +947,7 @@ impl Sidebar {
         let theme = cx.theme().clone();
         let room_id = room.id.clone();
         let unread = Unread::of(room);
+        let typing = self.state.read(cx).typing_rooms.contains(&room.id);
         let muted = room.is_muted();
         let title = room.title().to_owned();
         let menu = Menu::Room {
@@ -1001,6 +1002,9 @@ impl Sidebar {
             .child(div().flex_1().min_w_0().truncate().child(title))
             .children(muted.then(|| icon(Icon::BellMute, px(14.)).color(theme.muted_foreground)))
             .children((unread.notifications > 0).then(|| room_badge(unread, &theme)))
+            .when(rail::shows_typing(typing, active, unread), |el| {
+                el.child(typing_badge(&theme))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
                 this.state
@@ -1356,6 +1360,31 @@ impl Render for SpaceRail {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.render_rail(cx))
     }
+}
+
+/// Someone types in a room that is not open: the previous client's small
+/// outlined pill with three still dots (folds `Badge` 300, `TypingIndicator`
+/// 300 without animation).
+fn typing_badge(theme: &Theme) -> impl IntoElement {
+    let dot = || {
+        div()
+            .size(px(4.))
+            .flex_none()
+            .rounded_full()
+            .bg(theme.foreground)
+    };
+    h_flex()
+        .h(px(12.))
+        .px(px(3.))
+        .gap(px(1.))
+        .flex_none()
+        .rounded_full()
+        .bg(theme.secondary)
+        .border_1()
+        .border_color(theme.secondary_line)
+        .child(dot())
+        .child(dot())
+        .child(dot())
 }
 
 fn room_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<'_> {

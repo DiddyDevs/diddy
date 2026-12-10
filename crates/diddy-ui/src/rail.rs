@@ -345,8 +345,28 @@ pub fn looks_like_user_id(input: &str) -> bool {
     }
 }
 
+/// Whether a room row shows the typing badge: like the previous client,
+/// only on a row that is neither open nor unread, which show more important
+/// things there.
+pub fn shows_typing(typing: bool, active: bool, unread: Unread) -> bool {
+    typing && !active && unread.notifications == 0
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_typing_badge_only_shows_on_quiet_rows() {
+        let quiet = Unread::default();
+        let unread = Unread {
+            notifications: 2,
+            highlights: 0,
+        };
+        assert!(shows_typing(true, false, quiet));
+        assert!(!shows_typing(false, false, quiet));
+        assert!(!shows_typing(true, true, quiet));
+        assert!(!shows_typing(true, false, unread));
+    }
+
     use super::*;
     use diddy_core::NotificationLevel;
 
