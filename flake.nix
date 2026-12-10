@@ -108,7 +108,7 @@
               outputHashes = {
                 # zed-industries/calloop and khronos-egl ([patch.crates-io])
                 "calloop-0.14.3" = nixpkgs.lib.fakeHash;
-                "khronos-egl-6.0.0" = nixpkgs.lib.fakeHash;
+                "khronos-egl-6.0.0" = "sha256-VeDtEMFI7C9b5INaIIVI3AO9akPxXiE11TiM3Gw/knU=";
                 # matrix-org/matrix-rust-sdk (all matrix-sdk* crates)
                 "matrix-sdk-0.19.1" = nixpkgs.lib.fakeHash;
                 # ruma/ruma (all ruma* crates)
