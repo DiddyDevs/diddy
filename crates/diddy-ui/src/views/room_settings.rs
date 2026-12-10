@@ -68,12 +68,7 @@ impl RoomSettingsDialog {
 
         let name = Self::input(RoomSetting::Name, "Room name", window, cx);
         let topic = Self::input(RoomSetting::Topic, "What is this room about?", window, cx);
-        let address = Self::input(
-            RoomSetting::CanonicalAlias,
-            "#name:example.org",
-            window,
-            cx,
-        );
+        let address = Self::input(RoomSetting::CanonicalAlias, "#name:example.org", window, cx);
         name.focus_handle(cx).focus(window, cx);
 
         let watch = state.read(cx).core().watch_room_settings(room_id.clone());
@@ -261,29 +256,26 @@ impl RoomSettingsDialog {
             .children(avatar_denial.map(|reason| hint(theme, reason)));
 
         let room_id = settings.room_id.clone();
-        let id = v_flex()
-            .gap_1()
-            .child(label("Room ID"))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(settings.room_id.clone()),
-                    )
-                    .child(
-                        Button::new("room-id-copy", if self.copied { "Copied" } else { "Copy" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(room_id.clone()));
-                                this.copied = true;
-                                cx.notify();
-                            })),
-                    ),
-            );
+        let id = v_flex().gap_1().child(label("Room ID")).child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(settings.room_id.clone()),
+                )
+                .child(
+                    Button::new("room-id-copy", if self.copied { "Copied" } else { "Copy" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(room_id.clone()));
+                            this.copied = true;
+                            cx.notify();
+                        })),
+                ),
+        );
 
         v_flex()
             .gap_4()
@@ -455,7 +447,10 @@ impl RoomSettingsDialog {
         let view = cx.weak_entity();
         let control = SegmentedControl::new(
             "room-join-rule",
-            options.iter().map(|rule| join_label(*rule).into()).collect(),
+            options
+                .iter()
+                .map(|rule| join_label(*rule).into())
+                .collect(),
             selected,
         )
         .disabled(denial.is_some() || self.busy.is_some())
@@ -561,7 +556,7 @@ impl Render for RoomSettingsDialog {
                 // Short enough for the smallest window.
                 div()
                     .id("room-settings-body")
-                    .max_h(px(320.))
+                    .max_h(px(260.))
                     .overflow_y_scroll()
                     .child(content),
             )
@@ -628,7 +623,7 @@ fn join_label(rule: JoinRuleSetting) -> &'static str {
 
 fn history_label(history: HistorySetting) -> &'static str {
     match history {
-        HistorySetting::Shared => "Members",
+        HistorySetting::Shared => "Full history",
         HistorySetting::Invited => "Since invite",
         HistorySetting::Joined => "Since joining",
         HistorySetting::WorldReadable => "Anyone",

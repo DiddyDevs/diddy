@@ -15,6 +15,7 @@ mod notifications;
 pub mod paths;
 pub mod presence;
 pub mod room_notifications;
+pub mod room_settings;
 mod room_state;
 mod service;
 mod session;
@@ -48,6 +49,10 @@ pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
+};
+pub use room_settings::{
+    HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
+    SettingsAccess,
 };
 pub use service::{
     Core, CoreFuture, LoginRequest, PAGINATION_BATCH, RegistrationAction, RegistrationCommand,

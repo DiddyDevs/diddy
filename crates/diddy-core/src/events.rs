@@ -131,5 +131,7 @@ pub enum CoreEvent {
     /// The account-wide notification rules, sent after signing in and whenever
     /// they change.
     NotificationDefaults(NotificationDefaults),
+    /// The settings of a room watched with `Core::watch_room_settings`.
+    RoomSettings(crate::room_settings::RoomSettings),
 }
 use crate::presence::Presence;

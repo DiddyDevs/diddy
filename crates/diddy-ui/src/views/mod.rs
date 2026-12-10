@@ -8,6 +8,7 @@ mod message_actions;
 mod notification_settings;
 mod register;
 mod room_menu;
+mod room_settings;
 mod root;
 mod security;
 pub mod settings;

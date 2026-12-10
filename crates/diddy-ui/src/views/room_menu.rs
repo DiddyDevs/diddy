@@ -1,10 +1,11 @@
 //! The menu of one room, opened by right-clicking it in the sidebar or from
-//! the room header.
+//! the room header, and the settings dialog it leads to.
 
 use diddy_core::NotificationLevel;
 use gpui::prelude::*;
 use gpui::{Context, Entity, Pixels, Point, SharedString, Window, div};
 
+use super::room_settings::{RoomSettingsDialog, RoomSettingsEvent};
 use crate::components::{Button, ContextMenu, Modal};
 use crate::state::AppState;
 
@@ -16,11 +17,12 @@ pub struct RoomMenuRequest {
 }
 
 /// Rendered by the workspace as one of its last children, so the menu and the
-/// error dialog lie above everything else.
+/// dialogs lie above everything else.
 pub struct RoomMenu {
     state: Entity<AppState>,
     /// The room and window position of the open menu.
     open: Option<(String, Point<Pixels>)>,
+    settings: Option<Entity<RoomSettingsDialog>>,
     /// Why the last change failed.
     error: Option<SharedString>,
 }
@@ -28,13 +30,47 @@ pub struct RoomMenu {
 impl RoomMenu {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        // The check mark follows changes made on other devices.
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this, state, cx| {
+            // Leaving the room or signing out closes its settings.
+            let gone = this.settings.as_ref().is_some_and(|dialog| {
+                let room_id = dialog.read(cx).room_id();
+                !state.read(cx).rooms.iter().any(|room| room.id == room_id)
+            });
+            if gone {
+                this.settings = None;
+            }
+            // The check mark follows changes made on other devices.
+            cx.notify();
+        })
+        .detach();
         Self {
             state,
             open: None,
+            settings: None,
             error: None,
         }
+    }
+
+    fn open_settings(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        // The dialog takes the keyboard; closing it gives it back.
+        let previous = window.focused(cx);
+        let dialog = cx.new(|cx| RoomSettingsDialog::new(room_id, window, cx));
+        cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, event: &RoomSettingsEvent, window, cx| match event {
+                RoomSettingsEvent::Close => {
+                    this.settings = None;
+                    if let Some(previous) = &previous {
+                        previous.focus(window, cx);
+                    }
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.settings = Some(dialog);
+        cx.notify();
     }
 
     pub fn open(&mut self, room_id: String, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -90,6 +126,14 @@ impl RoomMenu {
                     .ok();
             });
         }
+        let menu = menu
+            .separator()
+            .item("Room settings…", None, false, move |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    this.open_settings(room_id.clone(), window, cx)
+                })
+                .ok();
+            });
         Some(menu)
     }
 }
@@ -108,6 +152,9 @@ impl Render for RoomMenu {
                         })),
                 )
                 .into_any_element();
+        }
+        if let Some(dialog) = &self.settings {
+            return dialog.clone().into_any_element();
         }
         match self.context_menu(cx) {
             Some(menu) => menu.into_any_element(),
