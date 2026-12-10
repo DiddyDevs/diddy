@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use diddy_core::{Mention, TextKind};
+use diddy_core::{Mention, Outgoing, TextKind};
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, Window, div, px, relative};
 
@@ -100,7 +100,7 @@ pub(super) const COMMANDS: [CommandDef; 5] = [
     },
 ];
 
-const SHRUG: &str = "¯\\\\\\_(ツ)\\_/¯";
+const SHRUG: &str = "¯\\_(ツ)_/¯";
 const TABLEFLIP: &str = "(╯°□°)╯︵ ┻━┻";
 const UNFLIP: &str = "┬─┬ ノ( ゜-゜ノ)";
 
@@ -112,20 +112,32 @@ pub(super) fn parse_command(text: &str) -> Option<(TextKind, String)> {
         Some((name, args)) => (name, args.trim()),
         None => (rest, ""),
     };
-    let with = |suffix: &str| {
+    // The emoticon goes first, like the previous client.
+    let after = |emoticon: &str| {
         if args.is_empty() {
-            suffix.to_owned()
+            emoticon.to_owned()
         } else {
-            format!("{args} {suffix}")
+            format!("{emoticon} {args}")
         }
     };
     match name {
         "me" if !args.is_empty() => Some((TextKind::Emote, args.to_owned())),
         "notice" if !args.is_empty() => Some((TextKind::Notice, args.to_owned())),
-        "shrug" => Some((TextKind::Text, with(SHRUG))),
-        "tableflip" => Some((TextKind::Text, with(TABLEFLIP))),
-        "unflip" => Some((TextKind::Text, with(UNFLIP))),
+        "shrug" => Some((TextKind::Plain, after(SHRUG))),
+        "tableflip" => Some((TextKind::Plain, after(TABLEFLIP))),
+        "unflip" => Some((TextKind::Plain, after(UNFLIP))),
         _ => None,
+    }
+}
+
+/// The message to send for what the composer holds: a slash command applied,
+/// the mentions kept.
+pub(super) fn outgoing(text: String, mentions: Vec<Mention>) -> Outgoing {
+    let (kind, body) = parse_command(&text).unwrap_or((TextKind::Text, text));
+    Outgoing {
+        body,
+        kind,
+        mentions,
     }
 }
 
@@ -563,14 +575,33 @@ mod tests {
         );
         assert_eq!(
             parse_command("/tableflip"),
-            Some((TextKind::Text, TABLEFLIP.into()))
+            Some((TextKind::Plain, TABLEFLIP.into()))
         );
         assert_eq!(
-            parse_command("/unflip oh"),
-            Some((TextKind::Text, format!("oh {UNFLIP}")))
+            parse_command("/shrug oh well"),
+            Some((TextKind::Plain, "¯\\_(ツ)_/¯ oh well".into()))
         );
         assert_eq!(parse_command("/unknown x"), None);
         assert_eq!(parse_command("plain"), None);
+    }
+
+    #[test]
+    fn commands_keep_the_mentions() {
+        let mention = Mention {
+            label: "@Al".into(),
+            target: "@al:x".into(),
+        };
+        let message = outgoing("/me hugs @Al".into(), vec![mention.clone()]);
+        assert_eq!(
+            (message.kind, message.body.as_str()),
+            (TextKind::Emote, "hugs @Al")
+        );
+        assert_eq!(message.mentions, vec![mention]);
+        let message = outgoing("/unknown".into(), Vec::new());
+        assert_eq!(
+            (message.kind, message.body.as_str()),
+            (TextKind::Text, "/unknown")
+        );
     }
 
     #[test]

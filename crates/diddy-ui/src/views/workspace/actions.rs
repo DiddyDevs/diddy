@@ -1,7 +1,7 @@
 //! Replies, edits, deletions and the thread panel as seen from the
 //! workspace, which owns the room composer and the dialogs.
 
-use diddy_core::{EventItem, RoomPermissions, quote_snippet};
+use diddy_core::{EventItem, Outgoing, RoomPermissions, quote_snippet};
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, Window, div};
 
@@ -164,13 +164,29 @@ impl Workspace {
         };
         let body = emoji::replace_shortcodes(&text);
         let core = self.state.read(cx).core().clone();
+        let mentions = std::mem::take(&mut self.mentions);
         let (request, what) = match mode {
             ComposerMode::Reply { event_id, .. } => (
-                core.send_reply(room_id, None, event_id, body),
+                core.send_reply(
+                    room_id,
+                    None,
+                    event_id,
+                    super::autocomplete::outgoing(body, mentions),
+                ),
                 "sending the reply",
             ),
+            // No slash commands: an edit does not change what kind of message it is.
             ComposerMode::Edit { event_id, .. } => (
-                core.edit_message(room_id, None, event_id, body),
+                core.edit_message(
+                    room_id,
+                    None,
+                    event_id,
+                    Outgoing {
+                        body,
+                        mentions,
+                        ..Outgoing::default()
+                    },
+                ),
                 "editing the message",
             ),
             ComposerMode::Send => return false,

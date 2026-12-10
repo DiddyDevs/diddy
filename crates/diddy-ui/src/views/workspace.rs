@@ -273,12 +273,15 @@ impl Workspace {
                     }
                     EmojiBoardEvent::Sticker(sticker) => {
                         if let Some(room_id) = this.state.read(cx).selected_room.clone() {
-                            let request = this
-                                .state
-                                .read(cx)
-                                .core()
-                                .send_sticker(room_id, sticker.clone());
+                            let reply_to = this.take_reply_target();
+                            let request = this.state.read(cx).core().send_sticker(
+                                room_id,
+                                sticker.clone(),
+                                reply_to,
+                            );
                             this.show_notice_on_error(request, cx);
+                            this.timeline
+                                .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
                         }
                     }
                     EmojiBoardEvent::Dismissed => {}
@@ -342,21 +345,14 @@ impl Workspace {
             return;
         }
         let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
-        let mentions = std::mem::take(&mut self.mentions);
-        let state = self.state.read(cx);
-        let Some(room_id) = state.selected_room.clone() else {
+        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
         if body.is_empty() {
             return;
         }
-        let send = match autocomplete::parse_command(&body) {
-            Some((kind, body)) => state.core().send_message(room_id, body, kind, Vec::new()),
-            None if mentions.is_empty() => state.core().send_text(room_id, body),
-            None => state
-                .core()
-                .send_message(room_id, body, diddy_core::TextKind::Text, mentions),
-        };
+        let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions));
+        let send = self.state.read(cx).core().send_message(room_id, message);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.stop_typing(cx);
@@ -837,8 +833,9 @@ impl Workspace {
         let text = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
         let caption = (!text.is_empty()).then_some(text);
         let reply_to = self.take_reply_target();
+        let mentions = std::mem::take(&mut self.mentions);
         self.attachments.update(cx, |attachments, cx| {
-            attachments.send(room_id, caption, reply_to, cx)
+            attachments.send(room_id, caption, mentions, reply_to, cx)
         });
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));

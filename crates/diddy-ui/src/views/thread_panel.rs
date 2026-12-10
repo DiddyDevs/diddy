@@ -335,12 +335,14 @@ impl ThreadPanel {
             }
             ComposerMode::Reply { event_id, .. } => Self::detach(
                 cx,
-                self.core.send_reply(room, Some(root), event_id, body),
+                self.core
+                    .send_reply(room, Some(root), event_id, body.into()),
                 "sending the reply",
             ),
             ComposerMode::Edit { event_id, .. } => Self::detach(
                 cx,
-                self.core.edit_message(room, Some(root), event_id, body),
+                self.core
+                    .edit_message(room, Some(root), event_id, body.into()),
                 "editing the message",
             ),
         }

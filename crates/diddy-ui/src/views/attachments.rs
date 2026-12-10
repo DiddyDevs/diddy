@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use diddy_core::{AttachmentRequest, AttachmentSource, check_upload_size, format_size};
+use diddy_core::{AttachmentRequest, AttachmentSource, Mention, check_upload_size, format_size};
 use gpui::prelude::*;
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
@@ -265,6 +265,8 @@ impl Attachments {
             self.notice = Some(format!("{name} is empty."));
             return;
         }
+        // A collapsed board would hide what was just added.
+        self.open = true;
         self.next_id += 1;
         self.staged.push(Staged {
             id: self.next_id,
@@ -288,6 +290,7 @@ impl Attachments {
         &mut self,
         room_id: String,
         caption: Option<String>,
+        mentions: Vec<Mention>,
         in_reply_to: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -304,6 +307,11 @@ impl Attachments {
                     AttachmentRequest {
                         source: staged.source,
                         caption: caption.clone().filter(|_| index == 0),
+                        mentions: if index == 0 {
+                            mentions.clone()
+                        } else {
+                            Vec::new()
+                        },
                         in_reply_to: in_reply_to.clone().filter(|_| index == 0),
                     },
                 )
