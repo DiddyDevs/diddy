@@ -125,6 +125,23 @@ pub struct CallAudio {
     pub deafened: bool,
 }
 
+/// A soundboard clip to play into the call: the decoded audio and its volumes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipAudio {
+    /// Interleaved samples in -1.0..=1.0.
+    pub samples: Vec<f32>,
+    pub channels: u16,
+    pub sample_rate: u32,
+    /// The clip's own volume in percent, for everybody.
+    pub volume: u8,
+    /// How loud we hear it ourselves, in percent of the clip's volume.
+    pub local_volume: u8,
+}
+
+/// Why a call ended, where the UI treats it specially ([`CallStatus::Ended`]).
+pub const CALL_DECLINED: &str = "The call was declined.";
+pub const CONNECTION_LOST: &str = "The connection to the call server was lost.";
+
 /// Our own call session, rebuilt and re-sent whenever something changes.
 #[derive(Clone, Debug)]
 pub struct CallSessionView {

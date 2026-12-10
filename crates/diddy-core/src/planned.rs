@@ -43,8 +43,6 @@ pub mod issue {
     pub const CALL_VOLUMES: u32 = 88;
     pub const WATCH_TOGETHER: u32 = 89;
     pub const CALL_COMPANION: u32 = 90;
-    /// The soundboard and the other app sounds.
-    pub const APP_SOUNDS: u32 = 109;
     /// Settings that are stored but not applied yet.
     pub const STORED_SETTINGS: u32 = 112;
 }
@@ -331,11 +329,6 @@ impl Core {
 
     pub fn stop_watch_together(&self) -> CoreFuture<()> {
         planned("Watch together", issue::WATCH_TOGETHER)
-    }
-
-    /// Plays a soundboard clip into the call (#109).
-    pub fn play_soundboard_clip(&self, _clip_id: String) -> CoreFuture<()> {
-        planned("The soundboard", issue::APP_SOUNDS)
     }
 
     /// Connects a phone as camera and microphone of the call (#90).

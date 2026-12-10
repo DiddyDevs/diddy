@@ -18,6 +18,7 @@ mod plugins;
 mod profile;
 mod search;
 mod search_index;
+mod soundboard;
 
 use diddy_core::SessionState;
 use gpui::prelude::*;
@@ -142,6 +143,7 @@ pub struct SettingsView {
     pub(super) emojis: emojis::EmojisState,
     pub(super) plugins: plugins::PluginsState,
     pub(super) profile: profile::ProfileState,
+    pub(super) soundboard: soundboard::SoundboardState,
 }
 
 impl SettingsView {
@@ -214,6 +216,7 @@ impl SettingsView {
             emojis: emojis::EmojisState::default(),
             plugins: plugins::PluginsState::new(window, cx),
             profile: profile::ProfileState::default(),
+            soundboard: soundboard::SoundboardState::default(),
         }
     }
 
@@ -235,6 +238,7 @@ impl SettingsView {
         self.devices_page.refresh(&self.state, cx);
         self.notifications.refresh(&self.state, cx);
         self.emojis.refresh(&self.state, cx);
+        self.soundboard.refresh(cx);
         cx.notify();
     }
 
@@ -276,6 +280,7 @@ impl SettingsView {
                 self.confirm_logout = false;
                 cx.notify();
             }
+            "escape" if self.page == Page::Calls && self.soundboard.cancel_edit() => cx.notify(),
             "escape" => self.close(cx),
             // "/" jumps to the search field, unless something else is being typed in.
             "/" if !modified && self.focus.is_focused(window) => {

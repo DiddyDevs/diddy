@@ -273,6 +273,9 @@ pub struct Settings {
     pub notification_sounds: bool,
     /// Ids of the app sounds that are off (`AppSound::id` in diddy-audio).
     pub disabled_sounds: Vec<String>,
+    /// How loud app sounds and the soundboard are to us, in percent.
+    #[serde(deserialize_with = "deserialize_volume")]
+    pub sound_volume: u8,
 
     // Calls
     pub noise_suppression: bool,
@@ -347,6 +350,7 @@ impl Default for Settings {
             notification_sounds: true,
             // The previous client starts with the invitation sound off.
             disabled_sounds: vec!["invitation".into()],
+            sound_volume: 100,
             noise_suppression: true,
             voice_processing: false,
             automatic_mic_volume: true,
@@ -385,6 +389,11 @@ impl Settings {
 fn deserialize_font_scale<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
     let percent = i32::deserialize(deserializer)?;
     Ok(clamp_font_scale(percent))
+}
+
+// Likewise a volume over 100 %.
+fn deserialize_volume<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    Ok(i64::deserialize(deserializer)?.clamp(0, 100) as u8)
 }
 
 /// Missing file means defaults. Corrupt JSON is an error, so the caller can
@@ -594,6 +603,7 @@ mod tests {
             },
             animated_avatars: vec!["chat".into()],
             disabled_sounds: vec!["message".into()],
+            sound_volume: 35,
             input_mode: InputMode::PushToTalk,
             push_to_talk_key: "ctrl+shift+space".into(),
             agent_voice_mute: AgentMute::FullMute,
@@ -605,6 +615,15 @@ mod tests {
         assert_eq!(load(&path).unwrap(), settings);
         assert!(!path.with_extension("json.tmp").exists());
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_volume_out_of_range_is_clamped() {
+        for (stored, volume) in [(-3, 0), (40, 40), (250, 100)] {
+            let json = format!(r#"{{"sound_volume":{stored}}}"#);
+            let settings: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(settings.sound_volume, volume);
+        }
     }
 
     #[test]

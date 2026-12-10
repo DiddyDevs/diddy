@@ -22,7 +22,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
-use diddy_call::{AudioDevices, CallAudio, CallEvent, MediaDevice, ShareSource};
+use diddy_call::{AudioDevices, CallAudio, CallEvent, ClipAudio, MediaDevice, ShareSource};
 use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::{Client, Room};
 use std::collections::HashMap;
@@ -147,6 +147,14 @@ impl Core {
     pub fn set_call_deafened(&self, deafened: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.with_call(|call| call.set_deafened(deafened)) })
+    }
+
+    /// Plays a soundboard clip into the call we are in and to us. Fails with a
+    /// message fit for the user: one clip at a time, a second apart, and none
+    /// while deafened.
+    pub fn play_soundboard_clip(&self, clip: ClipAudio) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.play_clip_inner(clip).await })
     }
 
     /// Shares `source`, or the default screen (on Wayland the one chosen in
@@ -611,6 +619,11 @@ impl Core {
         action(&call)
     }
 
+    async fn play_clip_inner(&self, clip: ClipAudio) -> Result<()> {
+        let call = self.calls().current().context("You are not in a call.")?;
+        call.play_clip(clip).await
+    }
+
     async fn start_screen_share_inner(&self, source: Option<ShareSource>) -> Result<()> {
         let call = self.calls().current().context("You are not in a call.")?;
         call.start_screen_share(source).await
@@ -685,6 +698,10 @@ impl Core {
     }
 
     fn with_call(&self, _action: impl FnOnce(&CallHandle) -> Result<()>) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    async fn play_clip_inner(&self, _clip: ClipAudio) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 

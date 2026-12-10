@@ -100,6 +100,7 @@ impl DevicePicker {
             if result.is_ok() {
                 cx.update(|cx| {
                     prefs::edit(cx, |settings| settings.call_devices.set_device(kind, id));
+                    crate::audio::device_changed(kind, cx);
                 });
             }
             let _ = this.update(cx, |this, cx| {

@@ -50,6 +50,7 @@ pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
 ));
 
 pub use view::{
-    AudioDevice, AudioDevices, CallAudio, CallEvent, CallMember, CallParticipant, CallSessionView,
-    CallStatus, FrameSlot, MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
+    AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallMember,
+    CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, ShareSource,
+    VideoFrame, VideoSource, VideoStream,
 };

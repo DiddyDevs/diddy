@@ -30,10 +30,11 @@ use crate::camera;
 use crate::microphone::{self, MicCommand};
 use crate::model::{self, LocalFlags, SessionInputs};
 use crate::screen::{self, ScreenCapture};
+use crate::soundboard;
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
 use crate::view::{
-    AudioDevices, CallAudio, CallEvent, CallSessionView, FrameSlot, MediaDevice, ShareSource,
-    VideoSource, VideoStream,
+    AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
+    ShareSource, VideoSource, VideoStream,
 };
 
 mod camera_track;
@@ -93,7 +94,7 @@ enum Command {
         id: Option<String>,
         reply: oneshot::Sender<Result<()>>,
     },
-    PlaySoundboard {
+    PlayClip {
         samples: Vec<f32>,
         local_gain: f32,
         reply: oneshot::Sender<Result<()>>,
@@ -161,17 +162,13 @@ impl CallHandle {
             .await
     }
 
-    pub async fn play_soundboard(
-        &self,
-        interleaved: &[f32],
-        channels: u16,
-        rate: u32,
-        volume: u8,
-        local_volume: u8,
-    ) -> Result<()> {
-        let samples = crate::soundboard::prepare_clip(interleaved, channels, rate, volume);
-        let local_gain = f32::from(local_volume.min(100)) / 100.0;
-        self.request(|reply| Command::PlaySoundboard {
+    /// Plays a soundboard clip into the call, mixed into the microphone,
+    /// and to us on the call's speakers.
+    pub async fn play_clip(&self, clip: ClipAudio) -> Result<()> {
+        let samples =
+            soundboard::prepare_clip(&clip.samples, clip.channels, clip.sample_rate, clip.volume);
+        let local_gain = f32::from(clip.local_volume.min(100)) / 100.0;
+        self.request(|reply| Command::PlayClip {
             samples,
             local_gain,
             reply,
@@ -279,7 +276,10 @@ pub async fn join(
         Ok(capture) => Some(capture),
         Err(err) => {
             warn!("microphone unavailable: {err:#}");
-            notice = Some("No microphone available. You can still use the soundboard.".to_owned());
+            notice = Some(
+                "No microphone available: you can listen and play sounds, but not speak."
+                    .to_owned(),
+            );
             None
         }
     };
@@ -292,10 +292,12 @@ pub async fn join(
             None
         }
     };
-    let (mic_commands, mic_pump) =
-        microphone::spawn(mic, frames_rx, playback.as_ref().map(Playback::mix));
-    let _ = mic_commands.try_send(MicCommand::Mute(options.audio.muted));
-    let _ = mic_commands.try_send(MicCommand::Deafen(options.audio.deafened));
+    let (mic_commands, mic_pump) = microphone::spawn(
+        mic,
+        frames_rx,
+        playback.as_ref().map(Playback::mix),
+        options.audio,
+    );
 
     if options.audio.deafened
         && let Some(playback) = &playback
@@ -556,7 +558,7 @@ impl Actor {
                 let _ = reply.send(result);
                 self.publish();
             }
-            Command::PlaySoundboard {
+            Command::PlayClip {
                 samples,
                 local_gain,
                 reply,
@@ -567,6 +569,7 @@ impl Actor {
                 if !connected {
                     let _ = reply.send(Err(anyhow!("The call is not connected.")));
                 } else {
+                    // The microphone task answers.
                     let _ = self.mic_commands.try_send(MicCommand::Play {
                         samples,
                         local_gain,
@@ -908,6 +911,9 @@ impl Actor {
         view.camera_on = self.camera.is_some();
         if let Some(local) = view.participants.iter_mut().find(|p| p.is_local) {
             local.camera_on = view.camera_on;
+            // The track is unmuted while a clip plays; our microphone is not.
+            local.mic_muted = view.muted;
+            local.speaking &= !view.muted;
         }
         view.notice = self
             .camera_notice

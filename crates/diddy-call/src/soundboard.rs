@@ -112,6 +112,7 @@ impl SoundboardMix {
     }
 }
 
+/// A clip as the call sends it: mono at the call's rate, at its own volume.
 pub(crate) fn prepare_clip(samples: &[f32], channels: u16, rate: u32, volume: u8) -> Vec<f32> {
     if channels == 0 || rate == 0 {
         return Vec::new();

@@ -15,7 +15,8 @@ use gpui::prelude::*;
 use gpui::{App, Entity, Pixels, Point, RenderImage, SharedString, Window, div};
 use image::{Frame, RgbaImage};
 
-use crate::call_state::{CallPrefs, CallUiState};
+use crate::audio::Audio;
+use crate::call_state::{self, CallPrefs, CallUiState};
 use crate::components::v_flex;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -25,6 +26,7 @@ mod devices;
 mod header;
 mod panel;
 mod prescreen;
+mod soundboard;
 mod stage;
 mod widgets;
 
@@ -107,6 +109,11 @@ fn press_audio(
     }) else {
         return;
     };
+    if let Some(audio) = cx.try_global::<Audio>()
+        && let Some(sound) = call_state::switch_sound(now, next)
+    {
+        audio.player.play(sound);
+    }
     if next.muted != now.muted {
         run_command(state, cx, |core| core.set_call_muted(next.muted));
     }
@@ -179,6 +186,7 @@ struct People {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum BarMenu {
     Devices(CallDeviceKind),
+    Soundboard,
     Share,
     More,
 }
@@ -192,6 +200,7 @@ pub struct CallView {
     people: People,
     pub(super) menu: Option<(BarMenu, Point<Pixels>)>,
     pub(super) device_menu: Option<Entity<devices::DeviceMenu>>,
+    pub(super) soundboard_menu: Option<Entity<soundboard::SoundboardMenu>>,
     /// The tile shown large, as `stage::key` of the item.
     pub(super) focus: Option<String>,
     /// The prescreen lists all participants, not only the first four.
@@ -221,6 +230,7 @@ impl CallView {
             people: People::default(),
             menu: None,
             device_menu: None,
+            soundboard_menu: None,
             focus: None,
             all_members: false,
             notice: None,
@@ -370,6 +380,7 @@ impl CallView {
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
         self.device_menu = None;
+        self.soundboard_menu = None;
         cx.notify();
     }
 }
@@ -412,6 +423,10 @@ impl Render for CallView {
                 CallStatus::Ringing | CallStatus::Connected | CallStatus::Reconnecting
             )
         });
+        // Clips go into the call on screen, so the soundboard closes with it.
+        if !on_stage && self.soundboard_menu.is_some() {
+            self.close_menu(cx);
+        }
         let body = match session {
             Some(session) if on_stage => self.stage(&room_id, session, window, cx),
             session => self.prescreen(&room_id, session, cx),
