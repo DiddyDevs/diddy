@@ -13,10 +13,13 @@ pub mod directory;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+pub mod ignored_users;
 pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
+pub mod key_export;
 mod keychain;
+pub mod log_file;
 pub mod media;
 pub mod media_message;
 pub mod membership;
@@ -25,6 +28,7 @@ pub mod moderation;
 mod notifications;
 pub mod notify_modes;
 pub mod oauth;
+pub mod onboarding;
 pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
@@ -70,6 +74,7 @@ pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
 pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
+pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
@@ -81,10 +86,11 @@ pub use membership::{
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
-    ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
+    ThreadSummary, can_delete_message, is_pinned, quote_snippet, strip_reply_fallback,
 };
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
+pub use onboarding::Onboarding;
 pub use outgoing::{Mention, Outgoing, TextKind, link_mentions};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
@@ -105,8 +111,8 @@ pub use room_settings::{
 };
 pub use search::{SearchHit, SearchResults};
 pub use service::{
-    Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
-    RedactReport, RegistrationAction, RegistrationCommand, RegistrationPolicy,
+    BackgroundAccount, Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest,
+    PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand, RegistrationPolicy,
     RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,
     RoomAvatar, SwitchedAccount, normalize_registration_username,
 };

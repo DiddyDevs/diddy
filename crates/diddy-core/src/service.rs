@@ -41,8 +41,9 @@ pub use register::{
 
 mod accounts;
 mod create_space;
-pub use accounts::SwitchedAccount;
+pub use accounts::{BackgroundAccount, SwitchedAccount};
 
+mod ignored_users;
 mod members;
 mod membership;
 mod message_actions;
@@ -166,8 +167,22 @@ impl Core {
 
     /// The receiver must be drained by the UI for as long as the app runs.
     pub fn new(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
+        Self::with_workers(paths, None)
+    }
+
+    /// Like [`Core::new`], with at most `workers` runtime threads (`None`:
+    /// one per CPU core). Accounts that only sync in the background need
+    /// few, see [`crate::accounts::BACKGROUND_WORKERS`].
+    pub(crate) fn with_workers(
+        paths: AppPaths,
+        workers: Option<usize>,
+    ) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
         crate::call::install_tls_provider();
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if let Some(workers) = workers {
+            builder.worker_threads(workers);
+        }
+        let runtime = builder
             .thread_name("diddy-core")
             .enable_all()
             .build()
@@ -292,6 +307,18 @@ impl Core {
     pub fn logout(&self) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.logout_inner().await })
+    }
+
+    /// The access token of the signed-in session, for Settings → Developer
+    /// Tools' "Copy".
+    pub fn access_token(&self) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            core.client()
+                .await?
+                .access_token()
+                .context("The session has no access token.")
+        })
     }
 
     pub fn install_update(&self, asset: UpdateAsset) -> CoreFuture<UpdateOutcome> {
@@ -733,6 +760,17 @@ impl Core {
         Ok(())
     }
 
+    /// What the welcome guide remembers for this account.
+    pub fn onboarding(&self) -> CoreFuture<crate::Onboarding> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(crate::Onboarding::load(&path)) })
+    }
+
+    pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(state.save(&path)?) })
+    }
+
     async fn load_presence(&self) -> PresenceSettings {
         match tokio::fs::read_to_string(self.inner.paths.presence_file()).await {
             Ok(contents) => match PresenceSettings::decode(&contents) {
@@ -831,6 +869,8 @@ mod tests {
             member_count: 0,
             is_encrypted: false,
             is_public: false,
+            is_call_room: false,
+            is_favourite: false,
         }
     }
 

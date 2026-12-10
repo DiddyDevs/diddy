@@ -12,7 +12,7 @@ use gpui::{
     px,
 };
 
-use super::{Avatar, InputEvent, TextInput, h_flex, icon, status_icon, v_flex};
+use super::{Avatar, InputEvent, TextInput, h_flex, icon, status_icon, unread_badge, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme, Theme, font_size, radius};
@@ -308,9 +308,15 @@ impl StatusMenu {
     }
 
     fn render_accounts(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = AppState::global(cx);
         let rows = self.accounts.iter().flatten().map(|profile| {
             let id = profile.id.clone();
             let current = profile.current;
+            // Accounts in the background count their unread here (#67).
+            let unread = state
+                .read(cx)
+                .account_unread(&profile.id)
+                .filter(|unread| !current && !unread.is_empty());
             let (hover_bg, hover_fg) = (theme.primary, theme.primary_foreground);
             h_flex()
                 .id(SharedString::from(format!("account-{}", profile.id)))
@@ -347,6 +353,13 @@ impl StatusMenu {
                                 .child(crate::views::connection_hint(profile)),
                         ),
                 )
+                .children(unread.map(|unread| {
+                    unread_badge(
+                        Some(unread.notifications.to_string().into()),
+                        unread.highlights > 0,
+                        theme,
+                    )
+                }))
                 .child(if current {
                     div()
                         .size(px(8.))

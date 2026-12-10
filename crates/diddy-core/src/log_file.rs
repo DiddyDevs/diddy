@@ -1,0 +1,230 @@
+//! The app's log file, so users can attach it to a bug report: one plain text
+//! file in the platform's log folder, rotated at 2 MB (`app.log` and
+//! `app.log.old`), the same names and places as the previous client:
+//!
+//! - macOS: `~/Library/Logs/Diddy/app.log`
+//! - Windows: `%LOCALAPPDATA%\Diddy\Logs\app.log`
+//! - Linux: `$XDG_STATE_HOME/diddy/app.log` (default `~/.local/state/diddy/app.log`)
+//!
+//! It holds technical events and errors only, never message texts.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+/// The file is moved aside once it would grow past this.
+pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+
+const FILE_NAME: &str = "app.log";
+const OLD_FILE_NAME: &str = "app.log.old";
+
+/// The log folder for `os` (as in [`std::env::consts::OS`]), from the
+/// environment variables that `var` returns.
+fn log_dir_for(os: &str, var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let non_empty = |name: &str| var(name).filter(|value| !value.is_empty());
+    match os {
+        "macos" => non_empty("HOME").map(|home| Path::new(&home).join("Library/Logs/Diddy")),
+        "windows" => {
+            non_empty("LOCALAPPDATA").map(|dir| Path::new(&dir).join("Diddy").join("Logs"))
+        }
+        _ => non_empty("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| non_empty("HOME").map(|home| Path::new(&home).join(".local/state")))
+            .map(|dir| dir.join("diddy")),
+    }
+}
+
+/// The folder of the log file on this system; `None` without a home folder.
+pub fn log_dir() -> Option<PathBuf> {
+    log_dir_for(std::env::consts::OS, |name| std::env::var(name).ok())
+}
+
+/// The log file on this system; `None` without a home folder.
+pub fn log_file() -> Option<PathBuf> {
+    log_dir().map(|dir| dir.join(FILE_NAME))
+}
+
+/// Whether a file of `len` bytes is moved aside before `incoming` more are
+/// written. An empty file always takes the write, however long it is.
+fn needs_rotation(len: u64, incoming: usize, max: u64) -> bool {
+    len > 0 && len.saturating_add(incoming as u64) > max
+}
+
+/// Appends to `app.log` in a folder and moves it to `app.log.old` (replacing
+/// the previous one) before it would grow past the limit.
+pub struct RotatingLog {
+    dir: PathBuf,
+    max: u64,
+    file: Option<File>,
+    len: u64,
+}
+
+impl RotatingLog {
+    /// Opens (or creates) the log in [`log_dir`].
+    pub fn open() -> io::Result<Self> {
+        let dir = log_dir().ok_or_else(|| io::Error::other("no log folder on this system"))?;
+        Self::open_in(dir, MAX_LOG_BYTES)
+    }
+
+    /// Opens (or creates) `app.log` in `dir`, rotating at `max` bytes.
+    pub fn open_in(dir: impl Into<PathBuf>, max: u64) -> io::Result<Self> {
+        let dir = dir.into();
+        std::fs::create_dir_all(&dir)?;
+        let mut log = Self {
+            dir,
+            max,
+            file: None,
+            len: 0,
+        };
+        log.reopen()?;
+        Ok(log)
+    }
+
+    fn reopen(&mut self) -> io::Result<()> {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(FILE_NAME))?;
+        self.len = file.metadata()?.len();
+        self.file = Some(file);
+        Ok(())
+    }
+
+    fn rotate(&mut self) -> io::Result<()> {
+        // Closed first: Windows does not rename open files. A failed rename
+        // keeps appending to the current file; it only grows past the limit.
+        self.file = None;
+        let _ = std::fs::rename(self.dir.join(FILE_NAME), self.dir.join(OLD_FILE_NAME));
+        self.reopen()
+    }
+}
+
+impl RotatingLog {
+    fn rotate_or_reopen(&mut self, incoming: usize) -> io::Result<()> {
+        if self.file.is_some() && needs_rotation(self.len, incoming, self.max) {
+            self.rotate()
+        } else {
+            self.reopen()
+        }
+    }
+}
+
+impl Write for RotatingLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.file.is_none() || needs_rotation(self.len, bytes.len(), self.max) {
+            self.rotate_or_reopen(bytes.len())?;
+        }
+        let Some(file) = self.file.as_mut() else {
+            return Err(io::Error::other("the log file is not open"));
+        };
+        let written = file.write(bytes)?;
+        self.len += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.as_mut().map_or(Ok(()), Write::flush)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn the_folder_matches_the_previous_client() {
+        assert_eq!(
+            log_dir_for("macos", env(&[("HOME", "/Users/a")])),
+            Some(PathBuf::from("/Users/a/Library/Logs/Diddy"))
+        );
+        assert_eq!(
+            log_dir_for(
+                "windows",
+                env(&[("LOCALAPPDATA", r"C:\Users\a\AppData\Local")])
+            ),
+            Some(
+                Path::new(r"C:\Users\a\AppData\Local")
+                    .join("Diddy")
+                    .join("Logs")
+            )
+        );
+        assert_eq!(
+            log_dir_for("linux", env(&[("HOME", "/home/a")])),
+            Some(PathBuf::from("/home/a/.local/state/diddy"))
+        );
+        assert_eq!(
+            log_dir_for(
+                "linux",
+                env(&[("HOME", "/home/a"), ("XDG_STATE_HOME", "/state")])
+            ),
+            Some(PathBuf::from("/state/diddy"))
+        );
+        // An empty XDG variable counts as unset.
+        assert_eq!(
+            log_dir_for(
+                "freebsd",
+                env(&[("HOME", "/home/a"), ("XDG_STATE_HOME", "")])
+            ),
+            Some(PathBuf::from("/home/a/.local/state/diddy"))
+        );
+    }
+
+    #[test]
+    fn no_home_means_no_log_folder() {
+        for os in ["macos", "windows", "linux"] {
+            assert_eq!(log_dir_for(os, env(&[])), None, "{os}");
+        }
+    }
+
+    #[test]
+    fn rotates_only_when_the_write_would_pass_the_limit() {
+        assert!(!needs_rotation(0, 10, 5), "an empty file takes any write");
+        assert!(!needs_rotation(3, 2, 5));
+        assert!(needs_rotation(3, 3, 5));
+        assert!(needs_rotation(u64::MAX, 1, 5));
+    }
+
+    #[test]
+    fn moves_a_full_log_aside() {
+        let dir = std::env::temp_dir().join(format!("diddy-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut log = RotatingLog::open_in(&dir, 10).unwrap();
+        log.write_all(b"first\n").unwrap();
+        log.write_all(b"second\n").unwrap();
+        log.write_all(b"third\n").unwrap();
+        log.flush().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(OLD_FILE_NAME)).unwrap(),
+            "second\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
+            "third\n"
+        );
+        drop(log);
+
+        // A reopened log continues the current file and counts what it holds.
+        let mut log = RotatingLog::open_in(&dir, 10).unwrap();
+        log.write_all(b"4\n").unwrap();
+        log.write_all(b"fifth\n").unwrap();
+        drop(log);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(OLD_FILE_NAME)).unwrap(),
+            "third\n4\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
+            "fifth\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

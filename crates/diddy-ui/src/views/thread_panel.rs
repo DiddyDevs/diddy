@@ -115,6 +115,7 @@ impl ThreadPanel {
             TextInput::new(window, cx)
                 .placeholder("Reply in thread")
                 .multiline(true)
+                .spell_check(true)
         });
         cx.subscribe_in(
             &composer,
@@ -455,7 +456,7 @@ impl ThreadPanel {
             }
             MessageAction::Reply => self.begin_reply(event, window, cx),
             // Everything here is in the thread already.
-            MessageAction::ReplyInThread | MessageAction::OpenThread => {}
+            MessageAction::ReplyInThread | MessageAction::OpenThread | MessageAction::Pin(_) => {}
             // Polls in threads are shown but not voted on yet.
             MessageAction::Vote(_) | MessageAction::EndPoll => {}
             MessageAction::Edit => self.begin_edit(event, window, cx),
@@ -583,7 +584,7 @@ impl ThreadPanel {
         let available = Available::for_event(event, self.permissions, true);
         let handler = self.action_handler(event, cx);
         let group = SharedString::from(format!("thread-message-{ix}"));
-        let time = model::local_clock_label(event.timestamp_ms);
+        let time = model::local_message_time_label(event.timestamp_ms);
 
         let content: AnyElement = match &event.content {
             EventContent::Message {

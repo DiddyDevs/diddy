@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef};
 
 /// Messages of one sender closer together than this share a header.
@@ -12,6 +12,22 @@ pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
 
 /// Other users' avatars shown on one event before collapsing into "+n".
 pub const MAX_RECEIPT_AVATARS: usize = 3;
+
+/// Rows kept above a message that was jumped to, so it does not stick to the
+/// top edge.
+pub const ROWS_ABOVE_JUMP: usize = 2;
+
+/// The row to scroll to the top when jumping to row `target_ix`.
+pub fn jump_offset(target_ix: usize) -> usize {
+    target_ix.saturating_sub(ROWS_ABOVE_JUMP)
+}
+
+/// Whether newer messages should load into a timeline opened at an event:
+/// when `within` rows or fewer of the `len` loaded are below the viewport,
+/// whose rows end at `visible_end`.
+pub fn wants_newer_page(visible_end: usize, len: usize, within: usize) -> bool {
+    visible_end.saturating_add(within) >= len
+}
 
 /// How the list's row bookkeeping must change after a diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,6 +221,43 @@ where
     }
 }
 
+/// The date format of message times (Settings → Chat → Date Format), in the
+/// previous client's day.js tokens. Set by [`set_date_format`].
+static DATE_FORMAT: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn set_date_format(pattern: &str) {
+    if let Ok(mut format) = DATE_FORMAT.write()
+        && *format != pattern
+    {
+        pattern.clone_into(&mut format);
+    }
+}
+
+/// The time next to a message, like the previous client: the clock alone
+/// today, "Yesterday" and the clock yesterday, otherwise the date in
+/// `pattern` and the clock.
+pub fn message_time_label(date: NaiveDate, today: NaiveDate, clock: &str, pattern: &str) -> String {
+    match today.signed_duration_since(date).num_days() {
+        0 => clock.to_owned(),
+        1 => format!("Yesterday {clock}"),
+        _ => {
+            let pattern = if pattern.is_empty() {
+                diddy_core::settings::DATE_FORMAT_DEFAULT
+            } else {
+                pattern
+            };
+            let date = diddy_core::settings::format_date(
+                pattern,
+                date.year(),
+                date.month(),
+                date.day(),
+                date.weekday().num_days_from_sunday(),
+            );
+            format!("{date} {clock}")
+        }
+    }
+}
+
 /// Label of a date divider relative to `today`.
 pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
     match today.signed_duration_since(date).num_days() {
@@ -222,6 +275,19 @@ fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
 
 pub fn local_clock_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| clock_label(&time))
+}
+
+/// [`message_time_label`] for an event, in local time.
+pub fn local_message_time_label(timestamp_ms: u64) -> String {
+    local_time(timestamp_ms).map_or_else(String::new, |time| {
+        let pattern = DATE_FORMAT.read().map(|f| f.clone()).unwrap_or_default();
+        message_time_label(
+            time.date_naive(),
+            Local::now().date_naive(),
+            &clock_label(&time),
+            &pattern,
+        )
+    })
 }
 
 pub fn local_day_label(timestamp_ms: u64) -> String {
@@ -287,6 +353,21 @@ impl TypingNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jump_keeps_two_rows_above_the_target() {
+        assert_eq!(jump_offset(10), 8);
+        assert_eq!(jump_offset(1), 0);
+        assert_eq!(jump_offset(0), 0);
+    }
+
+    #[test]
+    fn newer_messages_load_near_the_end_only() {
+        assert!(wants_newer_page(100, 100, 6));
+        assert!(wants_newer_page(94, 100, 6));
+        assert!(!wants_newer_page(93, 100, 6));
+        assert!(wants_newer_page(0, 0, 6));
+    }
     use chrono::Utc;
     use diddy_core::EventCategory;
     use diddy_core::{EventItem, MessageStyle, SendState};
@@ -595,6 +676,28 @@ mod tests {
         assert_eq!(
             day_label(day, NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
             "Thursday, 3 December 2026"
+        );
+    }
+
+    #[test]
+    fn message_times_follow_the_date_format() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let next = |n| day + chrono::Days::new(n);
+        assert_eq!(
+            message_time_label(day, day, "2:05 PM", "YYYY-MM-DD"),
+            "2:05 PM"
+        );
+        assert_eq!(
+            message_time_label(day, next(1), "2:05 PM", "YYYY-MM-DD"),
+            "Yesterday 2:05 PM"
+        );
+        assert_eq!(
+            message_time_label(day, next(2), "14:05", "DD/MM/YYYY"),
+            "03/12/2026 14:05"
+        );
+        assert_eq!(
+            message_time_label(day, next(30), "14:05", ""),
+            "3 Dec 2026 14:05"
         );
     }
 

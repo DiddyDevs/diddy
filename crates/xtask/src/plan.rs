@@ -65,7 +65,7 @@ fn notice(message: &str) {
     }
 }
 
-fn gh(args: &[&str]) -> Result<String> {
+pub(crate) fn gh(args: &[&str]) -> Result<String> {
     let result = Command::new("gh")
         .args(args)
         .output()
