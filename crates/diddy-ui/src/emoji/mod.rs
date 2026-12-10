@@ -9,8 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use emojis::{Emoji, Group, SkinTone};
 use serde::{Deserialize, Serialize};
 
+mod board;
 mod picker;
 mod sticker_picker;
+pub use board::{BoardTab, EmojiBoard, EmojiBoardEvent};
 pub use picker::{EmojiPicker, EmojiPickerEvent};
 pub use sticker_picker::{StickerPicker, StickerPickerEvent, sticker_board_packs};
 
