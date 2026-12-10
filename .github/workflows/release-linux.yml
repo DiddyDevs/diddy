@@ -1,21 +1,19 @@
 name: Release Linux
 
 # Builds the Linux packages: .deb, .rpm, AppImage and Flatpak, all from one release binary.
-# Called by release.yml, which publishes them; run by hand it builds the commit as it is and
-# keeps the packages as workflow artifacts. ubuntu-22.04 keeps the glibc of the binary old
+# Called by release.yml, which publishes them. ubuntu-22.04 keeps the glibc of the binary old
 # enough for older distributions.
 on:
   workflow_call:
     inputs:
       ref:
-        description: Commit to build; empty means the one of the calling workflow
+        description: Commit to build
         type: string
-        default: ''
-      version:
-        description: Version of the release, written into Cargo.toml before the build; empty keeps it
+        required: true
+      inputs-artifact:
+        description: Artifact of release-inputs.yml (versioned Cargo files, notices)
         type: string
-        default: ''
-  workflow_dispatch:
+        required: true
 
 permissions:
   contents: read
@@ -29,20 +27,10 @@ env:
   CARGO_GENERATE_RPM_VERSION: 0.21.1
 
 jobs:
-  # THIRD_PARTY_NOTICES.md, which every package ships next to the license.
-  notices:
-    name: Notices
-    uses: ./.github/workflows/notices.yml
-    with:
-      ref: ${{ inputs.ref }}
-      version: ${{ inputs.version }}
-      artifact: notices-linux
-
   # No Rust cache here: a release build cache is as large as a CI one, and the repository's
   # 10 GB are better spent on CI, which runs far more often.
   build:
     name: .deb, .rpm and AppImage
-    needs: notices
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     outputs:
@@ -58,11 +46,10 @@ jobs:
       - uses: ./.github/actions/linux-deps
         with:
           extra-packages: librsvg2-bin
-      - name: Set the version
-        if: inputs.version != ''
-        run: cargo run --quiet --profile ci --package xtask -- set-version "$VERSION"
-        env:
-          VERSION: ${{ inputs.version }}
+      # Cargo.toml and Cargo.lock with the release's version, and THIRD_PARTY_NOTICES.md.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.inputs-artifact }}
       - name: Read the version
         id: version
         run: echo "value=$(packaging/version.sh)" >> "$GITHUB_OUTPUT"
@@ -79,9 +66,6 @@ jobs:
         if: steps.tools.outputs.cache-hit != 'true'
         run: cargo install --locked "cargo-deb@$CARGO_DEB_VERSION" "cargo-generate-rpm@$CARGO_GENERATE_RPM_VERSION"
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: notices-linux
       - name: Build release binary
         run: cargo build --release --locked -p diddy
       - name: Build .deb
@@ -118,7 +102,7 @@ jobs:
   # inside flatpak-builder would double the build time and needs network access for libwebrtc.
   flatpak:
     name: Flatpak
-    needs: [notices, build]
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
@@ -136,7 +120,7 @@ jobs:
           path: target/release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: notices-linux
+          name: ${{ inputs.inputs-artifact }}
       # flatpak-builder directly, not flatpak/flatpak-github-actions: that action always passes
       # --install-deps-from=flathub, which updates the container's runtime and SDK whenever
       # Flathub has newer ones, and the update fails in the container ("Invalid cross-device

@@ -124,6 +124,7 @@ impl Workspace {
             TextInput::new(window, cx)
                 .placeholder("Send a message...")
                 .bare(true)
+                .spell_check(true)
                 .multiline(true)
                 .text_size(15.)
                 .accepts_attachments(true)

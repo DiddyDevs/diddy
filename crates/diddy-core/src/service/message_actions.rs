@@ -241,8 +241,48 @@ impl Core {
                     me,
                     matrix_sdk::ruma::events::MessageLikeEventType::RoomMessage,
                 ),
+                can_pin: levels.user_can_send_state(
+                    me,
+                    matrix_sdk::ruma::events::StateEventType::RoomPinnedEvents,
+                ),
             })
         })
+    }
+
+    /// The ids of the room's pinned events, oldest pin first. Read from the
+    /// local state, or from the server if the state has none yet.
+    pub fn pinned_events(&self, room_id: String) -> CoreFuture<Vec<String>> {
+        let core = self.clone();
+        self.run(async move {
+            let room = core.known_room(&room_id).await?;
+            let ids = match room.pinned_event_ids() {
+                Some(ids) => ids,
+                None => room.load_pinned_events().await?.unwrap_or_default(),
+            };
+            Ok(ids.into_iter().map(|id| id.to_string()).collect())
+        })
+    }
+
+    /// Pins a message (`pin`) or unpins it by sending an updated
+    /// `m.room.pinned_events`. Resolves to `false` if nothing had to change.
+    pub fn set_pinned(&self, room_id: String, event_id: String, pin: bool) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move {
+            let room = core.known_room(&room_id).await?;
+            let event_id = EventId::parse(&event_id)?;
+            Ok(if pin {
+                room.pin_event(&event_id).await?
+            } else {
+                room.unpin_event(&event_id).await?
+            })
+        })
+    }
+
+    async fn known_room(&self, room_id: &str) -> Result<Room> {
+        let client = self.client().await?;
+        client
+            .get_room(&RoomId::parse(room_id)?)
+            .context("unknown room")
     }
 
     /// Starts streaming a thread as [`CoreEvent::Thread`]: a snapshot, then

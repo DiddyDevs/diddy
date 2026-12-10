@@ -83,7 +83,7 @@ pub use membership::{
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
-    ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
+    ThreadSummary, can_delete_message, is_pinned, quote_snippet, strip_reply_fallback,
 };
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
@@ -112,10 +112,11 @@ pub use scheduled::{
 };
 pub use search::{SearchHit, SearchResults};
 pub use service::{
-    Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
-    RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
-    RegistrationRequest, RegistrationStep, RegistrationVerification, RoutePreview, ScheduleOutcome,
-    ScheduleRequest, SwitchedAccount, normalize_registration_username,
+    BackgroundAccount, Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest,
+    PAGINATION_BATCH, RegistrationAction, RegistrationCommand, RegistrationPolicy,
+    RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,
+    RoutePreview, ScheduleOutcome, ScheduleRequest, SwitchedAccount,
+    normalize_registration_username,
 };
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};

@@ -36,6 +36,8 @@ System packages:
 Every release on GitHub has `.deb`, `.rpm`, AppImage and Flatpak (Linux x86_64), a universal `.dmg` (macOS) and a `-setup.exe` (Windows); [`release.yml`](.github/workflows/release.yml) explains the channels.
 The macOS and Windows installers are not code-signed, so the OS warns on first start.
 
+Nix (Linux): `nix run github:DiddyDevs/diddy/release` runs the latest stable release (the `release` branch follows it), `github:DiddyDevs/diddy` runs main.
+
 ## License
 
 AGPL-3.0-only

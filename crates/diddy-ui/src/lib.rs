@@ -22,6 +22,7 @@ pub mod rich_text;
 pub mod send_later_model;
 pub mod settings;
 pub mod space_model;
+mod spelling;
 pub mod state;
 pub mod theme;
 mod theme_data;
@@ -53,7 +54,9 @@ pub fn init(
     cx: &mut App,
 ) {
     assets::register_fonts(cx);
+    let spelling_file = settings_file.with_file_name(diddy_spell::personal::FILE_NAME);
     settings::init(settings_file, cx);
+    spelling::init(spelling_file, cx);
     window_bounds::init(window_state_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
@@ -66,10 +69,10 @@ pub fn init(
         timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
         timeline_model::set_date_format(&store.read(cx).settings().date_format);
         apply_settings_to_audio(store.read(cx).settings(), cx);
-        // The core of the account on screen, which changes on switching.
+        // The cores of the account on screen and of those in the background.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {
             let state = state.0.read(cx);
-            apply_settings_to_core(state.core(), store.read(cx).settings());
+            state.apply_settings_to_cores(store.read(cx).settings());
             // Turning notifications off silences a call that is ringing.
             state.sync_ringing(cx);
         }
