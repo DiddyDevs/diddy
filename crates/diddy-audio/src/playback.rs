@@ -2,12 +2,14 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Duration;
 
 use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
 
 use crate::synthesis::{self, SOUNDS};
-use crate::{AppSound, AudioConfig, ClipId, CustomSounds, Soundboard};
+use crate::track::TrackSource;
+use crate::{AppSound, AudioConfig, ClipId, CustomSounds, Soundboard, TrackHandle, TrackPcm};
 
 /// A cloneable handle. Sending commands does not wait on the device or filesystem.
 #[derive(Clone)]
@@ -55,6 +57,17 @@ impl AudioPlayer {
         let _ = self.0.send(Command::Reload(sound));
     }
 
+    /// Plays a received audio file or voice message from `start`, replacing
+    /// the track that plays now. The handle is the way to pause, seek and ask
+    /// for the position.
+    pub fn play_track(&self, pcm: TrackPcm, start: Duration, speed: f32) -> TrackHandle {
+        let handle = TrackHandle::default();
+        let _ = self
+            .0
+            .send(Command::PlayTrack(handle.clone(), pcm, start, speed));
+        handle
+    }
+
     /// Play a clip locally, replacing the currently playing clip.
     pub fn play_clip(&self, soundboard: &Soundboard, id: ClipId) {
         let _ = self.0.send(Command::PlayClip(soundboard.clone(), id));
@@ -69,6 +82,7 @@ enum Command {
     PlayClip(Soundboard, ClipId),
     CustomSounds(CustomSounds),
     Reload(AppSound),
+    PlayTrack(TrackHandle, TrackPcm, Duration, f32),
 }
 
 struct Output {
@@ -110,6 +124,9 @@ fn run(commands: Receiver<Command>) {
         .into_iter()
         .map(|sound| (sound, synthesis::buffer(sound)))
         .collect();
+    // The track of a message; its handle owns the sink, so the older one
+    // stops when this is replaced.
+    let mut _track: Option<TrackHandle> = None;
 
     for command in commands {
         app_sounds.retain(|_, sink| !sink.empty());
@@ -181,6 +198,20 @@ fn run(commands: Receiver<Command>) {
             }
             Command::Reload(sound) => {
                 sounds.insert(sound, sound_buffer(custom.as_ref(), sound));
+            }
+            Command::PlayTrack(handle, pcm, start, speed) => {
+                if let Some(old) = _track.take() {
+                    old.stop();
+                }
+                let Some(output) = output.get_or_init(Output::open) else {
+                    handle.fail();
+                    continue;
+                };
+                let sink = output.sink(1.0);
+                sink.set_speed(speed.clamp(0.25, 4.0));
+                sink.append(TrackSource::new(pcm, start));
+                handle.attach(sink);
+                _track = Some(handle);
             }
         }
     }

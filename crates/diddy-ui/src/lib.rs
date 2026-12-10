@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod audio;
+mod audio_model;
 mod call_state;
 pub mod components;
 mod desktop;
@@ -12,9 +13,9 @@ pub mod icons;
 mod idle;
 mod images;
 mod licenses;
-pub mod list_menu;
 mod link_cache;
 mod link_card_model;
+pub mod list_menu;
 mod media_cache;
 pub mod media_model;
 pub mod membership_model;
@@ -31,6 +32,7 @@ pub mod state;
 pub mod theme;
 mod theme_data;
 pub mod timeline_model;
+mod track_player;
 pub mod views;
 mod window_bounds;
 

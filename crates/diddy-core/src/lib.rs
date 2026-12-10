@@ -17,8 +17,8 @@ mod incoming_call;
 mod incoming_call_service;
 pub mod key_export;
 mod keychain;
-pub mod log_file;
 pub mod link_preview;
+pub mod log_file;
 pub mod media;
 pub mod media_message;
 pub mod membership;
@@ -133,7 +133,9 @@ pub use timeline::{
     TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
-pub use voice::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};
+pub use voice::{
+    VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, VoiceDetails, WAVEFORM_BINS, waveform_from_levels,
+};
 
 /// Shown in the user's device list on the homeserver.
 pub const DEVICE_DISPLAY_NAME: &str = "Diddy Desktop";

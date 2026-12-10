@@ -1,4 +1,5 @@
 mod attachments;
+mod audio_player;
 mod auth;
 mod backdrop;
 mod call;
