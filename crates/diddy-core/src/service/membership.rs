@@ -1,0 +1,337 @@
+//! Invites, joining, leaving, forgetting, creating rooms and inviting people:
+//! commands on `Core`.
+//!
+//! A child module of `service` like `timelines`, to reach `Core`'s private
+//! internals. Each command re-emits the room state itself, so the UI does not
+//! have to wait for the next sync.
+
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use matrix_sdk::ruma::api::client::room::create_room;
+use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::events::InitialStateEvent;
+use matrix_sdk::ruma::events::StateEventType;
+use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
+use matrix_sdk::ruma::events::room::power_levels::UserPowerLevel;
+use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
+use matrix_sdk::ruma::events::space::parent::SpaceParentEventContent;
+use matrix_sdk::ruma::{OwnedServerName, RoomId, RoomOrAliasId, UserId, assign};
+use matrix_sdk::{Client, Room, RoomMemberships, RoomState};
+use tracing::warn;
+
+use super::{Core, CoreFuture};
+use crate::membership::{
+    CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning, NewRoom,
+    OtherMember, alias_local_part, leave_warning,
+};
+use crate::room_address::parse_room_address;
+
+/// How long a command waits for sync to describe a room we just entered.
+const SYNC_WAIT: Duration = Duration::from_secs(10);
+const SYNC_POLL: Duration = Duration::from_millis(100);
+
+impl Core {
+    /// Joins a room the user is invited to.
+    pub fn accept_invite(&self, room_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = find_room(&client, &room_id)?;
+            // Asked before joining, while the invite still says so.
+            let direct = room.is_direct().await.unwrap_or(false);
+            if room.state() != RoomState::Joined
+                && let Err(err) = room.join().await
+            {
+                let refusal = JoinRefusal::classify(err.client_api_error_kind(), &err.to_string());
+                bail!(refusal.message(None));
+            }
+            wait_for_room(&client, room.room_id(), direct).await;
+            core.emit_room_state(&client).await;
+            Ok(())
+        })
+    }
+
+    /// Rejects an invite, and optionally ignores whoever sent it.
+    pub fn decline_invite(&self, room_id: String, ignore_inviter: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = find_room(&client, &room_id)?;
+            // Read before leaving: the SDK forgets a declined room.
+            let inviter = if ignore_inviter {
+                let details = room
+                    .invite_details()
+                    .await
+                    .context("Could not tell who sent the invite.")?;
+                Some(details.inviter_id)
+            } else {
+                None
+            };
+            room.leave()
+                .await
+                .context("Could not decline the invite.")?;
+            core.emit_room_state(&client).await;
+            if let Some(inviter) = inviter {
+                client
+                    .account()
+                    .ignore_user(&inviter)
+                    .await
+                    .context("The invite was declined, but the sender could not be ignored.")?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Joins the room at `address` (alias, ID or `matrix.to` link) and returns
+    /// its ID. Resolves right away for a room the user is already in.
+    pub fn join_room(&self, address: String) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            let address = parse_room_address(&address)?;
+            let client = core.client().await?;
+            let target = RoomOrAliasId::parse(&address.target)?;
+            if let Some(room) = joined_room(&client, &target) {
+                return Ok(room.room_id().to_string());
+            }
+            let via: Vec<OwnedServerName> = address
+                .via
+                .iter()
+                .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
+                .collect();
+            let room = match client.join_room_by_id_or_alias(&target, &via).await {
+                Ok(room) => room,
+                Err(err) => {
+                    warn!("joining {target} failed: {err:#}");
+                    let refusal =
+                        JoinRefusal::classify(err.client_api_error_kind(), &err.to_string());
+                    // The join rule, if the server will tell, says why.
+                    let access = if refusal == JoinRefusal::Forbidden {
+                        client
+                            .get_room_preview(&target, via)
+                            .await
+                            .ok()
+                            .and_then(|preview| preview.join_rule)
+                            .map(|rule| JoinAccess::from_summary(&rule))
+                    } else {
+                        None
+                    };
+                    bail!(refusal.message(access));
+                }
+            };
+            wait_for_room(&client, room.room_id(), false).await;
+            core.emit_room_state(&client).await;
+            Ok(room.room_id().to_string())
+        })
+    }
+
+    /// What to warn about before leaving `room_id`. Loads the member list.
+    pub fn leave_check(&self, room_id: String) -> CoreFuture<Option<LeaveWarning>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = find_room(&client, &room_id)?;
+            let members = room.members(RoomMemberships::ACTIVE).await?;
+            let levels = room.power_levels_or_default().await;
+            let own = room.own_user_id();
+            let facts = LeaveFacts {
+                access: JoinAccess::from_join_rule(room.join_rule().as_ref()),
+                own_power_level: power_level(levels.for_user(own)),
+                invite_level: levels.invite.into(),
+                others: members
+                    .iter()
+                    .filter(|member| member.user_id() != own)
+                    .map(|member| OtherMember {
+                        power_level: power_level(member.power_level()),
+                        invited: *member.membership()
+                            == matrix_sdk::ruma::events::room::member::MembershipState::Invite,
+                    })
+                    .collect(),
+            };
+            Ok(leave_warning(&facts))
+        })
+    }
+
+    /// Leaves a room, and its call if we are in it.
+    pub fn leave_room(&self, room_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = find_room(&client, &room_id)?;
+            core.leave_call_in(&room_id).await;
+            room.leave().await.context("Could not leave the room.")?;
+            core.emit_room_state(&client).await;
+            Ok(())
+        })
+    }
+
+    /// Removes a left room from the account, history included.
+    pub fn forget_room(&self, room_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = find_room(&client, &room_id)?;
+            room.forget().await.context("Could not forget the room.")?;
+            core.emit_room_state(&client).await;
+            Ok(())
+        })
+    }
+
+    /// Whether the user may list rooms in the space.
+    pub fn can_add_to_space(&self, space_id: String) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let space = find_room(&client, &space_id)?;
+            Ok(may_add_children(&space).await)
+        })
+    }
+
+    pub fn create_room(&self, new: NewRoom) -> CoreFuture<CreatedRoom> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let server = client
+                .user_id()
+                .context("not logged in")?
+                .server_name()
+                .to_owned();
+            let name = new.name.trim();
+            if name.is_empty() {
+                bail!("Give the room a name.");
+            }
+            let alias = if new.public {
+                Some(alias_local_part(&new.alias, server.as_str()).map_err(|err| anyhow!(err))?)
+            } else {
+                None
+            };
+            let space = match &new.space_id {
+                Some(id) => Some(find_room(&client, id)?),
+                None => None,
+            };
+            let mut space_error = None;
+            let space = match space {
+                Some(space) if !may_add_children(&space).await => {
+                    space_error = Some("You are not allowed to add rooms to this space.".into());
+                    None
+                }
+                space => space,
+            };
+
+            let mut initial_state = Vec::new();
+            if !new.public && new.encrypted {
+                initial_state.push(
+                    InitialStateEvent::with_empty_state_key(
+                        RoomEncryptionEventContent::with_recommended_defaults(),
+                    )
+                    .to_raw_any(),
+                );
+            }
+            if let Some(space) = &space {
+                let mut parent = SpaceParentEventContent::new(vec![server.clone()]);
+                parent.canonical = true;
+                initial_state
+                    .push(InitialStateEvent::new(space.room_id().to_owned(), parent).to_raw_any());
+            }
+            let preset = if new.public {
+                create_room::v3::RoomPreset::PublicChat
+            } else {
+                create_room::v3::RoomPreset::PrivateChat
+            };
+            let topic = Some(new.topic.trim().to_owned()).filter(|topic| !topic.is_empty());
+            let request = assign!(create_room::v3::Request::new(), {
+                name: Some(name.to_owned()),
+                topic: topic,
+                preset: Some(preset),
+                room_alias_name: alias,
+                initial_state: initial_state,
+            });
+            let room = match client.create_room(request).await {
+                Ok(room) => room,
+                Err(err) if err.client_api_error_kind() == Some(&ErrorKind::RoomInUse) => {
+                    bail!("That address is already taken.")
+                }
+                Err(err) => return Err(anyhow!(err).context("Could not create the room.")),
+            };
+
+            // The room exists from here on, so a failure is only reported.
+            if let Some(space) = space
+                && let Err(err) = space
+                    .send_state_event_for_key(
+                        room.room_id(),
+                        SpaceChildEventContent::new(vec![server]),
+                    )
+                    .await
+            {
+                warn!("adding the room to the space failed: {err:#}");
+                space_error = Some(format!("Could not add the room to the space: {err}"));
+            }
+            wait_for_room(&client, room.room_id(), false).await;
+            core.emit_room_state(&client).await;
+            Ok(CreatedRoom {
+                room_id: room.room_id().to_string(),
+                space_error,
+            })
+        })
+    }
+
+    pub fn invite_user(&self, room_id: String, user_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = find_room(&client, &room_id)?;
+            let user_id = UserId::parse(user_id.trim())
+                .map_err(|_| anyhow!("That is not a valid Matrix ID, e.g. @alice:example.org."))?;
+            room.invite_user_by_id(&user_id)
+                .await
+                .context("Could not send the invite")?;
+            core.reload_members(&room_id);
+            Ok(())
+        })
+    }
+}
+
+fn find_room(client: &Client, room_id: &str) -> Result<Room> {
+    let room_id = RoomId::parse(room_id)?;
+    client.get_room(&room_id).context("unknown room")
+}
+
+fn joined_room(client: &Client, target: &RoomOrAliasId) -> Option<Room> {
+    client.joined_rooms().into_iter().find(|room| {
+        room.room_id().as_str() == target.as_str()
+            || room
+                .canonical_alias()
+                .is_some_and(|alias| alias.as_str() == target.as_str())
+    })
+}
+
+async fn may_add_children(space: &Room) -> bool {
+    space
+        .power_levels_or_default()
+        .await
+        .user_can_send_state(space.own_user_id(), StateEventType::SpaceChild)
+}
+
+pub(super) fn power_level(level: UserPowerLevel) -> i64 {
+    match level {
+        UserPowerLevel::Int(level) => level.into(),
+        // Room creators; the enum is non-exhaustive.
+        _ => CREATOR_POWER,
+    }
+}
+
+/// Waits until sync has described a room we just entered, so that its name is
+/// known and spaces are not mistaken for rooms. For a `direct` chat it also
+/// waits until the room is marked as one, which the SDK does through account
+/// data that has to come back from the server. Gives up quietly: the room then
+/// fills in with a later sync.
+async fn wait_for_room(client: &Client, room_id: &RoomId, direct: bool) {
+    let described = async {
+        while !client.get_room(room_id).is_some_and(|room| {
+            room.create_content().is_some() && (!direct || room.direct_targets_length() > 0)
+        }) {
+            tokio::time::sleep(SYNC_POLL).await;
+        }
+    };
+    let _ = tokio::time::timeout(SYNC_WAIT, described).await;
+}

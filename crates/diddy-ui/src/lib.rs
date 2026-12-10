@@ -10,6 +10,7 @@ pub mod emoji;
 mod images;
 mod media_cache;
 pub mod media_model;
+pub mod membership_model;
 pub mod message_model;
 pub mod rail;
 pub mod rich_text;

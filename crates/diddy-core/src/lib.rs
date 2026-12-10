@@ -10,10 +10,12 @@ pub mod events;
 mod keychain;
 pub mod media;
 pub mod media_message;
+pub mod membership;
 pub mod message_actions;
 mod notifications;
 pub mod paths;
 pub mod presence;
+pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
@@ -41,12 +43,17 @@ pub use media_message::{
     MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
     format_size, kind_for_mime, kind_label, media_summary,
 };
+pub use membership::{
+    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
+    MemberSummary, NewRoom, RoomMembers, alias_local_part,
+};
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
     ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
 };
 pub use paths::AppPaths;
 pub use presence::{Presence, PresenceSettings};
+pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
 };

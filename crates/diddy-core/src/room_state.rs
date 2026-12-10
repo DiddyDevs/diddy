@@ -4,16 +4,19 @@ use std::collections::{HashMap, HashSet};
 
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
-use matrix_sdk::{Client, Room};
+use matrix_sdk::{Client, Room, RoomState as Membership};
 use tracing::trace;
 
 use crate::events::{RoomSummary, SpaceSummary};
+use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
 use crate::spaces::{self, RawChild, RawSpace};
 
-/// Everything the sidebar needs, computed from one pass over the joined rooms.
+/// Everything the sidebar needs, computed from one pass over the known rooms.
 pub(crate) struct RoomState {
     pub spaces: Vec<SpaceSummary>,
     pub rooms: Vec<RoomSummary>,
+    pub invites: Vec<InviteSummary>,
+    pub left_rooms: Vec<LeftRoomSummary>,
 }
 
 pub(crate) async fn load(client: &Client) -> RoomState {
@@ -58,7 +61,75 @@ pub(crate) async fn load(client: &Client) -> RoomState {
         }
     }
     crate::service::sort_rooms(&mut rooms);
-    RoomState { spaces, rooms }
+    RoomState {
+        spaces,
+        rooms,
+        invites: invites(client).await,
+        left_rooms: left_rooms(client).await,
+    }
+}
+
+/// Most recent first.
+async fn invites(client: &Client) -> Vec<InviteSummary> {
+    let mut rooms = client.invited_rooms();
+    rooms.sort_by_key(|room| std::cmp::Reverse(room.recency_stamp().map(u64::from)));
+    let mut invites = Vec::with_capacity(rooms.len());
+    for room in rooms {
+        invites.push(invite_summary(&room).await);
+    }
+    invites
+}
+
+async fn invite_summary(room: &Room) -> InviteSummary {
+    let details = room.invite_details().await.ok();
+    let inviter = details
+        .as_ref()
+        .and_then(|details| details.inviter.as_ref());
+    let kind = if room.is_space() {
+        InviteKind::Space
+    } else if room.is_direct().await.unwrap_or(false) {
+        InviteKind::DirectMessage
+    } else {
+        InviteKind::Room
+    };
+    let mut avatar_url = room.avatar_url().map(|url| url.to_string());
+    if avatar_url.is_none() && kind == InviteKind::DirectMessage {
+        avatar_url = inviter
+            .and_then(|inviter| inviter.avatar_url())
+            .map(|url| url.to_string());
+    }
+    InviteSummary {
+        room_id: room.room_id().to_string(),
+        name: room_name(room).await,
+        avatar_url,
+        kind,
+        inviter_id: details
+            .as_ref()
+            .map(|details| details.inviter_id.to_string()),
+        inviter_name: inviter
+            .and_then(|inviter| inviter.display_name())
+            .map(str::to_owned),
+    }
+}
+
+/// Left and banned rooms, by name.
+async fn left_rooms(client: &Client) -> Vec<LeftRoomSummary> {
+    let mut left = Vec::new();
+    for room in client.rooms() {
+        let banned = match room.state() {
+            Membership::Left => false,
+            Membership::Banned => true,
+            _ => continue,
+        };
+        left.push(LeftRoomSummary {
+            room_id: room.room_id().to_string(),
+            name: room_name(&room).await,
+            avatar_url: room.avatar_url().map(|url| url.to_string()),
+            banned,
+        });
+    }
+    left.sort_by_cached_key(|room| (room.name.to_lowercase(), room.room_id.clone()));
+    left
 }
 
 async fn room_name(room: &Room) -> String {

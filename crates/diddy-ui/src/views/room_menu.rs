@@ -1,27 +1,19 @@
-//! The menu of one room, opened by right-clicking it in the sidebar or from
-//! the room header, and the settings dialog it leads to.
+//! What the menu of a room offers about notifications and settings, and the
+//! dialogs those entries open. The sidebar and the room header build their
+//! menus with [`notification_items`] and [`settings_item`].
 
 use diddy_core::NotificationLevel;
 use gpui::prelude::*;
-use gpui::{Context, Entity, Pixels, Point, SharedString, Window, div};
+use gpui::{App, Context, Entity, SharedString, Window, div};
 
 use super::room_settings::{RoomSettingsDialog, RoomSettingsEvent};
 use crate::components::{Button, ContextMenu, Modal};
 use crate::state::AppState;
 
-/// The sidebar asks for the menu of a room, at the mouse position.
-#[derive(Clone, Debug)]
-pub struct RoomMenuRequest {
-    pub room_id: String,
-    pub position: Point<Pixels>,
-}
-
-/// Rendered by the workspace as one of its last children, so the menu and the
-/// dialogs lie above everything else.
+/// Rendered by the workspace as one of its last children, so its dialogs lie
+/// above everything else.
 pub struct RoomMenu {
     state: Entity<AppState>,
-    /// The room and window position of the open menu.
-    open: Option<(String, Point<Pixels>)>,
     settings: Option<Entity<RoomSettingsDialog>>,
     /// Why the last change failed.
     error: Option<SharedString>,
@@ -38,14 +30,12 @@ impl RoomMenu {
             });
             if gone {
                 this.settings = None;
+                cx.notify();
             }
-            // The check mark follows changes made on other devices.
-            cx.notify();
         })
         .detach();
         Self {
             state,
-            open: None,
             settings: None,
             error: None,
         }
@@ -73,16 +63,6 @@ impl RoomMenu {
         cx.notify();
     }
 
-    pub fn open(&mut self, room_id: String, position: Point<Pixels>, cx: &mut Context<Self>) {
-        self.open = Some((room_id, position));
-        cx.notify();
-    }
-
-    fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = None;
-        cx.notify();
-    }
-
     fn set_level(&mut self, room_id: String, level: NotificationLevel, cx: &mut Context<Self>) {
         let request = self
             .state
@@ -101,47 +81,12 @@ impl RoomMenu {
         })
         .detach();
     }
-
-    fn context_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let (room_id, position) = self.open.clone()?;
-        let current = self
-            .state
-            .read(cx)
-            .rooms
-            .iter()
-            .find(|room| room.id == room_id)?
-            .notification_level;
-        let view = cx.weak_entity();
-        let dismiss = view.clone();
-        let mut menu = ContextMenu::new(position, move |_, cx| {
-            dismiss.update(cx, |this, cx| this.close(cx)).ok();
-        })
-        .item("Notifications", None, true, |_, _, _| {});
-        for level in NotificationLevel::ALL {
-            let view = view.clone();
-            let room_id = room_id.clone();
-            let check = (level == current).then(|| "✓".into());
-            menu = menu.item(level.label(), check, false, move |_, _, cx| {
-                view.update(cx, |this, cx| this.set_level(room_id.clone(), level, cx))
-                    .ok();
-            });
-        }
-        let menu = menu
-            .separator()
-            .item("Room settings…", None, false, move |_, window, cx| {
-                view.update(cx, |this, cx| {
-                    this.open_settings(room_id.clone(), window, cx)
-                })
-                .ok();
-            });
-        Some(menu)
-    }
 }
 
 impl Render for RoomMenu {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = self.error.clone() {
-            return Modal::new("room-menu-error", "Could not change the room")
+            return Modal::new("room-menu-error", "Could not change notifications")
                 .child(error)
                 .footer(
                     Button::new("room-menu-error-close", "Close")
@@ -153,25 +98,46 @@ impl Render for RoomMenu {
                 )
                 .into_any_element();
         }
-        if let Some(dialog) = &self.settings {
-            return dialog.clone().into_any_element();
-        }
-        match self.context_menu(cx) {
-            Some(menu) => menu.into_any_element(),
+        match &self.settings {
+            Some(dialog) => dialog.clone().into_any_element(),
             None => div().into_any_element(),
         }
     }
 }
 
-/// The room header's button for the same menu.
-pub fn header_button(menu: &Entity<RoomMenu>, room_id: &str) -> Button {
-    let menu = menu.clone();
+/// Appends a "Notifications" heading and the four levels, the room's current
+/// one checked.
+pub fn notification_items(
+    menu: ContextMenu,
+    view: &Entity<RoomMenu>,
+    room_id: &str,
+    cx: &App,
+) -> ContextMenu {
+    let current = AppState::global(cx)
+        .read(cx)
+        .rooms
+        .iter()
+        .find(|room| room.id == room_id)
+        .map(|room| room.notification_level);
+    let mut menu = menu.item("Notifications", None, true, |_, _, _| {});
+    for level in NotificationLevel::ALL {
+        let view = view.clone();
+        let room_id = room_id.to_owned();
+        let check = (current == Some(level)).then(|| "✓".into());
+        menu = menu.item(level.label(), check, false, move |_, _, cx| {
+            view.update(cx, |view, cx| view.set_level(room_id.clone(), level, cx));
+        });
+    }
+    menu
+}
+
+/// Appends the entry that opens the room settings dialog.
+pub fn settings_item(menu: ContextMenu, view: &Entity<RoomMenu>, room_id: &str) -> ContextMenu {
+    let view = view.clone();
     let room_id = room_id.to_owned();
-    Button::new("room-menu", "⋯")
-        .ghost()
-        .on_click(move |event, _, cx| {
-            menu.update(cx, |menu, cx| {
-                menu.open(room_id.clone(), event.position(), cx)
-            });
-        })
+    menu.item("Room settings…", None, false, move |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_settings(room_id.clone(), window, cx)
+        });
+    })
 }

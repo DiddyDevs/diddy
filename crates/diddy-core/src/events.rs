@@ -1,3 +1,4 @@
+use crate::membership::{InviteSummary, LeftRoomSummary, RoomMembers};
 use crate::room_notifications::{NotificationDefaults, NotificationLevel};
 use crate::timeline::TimelineUpdate;
 
@@ -127,6 +128,18 @@ pub enum CoreEvent {
         room_id: String,
         root_event_id: String,
         update: TimelineUpdate,
+    },
+    /// All rooms and spaces the user is invited to, most recent first. Sent
+    /// before the matching [`CoreEvent::Rooms`].
+    Invites(Vec<InviteSummary>),
+    /// Rooms the user left or was banned from and has not forgotten, by name.
+    /// Sent before the matching [`CoreEvent::Rooms`].
+    LeftRooms(Vec<LeftRoomSummary>),
+    /// The members of the room opened with `Core::open_members`, or why they
+    /// could not be loaded.
+    Members {
+        room_id: String,
+        result: Result<RoomMembers, String>,
     },
     /// The account-wide notification rules, sent after signing in and whenever
     /// they change.
