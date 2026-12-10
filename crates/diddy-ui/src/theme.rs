@@ -68,6 +68,8 @@ pub mod radius {
     pub const ROW: Pixels = px(12.);
     /// Buttons and inputs.
     pub const CONTROL: Pixels = px(10.);
+    /// Sign-in cards (previous client's `AuthCard`).
+    pub const CARD_AUTH: Pixels = px(20.);
 }
 
 /// Type scale of the previous client (`--diddy-fs-*`), in px at 100 % text size.
@@ -132,7 +134,14 @@ pub struct Theme {
     pub surface_variant: Hsla,
     /// Its line colour (`ContainerLine`): borders of code, chips.
     pub surface_variant_line: Hsla,
-    /// Links in messages (`--tc-link`).
+    /// Secondary buttons (`Secondary.Container` and its states).
+    pub secondary: Hsla,
+    pub secondary_hover: Hsla,
+    pub secondary_active: Hsla,
+    pub secondary_line: Hsla,
+    /// Card and header hairlines (`Surface.ContainerLine`).
+    pub card_line: Hsla,
+    /// Links in text and messages (`Link.Main`, `--tc-link`).
     pub link: Hsla,
     pub primary: Hsla,
     pub primary_hover: Hsla,
@@ -179,6 +188,11 @@ impl Theme {
             list_active: rgba_of(0x000000, 0.06),
             surface_variant: rgb(0xf2f2f2).into(),
             surface_variant_line: rgb(0xcccccc).into(),
+            secondary: rgb(0xd9d9d9).into(),
+            secondary_hover: rgb(0xcccccc).into(),
+            secondary_active: rgb(0xbfbfbf).into(),
+            secondary_line: rgb(0xb2b2b2).into(),
+            card_line: rgb(0xd9d9d9).into(),
             link: gpui::hsla(213. / 360., 1., 0.45, 1.),
             primary,
             primary_hover: hover,
@@ -188,7 +202,7 @@ impl Theme {
             primary_on_container: rgb(0x113e95).into(),
             ghost_hover: rgba_of(0x000000, 0.045),
             ghost_active: rgba_of(0x000000, 0.08),
-            input_background: rgb(0xffffff).into(),
+            input_background: rgb(0xf2f2f2).into(),
             input_border: rgb(0xcccccc).into(),
             ring: primary.opacity(0.55),
             selection: primary.opacity(0.24),
@@ -225,6 +239,11 @@ impl Theme {
             list_active: rgba_of(0xf2f2f2, 0.10),
             surface_variant: rgb(0x333333).into(),
             surface_variant_line: rgb(0x595959).into(),
+            secondary: rgb(0x404040).into(),
+            secondary_hover: rgb(0x4d4d4d).into(),
+            secondary_active: rgb(0x595959).into(),
+            secondary_line: rgb(0x666666).into(),
+            card_line: rgb(0x4d4d4d).into(),
             link: gpui::hsla(213. / 360., 1., 0.80, 1.),
             primary,
             primary_hover: hover,
@@ -234,8 +253,8 @@ impl Theme {
             primary_on_container: rgb(0xe3e1f7).into(),
             ghost_hover: rgba_of(0xffffff, 0.06),
             ghost_active: rgba_of(0xffffff, 0.10),
-            input_background: rgb(0x262626).into(),
-            input_border: rgb(0x4d4d4d).into(),
+            input_background: rgb(0x333333).into(),
+            input_border: rgb(0x595959).into(),
             ring: primary.opacity(0.65),
             selection: primary.opacity(0.34),
             danger: rgb(0xe69d9d).into(),

@@ -247,7 +247,7 @@ impl TextInput {
         self
     }
 
-    /// Draws only the text, for use inside a composer-like surface.
+    /// Draws only the text, for use inside a composer or a row that provides the fill.
     pub fn bare(mut self, bare: bool) -> Self {
         self.bare = bare;
         self
@@ -256,6 +256,17 @@ impl TextInput {
     pub fn text_size(mut self, size: f32) -> Self {
         self.text_size = Some(size);
         self
+    }
+
+    /// Whether the text is shown as bullets.
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    /// Flips the bullets, for the eye button of a password field.
+    pub fn toggle_masked(&mut self, cx: &mut Context<Self>) {
+        self.masked = !self.masked;
+        cx.notify();
     }
 
     /// Shows a bullet per character and keeps the text off the clipboard.
