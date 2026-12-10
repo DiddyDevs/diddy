@@ -1,42 +1,33 @@
 //! Pieces the full-width pages share (message search, the inbox pages,
-//! Explore): the header with its close button, the centred content column,
+//! Explore): the header, the centred content column,
 //! the small labels, filter chips, notes and the empty-page hero of the
 //! previous client.
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window,
-    div, px,
-};
+use gpui::{AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, div, px};
 
 use super::sidebar::HEADER_HEIGHT;
-use crate::components::{Tooltip, h_flex, icon, icon_20, v_flex};
+use crate::components::{h_flex, icon, icon_20, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
 /// The content column is at most this wide, as the previous client's
 /// `PageContentCenter`.
-pub const CONTENT_WIDTH: f32 = 868.;
+pub const CONTENT_WIDTH: f32 = 964.;
 
-/// The page header: icon and title in the middle, a close button at the end.
-pub fn page_header(
-    id: &'static str,
-    glyph: Icon,
-    title: impl Into<SharedString>,
-    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Div {
+/// The page header: icon and title in the middle, like the previous
+/// client's balanced `PageHeader`. The page is left by picking something
+/// else in the room list.
+pub fn page_header(glyph: Icon, title: impl Into<SharedString>, cx: &App) -> Div {
     let theme = cx.theme();
-    let hover = theme.list_hover;
     h_flex()
         .h(px(HEADER_HEIGHT))
         .flex_none()
-        .pl(px(16.))
-        .pr(px(8.))
+        .px(px(8.))
         .gap(px(8.))
+        .justify_center()
         .border_b_1()
         .border_color(theme.border)
-        .child(div().flex_1())
         .child(icon_20(glyph))
         .child(
             div()
@@ -45,38 +36,25 @@ pub fn page_header(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.into()),
         )
-        .child(
-            h_flex().flex_1().justify_end().child(
-                div()
-                    .id(id)
-                    .size(px(36.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius::CONTROL)
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(hover))
-                    .tooltip(|_, cx| Tooltip::text("Close", cx))
-                    .child(icon(Icon::Cross, px(20.)))
-                    .on_click(on_close),
-            ),
-        )
 }
 
-/// The scrolling body of a page, with its content centred.
+/// The scrolling body of a page, with 16 px around its content as the
+/// previous client's `PageContent`.
 pub fn page_body(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).flex_1().min_h_0().overflow_y_scroll()
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px(px(16.))
+        .pt(px(16.))
+        .pb(px(100.))
 }
 
-/// The centred column inside [`page_body`].
+/// The column inside [`page_body`]: its full width, up to [`CONTENT_WIDTH`]
+/// and centred beyond that, as `PageContentCenter`.
 pub fn page_column() -> Div {
-    v_flex()
-        .w_full()
-        .max_w(px(CONTENT_WIDTH))
-        .mx_auto()
-        .px(px(24.))
-        .pt(px(16.))
-        .pb(px(32.))
+    v_flex().w_full().max_w(px(CONTENT_WIDTH)).mx_auto()
 }
 
 /// A small label above a field or a row of chips ("Filter", "Search").
@@ -133,6 +111,24 @@ pub fn chip(
         .child(label.into())
 }
 
+/// A small filled pill (folds `Chip variant="SurfaceVariant" radii="Pill"`),
+/// as "Select Rooms" and the order button.
+pub fn pill(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
+    let hover = theme.secondary_hover;
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(px(28.))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded_full()
+        .bg(theme.secondary)
+        .text_color(theme.foreground)
+        .text_size(px(font_size::CAPTION))
+        .cursor_pointer()
+        .hover(move |el| el.bg(hover))
+}
+
 /// The colour family of a chip or a note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -170,8 +166,6 @@ pub fn card(theme: &Theme) -> Div {
         .p(px(16.))
         .rounded(radius::ROW)
         .bg(theme.surface_variant)
-        .border_1()
-        .border_color(theme.surface_variant_line)
 }
 
 /// The big icon, title and line of a page with nothing to show yet.

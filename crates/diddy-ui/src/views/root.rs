@@ -205,6 +205,19 @@ impl DiddyRoot {
     }
 }
 
+impl DiddyRoot {
+    /// Opens or closes the quick switcher; ignored while signed out or while
+    /// the settings are open.
+    pub fn toggle_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let signed_in = matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
+        if signed_in && !self.settings_open {
+            self.workspace.update(cx, |workspace, cx| {
+                workspace.toggle_quick_search(window, cx)
+            });
+        }
+    }
+}
+
 impl Render for DiddyRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -241,13 +254,7 @@ impl Render for DiddyRoot {
                 this.open_connections(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleQuickSearch, window, cx| {
-                let signed_in =
-                    matches!(this.state.read(cx).session, SessionState::LoggedIn { .. });
-                if signed_in && !this.settings_open {
-                    this.workspace.update(cx, |workspace, cx| {
-                        workspace.toggle_quick_search(window, cx)
-                    });
-                }
+                this.toggle_quick_search(window, cx);
             }))
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))

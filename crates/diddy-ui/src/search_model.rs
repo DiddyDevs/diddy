@@ -69,8 +69,12 @@ pub struct SwitchItem {
     pub username: Option<String>,
     /// Their server, shown at the end of the row.
     pub server: Option<String>,
-    /// The space that lists the room, shown after its name.
+    /// The space that lists the room, shown after its name when it is not
+    /// [`Self::top_space`].
     pub parent: Option<String>,
+    /// The top-level space the room is in, shown at the end of the row like
+    /// a chat's server.
+    pub top_space: Option<String>,
     pub avatar_url: Option<String>,
     /// Seeds the avatar colour.
     pub avatar_seed: String,
@@ -91,11 +95,22 @@ fn split_user_id(user_id: &str) -> (&str, Option<&str>) {
 /// Everything the quick switcher can open: rooms and direct chats in the
 /// order of `rooms` (most recent first), then the spaces.
 pub fn switch_items(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> Vec<SwitchItem> {
-    let space_name = |id: &str| {
-        spaces
+    let find = |id: &str| spaces.iter().find(|space| space.id == id);
+    let space_name = |id: &str| find(id).map(|space| space.name.clone());
+    // Up from the first known parent to a space that has no known parent.
+    let top_space = |parent_ids: &[String]| {
+        let mut current = parent_ids.iter().find_map(|id| find(id))?;
+        let mut seen = vec![current.id.as_str()];
+        while let Some(up) = current
+            .parent_ids
             .iter()
-            .find(|space| space.id == id)
-            .map(|space| space.name.clone())
+            .filter_map(|id| find(id))
+            .find(|space| !seen.contains(&space.id.as_str()))
+        {
+            seen.push(up.id.as_str());
+            current = up;
+        }
+        Some(current.name.clone())
     };
     let rooms = rooms.iter().map(|room| {
         let (username, server) = match room.dm_user_id.as_deref() {
@@ -120,6 +135,11 @@ pub fn switch_items(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> Vec<Switc
             } else {
                 room.parent_space_ids.iter().find_map(|id| space_name(id))
             },
+            top_space: if room.is_direct {
+                None
+            } else {
+                top_space(&room.parent_space_ids)
+            },
             avatar_url: room.avatar_url.clone(),
             avatar_seed: room.dm_user_id.clone().unwrap_or_else(|| room.id.clone()),
             unread: Unread::of(room),
@@ -134,6 +154,7 @@ pub fn switch_items(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> Vec<Switc
         username: None,
         server: None,
         parent: space.parent_ids.iter().find_map(|id| space_name(id)),
+        top_space: top_space(&space.parent_ids),
         avatar_url: space.avatar_url.clone(),
         avatar_seed: space.id.clone(),
         unread: Unread::default(),
@@ -641,6 +662,7 @@ mod tests {
             member_count: 0,
             is_encrypted: false,
             is_public: false,
+            is_favourite: false,
         }
     }
 
@@ -693,6 +715,37 @@ mod tests {
     }
 
     #[test]
+    fn rooms_in_a_sub_space_name_the_top_space_too() {
+        let spaces = [
+            space("!top", "Top", &["!sub"]),
+            {
+                let mut sub = space("!sub", "Sub", &["!r"]);
+                sub.parent_ids = vec!["!top".into()];
+                sub
+            },
+            // Parents that point at each other end the walk.
+            {
+                let mut a = space("!a", "A", &[]);
+                a.parent_ids = vec!["!b".into()];
+                a
+            },
+            {
+                let mut b = space("!b", "B", &[]);
+                b.parent_ids = vec!["!a".into()];
+                b
+            },
+        ];
+        let rooms = [in_space(room("!r", "General"), "!sub")];
+        let items = switch_items(&rooms, &spaces);
+        assert_eq!(items[0].parent.as_deref(), Some("Sub"));
+        assert_eq!(items[0].top_space.as_deref(), Some("Top"));
+        let sub = items.iter().find(|item| item.id == "!sub").unwrap();
+        assert_eq!(sub.top_space.as_deref(), Some("Top"));
+        let a = items.iter().find(|item| item.id == "!a").unwrap();
+        assert!(matches!(a.top_space.as_deref(), Some("A" | "B")));
+    }
+
+    #[test]
     fn items_describe_rooms_chats_and_spaces() {
         let spaces = [space("!s", "Rust Space", &["!r"])];
         let rooms = [
@@ -703,6 +756,8 @@ mod tests {
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].kind, SwitchKind::Room);
         assert_eq!(items[0].parent.as_deref(), Some("Rust Space"));
+        assert_eq!(items[0].top_space.as_deref(), Some("Rust Space"));
+        assert_eq!(items[1].top_space, None);
         assert_eq!(items[1].kind, SwitchKind::Direct);
         assert_eq!(items[1].name, "Alice");
         assert_eq!(items[1].username.as_deref(), Some("alice"));
