@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use diddy_core::{RoomSummary, SpaceSummary};
+use diddy_core::{DeviceVerification, EncryptionStatus, RoomSummary, SpaceSummary};
 
 /// The entry selected in the space rail.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -110,9 +110,27 @@ fn home_sort_key(room: &RoomSummary) -> String {
     room.title().replace('#', "").to_lowercase()
 }
 
+/// Home's "Favourites", A to Z: every joined room tagged `m.favourite`, also
+/// one inside a space, but never a direct chat (as in the previous client).
+pub fn home_favourites(rooms: &[RoomSummary]) -> Vec<&RoomSummary> {
+    let mut favourites: Vec<&RoomSummary> = rooms
+        .iter()
+        .filter(|room| room.is_favourite && !room.is_direct)
+        .collect();
+    favourites.sort_by_cached_key(|room| home_sort_key(room));
+    favourites
+}
+
+/// Whether Home shows its "Rooms" category: when it has rooms that are not
+/// favourites, or no favourites to show instead.
+pub fn shows_home_rooms(other_rooms: usize, favourites: usize) -> bool {
+    other_rooms > 0 || favourites == 0
+}
+
 /// The rows to show for `selection`. Home lists its rooms A to Z (see
-/// [`home_sort_key`]); direct messages keep `rooms`' order (most recent
-/// first); inside a space the space's own child order wins.
+/// [`home_sort_key`]), favourites aside (see [`home_favourites`]); direct
+/// messages keep `rooms`' order (most recent first); inside a space the
+/// space's own child order wins.
 pub fn room_list<'a>(
     selection: &RailSelection,
     rooms: &'a [RoomSummary],
@@ -124,7 +142,7 @@ pub fn room_list<'a>(
             let known = known_spaces(spaces);
             let mut home: Vec<&RoomSummary> = rooms
                 .iter()
-                .filter(|room| is_home_room(room, &known))
+                .filter(|room| is_home_room(room, &known) && !room.is_favourite)
                 .collect();
             home.sort_by_cached_key(|room| home_sort_key(room));
             home.into_iter()
@@ -262,7 +280,7 @@ pub fn empty_list(
             let known = known_spaces(spaces);
             let empty = !rooms
                 .iter()
-                .any(|room| room.is_direct || is_home_room(room, &known));
+                .any(|room| room.is_direct || room.is_favourite || is_home_room(room, &known));
             empty.then_some(EmptyList::Home)
         }
         RailSelection::DirectMessages => {
@@ -417,8 +435,78 @@ pub fn shows_typing(typing: bool, active: bool, unread: Unread) -> bool {
     typing && !active && unread.notifications == 0
 }
 
+/// The shield at the bottom of the rail, as in the previous client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnverifiedShield {
+    /// Red: this session is not verified.
+    ThisDevice,
+    /// Amber, with a count: other sessions of the account are not verified.
+    OtherDevices(usize),
+}
+
+impl UnverifiedShield {
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::ThisDevice => "Unverified Device",
+            Self::OtherDevices(_) => "Unverified Devices",
+        }
+    }
+}
+
+/// Which shield the rail shows, if any. Only once the account uses
+/// cross-signing, like the old client; this session's own state wins over
+/// the count of other unverified sessions.
+pub fn unverified_shield(
+    status: &EncryptionStatus,
+    other_unverified: usize,
+) -> Option<UnverifiedShield> {
+    if !status.has_identity {
+        None
+    } else if status.device == DeviceVerification::Unverified {
+        Some(UnverifiedShield::ThisDevice)
+    } else {
+        (other_unverified > 0).then_some(UnverifiedShield::OtherDevices(other_unverified))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use diddy_core::EncryptionStatus;
+
+    #[test]
+    fn shield_warns_about_this_session_first() {
+        let status = |has_identity, device| EncryptionStatus {
+            has_identity,
+            device,
+            ..EncryptionStatus::default()
+        };
+        let verified = status(true, DeviceVerification::Verified);
+        let unverified = status(true, DeviceVerification::Unverified);
+        assert_eq!(unverified_shield(&verified, 0), None);
+        assert_eq!(
+            unverified_shield(&verified, 2),
+            Some(UnverifiedShield::OtherDevices(2))
+        );
+        assert_eq!(
+            unverified_shield(&unverified, 2),
+            Some(UnverifiedShield::ThisDevice)
+        );
+        // Still loading, or no cross-signing yet: nothing to warn about.
+        assert_eq!(
+            unverified_shield(&status(true, DeviceVerification::Unknown), 0),
+            None
+        );
+        assert_eq!(
+            unverified_shield(&status(false, DeviceVerification::Unverified), 3),
+            None
+        );
+        assert_eq!(UnverifiedShield::ThisDevice.tooltip(), "Unverified Device");
+        assert_eq!(
+            UnverifiedShield::OtherDevices(1).tooltip(),
+            "Unverified Devices"
+        );
+    }
+
     #[test]
     fn the_typing_badge_only_shows_on_quiet_rows() {
         let quiet = Unread::default();
@@ -623,6 +711,35 @@ mod tests {
         rooms[5].name = "Beta".into();
         let list = room_list(&RailSelection::Home, &rooms, &[], &HashSet::new());
         assert_eq!(ids(&list), ["0:!hash", "0:!b", "0:!b2", "0:!upper", "0:!z"]);
+    }
+
+    #[test]
+    fn favourites_leave_rooms_and_skip_direct_chats() {
+        let (mut rooms, spaces) = fixture();
+        for room in &mut rooms {
+            // A Home room, a room inside a space and a direct chat.
+            room.is_favourite = matches!(room.id.as_str(), "!loose" | "!c" | "!dm");
+        }
+        rooms[0].name = "Zoo".into();
+        let favourites: Vec<_> = home_favourites(&rooms)
+            .iter()
+            .map(|room| room.id.as_str())
+            .collect();
+        assert_eq!(favourites, ["!c", "!loose"]);
+        // Home's "Rooms" no longer lists the favourite, and with nothing left
+        // the category gives way to "Favourites".
+        let list = room_list(&RailSelection::Home, &rooms, &spaces, &HashSet::new());
+        assert!(ids(&list).is_empty());
+        assert!(!shows_home_rooms(list.len(), favourites.len()));
+        assert!(shows_home_rooms(0, 0));
+        assert!(shows_home_rooms(2, 1));
+        // A favourite inside a space keeps Home from looking empty.
+        let only_c: Vec<_> = rooms
+            .iter()
+            .filter(|room| room.id == "!c")
+            .cloned()
+            .collect();
+        assert_eq!(empty_list(&RailSelection::Home, &only_c, &spaces), None);
     }
 
     #[test]

@@ -282,6 +282,12 @@ impl SettingsView {
         };
 
         let modes = &defaults.modes;
+        let overrides = row(
+            cx,
+            "Per-room overrides",
+            Some("Room notification modes can be changed in each room's General settings.".into()),
+            Some(count_badge(cx, defaults.room_overrides)),
+        );
         let default_rows = vec![
             self.mode_row(
                 cx,
@@ -315,6 +321,7 @@ impl SettingsView {
                 NotifyTarget::RoomsEncrypted,
                 modes,
             ),
+            overrides,
         ];
         let all_messages = section_with(
             "All Messages",
@@ -475,6 +482,25 @@ impl SettingsView {
 }
 
 /// "Badge" and a small count, the legend of what a notification counts as.
+/// The grey count after "Per-room overrides" (a soft `Badge`).
+fn count_badge(cx: &gpui::App, count: usize) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .min_w(px(20.))
+        .h(px(20.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .text_size(fs(12.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .bg(theme.secondary)
+        .text_color(theme.foreground)
+        .child(count.to_string())
+        .into_any_element()
+}
+
 fn badge_legend(cx: &gpui::App, highlight: bool) -> AnyElement {
     let theme = cx.theme();
     h_flex()

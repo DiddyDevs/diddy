@@ -41,7 +41,9 @@ actions!(
     [
         OpenSettings,
         /// Opens the settings on the profile editor.
-        OpenProfileSettings
+        OpenProfileSettings,
+        /// Opens the settings on the device list.
+        OpenDevicesSettings
     ]
 );
 

@@ -56,7 +56,6 @@ pub struct SecurityCenter {
     /// The server asked for the account password; show its field.
     needs_password: bool,
     copied: bool,
-    banner_dismissed: bool,
     /// Error from the last verification action, shown in its dialog.
     flow_error: Option<SharedString>,
     /// Opened from the Security panel, so Cancel goes back to it.
@@ -101,7 +100,6 @@ impl SecurityCenter {
             error: None,
             needs_password: false,
             copied: false,
-            banner_dismissed: false,
             flow_error: None,
             from_panel: false,
             account_url: None,
@@ -346,49 +344,6 @@ impl SecurityCenter {
         let flow_id = flow_id.to_owned();
         self.state
             .update(cx, |state, cx| state.dismiss_verification(&flow_id, cx));
-    }
-
-    // ---- banner ---------------------------------------------------------------
-
-    /// A slim, non-blocking prompt above the workspace while this session is
-    /// unverified.
-    pub fn banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let state = self.state.read(cx);
-        if !state.encryption.needs_verification()
-            || self.banner_dismissed
-            || !state.verifications.is_empty()
-        {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        Some(
-            h_flex()
-                .px_4()
-                .py_2()
-                .gap_3()
-                .bg(theme.warning)
-                .text_color(gpui::black())
-                .text_sm()
-                .child(div().flex_1().child(
-                    "This session is not verified. Verify it to read your encrypted history.",
-                ))
-                .child(
-                    Button::new("banner-verify", "Verify this session")
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open(Dialog::VerifyChoice, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new("banner-later", "Later")
-                        .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.banner_dismissed = true;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-        )
     }
 
     // ---- shared dialog pieces -----------------------------------------------

@@ -526,7 +526,8 @@ impl ThreadPanel {
             ItemKind::Event(event) => {
                 let event = event.clone();
                 let id = item.id.clone();
-                let group_start = is_group_start(&self.items, ix);
+                let group_start =
+                    is_group_start(&self.items, ix, &diddy_core::TimelineFilter::SHOW_ALL);
                 let rich = self.rich_text_for(&id, &event);
                 let row = self.render_event(ix, &event, group_start, rich, cx);
                 if event.event_id.as_deref() != Some(self.root_event_id.as_str()) {
