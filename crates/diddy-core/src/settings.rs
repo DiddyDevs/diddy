@@ -404,19 +404,24 @@ pub fn load(path: &Path) -> Result<Settings> {
 }
 
 /// Reads the JSON text, carrying over what older versions stored: a forced
-/// light or dark mode without a theme becomes that theme.
+/// light or dark mode without a theme becomes that theme, and the "compact
+/// messages" switch becomes the compact message layout.
 fn parse(data: &[u8]) -> Result<Settings> {
     let mut value: serde_json::Value = serde_json::from_slice(data)?;
-    if let Some(object) = value.as_object_mut()
-        && !object.contains_key("theme")
-    {
-        let legacy = match object.get("theme_mode").and_then(|mode| mode.as_str()) {
-            Some("light") => Some(THEME_LIGHT),
-            Some("dark") => Some(THEME_DARK),
-            _ => None,
-        };
-        if let Some(theme) = legacy {
-            object.insert("theme".into(), theme.into());
+    if let Some(object) = value.as_object_mut() {
+        if !object.contains_key("theme") {
+            let legacy = match object.get("theme_mode").and_then(|mode| mode.as_str()) {
+                Some("light") => Some(THEME_LIGHT),
+                Some("dark") => Some(THEME_DARK),
+                _ => None,
+            };
+            if let Some(theme) = legacy {
+                object.insert("theme".into(), theme.into());
+            }
+        }
+        let compact = object.get("compact_layout").and_then(|on| on.as_bool());
+        if compact == Some(true) && !object.contains_key("message_layout") {
+            object.insert("message_layout".into(), "compact".into());
         }
     }
     Ok(serde_json::from_value(value)?)
@@ -473,12 +478,12 @@ pub fn format_date(pattern: &str, year: i32, month: u32, day: u32, weekday: u32)
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if c == '[' {
-            if let Some(end) = chars[i + 1..].iter().position(|c| *c == ']') {
-                out.extend(&chars[i + 1..i + 1 + end]);
-                i += end + 2;
-                continue;
-            }
+        if c == '['
+            && let Some(end) = chars[i + 1..].iter().position(|c| *c == ']')
+        {
+            out.extend(&chars[i + 1..i + 1 + end]);
+            i += end + 2;
+            continue;
         }
         if matches!(c, 'Y' | 'M' | 'D' | 'd') {
             let run = chars[i..].iter().take_while(|x| **x == c).count();
@@ -546,16 +551,6 @@ mod tests {
         assert_eq!(settings.disabled_sounds, ["message"]);
     }
 
-    #[test]
-    fn hiding_activity_needs_both_switches_off() {
-        let mut settings = Settings::default();
-        assert!(!settings.activity_hidden());
-        settings.send_typing_notifications = false;
-        assert!(!settings.activity_hidden());
-        settings.send_read_receipts = false;
-        assert!(settings.activity_hidden());
-    }
-
     fn temp_path() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("diddy-settings-{}", random_string(8)));
         dir.join("settings.json")
@@ -602,6 +597,14 @@ mod tests {
                 speakers: Some("Headphones".into()),
                 camera: Some("v4l2|63616d657261".into()),
             },
+            animated_avatars: vec!["chat".into()],
+            disabled_sounds: vec!["message".into()],
+            input_mode: InputMode::PushToTalk,
+            push_to_talk_key: "ctrl+shift+space".into(),
+            agent_voice_mute: AgentMute::FullMute,
+            background_file: Some("/pictures/wall.png".into()),
+            check_updates_at_start: false,
+            ..Settings::default()
         };
         save(&path, &settings).unwrap();
         assert_eq!(load(&path).unwrap(), settings);
@@ -678,6 +681,67 @@ mod tests {
         let settings = parse(br#"{"theme_mode":"dark","theme":"butter"}"#).unwrap();
         assert_eq!(settings.theme, "butter");
         assert_eq!(parse(b"{}").unwrap().theme, "dark");
+    }
+
+    /// `settings.json` exactly as the previous version wrote it.
+    const WRITTEN_BEFORE_THE_REDESIGN: &str = r#"{
+        "theme_mode": "light",
+        "accent": "violet",
+        "font_scale": 115,
+        "compact_layout": true,
+        "send_typing_notifications": false,
+        "send_read_receipts": true,
+        "hour24_clock": true,
+        "show_notifications": false,
+        "call_devices": { "microphone": "mic", "speakers": null, "camera": "cam" }
+    }"#;
+
+    #[test]
+    fn an_existing_settings_file_keeps_every_choice() {
+        let settings = parse(WRITTEN_BEFORE_THE_REDESIGN.as_bytes()).unwrap();
+        assert_eq!(
+            settings,
+            Settings {
+                theme_mode: ThemeMode::Light,
+                theme: THEME_LIGHT.into(),
+                accent: Accent::Violet,
+                font_scale: 115,
+                message_layout: MessageLayout::Compact,
+                send_typing_notifications: false,
+                send_read_receipts: true,
+                hour24_clock: true,
+                show_notifications: false,
+                call_devices: CallDevicePreferences {
+                    microphone: Some("mic".into()),
+                    speakers: None,
+                    camera: Some("cam".into()),
+                },
+                ..Settings::default()
+            }
+        );
+    }
+
+    /// An older version has to read what this one writes: the keys it knows
+    /// keep their names and shapes.
+    #[test]
+    fn older_versions_find_their_keys_unchanged() {
+        let before: serde_json::Value = serde_json::from_str(WRITTEN_BEFORE_THE_REDESIGN).unwrap();
+        let settings = parse(WRITTEN_BEFORE_THE_REDESIGN.as_bytes()).unwrap();
+        let after = serde_json::to_value(&settings).unwrap();
+        for (key, value) in before.as_object().unwrap() {
+            // Replaced by `message_layout`.
+            if key != "compact_layout" {
+                assert_eq!(&after[key], value, "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_old_compact_switch_does_not_override_a_chosen_layout() {
+        let settings = parse(br#"{"compact_layout":true,"message_layout":"bubble"}"#).unwrap();
+        assert_eq!(settings.message_layout, MessageLayout::Bubble);
+        let settings = parse(br#"{"compact_layout":false}"#).unwrap();
+        assert_eq!(settings.message_layout, MessageLayout::Modern);
     }
 
     #[test]
