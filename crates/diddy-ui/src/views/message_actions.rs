@@ -38,6 +38,8 @@ pub enum MessageAction {
     Edit,
     Delete,
     Copy,
+    /// Pin the message (`true`) or unpin it (`false`).
+    Pin(bool),
     /// Scroll to the replied-to message with this event id, if it is loaded.
     ScrollTo(String),
     /// Open the thread that this message started.
@@ -211,7 +213,7 @@ pub fn hover_bar_with_more(
         bar = bar.child(button("edit", Icon::Pencil, "Edit", MessageAction::Edit));
     }
     match more {
-        Some(more) if available.copy || available.delete => {
+        Some(more) if available.has_more() => {
             bar = bar.child(bar_button(
                 ElementId::NamedInteger("more".into(), row as u64),
                 Icon::VerticalDots,
@@ -268,6 +270,13 @@ pub fn context_menu(
     }
     if available.end_poll {
         menu = add(menu, "End Poll", MessageAction::EndPoll);
+    }
+    if available.pin {
+        menu = if available.pinned {
+            add(menu, "Unpin Message", MessageAction::Pin(false))
+        } else {
+            add(menu, "Pin Message", MessageAction::Pin(true))
+        };
     }
     if available.delete {
         menu = menu.separator();

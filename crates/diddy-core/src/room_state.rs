@@ -70,6 +70,9 @@ pub(crate) async fn load(
             member_count: room.joined_members_count(),
             is_encrypted: room.encryption_state().is_encrypted(),
             is_public: room.is_public().unwrap_or(false),
+            is_call_room: is_call_room_type(
+                room.room_type().map(|kind| kind.to_string()).as_deref(),
+            ),
             is_favourite: room.is_favourite(),
         });
     }
@@ -351,8 +354,23 @@ async fn dm_partner(room: &Room) -> (Option<String>, Option<String>) {
     (Some(user.to_string()), display_name)
 }
 
+/// The room type of rooms made for calls (MSC3417), from `m.room.create`.
+pub(crate) const CALL_ROOM_TYPE: &str = "org.matrix.msc3417.call";
+
+pub(crate) fn is_call_room_type(room_type: Option<&str>) -> bool {
+    room_type == Some(CALL_ROOM_TYPE)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_msc3417_type_makes_a_call_room() {
+        assert!(super::is_call_room_type(Some("org.matrix.msc3417.call")));
+        assert!(!super::is_call_room_type(Some("m.space")));
+        assert!(!super::is_call_room_type(Some("io.element.video")));
+        assert!(!super::is_call_room_type(None));
+    }
+
     use super::*;
 
     const SERVER: ServerCounts = ServerCounts {

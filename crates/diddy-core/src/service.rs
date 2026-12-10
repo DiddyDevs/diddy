@@ -41,7 +41,7 @@ pub use register::{
 
 mod accounts;
 mod create_space;
-pub use accounts::SwitchedAccount;
+pub use accounts::{BackgroundAccount, SwitchedAccount};
 
 mod ignored_users;
 mod members;
@@ -166,8 +166,22 @@ impl Core {
 
     /// The receiver must be drained by the UI for as long as the app runs.
     pub fn new(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
+        Self::with_workers(paths, None)
+    }
+
+    /// Like [`Core::new`], with at most `workers` runtime threads (`None`:
+    /// one per CPU core). Accounts that only sync in the background need
+    /// few, see [`crate::accounts::BACKGROUND_WORKERS`].
+    pub(crate) fn with_workers(
+        paths: AppPaths,
+        workers: Option<usize>,
+    ) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
         crate::call::install_tls_provider();
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if let Some(workers) = workers {
+            builder.worker_threads(workers);
+        }
+        let runtime = builder
             .thread_name("diddy-core")
             .enable_all()
             .build()
@@ -854,6 +868,7 @@ mod tests {
             member_count: 0,
             is_encrypted: false,
             is_public: false,
+            is_call_room: false,
             is_favourite: false,
         }
     }

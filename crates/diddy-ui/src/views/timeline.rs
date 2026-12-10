@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use diddy_core::{
     CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, PAGINATION_BATCH, RoomPermissions,
-    SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
+    SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate, UserRef, is_pinned,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -89,6 +89,8 @@ pub struct TimelineView {
     rich: HashMap<String, (String, Rc<RichText>)>,
     /// What we may do in the open room; decides which message actions show.
     permissions: RoomPermissions,
+    /// The room's pinned event ids, for "Pin" or "Unpin" in the message menu.
+    pinned: Vec<String>,
     /// The right-click menu: where it opened and for which message.
     menu: Option<(Point<Pixels>, Box<EventItem>)>,
     picker: Option<ReactionPicker>,
@@ -170,6 +172,7 @@ impl TimelineView {
             typing: Vec::new(),
             rich: HashMap::new(),
             permissions: RoomPermissions::default(),
+            pinned: Vec::new(),
             menu: None,
             picker: None,
             failed_votes: Default::default(),
@@ -208,6 +211,53 @@ impl TimelineView {
             Err(err) => tracing::warn!("loading the room permissions failed: {err:#}"),
         })
         .detach();
+    }
+
+    /// Reads the room's pinned events again. Called when the room opens and
+    /// before the message menu shows, so a pin set by someone else is known.
+    fn load_pinned(&self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        let request = self.state.read(cx).core().pinned_events(room_id.clone());
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(pinned) => {
+                this.update(cx, |this, cx| {
+                    if this.is_current(&room_id) && this.pinned != pinned {
+                        this.pinned = pinned;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            Err(err) => tracing::warn!("loading the pinned messages failed: {err:#}"),
+        })
+        .detach();
+    }
+
+    fn set_pinned(&self, event_id: String, pin: bool, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .set_pinned(room_id, event_id, pin);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("changing the pinned messages failed: {err:#}");
+            }
+            this.update(cx, |this, cx| this.load_pinned(cx)).ok();
+        })
+        .detach();
+    }
+
+    /// What the hover bar and the menu offer for `event`.
+    fn available(&self, event: &EventItem) -> Available {
+        let mut available = Available::for_event(event, self.permissions, false);
+        available.pinned = is_pinned(event.event_id.as_deref(), &self.pinned);
+        available
     }
 
     fn toggle_reaction(&self, event_id: String, key: String, cx: &mut Context<Self>) {
@@ -404,6 +454,7 @@ impl TimelineView {
                     actions::copy_text(text, cx);
                 }
             }
+            MessageAction::Pin(pin) => self.set_pinned(event_id, pin, cx),
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
             MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
             MessageAction::EndPoll => self.end_poll(event_id, cx),
@@ -423,6 +474,9 @@ impl TimelineView {
 
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
         self.menu = Some((position, Box::new(event.clone())));
+        if self.permissions.can_pin {
+            self.load_pinned(cx);
+        }
         cx.notify();
     }
 
@@ -469,6 +523,7 @@ impl TimelineView {
         self.open_runs.clear();
         self.intro = None;
         self.joining_old_room = false;
+        self.pinned.clear();
         self.room_id = selected.clone();
         if let Some(new) = selected {
             self.load_intro(new.clone(), cx);
@@ -489,6 +544,7 @@ impl TimelineView {
             }
             self.load_permissions(new, cx);
         }
+        self.load_pinned(cx);
         cx.notify();
     }
 
@@ -902,7 +958,7 @@ impl TimelineView {
         let receipts =
             (!event.read_receipts.is_empty()).then(|| render_receipts(&event.read_receipts, cx));
 
-        let available = Available::for_event(event, self.permissions, false);
+        let available = self.available(event);
         let handler = self.action_handler(event, cx);
         let quote = event
             .relations
@@ -1142,7 +1198,7 @@ impl Render for TimelineView {
         let busy = self.paginating || (!self.loaded && self.room_id.is_some());
         let typing = typing_text(&self.typing);
         let menu = self.menu.clone().map(|(position, event)| {
-            let available = Available::for_event(&event, self.permissions, false);
+            let available = self.available(&event);
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
             actions::context_menu(position, available, &handler, move |_, cx| {
