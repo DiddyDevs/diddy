@@ -120,7 +120,7 @@ include the glib headers. The flake has not been tested with nix, and two
 problems are expected:
 
 - `nix build` cannot finish: `webrtc-sys` downloads libwebrtc in its build
-  script and the nix sandbox has no network (same cause as for the Flatpak). It
+  script and the nix sandbox has no network. It
   needs the archive as a fixed-output derivation passed in through
   `LK_CUSTOM_WEBRTC`.
 - `Cargo.toml` requires Rust 1.100, which may be newer than the rustc in the
