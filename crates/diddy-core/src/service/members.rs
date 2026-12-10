@@ -55,15 +55,17 @@ impl Core {
         *current = Some((room_id, task));
     }
 
-    /// Reads the members of `room_id` once, without the watcher of the member
-    /// panel: names and avatars for views that only need to label people (the
-    /// call view).
-    pub fn load_room_members(&self, room_id: String) -> super::CoreFuture<RoomMembers> {
+    /// The joined and invited members once, for autocomplete and for labelling
+    /// people in the call view. Unlike
+    /// [`Core::open_members`] it does not watch and does not disturb the
+    /// member panel.
+    pub fn room_members(&self, room_id: String) -> super::CoreFuture<RoomMembers> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let id = RoomId::parse(&room_id)?;
-            let room = client.get_room(&id).context("unknown room")?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
             load_members(&room).await
         })
     }

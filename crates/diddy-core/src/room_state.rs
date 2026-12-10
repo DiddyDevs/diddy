@@ -10,6 +10,7 @@ use tracing::trace;
 
 use crate::events::{RoomSummary, SpaceSummary};
 use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
+use crate::profile;
 use crate::spaces::{self, RawChild, RawSpace};
 
 /// Everything the sidebar needs, computed from one pass over the known rooms.
@@ -20,7 +21,8 @@ pub(crate) struct RoomState {
     pub left_rooms: Vec<LeftRoomSummary>,
 }
 
-pub(crate) async fn load(client: &Client) -> RoomState {
+/// `show_options_rooms` keeps the rooms that only carry profile data.
+pub(crate) async fn load(client: &Client, show_options_rooms: bool) -> RoomState {
     let mut raw_spaces = Vec::new();
     let mut rooms = Vec::new();
     for room in client.joined_rooms() {
@@ -32,6 +34,11 @@ pub(crate) async fn load(client: &Client) -> RoomState {
                 avatar_url: room.avatar_url().map(|url| url.to_string()),
                 children: space_children(&room).await,
             });
+            continue;
+        }
+        if !show_options_rooms
+            && profile::is_options_room(room.name().as_deref(), room.topic().as_deref())
+        {
             continue;
         }
         let counts = select_counts(

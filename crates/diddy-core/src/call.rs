@@ -23,7 +23,8 @@ use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
 use diddy_call::{AudioDevices, CallAudio, CallEvent, ClipAudio, MediaDevice, ShareSource};
-use matrix_sdk::ruma::OwnedRoomId;
+use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
+use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
 use std::collections::HashMap;
 use tokio::sync::broadcast::error::RecvError;
@@ -31,6 +32,7 @@ use tokio::task::JoinHandle;
 #[cfg(not(feature = "livekit"))]
 use tracing::{debug, warn};
 
+use crate::call_permissions::call_denial;
 use crate::events::CoreEvent;
 use crate::incoming_call_service::IncomingCalls;
 use crate::service::{Core, CoreFuture};
@@ -53,6 +55,8 @@ pub(crate) struct Calls {
     current_members: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
     /// The last participants published per room, so only changes go out.
     published: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
+    /// Why we may not call, per room where we may not.
+    blocked: StdMutex<HashMap<OwnedRoomId, &'static str>>,
     /// Each room's current-format observation, while one runs.
     #[cfg(feature = "livekit")]
     call_watchers: StdMutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
@@ -238,6 +242,10 @@ impl Core {
         // This runs once per login, on a client of its own.
         self.reset_call_observation();
         let mut updates = client.subscribe_to_all_room_updates();
+        // Rooms restored from the store are known before sync touches them.
+        for room in client.joined_rooms() {
+            self.refresh_call_access(&room).await;
+        }
         loop {
             match updates.recv().await {
                 Ok(update) => {
@@ -250,6 +258,7 @@ impl Core {
                         if let Some(room) = client.get_room(room_id) {
                             self.watch_call(&room);
                             self.refresh_room_call(&room);
+                            self.refresh_call_access(&room).await;
                         }
                     }
                 }
@@ -257,6 +266,7 @@ impl Core {
                     for room in client.joined_rooms() {
                         self.watch_call(&room);
                         self.refresh_room_call(&room);
+                        self.refresh_call_access(&room).await;
                     }
                 }
                 Err(RecvError::Closed) => break,
@@ -298,6 +308,44 @@ impl Core {
         self.follow_legacy_call_members(room);
     }
 
+    /// How a join from the room's call button would go.
+    fn button_join_plan(&self, room: &Room) -> JoinPlan {
+        let own_user = room.own_user_id();
+        let in_legacy_call = !starts_call(&room_call_participants(room), own_user.as_str());
+        let in_current_call = self
+            .calls()
+            .current_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(room.room_id())
+            .is_some_and(|members| !starts_call(members, own_user.as_str()));
+        plan_join(None, in_legacy_call, in_current_call)
+    }
+
+    /// Publishes why we may not call in `room`, when that changes.
+    async fn refresh_call_access(&self, room: &Room) {
+        let levels = room.power_levels().await;
+        let denial = permission_denial(&levels, room.own_user_id(), self.button_join_plan(room));
+        {
+            let mut blocked = self
+                .calls()
+                .blocked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if blocked.get(room.room_id()).copied() == denial {
+                return;
+            }
+            match denial {
+                Some(denial) => blocked.insert(room.room_id().to_owned(), denial),
+                None => blocked.remove(room.room_id()),
+            };
+        }
+        self.emit(CoreEvent::Call(CallEvent::RoomCallAccess {
+            room_id: room.room_id().to_string(),
+            blocked: denial.map(str::to_owned),
+        }));
+    }
+
     /// Stops following `room_id`'s call and clears what was published for it,
     /// so a room we left stops showing a call.
     fn forget_room_call(&self, room_id: &OwnedRoomId) {
@@ -315,6 +363,19 @@ impl Core {
             .remove(room_id)
         {
             watcher.abort();
+        }
+        let was_blocked = self
+            .calls()
+            .blocked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id)
+            .is_some();
+        if was_blocked {
+            self.emit(CoreEvent::Call(CallEvent::RoomCallAccess {
+                room_id: room_id.to_string(),
+                blocked: None,
+            }));
         }
         let published = self
             .calls()
@@ -353,6 +414,11 @@ impl Core {
             .clear();
         calls
             .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        calls
+            .blocked
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
@@ -417,7 +483,7 @@ impl Core {
         let watch = observer.observe(room.clone(), sender);
         let forward = async {
             while let Ok(members) = receiver.recv().await {
-                self.set_current_members(&room, &members);
+                self.set_current_members(&room, &members).await;
             }
         };
         let (watched, ()) = tokio::join!(watch, forward);
@@ -427,7 +493,7 @@ impl Core {
     }
 
     #[cfg(feature = "livekit")]
-    fn set_current_members(&self, room: &Room, members: &[diddy_call::CallMember]) {
+    async fn set_current_members(&self, room: &Room, members: &[diddy_call::CallMember]) {
         let mut ids: Vec<String> = members
             .iter()
             .map(|member| member.user_id.clone())
@@ -446,6 +512,7 @@ impl Core {
             current.insert(room.room_id().to_owned(), ids);
         }
         self.refresh_room_call(room);
+        self.refresh_call_access(room).await;
     }
 }
 
@@ -454,15 +521,26 @@ pub(crate) fn is_one_to_one(is_direct: bool, active_members: u64) -> bool {
     is_direct && active_members <= 2
 }
 
+/// Why `user` may not join as `plan` says. Power levels the client does not
+/// know block nothing: the server decides then.
+fn permission_denial<E>(
+    levels: &Result<RoomPowerLevels, E>,
+    user: &UserId,
+    plan: JoinPlan,
+) -> Option<&'static str> {
+    levels
+        .as_ref()
+        .ok()
+        .and_then(|levels| call_denial(levels, user, plan))
+}
+
 /// Whether joining a call with these `participants` starts it. Our own user's
 /// entries do not count: they may be left over from a session that crashed.
-#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
 fn starts_call(participants: &[String], own_user_id: &str) -> bool {
     participants.iter().all(|user| user == own_user_id)
 }
 
 /// How a join goes: the membership format and whether it tells the room.
-#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct JoinPlan {
     /// Join in the pre-2026 membership format (room state).
@@ -485,7 +563,6 @@ pub(crate) struct JoinPlan {
 ///   The research is in #21 and #24.
 ///
 /// `answering` is whether the invitation being answered is in the legacy format.
-#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
 pub(crate) fn plan_join(
     answering: Option<bool>,
     in_legacy_call: bool,
@@ -571,20 +648,27 @@ impl Core {
             in_legacy_call,
             in_current_call,
         );
-        let joined = session::join(
-            room,
-            JoinOptions {
-                legacy_format: plan.legacy_format,
-                direct,
-                announce: plan.announce,
-                input_device: devices.microphone,
-                output_device: devices.speakers,
-                camera_device: devices.camera,
-                audio,
-            },
-            call_events,
-        )
-        .await;
+        // Refused here with a reason instead of by the server with a 403.
+        let levels = room.power_levels().await;
+        let joined = match permission_denial(&levels, room.own_user_id(), plan) {
+            Some(denial) => Err(anyhow::anyhow!(denial)),
+            None => {
+                session::join(
+                    room,
+                    JoinOptions {
+                        legacy_format: plan.legacy_format,
+                        direct,
+                        announce: plan.announce,
+                        input_device: devices.microphone,
+                        output_device: devices.speakers,
+                        camera_device: devices.camera,
+                        audio,
+                    },
+                    call_events,
+                )
+                .await
+            }
+        };
         match joined {
             Ok(handle) => {
                 self.calls().set_current(Some(handle));

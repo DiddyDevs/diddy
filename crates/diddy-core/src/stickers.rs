@@ -23,10 +23,12 @@ use anyhow::{Context as _, Result};
 use matrix_sdk::Client;
 use matrix_sdk::Room;
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
+use matrix_sdk::ruma::events::relation::Reply;
 use matrix_sdk::ruma::events::room::ImageInfo;
+use matrix_sdk::ruma::events::room::message::Relation;
 use matrix_sdk::ruma::events::sticker::StickerEventContent;
 use matrix_sdk::ruma::events::{GlobalAccountDataEventType, StateEventType};
-use matrix_sdk::ruma::{OwnedMxcUri, RoomId, UInt};
+use matrix_sdk::ruma::{EventId, OwnedMxcUri, RoomId, UInt};
 use serde_json::Value;
 
 use crate::service::{Core, CoreFuture};
@@ -497,11 +499,18 @@ impl Core {
     }
 
     /// Sends `sticker` as an `m.sticker` event (#55). Missing dimensions,
-    /// type and size are taken from the picture first.
-    pub fn send_sticker(&self, room_id: String, sticker: StickerRef) -> CoreFuture<()> {
+    /// type and size are taken from the picture first. With `reply_to` it
+    /// answers that message.
+    pub fn send_sticker(
+        &self,
+        room_id: String,
+        sticker: StickerRef,
+        reply_to: Option<String>,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
+            let reply_to = reply_to.map(EventId::parse).transpose()?;
             let (timeline, _) = core.timeline_for(&room_id).await?;
             let mut sticker = sticker;
             let info = &sticker.info;
@@ -516,7 +525,8 @@ impl Core {
                     Err(err) => tracing::debug!("measuring sticker failed: {err:#}"),
                 }
             }
-            let content = sticker_content(&sticker)?;
+            let mut content = sticker_content(&sticker)?;
+            content.relates_to = reply_to.map(|id| Relation::Reply(Reply::with_event_id(id)));
             timeline.send(content.into()).await?;
             Ok(())
         })

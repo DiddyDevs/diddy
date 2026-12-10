@@ -139,17 +139,24 @@ impl SettingsView {
         let request = request(self.state.read(cx).core());
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            let blocked = this.update(cx, |this, cx| {
+            let requests = this.update(cx, |this, cx| {
                 this.account.busy = false;
                 this.account.error = result.err().map(|e| format!("{e:#}").into());
                 cx.notify();
-                this.state.read(cx).core().ignored_users()
+                let core = this.state.read(cx).core();
+                (core.ignored_users(), core.own_profile())
             });
-            // The list may have changed.
-            let Ok(blocked) = blocked else { return };
+            // The list and the profile may have changed.
+            let Ok((blocked, profile)) = requests else {
+                return;
+            };
             let blocked = blocked.await;
+            let profile = profile.await;
             this.update(cx, |this, cx| {
                 this.account.blocked = Some(blocked.map_err(|e| format!("{e:#}").into()));
+                if let Ok(profile) = profile {
+                    this.account.profile = Some(Ok(profile));
+                }
                 cx.notify();
             })
             .ok();

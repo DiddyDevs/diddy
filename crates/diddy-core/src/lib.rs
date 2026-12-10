@@ -5,6 +5,7 @@
 
 pub mod accounts;
 mod call;
+mod call_permissions;
 pub mod create_space;
 pub mod directory;
 pub mod encryption;
@@ -20,10 +21,12 @@ pub mod membership;
 pub mod message_actions;
 mod notifications;
 pub mod oauth;
+pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
 pub mod planned;
 pub mod presence;
+pub mod profile;
 pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
@@ -72,12 +75,17 @@ pub use message_actions::{
     ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
 };
 pub use oauth::LoginOptions;
+pub use outgoing::{Mention, Outgoing, TextKind, link_mentions};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
 pub use planned::{
-    DeviceInfo, NotifyMode, NotifyTarget, OwnProfile, PluginInfo, ThirdPartyId, not_implemented,
+    DeviceInfo, NotifyMode, NotifyTarget, PluginInfo, ThirdPartyId, not_implemented,
 };
 pub use presence::{Presence, PresenceSettings};
+pub use profile::{
+    AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,
+    SaveOutcome, UserProfile,
+};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,

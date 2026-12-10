@@ -113,11 +113,15 @@ impl Render for CallHeaderButton {
             .unwrap_or_default();
         let here = calls.in_call(&room_id);
         let elsewhere = calls.active_room().is_some() && !here;
-        let tip = if elsewhere {
-            "You're in another call"
-        } else {
-            "Call"
+        // Where our power level does not let us start or join the call, the
+        // button says why instead of failing with a 403 after the click.
+        let blocked = calls.call_blocked_in(&room_id);
+        let tip = match &blocked {
+            Some(reason) => reason.clone(),
+            None if elsewhere => "You're in another call".to_owned(),
+            None => "Call".to_owned(),
         };
+        let enabled = !here && blocked.is_none();
         let open = self.menu.is_some();
         div()
             .id("room-call")
@@ -127,8 +131,8 @@ impl Render for CallHeaderButton {
             .justify_center()
             .rounded(radius::CONTROL)
             .when(open, |el| el.bg(hover))
-            .when(here, |el| el.opacity(0.4))
-            .when(!here, |el| {
+            .when(!enabled, |el| el.opacity(0.4))
+            .when(enabled, |el| {
                 el.cursor_pointer()
                     .hover(move |el| el.bg(hover))
                     .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
@@ -143,7 +147,7 @@ impl Render for CallHeaderButton {
                         cx.listener(|this, _, _, cx| this.start(true, cx)),
                     )
             })
-            .tooltip(move |_, cx| Tooltip::text(tip, cx))
+            .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
             .child(icon(Icon::VideoCamera, px(20.)).filled(open))
             .children(self.menu.map(|position| self.start_menu(position, cx)))
     }

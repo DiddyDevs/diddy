@@ -36,7 +36,14 @@ use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
-actions!(diddy, [OpenSettings]);
+actions!(
+    diddy,
+    [
+        OpenSettings,
+        /// Opens the settings on the profile editor.
+        OpenProfileSettings
+    ]
+);
 
 pub enum SettingsEvent {
     Close,
@@ -176,8 +183,7 @@ impl SettingsView {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => {
                     if let Some(page) = this.visible_pages(cx).first() {
-                        this.page = *page;
-                        cx.notify();
+                        this.show_page(*page, window, cx);
                     }
                 }
                 InputEvent::PressEscape => {
@@ -215,7 +221,7 @@ impl SettingsView {
             about: about::AboutState::default(),
             emojis: emojis::EmojisState::default(),
             plugins: plugins::PluginsState::new(window, cx),
-            profile: profile::ProfileState::default(),
+            profile: profile::ProfileState::new(window, cx),
             soundboard: soundboard::SoundboardState::default(),
         }
     }
@@ -229,7 +235,7 @@ impl SettingsView {
         self.about = about::AboutState::default();
         self.appearance.error = None;
         self.plugins.error = None;
-        self.profile.error = None;
+        self.profile.reset();
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.focus.focus(window, cx);
@@ -239,6 +245,15 @@ impl SettingsView {
         self.notifications.refresh(&self.state, cx);
         self.emojis.refresh(&self.state, cx);
         self.soundboard.refresh(cx);
+        cx.notify();
+    }
+
+    /// Switches to `page`, loading what it needs.
+    pub fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        if page == Page::Profile {
+            self.refresh_profile(window, cx);
+        }
         cx.notify();
     }
 
@@ -471,9 +486,8 @@ impl SettingsView {
                             .child(title)
                     })),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.page = page;
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.show_page(page, window, cx);
             }))
             .into_any_element()
     }

@@ -109,7 +109,11 @@ impl ThreadPanel {
         })
         .detach();
 
-        let composer = cx.new(|cx| TextInput::new(window, cx).placeholder("Reply in thread"));
+        let composer = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Reply in thread")
+                .multiline(true)
+        });
         cx.subscribe_in(
             &composer,
             window,
@@ -335,12 +339,14 @@ impl ThreadPanel {
             }
             ComposerMode::Reply { event_id, .. } => Self::detach(
                 cx,
-                self.core.send_reply(room, Some(root), event_id, body),
+                self.core
+                    .send_reply(room, Some(root), event_id, body.into()),
                 "sending the reply",
             ),
             ComposerMode::Edit { event_id, .. } => Self::detach(
                 cx,
-                self.core.edit_message(room, Some(root), event_id, body),
+                self.core
+                    .edit_message(room, Some(root), event_id, body.into()),
                 "editing the message",
             ),
         }
@@ -605,7 +611,7 @@ impl ThreadPanel {
             .relations
             .in_reply_to
             .as_ref()
-            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme));
+            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme, cx));
         let chips = actions::reaction_chips(
             ix,
             &event.relations.reactions,
@@ -650,9 +656,18 @@ impl ThreadPanel {
 
         let gutter = if group_start {
             div().w(px(36.)).flex_none().child(
-                Avatar::new(event.sender.name.clone())
-                    .image(event.sender.avatar_url.clone())
-                    .size(AVATAR_SIZE),
+                actions::sender_link(
+                    ElementId::NamedInteger("thread-sender-avatar".into(), ix as u64),
+                    &event.sender,
+                    cx,
+                )
+                .size(AVATAR_SIZE)
+                .child(
+                    Avatar::new(event.sender.name.clone())
+                        .seed(event.sender.id.clone())
+                        .image(event.sender.avatar_url.clone())
+                        .size(AVATAR_SIZE),
+                ),
             )
         } else {
             div().w(px(36.)).flex_none()
@@ -660,11 +675,11 @@ impl ThreadPanel {
         let header = group_start.then(|| {
             h_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(event.sender.name.clone()),
-                )
+                .child(actions::sender_name(
+                    ElementId::NamedInteger("thread-sender".into(), ix as u64),
+                    &event.sender,
+                    cx,
+                ))
                 .child(div().text_xs().text_color(muted).child(time))
         });
 
@@ -750,18 +765,21 @@ impl Render for ThreadPanel {
         let mode_bar = match &self.mode {
             ComposerMode::Send => None,
             ComposerMode::Reply {
-                sender, snippet, ..
-            } => Some((
-                format!("Replying to {sender}"),
-                Some(snippet.clone()).filter(|s| !s.is_empty()),
-            )),
-            ComposerMode::Edit { .. } => Some(("Editing message".to_owned(), None)),
+                sender,
+                sender_id,
+                snippet,
+                ..
+            } => Some(actions::ComposerChip::Reply {
+                name: sender.clone(),
+                color: theme.user_color(sender_id),
+                text: snippet.clone(),
+            }),
+            ComposerMode::Edit { .. } => Some(actions::ComposerChip::Edit),
         }
-        .map(|(label, detail)| {
+        .map(|chip| {
             let view = cx.weak_entity();
             actions::composer_bar(
-                label,
-                detail,
+                chip,
                 move |window, cx| {
                     view.update(cx, |this, cx| this.cancel_mode(window, cx))
                         .ok();

@@ -60,6 +60,9 @@ pub struct CallUiState {
     pub chat_open: bool,
     /// Matrix IDs of the people in each room's call (rooms without one are absent).
     room_calls: HashMap<String, Vec<String>>,
+    /// Why we may not start or join a room's call (rooms where we may are
+    /// absent).
+    blocked: HashMap<String, String>,
     /// Our call, including one that just ended with a message to show.
     pub session: Option<CallSessionView>,
     /// A join that failed, or another problem to tell the user about.
@@ -174,6 +177,17 @@ impl CallUiState {
                 }
                 Vec::new()
             }
+            CallEvent::RoomCallAccess { room_id, blocked } => {
+                match blocked {
+                    Some(reason) => {
+                        self.blocked.insert(room_id, reason);
+                    }
+                    None => {
+                        self.blocked.remove(&room_id);
+                    }
+                }
+                Vec::new()
+            }
             CallEvent::Session(session) => {
                 let sounds = session_sounds(self.session.as_ref(), session.as_ref());
                 if session.as_ref().is_some_and(|new| {
@@ -203,6 +217,19 @@ impl CallUiState {
     /// People currently in `room_id`'s call.
     pub fn participants_in(&self, room_id: &str) -> &[String] {
         self.room_calls.get(room_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// What the room's call button says instead of working, if our power
+    /// level does not let us start or join the call. Never for the call we
+    /// are in: that button leaves it.
+    pub fn call_blocked_in(&self, room_id: &str) -> Option<String> {
+        let reason = self
+            .blocked
+            .get(room_id)
+            .filter(|_| !self.in_call(room_id))?;
+        Some(format!(
+            "{reason} An admin can allow everybody to call in the room settings."
+        ))
     }
 
     /// We are in (or connecting to) the call of `room_id`.
@@ -435,6 +462,28 @@ mod tests {
             video: Vec::new(),
             notice: None,
         }
+    }
+
+    #[test]
+    fn the_call_button_says_why_it_is_blocked() {
+        let mut state = CallUiState::default();
+        let access = |blocked: Option<&str>| CallEvent::RoomCallAccess {
+            room_id: "!a".into(),
+            blocked: blocked.map(str::to_owned),
+        };
+        state.apply(access(Some(
+            "You need permission to start calls in this room.",
+        )));
+        assert_eq!(
+            state.call_blocked_in("!a").as_deref(),
+            Some(
+                "You need permission to start calls in this room. An admin can allow \
+                 everybody to call in the room settings."
+            )
+        );
+        assert_eq!(state.call_blocked_in("!b"), None);
+        state.apply(access(None));
+        assert_eq!(state.call_blocked_in("!a"), None);
     }
 
     #[test]

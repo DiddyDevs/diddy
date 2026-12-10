@@ -12,6 +12,7 @@ type ChangeHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 pub struct Toggle {
     id: ElementId,
     checked: bool,
+    disabled: bool,
     on_change: Option<ChangeHandler>,
 }
 
@@ -20,8 +21,15 @@ impl Toggle {
         Self {
             id: id.into(),
             checked,
+            disabled: false,
             on_change: None,
         }
+    }
+
+    /// Dimmed and ignores clicks.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
@@ -49,7 +57,13 @@ impl RenderOnce for Toggle {
             .h(px(20.))
             .rounded_full()
             .bg(track)
-            .cursor_pointer()
+            .map(|el| {
+                if self.disabled {
+                    el.opacity(0.5)
+                } else {
+                    el.cursor_pointer()
+                }
+            })
             .child(
                 div()
                     .absolute()
@@ -59,7 +73,7 @@ impl RenderOnce for Toggle {
                     .rounded_full()
                     .bg(rgb(0xffffff)),
             );
-        if let Some(handler) = self.on_change {
+        if let Some(handler) = self.on_change.filter(|_| !self.disabled) {
             control = control.on_click(move |_: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 handler(!checked, window, cx)

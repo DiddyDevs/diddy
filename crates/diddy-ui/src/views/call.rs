@@ -332,11 +332,7 @@ impl CallView {
             return;
         }
         self.people.asked.extend(users.iter().cloned());
-        let members = self
-            .state
-            .read(cx)
-            .core()
-            .load_room_members(room_id.to_owned());
+        let members = self.state.read(cx).core().room_members(room_id.to_owned());
         let room_id = room_id.to_owned();
         cx.spawn(async move |this, cx| {
             let Ok(members) = members.await else { return };

@@ -20,7 +20,10 @@ use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size};
 
 /// How often the timer redraws while recording.
-const TICK: Duration = Duration::from_millis(250);
+const TICK: Duration = Duration::from_millis(90);
+
+/// Bars of the live waveform.
+const LIVE_BARS: usize = 26;
 
 pub enum VoiceEvent {
     /// A finished recording to send to `room_id`.
@@ -227,6 +230,12 @@ impl Render for VoiceRecorderButton {
             Phase::Stopping => (None, true),
         };
         let elapsed = recorder.map_or(0, |r| r.elapsed().as_millis() as u64);
+        // The most recent loudness, oldest first; quiet bars while it fills.
+        let mut levels = recorder.map_or_else(Vec::new, |r| r.recent_levels(LIVE_BARS));
+        while levels.len() < LIVE_BARS {
+            levels.insert(0, 0.);
+        }
+        let bar = theme.foreground.opacity(0.55);
         h_flex()
             .id("voice-recorder")
             .flex_none()
@@ -240,13 +249,33 @@ impl Render for VoiceRecorderButton {
                     .hover(move |el| el.bg(hover).text_color(theme.danger))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
-            .child(div().size(px(8.)).rounded_full().bg(theme.danger))
+            .child(
+                div()
+                    .size(px(8.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(theme.danger),
+            )
             .child(
                 div()
                     .min_w(px(36.))
+                    .flex_none()
                     .text_size(px(font_size::BODY))
                     .text_color(theme.foreground)
                     .child(format_duration(elapsed)),
+            )
+            .child(
+                h_flex()
+                    .w(px(LIVE_BARS as f32 * 5.))
+                    .h(px(28.))
+                    .flex_none()
+                    .gap(px(2.))
+                    .justify_end()
+                    .children(levels.into_iter().map(move |level| {
+                        // A floor so silence still draws a dot.
+                        let height = 3. + level.clamp(0., 1.).sqrt() * 22.;
+                        div().w(px(3.)).h(px(height)).rounded_full().bg(bar)
+                    })),
             )
             .child(
                 round(

@@ -6,7 +6,7 @@ use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
 use super::login::{CreateAccount, ResetPassword};
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
-use super::settings::{OpenSettings, SettingsEvent, SettingsView};
+use super::settings::{OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView};
 use super::{LoginView, Workspace};
 use crate::components::{Spinner, v_flex};
 use crate::settings as prefs;
@@ -93,6 +93,24 @@ impl DiddyRoot {
         )
         .detach();
         settings
+    }
+
+    /// Opens the settings, on their first page or on `page`.
+    fn open_settings(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        // Settings are the signed-in user's.
+        if !matches!(self.state.read(cx).session, SessionState::LoggedIn { .. }) {
+            return;
+        }
+        self.settings_open = true;
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_settings_open(true, cx));
+        self.settings.update(cx, |settings, cx| {
+            settings.opened(window, cx);
+            if let Some(page) = page {
+                settings.show_page(page, window, cx);
+            }
+        });
+        cx.notify();
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
@@ -214,16 +232,10 @@ impl Render for DiddyRoot {
             .text_color(theme.foreground)
             .font_family(theme::ui_font())
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                // Settings are the signed-in user's.
-                if !matches!(this.state.read(cx).session, SessionState::LoggedIn { .. }) {
-                    return;
-                }
-                this.settings_open = true;
-                this.workspace
-                    .update(cx, |workspace, cx| workspace.set_settings_open(true, cx));
-                this.settings
-                    .update(cx, |settings, cx| settings.opened(window, cx));
-                cx.notify();
+                this.open_settings(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenProfileSettings, window, cx| {
+                this.open_settings(Some(Page::Profile), window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
                 this.open_connections(window, cx);

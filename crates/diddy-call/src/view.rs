@@ -199,6 +199,12 @@ pub enum CallEvent {
         room_id: String,
         participants: Vec<String>,
     },
+    /// Why we may not start or join a room's call, in words for the user;
+    /// `None` once we may.
+    RoomCallAccess {
+        room_id: String,
+        blocked: Option<String>,
+    },
     /// Our active call, or `None` once it is over.
     Session(Option<CallSessionView>),
 }

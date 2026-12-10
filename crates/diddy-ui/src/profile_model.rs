@@ -1,0 +1,596 @@
+//! Pure logic behind profiles in the UI: the colour of a name, the presence a
+//! profile card shows and what saving the profile editor changes.
+
+use diddy_core::profile::{MAX_LINKS, MAX_SHOWN_BADGES, safe_color};
+use diddy_core::{
+    AvatarUpdate, ImageUpload, Link, Presence, ProfileStatus, ProfileUpdate, UserProfile,
+};
+use gpui::{Hsla, Rgba, rgb};
+
+use crate::theme::Theme;
+
+/// WCAG AA for normal text. A chosen name colour is adjusted until it has it.
+pub const MIN_CONTRAST: f32 = 4.5;
+
+/// Name colours offered in the editor, besides typing a hex value.
+pub const COLOR_PRESETS: [&str; 8] = [
+    "#e5517c", "#e5604d", "#f08a3c", "#f0c060", "#5cc46a", "#4fd1c5", "#5bb6e8", "#9b7bff",
+];
+
+/// A profile colour (`#rgb`, `#rrggbb`, `#rrggbbaa`) as an opaque colour.
+/// Alpha is dropped: a see-through name would be unreadable.
+pub fn parse_color(value: &str) -> Option<Hsla> {
+    let hex = safe_color(value)?;
+    let digits = u32::from_str_radix(hex.get(1..7)?, 16).ok()?;
+    Some(rgb(digits).into())
+}
+
+fn luminance(color: Hsla) -> f32 {
+    let color = Rgba::from(color);
+    let linear = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+/// WCAG contrast ratio of two opaque colours, 1 to 21.
+pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `color`, made lighter (dark theme) or darker (light theme) until text in it
+/// is readable on the timeline and on the profile card. Hue stays.
+fn readable(mut color: Hsla, theme: &Theme) -> Hsla {
+    let step = if theme.dark { 0.02 } else { -0.02 };
+    let enough = |color: Hsla| {
+        [theme.background, theme.popover]
+            .iter()
+            .all(|surface| contrast_ratio(color, *surface) >= MIN_CONTRAST)
+    };
+    while !enough(color) {
+        let next = (color.l + step).clamp(0., 1.);
+        if next == color.l {
+            break;
+        }
+        color.l = next;
+    }
+    color
+}
+
+/// The colour a user's name is written in: the one from their profile, else
+/// the one of the previous client's eight that their ID hashes to.
+pub fn name_color(user_id: &str, profile: Option<&UserProfile>, theme: &Theme) -> Hsla {
+    match profile
+        .and_then(UserProfile::name_color)
+        .and_then(parse_color)
+    {
+        Some(custom) => readable(custom, theme),
+        None => theme.user_color(user_id),
+    }
+}
+
+/// What the dot on a profile card shows. Matrix has no Do Not Disturb, so
+/// Diddy users announce it in their profile; it never overrides "offline".
+pub fn shown_presence(
+    matrix: Option<Presence>,
+    profile: Option<ProfileStatus>,
+) -> Option<Presence> {
+    match (matrix, profile) {
+        (Some(Presence::Invisible), _) => Some(Presence::Invisible),
+        (_, Some(ProfileStatus::Dnd)) => Some(Presence::DoNotDisturb),
+        (matrix, _) => matrix,
+    }
+}
+
+pub fn presence_label(presence: Presence) -> &'static str {
+    match presence {
+        Presence::Online => "Online",
+        Presence::Idle => "Idle",
+        Presence::DoNotDisturb => "Do not disturb",
+        Presence::Invisible => "Offline",
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum PictureEdit {
+    #[default]
+    Keep,
+    Remove,
+    Replace(ImageUpload),
+}
+
+/// The fields of the profile editor.
+#[derive(Clone, Debug, Default)]
+pub struct ProfileForm {
+    pub name: String,
+    /// Hex colour; empty for the automatic colour.
+    pub color: String,
+    pub bio: String,
+    pub pronouns: String,
+    /// One URL per row of the editor.
+    pub links: Vec<String>,
+    /// Ids of the badges shown next to the name, in order.
+    pub shown_badges: Vec<String>,
+    pub avatar: PictureEdit,
+    pub banner: PictureEdit,
+}
+
+/// The inputs are single-line, so line breaks (the old client allows them in
+/// a bio) show as spaces.
+fn one_line(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
+impl ProfileForm {
+    /// The fields as the editor shows the stored profile.
+    pub fn from_profile(profile: &UserProfile) -> Self {
+        let diddy = profile.diddy.as_ref();
+        Self {
+            name: one_line(profile.display_name.as_deref().unwrap_or_default()),
+            color: profile.name_color().unwrap_or_default().to_owned(),
+            bio: one_line(diddy.and_then(|d| d.bio.as_deref()).unwrap_or_default()),
+            pronouns: diddy
+                .and_then(|d| d.about.as_ref())
+                .and_then(|a| a.pronouns.clone())
+                .unwrap_or_default(),
+            links: diddy
+                .map(|d| d.links.iter().map(|link| link.url.clone()).collect())
+                .unwrap_or_default(),
+            shown_badges: diddy.map(|d| d.shown_badges.clone()).unwrap_or_default(),
+            avatar: PictureEdit::Keep,
+            banner: PictureEdit::Keep,
+        }
+    }
+}
+
+/// The links for what is in the editor's rows. Rows that are unchanged keep
+/// their stored kind; empty rows are dropped.
+fn links_of(rows: &[String], stored: &[Link]) -> Result<Vec<Link>, String> {
+    let mut links: Vec<Link> = Vec::new();
+    for url in rows.iter().map(|url| url.trim()).filter(|u| !u.is_empty()) {
+        let link = match stored.iter().find(|link| link.url == url) {
+            Some(link) => link.clone(),
+            None => Link::from_url(url).ok_or_else(|| {
+                format!("“{url}” is not an https address like https://github.com/name.")
+            })?,
+        };
+        if !links.iter().any(|other| other.url == link.url) {
+            links.push(link);
+        }
+    }
+    links.truncate(MAX_LINKS);
+    Ok(links)
+}
+
+fn filled(rows: &[String]) -> Vec<&str> {
+    rows.iter()
+        .map(|row| row.trim())
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+/// What saving `form` changes compared with the `stored` profile; `None` if
+/// nothing. Parts the user did not touch are left exactly as stored, including
+/// a name gradient or line breaks the editor cannot show.
+pub fn profile_update(
+    stored: &UserProfile,
+    form: &ProfileForm,
+    presence: Presence,
+) -> Result<Option<ProfileUpdate>, String> {
+    let initial = ProfileForm::from_profile(stored);
+    let name = form.name.trim();
+    let display_name = (name != initial.name.trim()).then(|| name.to_owned());
+
+    let before = stored.diddy.clone().unwrap_or_default();
+    let mut diddy = before.clone();
+    let color = form.color.trim();
+    if !color.eq_ignore_ascii_case(&initial.color) {
+        if !color.is_empty() && safe_color(color).is_none() {
+            return Err("Enter a colour like #e5517c, or leave it empty.".into());
+        }
+        diddy.set_name_color((!color.is_empty()).then_some(color));
+    }
+    if form.bio.trim() != initial.bio.trim() {
+        diddy.set_bio(&form.bio);
+    }
+    if form.pronouns.trim() != initial.pronouns.trim() {
+        diddy.set_pronouns(&form.pronouns);
+    }
+    if filled(&form.links) != filled(&initial.links) {
+        diddy.links = links_of(&form.links, &before.links)?;
+    }
+    if form.shown_badges != initial.shown_badges {
+        diddy.shown_badges = form.shown_badges.clone();
+    }
+    let banner = match &form.banner {
+        PictureEdit::Keep => None,
+        PictureEdit::Remove => {
+            if diddy.banner_mxc().is_some() {
+                diddy.set_banner(None);
+            }
+            None
+        }
+        PictureEdit::Replace(image) => Some(image.clone()),
+    };
+    let diddy = (diddy != before || banner.is_some()).then(|| {
+        // The status may have changed since the profile was loaded.
+        diddy.status = Some(ProfileStatus::from_presence(presence));
+        diddy
+    });
+    let avatar = match &form.avatar {
+        PictureEdit::Keep => None,
+        PictureEdit::Remove => stored.avatar_url.is_some().then_some(AvatarUpdate::Remove),
+        PictureEdit::Replace(image) => Some(AvatarUpdate::Set(image.clone())),
+    };
+
+    if display_name.is_none() && avatar.is_none() && diddy.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(ProfileUpdate {
+        display_name,
+        avatar,
+        banner,
+        diddy,
+    }))
+}
+
+/// How the profile will look with the unsaved text fields of `form`, for the
+/// preview. Pictures that were picked but not uploaded are not part of it.
+pub fn preview_profile(stored: &UserProfile, form: &ProfileForm) -> UserProfile {
+    let mut profile = stored.clone();
+    let name = form.name.trim();
+    profile.display_name = (!name.is_empty()).then(|| name.to_owned());
+    let mut diddy = profile.diddy.take().unwrap_or_default();
+    let color = form.color.trim();
+    if !color.eq_ignore_ascii_case(&ProfileForm::from_profile(stored).color) {
+        diddy.set_name_color((!color.is_empty()).then_some(color));
+    }
+    diddy.set_bio(&form.bio);
+    diddy.set_pronouns(&form.pronouns);
+    // A half-typed address is left out until it is one.
+    diddy.links = form
+        .links
+        .iter()
+        .filter_map(|url| Link::from_url(url))
+        .collect();
+    diddy.shown_badges = form.shown_badges.clone();
+    if matches!(form.banner, PictureEdit::Remove) {
+        diddy.set_banner(None);
+    }
+    profile.diddy = Some(diddy);
+    if matches!(form.avatar, PictureEdit::Remove) {
+        profile.avatar_url = None;
+    }
+    // Shown badges first, in the chosen order.
+    profile.badges.sort_by_key(|badge| {
+        form.shown_badges
+            .iter()
+            .position(|id| *id == badge.id)
+            .unwrap_or(usize::MAX)
+    });
+    profile
+}
+
+/// Shows or hides a badge next to the name. `false` if no more fit.
+pub fn toggle_badge(shown: &mut Vec<String>, id: &str) -> bool {
+    if let Some(at) = shown.iter().position(|other| other == id) {
+        shown.remove(at);
+    } else if shown.len() < MAX_SHOWN_BADGES {
+        shown.push(id.to_owned());
+    } else {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use diddy_core::profile::Gradient;
+    use diddy_core::{Badge, DiddyProfile};
+
+    use super::*;
+    use crate::theme::brand;
+
+    fn themes() -> [Theme; 2] {
+        [Theme::light(Some(brand())), Theme::dark(Some(brand()))]
+    }
+
+    fn with_color(color: &str) -> UserProfile {
+        let mut diddy = DiddyProfile::default();
+        diddy.set_name_color(Some(color));
+        UserProfile {
+            user_id: "@alice:example.org".into(),
+            diddy: Some(diddy),
+            ..UserProfile::default()
+        }
+    }
+
+    #[test]
+    fn parses_profile_colours() {
+        assert_eq!(parse_color("#ff0000"), Some(rgb(0xff0000).into()));
+        assert_eq!(parse_color(" #F00 "), Some(rgb(0xff0000).into()));
+        // Alpha is dropped.
+        assert_eq!(parse_color("#ff000000"), Some(rgb(0xff0000).into()));
+        for bad in [
+            "",
+            "red",
+            "ff0000",
+            "#ff00",
+            "#ggg",
+            "url(x)",
+            "#ff0000ff00",
+        ] {
+            assert_eq!(parse_color(bad), None, "{bad}");
+        }
+        for preset in COLOR_PRESETS {
+            assert!(parse_color(preset).is_some(), "{preset}");
+        }
+    }
+
+    #[test]
+    fn contrast_ratio_follows_wcag() {
+        let (black, white) = (rgb(0x000000).into(), rgb(0xffffff).into());
+        assert!((contrast_ratio(black, white) - 21.).abs() < 0.01);
+        assert!((contrast_ratio(white, black) - 21.).abs() < 0.01);
+        assert!((contrast_ratio(white, white) - 1.).abs() < 0.01);
+    }
+
+    #[test]
+    fn custom_colours_are_made_readable() {
+        for theme in themes() {
+            for color in ["#000000", "#ffffff", "#ffff00", "#000080", "#18181b"]
+                .into_iter()
+                .chain(COLOR_PRESETS)
+            {
+                let profile = with_color(color);
+                let shown = name_color(&profile.user_id, Some(&profile), &theme);
+                for surface in [theme.background, theme.popover] {
+                    let ratio = contrast_ratio(shown, surface);
+                    assert!(
+                        ratio >= MIN_CONTRAST,
+                        "{color} dark={} ratio={ratio}",
+                        theme.dark
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn readable_custom_colours_are_kept() {
+        let [light, dark] = themes();
+        let navy = with_color("#1e3a8a");
+        assert_eq!(
+            name_color(&navy.user_id, Some(&navy), &light),
+            parse_color("#1e3a8a").unwrap()
+        );
+        let yellow = with_color("#fde047");
+        assert_eq!(
+            name_color(&yellow.user_id, Some(&yellow), &dark),
+            parse_color("#fde047").unwrap()
+        );
+    }
+
+    #[test]
+    fn without_a_custom_colour_the_colour_of_the_id_applies() {
+        let plain = UserProfile::default();
+        let user = "@carol:example.org";
+        for theme in themes() {
+            for profile in [None, Some(&plain)] {
+                assert_eq!(name_color(user, profile, &theme), theme.user_color(user));
+            }
+        }
+    }
+
+    #[test]
+    fn gradient_names_use_the_first_colour() {
+        let [_, dark] = themes();
+        let mut profile = with_color("#fde047");
+        let style = profile
+            .diddy
+            .as_mut()
+            .and_then(|d| d.name_style.as_mut())
+            .unwrap();
+        style.gradient = Some(Gradient {
+            from: "#86efac".into(),
+            to: "#0000ff".into(),
+            angle: None,
+        });
+        assert_eq!(
+            name_color(&profile.user_id, Some(&profile), &dark),
+            parse_color("#86efac").unwrap()
+        );
+    }
+
+    #[test]
+    fn dnd_comes_from_the_profile_but_offline_wins() {
+        let dnd = Some(ProfileStatus::Dnd);
+        assert_eq!(
+            shown_presence(Some(Presence::Idle), dnd),
+            Some(Presence::DoNotDisturb)
+        );
+        assert_eq!(shown_presence(None, dnd), Some(Presence::DoNotDisturb));
+        assert_eq!(
+            shown_presence(Some(Presence::Invisible), dnd),
+            Some(Presence::Invisible)
+        );
+        assert_eq!(
+            shown_presence(Some(Presence::Idle), Some(ProfileStatus::Online)),
+            Some(Presence::Idle)
+        );
+        assert_eq!(shown_presence(None, Some(ProfileStatus::Online)), None);
+    }
+
+    fn stored() -> UserProfile {
+        let mut profile = with_color("#ff00aa");
+        profile.display_name = Some("Alice".into());
+        profile.avatar_url = Some("mxc://example.org/avatar".into());
+        let diddy = profile.diddy.as_mut().unwrap();
+        diddy.bio = Some("line one\nline two".into());
+        diddy.set_banner(Some("mxc://example.org/banner"));
+        diddy.links = vec![Link {
+            kind: "web".into(),
+            url: "https://github.com/alice".into(),
+        }];
+        profile
+    }
+
+    fn update_of(profile: &UserProfile, form: &ProfileForm) -> ProfileUpdate {
+        profile_update(profile, form, Presence::Online)
+            .unwrap()
+            .expect("something changed")
+    }
+
+    #[test]
+    fn an_untouched_form_saves_nothing() {
+        for profile in [stored(), UserProfile::default()] {
+            let mut form = ProfileForm::from_profile(&profile);
+            // The editor always has an empty row to add a link in.
+            form.links.push(String::new());
+            assert!(
+                profile_update(&profile, &form, Presence::Online)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_name_does_not_rewrite_the_diddy_profile() {
+        let profile = stored();
+        let mut form = ProfileForm::from_profile(&profile);
+        form.name = "  Alicia ".into();
+        let update = update_of(&profile, &form);
+        assert_eq!(update.display_name.as_deref(), Some("Alicia"));
+        assert!(update.diddy.is_none());
+        assert!(update.avatar.is_none() && update.banner.is_none());
+    }
+
+    #[test]
+    fn changing_one_field_keeps_the_others() {
+        let profile = stored();
+        let mut form = ProfileForm::from_profile(&profile);
+        form.color = "#00ff00".into();
+        let update = profile_update(&profile, &form, Presence::DoNotDisturb)
+            .unwrap()
+            .unwrap();
+        let diddy = update.diddy.unwrap();
+        assert_eq!(diddy.name_color(), Some("#00ff00"));
+        assert_eq!(diddy.bio.as_deref(), Some("line one\nline two"));
+        assert_eq!(diddy.banner_mxc(), Some("mxc://example.org/banner"));
+        assert_eq!(diddy.links[0].kind, "web");
+        assert_eq!(diddy.status, Some(ProfileStatus::Dnd));
+        assert!(update.display_name.is_none());
+    }
+
+    #[test]
+    fn colour_bio_banner_and_picture_can_be_cleared() {
+        let profile = stored();
+        let mut form = ProfileForm::from_profile(&profile);
+        form.color = String::new();
+        form.bio = "  ".into();
+        form.links = vec![String::new()];
+        form.banner = PictureEdit::Remove;
+        form.avatar = PictureEdit::Remove;
+        let update = update_of(&profile, &form);
+        assert!(matches!(update.avatar, Some(AvatarUpdate::Remove)));
+        let diddy = update.diddy.unwrap();
+        assert_eq!(diddy.name_color(), None);
+        assert_eq!(diddy.bio, None);
+        assert_eq!(diddy.banner_mxc(), None);
+        assert!(diddy.links.is_empty());
+    }
+
+    #[test]
+    fn removing_a_picture_that_is_not_there_saves_nothing() {
+        let profile = UserProfile::default();
+        let form = ProfileForm {
+            avatar: PictureEdit::Remove,
+            ..ProfileForm::from_profile(&profile)
+        };
+        assert!(
+            profile_update(&profile, &form, Presence::Online)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn new_links_get_a_kind_and_bad_ones_are_refused() {
+        let profile = stored();
+        let mut form = ProfileForm::from_profile(&profile);
+        form.links.push("gitlab.com/alice".into());
+        let links = update_of(&profile, &form).diddy.unwrap().links;
+        assert_eq!(links.len(), 2);
+        // The stored one keeps its kind, whatever its host says.
+        assert_eq!(links[0].kind, "web");
+        assert_eq!(links[1].kind, "gitlab");
+
+        form.links.push("http://insecure.example".into());
+        assert!(profile_update(&profile, &form, Presence::Online).is_err());
+    }
+
+    #[test]
+    fn a_new_banner_comes_with_the_stored_profile() {
+        let profile = stored();
+        let mut form = ProfileForm::from_profile(&profile);
+        let image = ImageUpload::from_bytes(b"GIF89a....".to_vec()).unwrap();
+        form.banner = PictureEdit::Replace(image);
+        let update = update_of(&profile, &form);
+        assert!(update.banner.is_some());
+        // Without it the core would write a profile with only the banner.
+        assert_eq!(update.diddy.unwrap().name_color(), Some("#ff00aa"));
+    }
+
+    #[test]
+    fn an_invalid_colour_is_refused() {
+        let profile = stored();
+        let mut form = ProfileForm::from_profile(&profile);
+        form.color = "pink".into();
+        assert!(profile_update(&profile, &form, Presence::Online).is_err());
+    }
+
+    #[test]
+    fn at_most_four_badges_can_be_shown() {
+        let mut shown = Vec::new();
+        for id in ["a", "b", "c", "d"] {
+            assert!(toggle_badge(&mut shown, id));
+        }
+        assert!(!toggle_badge(&mut shown, "e"));
+        assert!(toggle_badge(&mut shown, "b"));
+        assert!(toggle_badge(&mut shown, "e"));
+        assert_eq!(shown, ["a", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn the_preview_shows_the_unsaved_fields() {
+        let mut profile = stored();
+        let badge = |id: &str| Badge {
+            id: id.into(),
+            name: id.into(),
+            emoji: None,
+            image_mxc: None,
+            color: None,
+            given_by: None,
+        };
+        profile.badges = vec![badge("g.one"), badge("g.two")];
+        let mut form = ProfileForm::from_profile(&profile);
+        form.name = "Alicia".into();
+        form.color = "#00ff00".into();
+        form.bio = "new".into();
+        form.shown_badges = vec!["g.two".into()];
+        form.banner = PictureEdit::Remove;
+        let preview = preview_profile(&profile, &form);
+        assert_eq!(preview.name(), "Alicia");
+        assert_eq!(preview.name_color(), Some("#00ff00"));
+        assert_eq!(preview.badges[0].id, "g.two");
+        let diddy = preview.diddy.unwrap();
+        assert_eq!(diddy.bio.as_deref(), Some("new"));
+        assert_eq!(diddy.banner_mxc(), None);
+    }
+}
