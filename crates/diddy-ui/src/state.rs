@@ -89,10 +89,20 @@ pub struct AppState {
     threads: Option<(String, Rc<RoomThreads>)>,
 }
 
-/// Whether `now` has an invitation that `before` did not.
-fn has_new_invite(before: &[InviteSummary], now: &[InviteSummary]) -> bool {
+/// How many invitations `now` has that `before` did not.
+fn new_invite_count(before: &[InviteSummary], now: &[InviteSummary]) -> usize {
     now.iter()
-        .any(|invite| before.iter().all(|old| old.room_id != invite.room_id))
+        .filter(|invite| before.iter().all(|old| old.room_id != invite.room_id))
+        .count()
+}
+
+/// Title and body of the system notification for `count` new invitations,
+/// worded like the previous client's.
+fn invite_notification(count: usize) -> (String, String) {
+    (
+        "Invitation".to_owned(),
+        format!("You have {count} new invitation request."),
+    )
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -500,13 +510,20 @@ impl AppState {
                 if invites.is_empty() && self.rail == RailSelection::Invites {
                     self.rail = RailSelection::default();
                 }
+                let new = new_invite_count(&self.invites, &invites);
                 if self.invites_loaded
-                    && has_new_invite(&self.invites, &invites)
+                    && new > 0
                     && !self.session_expired
                     && self.core.call_alerts_allowed()
-                    && let Some(audio) = cx.try_global::<Audio>()
                 {
-                    audio.player.play(AppSound::Invitation);
+                    let (title, body) = invite_notification(new);
+                    desktop::show_invite_notification(title, body, cx);
+                    if let Some(audio) = cx.try_global::<Audio>() {
+                        audio.player.play(AppSound::Invitation);
+                    }
+                } else if invites.len() < self.invites.len() {
+                    // Accepted or declined, here or elsewhere: the notice is stale.
+                    desktop::dismiss_invite_notification(cx);
                 }
                 self.invites_loaded = true;
                 self.invites = invites;
@@ -661,16 +678,31 @@ mod tests {
 
     #[test]
     fn only_an_invitation_not_seen_before_is_news() {
-        let (a, b) = (invite("!a:x"), invite("!b:x"));
-        assert!(has_new_invite(&[], std::slice::from_ref(&a)));
-        assert!(has_new_invite(
-            std::slice::from_ref(&a),
-            &[a.clone(), b.clone()]
-        ));
-        assert!(!has_new_invite(
-            &[a.clone(), b.clone()],
-            std::slice::from_ref(&a)
-        ));
-        assert!(!has_new_invite(&[a], &[]));
+        let (a, b, c) = (invite("!a:x"), invite("!b:x"), invite("!c:x"));
+        assert_eq!(new_invite_count(&[], std::slice::from_ref(&a)), 1);
+        assert_eq!(
+            new_invite_count(std::slice::from_ref(&a), &[a.clone(), b.clone(), c]),
+            2
+        );
+        assert_eq!(
+            new_invite_count(&[a.clone(), b.clone()], std::slice::from_ref(&a)),
+            0
+        );
+        assert_eq!(new_invite_count(&[a], &[]), 0);
+    }
+
+    #[test]
+    fn invite_notification_is_worded_like_the_previous_client() {
+        assert_eq!(
+            invite_notification(1),
+            (
+                "Invitation".to_owned(),
+                "You have 1 new invitation request.".to_owned()
+            )
+        );
+        assert_eq!(
+            invite_notification(3).1,
+            "You have 3 new invitation request."
+        );
     }
 }
