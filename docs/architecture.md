@@ -103,7 +103,7 @@ code:
 [`diddy_ui::init`](../crates/diddy-ui/src/lib.rs) and registered as a global.
 It owns the event pump (a task draining the channel into
 `AppState::apply`), the current session/room/spaces/presence/verification
-state and the call UI state. `Timeline` and `Typing` events are re-emitted
+state, the profiles loaded so far and the call UI state. `Timeline` and `Typing` events are re-emitted
 through GPUI's `EventEmitter<CoreEvent>` so
 [`TimelineView`](../crates/diddy-ui/src/views/timeline.rs) can apply them
 incrementally; every other event mutates the entity and calls `cx.notify()`.
@@ -345,6 +345,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/service/register.rs`](../crates/diddy-core/src/service/register.rs) — Registration: UIAA flow handling (token, terms, captcha/e-mail fallback), browser-signup fallback, username normalisation.
 - [`src/service/timelines.rs`](../crates/diddy-core/src/service/timelines.rs) — Room timelines: build/cache (LRU 3), open/close, back-pagination, read receipts (debounced), typing, send/retry/abort.
 - [`src/service/message_actions.rs`](../crates/diddy-core/src/service/message_actions.rs) — Replies, edits, deletions, reactions and threads as `Core` commands; open/close/paginate the thread timeline (`CoreEvent::Thread`), room permissions.
+- [`src/service/profiles.rs`](../crates/diddy-core/src/service/profiles.rs) — Profiles as `Core` commands: load (`CoreEvent::Profile`), strict load for editing, save the own profile to account data and options rooms, mirror the presence into it, fetch another user's presence.
 - [`src/events.rs`](../crates/diddy-core/src/events.rs) — `CoreEvent` and the plain-data summaries (`RoomSummary`, `SpaceSummary`, `SessionState`, `SyncState`, `UserPresence`).
 - [`src/paths.rs`](../crates/diddy-core/src/paths.rs) — `AppPaths`: data directory and the locations of every persisted file.
 - [`src/session.rs`](../crates/diddy-core/src/session.rs) — `StoredSession`, `session.json` load/save/remove with keychain integration and atomic writes.
@@ -356,6 +357,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/message_actions.rs`](../crates/diddy-core/src/message_actions.rs) — Plain-data `MessageRelations` on each event: grouped reactions, reply previews, thread summaries, edit/delete eligibility and power-level checks.
 - [`src/notifications.rs`](../crates/diddy-core/src/notifications.rs) — Push-rule notification handler: live/own/dedup/focus filters, title/body building.
 - [`src/presence.rs`](../crates/diddy-core/src/presence.rs) — Presence presets ↔ Matrix states (DND as `unavailable` + account-data marker), persisted settings.
+- [`src/profile.rs`](../crates/diddy-core/src/profile.rs) — The `app.diddy.profile` format of the previous client: parse/sanitise/serialise, badge trust rules, profile cache. See [profiles.md](profiles.md).
 - [`src/media.rs`](../crates/diddy-core/src/media.rs) — Authenticated media/thumbnail fetches with a 64 MiB process-wide LRU byte cache.
 - [`src/media_message.rs`](../crates/diddy-core/src/media_message.rs) — Images, stickers, video, audio and files: SDK→DTO conversion, preview choice, upload preparation (size limit, thumbnail, blurhash), `fetch_media_source` and `send_attachment`.
 - [`src/encryption.rs`](../crates/diddy-core/src/encryption.rs) — Plain-data encryption model: status enums, verification stages, recovery-key helpers, QR image, cancel messages.
@@ -367,13 +369,14 @@ One line per file. Paths are relative to the repository root.
 ### `crates/diddy-ui` (GPUI front end)
 
 - [`src/lib.rs`](../crates/diddy-ui/src/lib.rs) — `init` (settings, theme, `AppState`, settings→core push), main window open/show, quit-handles-call.
-- [`src/state.rs`](../crates/diddy-ui/src/state.rs) — `AppState` entity: event pump, `apply` for every `CoreEvent`, room/rail selection, focused room.
+- [`src/state.rs`](../crates/diddy-ui/src/state.rs) — `AppState` entity: event pump, `apply` for every `CoreEvent`, room/rail selection, focused room, loaded profiles.
 - [`src/settings.rs`](../crates/diddy-ui/src/settings.rs) — `SettingsStore` global: load, edit-and-save, theme re-apply, window refresh.
 - [`src/theme.rs`](../crates/diddy-ui/src/theme.rs) — Light/dark palettes, accent colours, system-appearance following, rem size for font scaling.
 - [`src/rail.rs`](../crates/diddy-ui/src/rail.rs) — Pure rail/room-list logic: selection validity, list rows, unread aggregation, Matrix-ID shape check.
 - [`src/timeline_model.rs`](../crates/diddy-ui/src/timeline_model.rs) — Pure timeline view-model: diff application, row bookkeeping, grouping, receipt collapsing, typing sentences, date labels, `TypingNotifier`.
 - [`src/message_model.rs`](../crates/diddy-ui/src/message_model.rs) — Pure view-model for message actions: composer modes (reply/edit), last editable message, reaction tooltips, available actions.
-- [`src/images.rs`](../crates/diddy-ui/src/images.rs) — Decoded-image cache per MXC URI and size; fetches thumbnails through the core, sniffs the format from bytes.
+- [`src/profile_model.rs`](../crates/diddy-ui/src/profile_model.rs) — Pure profile logic: sender name colours (custom with minimum contrast, else Cinny's palette), shown presence, what the edit dialog saves.
+- [`src/images.rs`](../crates/diddy-ui/src/images.rs) — Decoded-image cache per MXC URI and size; fetches thumbnails and profile banners through the core, sniffs the format from bytes.
 - [`src/media_cache.rs`](../crates/diddy-ui/src/media_cache.rs) — Decoded timeline pictures and blurhash placeholders, and the state of "Save" downloads.
 - [`src/media_model.rs`](../crates/diddy-ui/src/media_model.rs) — Pure helpers for media: box sizes, labels, upload progress, safe file names.
 - [`src/audio.rs`](../crates/diddy-ui/src/audio.rs) — `Audio` global wrapping the `diddy-audio` player and soundboard.
@@ -403,11 +406,14 @@ One line per file. Paths are relative to the repository root.
 - [`src/views/root.rs`](../crates/diddy-ui/src/views/root.rs) — `DiddyRoot`: switches between login, registration, workspace and the settings overlay; window title and focus handling.
 - [`src/views/login.rs`](../crates/diddy-ui/src/views/login.rs) — Password login form.
 - [`src/views/register.rs`](../crates/diddy-ui/src/views/register.rs) — Registration wizard UI driven by `RegistrationStep`s.
-- [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, security, sign out).
+- [`src/views/sidebar.rs`](../crates/diddy-ui/src/views/sidebar.rs) — Space rail, room list (with sub-space headers), new-DM form, account footer (presence menu, profile, security, sign out).
 - [`src/views/timeline.rs`](../crates/diddy-ui/src/views/timeline.rs) — The message list: virtual list, snapshot/diff application, pagination, read receipts, typing line, rich text.
 - [`src/views/workspace.rs`](../crates/diddy-ui/src/views/workspace.rs) — Sidebar + timeline + composer layout; sending, typing notices, emoji picker, banners.
 - [`src/views/workspace/actions.rs`](../crates/diddy-ui/src/views/workspace/actions.rs) — Reply/edit composer modes, Up to edit the last message, delete confirmation, opening the thread panel.
-- [`src/views/message_actions.rs`](../crates/diddy-ui/src/views/message_actions.rs) — Hover bar with quick reactions, message context menu, reaction chips, reply quote, thread summary; shared by timeline and thread panel.
+- [`src/views/workspace/profiles.rs`](../crates/diddy-ui/src/views/workspace/profiles.rs) — Opening and closing the profile card and the profile editor.
+- [`src/views/profile_card.rs`](../crates/diddy-ui/src/views/profile_card.rs) — Profile card: banner, avatar, coloured name, presence, badges, bio; message, copy user ID, edit.
+- [`src/views/edit_profile.rs`](../crates/diddy-ui/src/views/edit_profile.rs) — "Edit profile" dialog: display name, name colour, avatar, banner, bio.
+- [`src/views/message_actions.rs`](../crates/diddy-ui/src/views/message_actions.rs) — Clickable sender name (in the profile colour) and avatar, hover bar with quick reactions, message context menu, reaction chips, reply quote, thread summary; shared by timeline and thread panel.
 - [`src/views/thread_panel.rs`](../crates/diddy-ui/src/views/thread_panel.rs) — Right-hand thread panel with its own message list and composer.
 - [`src/views/media_message.rs`](../crates/diddy-ui/src/views/media_message.rs) — Pictures and file cards in the room timeline and thread panel, with upload progress.
 - [`src/views/image_viewer.rs`](../crates/diddy-ui/src/views/image_viewer.rs) — Full-size picture overlay.

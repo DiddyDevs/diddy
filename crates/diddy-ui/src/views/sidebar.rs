@@ -2,7 +2,7 @@
 
 use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary, SyncState};
 use gpui::prelude::*;
-use gpui::{ElementId, Entity, FontWeight, SharedString, Window, div, px, svg};
+use gpui::{ElementId, Entity, EventEmitter, FontWeight, SharedString, Window, div, px, svg};
 
 use super::SecurityCenter;
 use crate::assets::LOGO_MARK;
@@ -15,6 +15,11 @@ use crate::theme::{ActiveTheme as _, Theme};
 
 const RAIL_WIDTH: f32 = 64.;
 const LIST_WIDTH: f32 = 240.;
+
+/// What the sidebar asks of the workspace, which owns the dialogs.
+pub enum SidebarEvent {
+    OpenOwnProfile,
+}
 
 pub struct Sidebar {
     state: Entity<AppState>,
@@ -30,6 +35,8 @@ pub struct Sidebar {
     /// Typed but not yet sent; applied when the menu closes or a state is picked.
     pending_status: Option<String>,
 }
+
+impl EventEmitter<SidebarEvent> for Sidebar {}
 
 impl Sidebar {
     pub fn new(
@@ -105,6 +112,14 @@ impl Sidebar {
             }
         })
         .detach();
+    }
+
+    fn open_profile(&mut self, cx: &mut Context<Self>) {
+        if self.status_menu.take().is_some() {
+            self.apply_status(None, cx);
+            cx.notify();
+        }
+        cx.emit(SidebarEvent::OpenOwnProfile);
     }
 
     /// Warns first if signing out would lose the encrypted history.
@@ -498,7 +513,7 @@ impl Sidebar {
         };
         let own = state.own_presence.clone();
         let own_avatar = state.own_avatar_url.clone();
-        h_flex()
+        v_flex()
             .p_3()
             .gap_2()
             .border_t_1()
@@ -506,7 +521,7 @@ impl Sidebar {
             .child(
                 h_flex()
                     .id("own-status")
-                    .flex_1()
+                    .w_full()
                     .min_w_0()
                     .gap_2()
                     .rounded_md()
@@ -535,17 +550,27 @@ impl Sidebar {
                     ),
             )
             .child(
-                Button::new("security", "Security")
-                    .ghost()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.security
-                            .update(cx, |security, cx| security.open_panel(window, cx));
-                    })),
-            )
-            .child(
-                Button::new("logout", "Sign out")
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("own-profile", "Profile")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| this.open_profile(cx))),
+                    )
+                    .child(
+                        Button::new("security", "Security")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.security
+                                    .update(cx, |security, cx| security.open_panel(window, cx));
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("logout", "Sign out")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
+                    ),
             )
     }
 }
@@ -573,7 +598,7 @@ impl Render for Sidebar {
             .children(
                 self.status_menu
                     .clone()
-                    .map(|menu| div().absolute().bottom(px(60.)).left(px(8.)).child(menu)),
+                    .map(|menu| div().absolute().bottom(px(100.)).left(px(8.)).child(menu)),
             )
     }
 }

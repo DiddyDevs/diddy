@@ -7,6 +7,7 @@ use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
+use super::sidebar::SidebarEvent;
 use super::timeline::TimelineView;
 use super::{CallPanel, SecurityCenter, Sidebar, call};
 use crate::components::{Avatar, Button, InputEvent, TextInput, h_flex, v_flex};
@@ -16,6 +17,7 @@ use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
+mod profiles;
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -35,6 +37,8 @@ pub struct Workspace {
     attachments: Entity<Attachments>,
     /// The full-size picture overlay, open while the user looks at one.
     viewer: Option<Entity<ImageViewer>>,
+    /// A profile card or the profile editor.
+    profile_dialog: Option<profiles::ProfileDialog>,
 }
 
 impl Workspace {
@@ -71,6 +75,12 @@ impl Workspace {
         cx.observe(&security, |_, _, cx| cx.notify()).detach();
         let timeline = cx.new(|cx| TimelineView::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(security.clone(), window, cx));
+        cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, SidebarEvent::OpenOwnProfile, window, cx| this.open_own_profile(window, cx),
+        )
+        .detach();
 
         let call_panel = cx.new(CallPanel::new);
         cx.subscribe_in(
@@ -123,6 +133,7 @@ impl Workspace {
             message_ui: Default::default(),
             attachments,
             viewer: None,
+            profile_dialog: None,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -342,6 +353,7 @@ impl Render for Workspace {
             // Dialogs fill the whole workspace, so they come last.
             .child(self.security.clone())
             .children(self.render_delete_dialog(cx))
+            .children(self.render_profile_dialog())
             .children(self.viewer.clone())
     }
 }

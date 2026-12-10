@@ -87,6 +87,25 @@ impl Core {
             )),
         )
     }
+    /// Fetches a downscaled copy that keeps the aspect ratio, for wide
+    /// pictures such as profile banners. Not rounded like square thumbnails;
+    /// pass one of the sizes servers pre-generate (e.g. 800x600).
+    pub fn fetch_scaled_thumbnail(
+        &self,
+        mxc_uri: String,
+        width: u32,
+        height: u32,
+    ) -> CoreFuture<Arc<Vec<u8>>> {
+        self.fetch_cached(
+            mxc_uri,
+            format!("scale:{width}x{height}"),
+            MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+                Method::Scale,
+                UInt::from(width),
+                UInt::from(height),
+            )),
+        )
+    }
     pub fn fetch_media(&self, mxc_uri: String) -> CoreFuture<Arc<Vec<u8>>> {
         self.fetch_cached(mxc_uri, "file".into(), MediaFormat::File)
     }

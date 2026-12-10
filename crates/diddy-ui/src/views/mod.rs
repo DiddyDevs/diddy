@@ -1,10 +1,12 @@
 mod attachments;
 mod call;
 mod call_devices;
+mod edit_profile;
 mod image_viewer;
 mod login;
 mod media_message;
 mod message_actions;
+mod profile_card;
 mod register;
 mod root;
 mod security;

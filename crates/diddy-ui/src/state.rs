@@ -1,8 +1,11 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Instant;
 
+use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
     Core, CoreEvent, EncryptionStatus, PresenceSettings, RoomSummary, SessionState, SpaceSummary,
-    SyncState, UserPresence, VerificationFlow, VerificationStage,
+    SyncState, UserPresence, UserProfile, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global};
@@ -23,6 +26,10 @@ pub struct AppState {
     pub rooms: Vec<RoomSummary>,
     pub presences: HashMap<String, UserPresence>,
     pub own_presence: PresenceSettings,
+    /// Profiles loaded so far, by user id.
+    pub profiles: HashMap<String, Arc<UserProfile>>,
+    /// When each profile was last asked for, so rendering does not ask again.
+    profile_requests: HashMap<String, Instant>,
     /// MXC URI of the user's own avatar, fetched after signing in.
     pub own_avatar_url: Option<String>,
     pub selected_room: Option<String>,
@@ -78,6 +85,8 @@ impl AppState {
             rooms: Vec::new(),
             presences: HashMap::new(),
             own_presence: PresenceSettings::default(),
+            profiles: HashMap::new(),
+            profile_requests: HashMap::new(),
             own_avatar_url: None,
             selected_room: None,
             session_expired: false,
@@ -100,6 +109,44 @@ impl AppState {
 
     pub fn core(&self) -> &Core {
         &self.core
+    }
+
+    /// The signed-in user.
+    pub fn own_user_id(&self) -> Option<&str> {
+        match &self.session {
+            SessionState::LoggedIn { user_id, .. } => Some(user_id),
+            _ => None,
+        }
+    }
+
+    pub fn profile(&self, user_id: &str) -> Option<&UserProfile> {
+        self.profiles.get(user_id).map(Arc::as_ref)
+    }
+
+    /// Asks for a profile unless that happened recently. Cheap enough to call
+    /// while rendering; the answer arrives as `CoreEvent::Profile`.
+    pub fn ensure_profile(&mut self, user_id: &str, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self
+            .profile_requests
+            .get(user_id)
+            .is_some_and(|at| now.duration_since(*at) < PROFILE_TTL)
+        {
+            return;
+        }
+        self.profile_requests.insert(user_id.to_owned(), now);
+        self.request_profile(user_id.to_owned(), false, cx);
+    }
+
+    /// Loads a profile; `force` skips the core's cache.
+    pub fn request_profile(&self, user_id: String, force: bool, cx: &mut Context<Self>) {
+        let request = self.core.request_profile(user_id, force);
+        cx.background_spawn(async move {
+            if let Err(err) = request.await {
+                tracing::warn!("loading a profile failed: {err:#}");
+            }
+        })
+        .detach();
     }
 
     pub fn selected_room(&self) -> Option<&RoomSummary> {
@@ -176,6 +223,8 @@ impl AppState {
                     self.dismissed_verifications.clear();
                     self.presences.clear();
                     self.own_presence = PresenceSettings::default();
+                    self.profiles.clear();
+                    self.profile_requests.clear();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
                 }
@@ -267,6 +316,14 @@ impl AppState {
             CoreEvent::OwnPresence(settings) => self.own_presence = settings,
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
+            }
+            CoreEvent::Profile { user_id, profile } => {
+                // No avatar can also mean the server did not answer, so the
+                // known one stays.
+                if self.own_user_id() == Some(user_id.as_str()) && profile.avatar_url.is_some() {
+                    self.own_avatar_url = profile.avatar_url.clone();
+                }
+                self.profiles.insert(user_id, profile);
             }
             CoreEvent::Timeline { .. } | CoreEvent::Typing { .. } | CoreEvent::Thread { .. } => {
                 // Nothing else observes these, so skip the notify below.

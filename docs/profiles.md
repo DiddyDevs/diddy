@@ -98,12 +98,30 @@ future are ignored.
   message mode and (via the SDK) encrypted rooms. Data from users who left the
   room is ignored. Cached 5 minutes per user (`profile.rs:ProfileCache`);
   invalidated on own writes or `Core::request_profile(user, force=true)`.
+  At most four profiles load at once.
+* The edit dialog reads with `Core::load_own_profile`, which fails instead of
+  returning a partial profile: saving on top of one would delete the rest.
 * Write: account data first, then every options room (state or message mode as
   above). Without any options room the profile exists only in the account data:
   other people cannot see it (the old client behaves the same).
 * Format code and trust rules: `crates/diddy-core/src/profile.rs` (with tests
   built from samples of the old client; `owner_tags_match_the_old_client` uses
   values computed with the old `ownerTag`).
+
+## In the UI
+
+* **Sender names** in the timeline and thread panel use the profile colour,
+  lightened or darkened until it reaches a 4.5:1 contrast. Without one, the
+  old client's palette applies (`cinny/src/util/colorMXID.js`,
+  `cinny/src/index.css:--mx-uc-1..8`), so people keep their colour. A profile is
+  requested when the sender first scrolls into view.
+* **Profile card** (click a sender, or "Profile" in the sidebar): banner (or
+  the card colours), avatar, name, user ID, presence, badges, bio; "Message",
+  "Copy user ID", and "Edit profile" on the own card. Sliding sync delivers no
+  presence, so the card asks for it when it opens; Do Not Disturb of others
+  comes from the `status` in their profile.
+* **Edit profile**: display name, name colour (presets or hex), avatar, banner,
+  bio.
 
 ## Limitations
 
@@ -112,4 +130,12 @@ future are ignored.
 * No re-announce of message-mode data for members joining later (old client:
   `profiles.ts:announceProfile`), and no options room is created automatically.
 * Name gradients, fonts, effects, nameplate, frame and effect layers are kept
-  but not drawn.
+  but not drawn. A gradient name shows in its first colour; picking a new colour
+  replaces the gradient.
+* Banners are drawn centred and still: the focal point/zoom (`bannerPos`) is
+  ignored and GIF banners are not animated.
+* The avatar cannot be removed, only replaced. Pronouns, links, interests and
+  activity are kept but neither shown nor editable.
+* Clicking a mention in a message does not open the card.
+* The message list shows no presence dots, and an open card does not follow
+  later presence changes.

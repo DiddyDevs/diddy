@@ -11,9 +11,8 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment,
-    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
-    div, list, px,
+    AnyElement, ElementId, Entity, EventEmitter, FollowMode, ListAlignment, ListScrollEvent,
+    ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window, div, list, px,
 };
 
 use super::media_message::render_media;
@@ -531,9 +530,17 @@ impl TimelineView {
 
         let gutter = if group_start {
             div().w(GUTTER).flex_none().child(
-                Avatar::new(event.sender.name.clone())
-                    .image(event.sender.avatar_url.clone())
-                    .size(AVATAR_SIZE),
+                actions::sender_link(
+                    ElementId::named_usize("sender-avatar", ix),
+                    &event.sender,
+                    cx,
+                )
+                .size(AVATAR_SIZE)
+                .child(
+                    Avatar::new(event.sender.name.clone())
+                        .image(event.sender.avatar_url.clone())
+                        .size(AVATAR_SIZE),
+                ),
             )
         } else {
             div()
@@ -548,11 +555,11 @@ impl TimelineView {
         let header = group_start.then(|| {
             h_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(event.sender.name.clone()),
-                )
+                .child(actions::sender_name(
+                    ElementId::named_usize("sender", ix),
+                    &event.sender,
+                    cx,
+                ))
                 .child(
                     div()
                         .text_xs()
@@ -685,8 +692,8 @@ fn render_content(
             let content = match rich {
                 Some(rich) => {
                     let emoji_only = rich.emoji_only();
-                    // Mentions only render as pills for now; opening profiles
-                    // and rooms from them comes with the profile card.
+                    // Mentions only render as pills for now; clicking one
+                    // does not open the profile or room yet.
                     div()
                         .when(emoji_only, |el| el.text_size(px(32.)))
                         .child(rich_text_element(&rich, &theme, |_| {}))

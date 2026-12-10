@@ -14,18 +14,21 @@ use anyhow::{Context, Result, bail};
 use matrix_sdk::room::{Messages, MessagesOptions};
 use matrix_sdk::ruma::{
     OwnedUserId, UInt, UserId,
-    api::client::{filter::RoomEventFilter, profile::get_profile, state::get_state_event_for_key},
+    api::client::{
+        filter::RoomEventFilter, presence::get_presence, profile::get_profile,
+        state::get_state_event_for_key,
+    },
     api::error::ErrorKind,
     events::{AnyGlobalAccountDataEventContent, StateEventType},
     serde::Raw,
 };
 use matrix_sdk::{Client, Room};
 use serde_json::{Value, json};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tracing::{debug, warn};
 
 use super::{Core, CoreFuture};
-use crate::events::CoreEvent;
+use crate::events::{CoreEvent, UserPresence};
 use crate::presence::Presence;
 use crate::profile::{
     self, BADGE_AWARD_EVENT, BADGE_DEF_EVENT, Candidate, DiddyProfile, KEY_FIELD,
@@ -42,12 +45,33 @@ const PROFILE_SCAN_LIMIT: u32 = 20;
 const BADGE_SCAN_PAGES: usize = 5;
 const BADGE_SCAN_LIMIT: u32 = 100;
 const ENCRYPTED: &str = "m.room.encrypted";
+/// A timeline asks for all its visible senders at once; each profile takes
+/// several requests.
+const PARALLEL_LOADS: usize = 4;
+
+type BadgeCache = HashMap<String, (Instant, Arc<RoomBadges>)>;
 
 /// Per-session profile state, owned by the core. Cleared on logout.
-#[derive(Default)]
 pub(crate) struct Profiles {
     cache: std::sync::Mutex<ProfileCache>,
-    badges: AsyncMutex<HashMap<String, (Instant, Arc<RoomBadges>)>>,
+    badges: std::sync::Mutex<BadgeCache>,
+    /// Held while scanning badges, so parallel loads do not all scan a room.
+    badge_scan: AsyncMutex<()>,
+    loads: Semaphore,
+    /// Held while the own profile is read, changed and written back.
+    writing: AsyncMutex<()>,
+}
+
+impl Default for Profiles {
+    fn default() -> Self {
+        Self {
+            cache: Default::default(),
+            badges: Default::default(),
+            badge_scan: Default::default(),
+            loads: Semaphore::new(PARALLEL_LOADS),
+            writing: Default::default(),
+        }
+    }
 }
 
 impl Profiles {
@@ -55,7 +79,7 @@ impl Profiles {
         if let Ok(mut cache) = self.cache.lock() {
             cache.clear();
         }
-        if let Ok(mut badges) = self.badges.try_lock() {
+        if let Ok(mut badges) = self.badges.lock() {
             badges.clear();
         }
     }
@@ -77,16 +101,21 @@ impl Profiles {
         }
     }
 
-    fn begin(&self, user_id: &str) -> bool {
-        self.cache
-            .lock()
-            .is_ok_and(|mut cache| cache.begin_fetch(user_id))
+    fn begin(&self, user_id: &str, force: bool) -> Option<u64> {
+        self.cache.lock().ok()?.begin_fetch(user_id, force)
     }
 
-    fn end(&self, user_id: &str) {
-        if let Ok(mut cache) = self.cache.lock() {
-            cache.end_fetch(user_id);
-        }
+    /// `false` if the result of this fetch is outdated.
+    fn end(&self, user_id: &str, ticket: u64) -> bool {
+        self.cache
+            .lock()
+            .is_ok_and(|mut cache| cache.end_fetch(user_id, ticket))
+    }
+
+    fn cached_badges(&self, room_id: &str) -> Option<Arc<RoomBadges>> {
+        let badges = self.badges.lock().ok()?;
+        let (at, data) = badges.get(room_id)?;
+        (at.elapsed() < BADGE_TTL).then(|| data.clone())
     }
 }
 
@@ -115,17 +144,41 @@ impl Core {
                 return Ok(());
             }
             // Another request is already on its way and will send the event.
-            if !profiles.begin(&user_id) {
+            let Some(ticket) = profiles.begin(&user_id, force) else {
+                return Ok(());
+            };
+            let result = {
+                let _slot = profiles.loads.acquire().await?;
+                core.load_profile(&user_id).await
+            };
+            if !profiles.end(&user_id, ticket) {
                 return Ok(());
             }
-            let result = core.load_profile(&user_id).await;
-            core.inner.profiles.end(&user_id);
             let profile = result?;
-            core.inner.profiles.store(profile.clone());
+            profiles.store(profile.clone());
             core.emit(CoreEvent::Profile {
                 user_id,
                 profile: Arc::new(profile),
             });
+            Ok(())
+        })
+    }
+
+    /// Asks for another user's presence and sends it as
+    /// [`CoreEvent::Presence`]; sliding sync does not deliver presence. Many
+    /// servers have it disabled or hide it, then this fails.
+    pub fn request_presence(&self, user_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let user = UserId::parse(&user_id).context("not a Matrix ID")?;
+            let response = client.send(get_presence::v3::Request::new(user)).await?;
+            core.emit(CoreEvent::Presence(UserPresence {
+                user_id,
+                state: Presence::from_matrix(response.presence, false),
+                status_msg: response.status_msg,
+                last_active_ago: response.last_active_ago.map(|ago| ago.as_millis() as u64),
+            }));
             Ok(())
         })
     }
@@ -135,6 +188,39 @@ impl Core {
         self.inner.profiles.invalidate(user_id);
     }
 
+    /// The own profile for editing. Unlike [`Core::request_profile`] this
+    /// fails when something cannot be read: saving an edit of a half-read
+    /// profile would delete the missing parts. Badges are not included.
+    pub fn load_own_profile(&self) -> CoreFuture<UserProfile> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let own = client.user_id().context("not logged in")?.to_owned();
+            let mut profile = UserProfile {
+                user_id: own.to_string(),
+                ..UserProfile::default()
+            };
+            match client
+                .send(get_profile::v3::Request::new(own.clone()))
+                .await
+            {
+                Ok(response) => {
+                    profile.display_name = profile_field(&response, "displayname");
+                    profile.avatar_url = profile_field(&response, "avatar_url");
+                }
+                Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => {}
+                Err(err) => {
+                    return Err(anyhow::Error::new(err).context("Could not load your profile."));
+                }
+            }
+            profile.diddy = core
+                .read_own_diddy(&client, own.as_str())
+                .await
+                .context("Could not load your profile.")?;
+            Ok(profile)
+        })
+    }
+
     /// Saves the own profile: display name, avatar, banner and the Diddy
     /// extras. See `docs/profiles.md` for where each part goes.
     pub fn update_own_profile(&self, update: ProfileUpdate) -> CoreFuture<SaveOutcome> {
@@ -142,7 +228,10 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let own = client.user_id().context("not logged in")?.to_string();
-            let outcome = core.save_own_profile(&client, &own, update).await;
+            let outcome = {
+                let _writing = core.inner.profiles.writing.lock().await;
+                core.save_own_profile(&client, &own, update).await
+            };
             // Whatever happened, the next read must see the server's state.
             core.inner.profiles.invalidate(&own);
             let outcome = outcome?;
@@ -167,6 +256,7 @@ impl Core {
         let client = self.client().await?;
         let own = client.user_id().context("not logged in")?.to_string();
         let status = ProfileStatus::from_presence(presence);
+        let _writing = self.inner.profiles.writing.lock().await;
         // Never write on top of a profile that could not be read.
         let current = self.read_own_diddy(&client, &own).await?;
         if current.as_ref().and_then(|p| p.status) == Some(status) {
@@ -200,15 +290,8 @@ impl Core {
             .await
         {
             Ok(response) => {
-                let text = |key: &str| {
-                    response
-                        .data
-                        .get(key)
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                };
-                profile.display_name = text("displayname");
-                profile.avatar_url = text("avatar_url");
+                profile.display_name = profile_field(&response, "displayname");
+                profile.avatar_url = profile_field(&response, "avatar_url");
             }
             Err(err) => debug!("no Matrix profile for {user_id}: {err}"),
         }
@@ -225,7 +308,10 @@ impl Core {
             }
         }
         if client.user_id() == Some(&*user) {
-            stored.push(self.read_backup(&client).await);
+            match read_backup(&client).await {
+                Ok(backup) => stored.push(backup),
+                Err(err) => warn!("reading the profile from the account data failed: {err:#}"),
+            }
         }
         profile.diddy = profile::pick_newest_profile(&stored);
 
@@ -250,30 +336,16 @@ impl Core {
         for room in options_rooms(client) {
             stored.push(scan_profile(&room, &user).await?);
         }
-        stored.push(self.read_backup(client).await);
+        stored.push(read_backup(client).await?);
         Ok(profile::pick_newest_profile(&stored))
-    }
-
-    async fn read_backup(&self, client: &Client) -> Option<profile::StoredProfile> {
-        let raw = client
-            .account()
-            .fetch_account_data(OWN_PROFILE_EVENT.into())
-            .await
-            .ok()??;
-        let content: Value = serde_json::from_str(raw.json().get()).ok()?;
-        profile::parse_backup(&content, now_ms())
     }
 
     /// Badge definitions and awards of one options room, cached for a while.
     async fn room_badges(&self, room: &Room) -> Arc<RoomBadges> {
         let key = room.room_id().to_string();
-        {
-            let badges = self.inner.profiles.badges.lock().await;
-            if let Some((at, data)) = badges.get(&key)
-                && at.elapsed() < BADGE_TTL
-            {
-                return data.clone();
-            }
+        let _scanning = self.inner.profiles.badge_scan.lock().await;
+        if let Some(data) = self.inner.profiles.cached_badges(&key) {
+            return data;
         }
         let mut data = RoomBadges::default();
         match scan_events(
@@ -297,12 +369,9 @@ impl Core {
             Err(err) => warn!(room_id = %key, "reading badges failed: {err:#}"),
         }
         let data = Arc::new(data);
-        self.inner
-            .profiles
-            .badges
-            .lock()
-            .await
-            .insert(key, (Instant::now(), data.clone()));
+        if let Ok(mut badges) = self.inner.profiles.badges.lock() {
+            badges.insert(key, (Instant::now(), data.clone()));
+        }
         data
     }
 
@@ -328,6 +397,10 @@ impl Core {
                 .context("Could not upload the profile picture.")?;
         }
         let mut diddy = update.diddy;
+        // A banner alone must not replace the rest of the stored profile.
+        if update.banner.is_some() && diddy.is_none() {
+            diddy = self.read_own_diddy(client, own).await?;
+        }
         if let Some(banner) = update.banner {
             let mime = parse_mime(&banner.mime)?;
             let uploaded = client
@@ -385,6 +458,29 @@ impl Core {
         }
         Ok(SaveOutcome { shared_rooms })
     }
+}
+
+fn profile_field(response: &get_profile::v3::Response, key: &str) -> Option<String> {
+    response
+        .data
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// The copy of the own profile in the account data. `Ok(None)` if there is
+/// none (or it is unusable), `Err` if it could not be asked for.
+async fn read_backup(client: &Client) -> Result<Option<profile::StoredProfile>> {
+    let Some(raw) = client
+        .account()
+        .fetch_account_data(OWN_PROFILE_EVENT.into())
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_str::<Value>(raw.json().get())
+        .ok()
+        .and_then(|content| profile::parse_backup(&content, now_ms())))
 }
 
 fn parse_mime(mime: &str) -> Result<mime::Mime> {
