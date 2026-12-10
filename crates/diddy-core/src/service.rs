@@ -43,6 +43,7 @@ mod accounts;
 mod create_space;
 pub use accounts::SwitchedAccount;
 
+mod ignored_users;
 mod members;
 mod membership;
 mod message_actions;
@@ -742,6 +743,17 @@ impl Core {
         self.emit(CoreEvent::Session(SessionState::LoggedOut));
         self.inner.is_dnd.store(false, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// What the welcome guide remembers for this account.
+    pub fn onboarding(&self) -> CoreFuture<crate::Onboarding> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(crate::Onboarding::load(&path)) })
+    }
+
+    pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(state.save(&path)?) })
     }
 
     async fn load_presence(&self) -> PresenceSettings {

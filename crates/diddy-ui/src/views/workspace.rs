@@ -9,12 +9,13 @@ use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
+use super::onboarding::OnboardingGuide;
 use super::poll_dialog::PollDialog;
 use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
-use super::{CallHeaderButton, CallView, SecurityCenter, Sidebar, SpaceRail};
+use super::{CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SpaceRail};
 use crate::components::{
     Avatar, ContextMenu, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex,
 };
@@ -79,6 +80,8 @@ pub struct Workspace {
     mentions: Vec<diddy_core::Mention>,
     /// The profile card of the user whose name was clicked.
     profile_card: Option<Entity<ProfileCard>>,
+    /// The "Welcome to Diddy" guide of a new account.
+    onboarding: Entity<OnboardingGuide>,
 }
 
 impl Workspace {
@@ -185,6 +188,16 @@ impl Workspace {
 
         let rail = cx.new(|cx| SpaceRail::new(sidebar.clone(), cx));
         let call_view = cx.new(CallView::new);
+        cx.subscribe_in(
+            &call_view,
+            window,
+            |this, _, event: &CallViewEvent, window, cx| match event {
+                CallViewEvent::OpenProfile(user) => {
+                    this.open_profile_card(user.clone(), window, cx)
+                }
+            },
+        )
+        .detach();
         let call_button = cx.new(CallHeaderButton::new);
         cx.subscribe_in(
             &timeline,
@@ -268,6 +281,7 @@ impl Workspace {
             members_room: None,
             mentions: Vec::new(),
             profile_card: None,
+            onboarding: cx.new(|cx| OnboardingGuide::new(window, cx)),
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -993,6 +1007,9 @@ impl Render for Workspace {
             .children(self.render_delete_dialog(cx))
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
+            // Over everything, like the previous client's guide; the settings
+            // it opens cover it until they close.
+            .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
     }
 }
 

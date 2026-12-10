@@ -57,6 +57,9 @@ impl Workspace {
                 .clone()
                 .map(IntoElement::into_any_element),
             Page::Lobby(_) => self.pages.lobby.clone().map(IntoElement::into_any_element),
+            page @ (Page::Notifications | Page::Invites | Page::Saved) => {
+                crate::views::inbox::placeholder_page(page, cx)
+            }
         }
     }
 }

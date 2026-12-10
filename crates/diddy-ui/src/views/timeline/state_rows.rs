@@ -122,6 +122,16 @@ impl TimelineView {
         .detach();
     }
 
+    /// Unfolds the run row `ix` is in, so a message jumped to is not hidden
+    /// in a folded run.
+    pub(super) fn open_run_at(&mut self, ix: usize) {
+        self.refresh_runs();
+        if let Some(run) = rows::run_at(&self.runs, ix) {
+            self.open_runs.insert(run.key.clone());
+            self.list.remeasure_items(run.range.clone());
+        }
+    }
+
     fn toggle_run(&mut self, key: &str, cx: &mut Context<Self>) {
         if !self.open_runs.remove(key) {
             self.open_runs.insert(key.to_owned());
@@ -425,6 +435,6 @@ fn state_row_shell(
                 .flex_none()
                 .text_size(px(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
-                .child(model::local_clock_label(timestamp_ms)),
+                .child(model::local_message_time_label(timestamp_ms)),
         )
 }
