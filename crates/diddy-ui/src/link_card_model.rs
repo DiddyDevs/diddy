@@ -72,7 +72,7 @@ mod tests {
             ["https://example.com/a"]
         );
         assert!(card_urls(&text("nothing here")).is_empty());
-        assert!(card_urls(&EventContent::Redacted).is_empty());
+        assert!(card_urls(&EventContent::Redacted { reason: None }).is_empty());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
 pub mod accounts;
+pub mod bot_card;
 mod call;
 mod call_permissions;
 pub mod create_space;
@@ -23,6 +24,7 @@ pub mod media;
 pub mod media_message;
 pub mod membership;
 pub mod message_actions;
+pub mod music_card;
 mod notifications;
 pub mod notify_modes;
 pub mod oauth;
@@ -129,8 +131,8 @@ pub use threads::{
     RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,
 };
 pub use timeline::{
-    EventCategory, EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff,
-    TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
+    EventCategory, EventContent, EventItem, ItemKind, MessageCard, MessageStyle, SendState,
+    TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
 pub use voice::{

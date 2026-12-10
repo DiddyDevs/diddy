@@ -18,7 +18,7 @@ use crate::components::{Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_model::detail_line;
 use crate::theme::{ActiveTheme as _, Theme};
-use crate::track_player::{self, Playback};
+use crate::track_player::{self, Playback, Track};
 
 /// Width of a voice message capsule, where there is room for it.
 const VOICE_WIDTH: f32 = 300.;
@@ -32,8 +32,8 @@ fn known_duration(media: &MediaContent) -> Duration {
 }
 
 /// What the position bar shows: while it is dragged the pointer, else the track.
-fn shown_fraction(media: &MediaContent, state: &Playback, cx: &mut App) -> f32 {
-    if let Some(fraction) = track_player::scrubbing(&media.source, cx) {
+fn shown_fraction(track: &Track, state: &Playback, cx: &mut App) -> f32 {
+    if let Some(fraction) = track_player::scrubbing(&track.key, cx) {
         return fraction;
     }
     match state {
@@ -47,8 +47,8 @@ fn shown_fraction(media: &MediaContent, state: &Playback, cx: &mut App) -> f32 {
 /// The area over a bar that takes clicks and drags and turns them into
 /// seeking. The drag state lives in [`track_player`], so it survives the
 /// redraws that moving the pointer causes.
-fn scrub_area(media: &MediaContent) -> AnyElement {
-    let media = media.clone();
+fn scrub_area(track: &Track) -> AnyElement {
+    let media = track.clone();
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, _| {
@@ -63,7 +63,7 @@ fn scrub_area(media: &MediaContent) -> AnyElement {
                         bounds.left().into(),
                         bounds.size.width.into(),
                     );
-                    track_player::begin_scrub(&down.source, fraction, cx);
+                    track_player::begin_scrub(&down.key, fraction, cx);
                 }
             });
             let moved = media.clone();
@@ -74,7 +74,7 @@ fn scrub_area(media: &MediaContent) -> AnyElement {
                         bounds.left().into(),
                         bounds.size.width.into(),
                     );
-                    track_player::move_scrub(&moved.source, fraction, cx);
+                    track_player::move_scrub(&moved.key, fraction, cx);
                 }
             });
             let up = media.clone();
@@ -96,13 +96,7 @@ fn scrub_area(media: &MediaContent) -> AnyElement {
 }
 
 /// The round play/pause button (or a spinner while the file loads).
-fn play_button(
-    key: &str,
-    media: &MediaContent,
-    state: &Playback,
-    size: f32,
-    theme: &Theme,
-) -> AnyElement {
+fn play_button(key: &str, media: &Track, state: &Playback, size: f32, theme: &Theme) -> AnyElement {
     let playing = matches!(state, Playback::Active { paused: false, .. });
     let busy = matches!(state, Playback::Loading);
     let media = media.clone();
@@ -143,7 +137,8 @@ pub(super) fn render_voice(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let state = track_player::playback(&media.source, cx);
+    let track = Track::media(media);
+    let state = track_player::playback(&track.key, cx);
     let rate = track_player::rate(cx);
     let waveform = media
         .voice
@@ -151,7 +146,7 @@ pub(super) fn render_voice(
         .map(|voice| voice.waveform.as_slice())
         .unwrap_or_default();
     let bars = waveform_bars(waveform, BAR_COUNT);
-    let fraction = shown_fraction(media, &state, cx);
+    let fraction = shown_fraction(&track, &state, cx);
     let duration = match &state {
         Playback::Active { duration, .. } => *duration,
         _ => known_duration(media),
@@ -186,7 +181,7 @@ pub(super) fn render_voice(
                 .bg(theme.surface_variant)
                 .border_1()
                 .border_color(theme.surface_variant_line)
-                .child(play_button(key, media, &state, 36., &theme))
+                .child(play_button(key, &track, &state, 36., &theme))
                 .child(
                     h_flex()
                         .relative()
@@ -210,7 +205,7 @@ pub(super) fn render_voice(
                                 })
                                 .when(!played, |el| el.opacity(0.9))
                         }))
-                        .when(seekable, |el| el.cursor_pointer().child(scrub_area(media))),
+                        .when(seekable, |el| el.cursor_pointer().child(scrub_area(&track))),
                 )
                 .children(time.map(|time| {
                     div()
@@ -256,9 +251,10 @@ pub(super) fn render_audio(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let state = track_player::playback(&media.source, cx);
+    let track = Track::media(media);
+    let state = track_player::playback(&track.key, cx);
     let (volume, muted) = track_player::volume(cx);
-    let fraction = shown_fraction(media, &state, cx);
+    let fraction = shown_fraction(&track, &state, cx);
     let duration = match &state {
         Playback::Active { duration, .. } => *duration,
         _ => known_duration(media),
@@ -267,7 +263,7 @@ pub(super) fn render_audio(
         Playback::Active { position, .. } => *position,
         _ => Duration::ZERO,
     };
-    let shown = if let Some(f) = track_player::scrubbing(&media.source, cx) {
+    let shown = if let Some(f) = track_player::scrubbing(&track.key, cx) {
         crate::audio_model::at_fraction(f, duration)
     } else {
         position
@@ -293,7 +289,7 @@ pub(super) fn render_audio(
             )
     };
     let volume_shown = if muted { 0. } else { volume };
-    let volume_media = media.clone();
+    let volume_media = track.clone();
     v_flex()
         .gap_1()
         .child(
@@ -330,7 +326,7 @@ pub(super) fn render_audio(
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(play_button(key, media, &state, 32., &theme))
+                        .child(play_button(key, &track, &state, 32., &theme))
                         .child(
                             div()
                                 .flex_none()

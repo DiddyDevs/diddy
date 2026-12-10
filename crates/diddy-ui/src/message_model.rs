@@ -305,6 +305,8 @@ mod tests {
                     edited: false,
                 },
                 category: Default::default(),
+                card: None,
+                card_action: false,
                 relations: MessageRelations {
                     can_edit: editable,
                     ..MessageRelations::default()

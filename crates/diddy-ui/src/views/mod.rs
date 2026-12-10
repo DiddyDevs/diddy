@@ -18,6 +18,7 @@ mod login;
 mod media_message;
 mod member_panel;
 mod message_actions;
+mod message_cards;
 mod message_dialogs;
 mod message_fallback;
 mod oauth;

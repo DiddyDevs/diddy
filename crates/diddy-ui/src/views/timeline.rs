@@ -23,6 +23,7 @@ use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::message_cards::{self, card_key};
 use super::message_fallback::{fallback_line, location_content};
 use super::poll_card::PollCard;
 use crate::media_model::IMAGE_MAX;
@@ -1236,7 +1237,11 @@ impl TimelineView {
 
         let receipts =
             (!event.read_receipts.is_empty()).then(|| render_receipts(&event.read_receipts, cx));
-        let link_cards = link_cards::for_event(event, IMAGE_MAX.0, cx);
+        // A card replaces the text, links and all.
+        let link_cards = match event.card {
+            Some(_) => None,
+            None => link_cards::for_event(event, IMAGE_MAX.0, cx),
+        };
 
         let editor = self
             .editing
@@ -1312,9 +1317,16 @@ impl TimelineView {
                     .min_w_0()
                     .children(header)
                     .children(quote)
-                    .child(match (editor, &event.content) {
-                        (Some(editor), _) => editor,
-                        (None, EventContent::Poll(poll)) => PollCard {
+                    .child(match (editor, &event.card, &event.content) {
+                        (Some(editor), _, _) => editor,
+                        (None, Some(card), _) => message_cards::render(
+                            &card_key(ix, event),
+                            card,
+                            self.room_id.as_deref(),
+                            IMAGE_MAX.0,
+                            cx,
+                        ),
+                        (None, None, EventContent::Poll(poll)) => PollCard {
                             id: ElementId::named_usize("poll", ix),
                             poll,
                             me: self.state.read(cx).own_user_id(),
@@ -1325,7 +1337,7 @@ impl TimelineView {
                                 .is_some_and(|id| self.failed_votes.contains(id)),
                         }
                         .render(&theme, handler.clone()),
-                        (None, _) => render_content(event, rich, cx),
+                        (None, _, _) => render_content(event, rich, cx),
                     })
                     .children(link_cards)
                     .children(chips)

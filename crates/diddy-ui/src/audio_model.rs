@@ -50,7 +50,7 @@ pub fn waveform_bars(waveform: &[u16], count: usize) -> Vec<f32> {
 /// 0..1 position of a pointer at `x` on a bar that starts at `left` and is
 /// `width` wide; outside the bar it sticks to the ends.
 pub fn seek_fraction(x: f32, left: f32, width: f32) -> f32 {
-    if !x.is_finite() || !left.is_finite() || !(width > 0.) {
+    if !x.is_finite() || !left.is_finite() || !width.is_finite() || width <= 0. {
         return 0.;
     }
     ((x - left) / width).clamp(0., 1.)
@@ -115,6 +115,28 @@ pub fn decode_hint(filename: &str, mimetype: Option<&str>) -> String {
         _ => "",
     }
     .to_owned()
+}
+
+/// Points of a ring that shows `progress` (0..1) of a circle, starting at the
+/// top and going clockwise, on a circle of radius 1 around (0, 0) with y
+/// pointing down. `steps` points make a full circle; none for no progress.
+pub fn ring_points(progress: f32, steps: usize) -> Vec<(f32, f32)> {
+    let progress = if progress.is_finite() {
+        progress.clamp(0., 1.)
+    } else {
+        0.
+    };
+    if progress <= 0. || steps == 0 {
+        return Vec::new();
+    }
+    let count = ((steps as f32 * progress).ceil() as usize).max(1);
+    (0..=count)
+        .map(|ix| {
+            let angle = -std::f32::consts::FRAC_PI_2
+                + std::f32::consts::TAU * progress * ix as f32 / count as f32;
+            (angle.cos(), angle.sin())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -182,5 +204,20 @@ mod tests {
         assert_eq!(decode_hint("clip.", Some("audio/mp4; codecs=mp4a")), "m4a");
         assert_eq!(decode_hint("a.verylongextension", None), "");
         assert_eq!(decode_hint("x", None), "");
+    }
+
+    #[test]
+    fn ring_starts_at_the_top_and_goes_clockwise() {
+        assert!(ring_points(0., 48).is_empty());
+        assert!(ring_points(f32::NAN, 48).is_empty());
+        let quarter = ring_points(0.25, 48);
+        let (x, y) = quarter[0];
+        assert!(x.abs() < 1e-5 && (y + 1.).abs() < 1e-5);
+        let (x, y) = *quarter.last().unwrap();
+        assert!((x - 1.).abs() < 1e-5 && y.abs() < 1e-5);
+        let full = ring_points(2., 48);
+        assert_eq!(full.len(), 49);
+        let (x, y) = *full.last().unwrap();
+        assert!(x.abs() < 1e-4 && (y + 1.).abs() < 1e-4);
     }
 }

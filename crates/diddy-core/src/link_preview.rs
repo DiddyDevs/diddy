@@ -789,6 +789,30 @@ pub async fn fetch_web_image(url: &str) -> Result<Vec<u8>> {
     read_limited(response, MAX_IMAGE_BYTES, |_, _| false).await
 }
 
+/// Largest song preview loaded (they are about 30 seconds).
+const MAX_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
+
+/// The audio preview of a music card, only from Apple's or Spotify's audio
+/// hosts (see [`crate::music_card::preview_allowed`]).
+pub async fn fetch_music_preview(url: &str) -> Result<Vec<u8>> {
+    if !crate::music_card::preview_allowed(url) {
+        bail!("previews are only played from the music services");
+    }
+    let parsed = Url::parse(url)?;
+    if !allowed_url(&parsed) {
+        bail!("only previews on public hosts are loaded");
+    }
+    let response = web_client()?
+        .get(parsed)
+        .header(reqwest::header::ACCEPT, "audio/*")
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        bail!("the preview answered {}", response.status());
+    }
+    read_limited(response, MAX_PREVIEW_BYTES, |_, _| false).await
+}
+
 impl Core {
     /// The card for one link. In an unencrypted room the homeserver makes it
     /// (the page is read here if the server has nothing); in an encrypted room
@@ -859,6 +883,11 @@ impl Core {
             .get_media_preview(url, ts)
             .await?;
         Ok(data.and_then(|json| preview_from_server(json.get(), url)))
+    }
+
+    /// The audio of a music card's preview.
+    pub fn fetch_music_preview(&self, url: String) -> CoreFuture<Arc<Vec<u8>>> {
+        self.run(async move { Ok(Arc::new(fetch_music_preview(&url).await?)) })
     }
 
     /// The bytes of a card's picture.

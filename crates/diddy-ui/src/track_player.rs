@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use diddy_audio::{TrackHandle, TrackPcm, decode_track};
+use diddy_core::music_card::preview_extension;
 use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
 use gpui::{App, AppContext as _, Global};
 
@@ -19,24 +20,57 @@ const KEPT_TRACKS: usize = 3;
 /// How often the position on screen is refreshed while playing.
 const TICK: Duration = Duration::from_millis(100);
 
+/// What plays: a file of a message, or a song preview from the web.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TrackKey {
+    Media(MediaSourceRef),
+    /// The https address of a music card's preview.
+    Preview(String),
+}
+
+/// A track to play and how to find its format.
+#[derive(Clone, Debug)]
+pub struct Track {
+    pub key: TrackKey,
+    hint: String,
+}
+
+impl Track {
+    /// The audio file or voice message of a message.
+    pub fn media(media: &MediaContent) -> Self {
+        Self {
+            key: TrackKey::Media(media.source.clone()),
+            hint: decode_hint(&media.filename, media.mimetype.as_deref()),
+        }
+    }
+
+    /// The preview of a music card.
+    pub fn preview(url: &str) -> Self {
+        Self {
+            key: TrackKey::Preview(url.to_owned()),
+            hint: preview_extension(url).to_owned(),
+        }
+    }
+}
+
 struct Current {
-    source: MediaSourceRef,
+    source: TrackKey,
     handle: TrackHandle,
     duration: Duration,
 }
 
 struct TrackUi {
     current: Option<Current>,
-    loading: Vec<MediaSourceRef>,
-    failed: HashMap<MediaSourceRef, String>,
+    loading: Vec<TrackKey>,
+    failed: HashMap<TrackKey, String>,
     /// Most recently used last.
-    decoded: Vec<(MediaSourceRef, TrackPcm)>,
+    decoded: Vec<(TrackKey, TrackPcm)>,
     /// One speed for all voice messages.
     rate: f32,
     volume: f32,
     muted: bool,
     /// A bar being dragged: which track and where the pointer is.
-    scrub: Option<(MediaSourceRef, f32)>,
+    scrub: Option<(TrackKey, f32)>,
     ticking: bool,
 }
 
@@ -64,7 +98,7 @@ impl TrackUi {
     }
 
     /// The current track if it is `source` and has not ended.
-    fn active(&self, source: &MediaSourceRef) -> Option<&Current> {
+    fn active(&self, source: &TrackKey) -> Option<&Current> {
         self.current
             .as_ref()
             .filter(|current| &current.source == source && !current.handle.finished())
@@ -86,7 +120,7 @@ pub enum Playback {
     },
 }
 
-pub fn playback(source: &MediaSourceRef, cx: &mut App) -> Playback {
+pub fn playback(source: &TrackKey, cx: &mut App) -> Playback {
     let ui = cx.default_global::<TrackUi>();
     if let Some(current) = ui.active(source) {
         return if current.handle.starting() {
@@ -120,7 +154,7 @@ pub fn volume(cx: &mut App) -> (f32, bool) {
 }
 
 /// Where a dragged bar of this track is, 0..1, while the pointer is down.
-pub fn scrubbing(source: &MediaSourceRef, cx: &mut App) -> Option<f32> {
+pub fn scrubbing(source: &TrackKey, cx: &mut App) -> Option<f32> {
     cx.default_global::<TrackUi>()
         .scrub
         .as_ref()
@@ -128,12 +162,12 @@ pub fn scrubbing(source: &MediaSourceRef, cx: &mut App) -> Option<f32> {
         .map(|(_, fraction)| *fraction)
 }
 
-pub fn begin_scrub(source: &MediaSourceRef, fraction: f32, cx: &mut App) {
+pub fn begin_scrub(source: &TrackKey, fraction: f32, cx: &mut App) {
     cx.default_global::<TrackUi>().scrub = Some((source.clone(), fraction));
     cx.refresh_windows();
 }
 
-pub fn move_scrub(source: &MediaSourceRef, fraction: f32, cx: &mut App) {
+pub fn move_scrub(source: &TrackKey, fraction: f32, cx: &mut App) {
     let ui = cx.default_global::<TrackUi>();
     if let Some((scrubbed, position)) = &mut ui.scrub
         && scrubbed == source
@@ -144,21 +178,21 @@ pub fn move_scrub(source: &MediaSourceRef, fraction: f32, cx: &mut App) {
 }
 
 /// Lets go of the bar and jumps to where it was dropped.
-pub fn end_scrub(media: &MediaContent, fraction: f32, cx: &mut App) {
+pub fn end_scrub(track: &Track, fraction: f32, cx: &mut App) {
     let ui = cx.default_global::<TrackUi>();
     if ui
         .scrub
         .take()
-        .is_some_and(|(source, _)| source == media.source)
+        .is_some_and(|(source, _)| source == track.key)
     {
-        seek(media, fraction, cx);
+        seek(track, fraction, cx);
     }
 }
 
 /// Plays, pauses or resumes the message's track.
-pub fn toggle(media: &MediaContent, cx: &mut App) {
+pub fn toggle(track: &Track, cx: &mut App) {
     let ui = cx.default_global::<TrackUi>();
-    if let Some(current) = ui.active(&media.source)
+    if let Some(current) = ui.active(&track.key)
         && !current.handle.starting()
     {
         if current.handle.paused() {
@@ -169,26 +203,26 @@ pub fn toggle(media: &MediaContent, cx: &mut App) {
         cx.refresh_windows();
         return;
     }
-    if ui.loading.contains(&media.source) {
+    if ui.loading.contains(&track.key) {
         return;
     }
-    start(media, None, cx);
+    start(track, None, cx);
 }
 
 /// Jumps to `fraction` of the track, starting it if it is not playing.
-pub fn seek(media: &MediaContent, fraction: f32, cx: &mut App) {
+pub fn seek(track: &Track, fraction: f32, cx: &mut App) {
     let ui = cx.default_global::<TrackUi>();
-    if let Some(current) = ui.active(&media.source) {
+    if let Some(current) = ui.active(&track.key) {
         let target = at_fraction(fraction, current.duration);
         if current.handle.seek(target) {
             cx.refresh_windows();
             return;
         }
     }
-    if ui.loading.contains(&media.source) {
+    if ui.loading.contains(&track.key) {
         return;
     }
-    start(media, Some(fraction), cx);
+    start(track, Some(fraction), cx);
 }
 
 /// Steps the speed of voice messages: 1×, 1.5×, 2×.
@@ -225,8 +259,8 @@ fn apply_volume(ui: &TrackUi) {
 
 /// Starts the track, at `fraction` of its length if given. Downloads and
 /// decodes first if that has not happened yet.
-fn start(media: &MediaContent, fraction: Option<f32>, cx: &mut App) {
-    let source = media.source.clone();
+fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
+    let source = track.key.clone();
     let ui = cx.default_global::<TrackUi>();
     ui.failed.remove(&source);
     if let Some(index) = ui.decoded.iter().position(|(kept, _)| *kept == source) {
@@ -237,11 +271,12 @@ fn start(media: &MediaContent, fraction: Option<f32>, cx: &mut App) {
         return;
     }
     ui.loading.push(source.clone());
-    let request = AppState::global(cx)
-        .read(cx)
-        .core()
-        .fetch_media_source(source.clone(), FetchFormat::File);
-    let hint = decode_hint(&media.filename, media.mimetype.as_deref());
+    let core = AppState::global(cx).read(cx).core();
+    let request = match &source {
+        TrackKey::Media(media) => core.fetch_media_source(media.clone(), FetchFormat::File),
+        TrackKey::Preview(url) => core.fetch_music_preview(url.clone()),
+    };
+    let hint = track.hint.clone();
     cx.spawn(async move |cx| {
         let decoded = async {
             let bytes = request.await?;
@@ -272,7 +307,7 @@ fn start(media: &MediaContent, fraction: Option<f32>, cx: &mut App) {
     .detach();
 }
 
-fn play(source: MediaSourceRef, pcm: TrackPcm, fraction: Option<f32>, cx: &mut App) {
+fn play(source: TrackKey, pcm: TrackPcm, fraction: Option<f32>, cx: &mut App) {
     let Some(audio) = cx.try_global::<Audio>() else {
         let ui = cx.default_global::<TrackUi>();
         ui.failed
