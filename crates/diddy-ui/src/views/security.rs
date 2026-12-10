@@ -777,8 +777,8 @@ impl SecurityCenter {
         let core = self.state.read(cx).core().clone();
         let other = if flow.is_self_verification {
             match &flow.other_device {
-                Some(device) => format!("your session {device}"),
-                None => "another session of yours".to_owned(),
+                Some(device) => format!("Your session {device}"),
+                None => "Another session of yours".to_owned(),
             }
         } else {
             flow.other_user_id.clone()
