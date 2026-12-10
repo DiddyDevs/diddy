@@ -29,10 +29,20 @@ env:
   CARGO_GENERATE_RPM_VERSION: 0.21.1
 
 jobs:
+  # THIRD_PARTY_NOTICES.md, which every package ships next to the license.
+  notices:
+    name: Notices
+    uses: ./.github/workflows/notices.yml
+    with:
+      ref: ${{ inputs.ref }}
+      version: ${{ inputs.version }}
+      artifact: notices-linux
+
   # No Rust cache here: a release build cache is as large as a CI one, and the repository's
   # 10 GB are better spent on CI, which runs far more often.
   build:
     name: .deb, .rpm and AppImage
+    needs: notices
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     outputs:
@@ -69,6 +79,9 @@ jobs:
         if: steps.tools.outputs.cache-hit != 'true'
         run: cargo install --locked "cargo-deb@$CARGO_DEB_VERSION" "cargo-generate-rpm@$CARGO_GENERATE_RPM_VERSION"
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notices-linux
       - name: Build release binary
         run: cargo build --release --locked -p diddy
       - name: Build .deb
@@ -105,7 +118,7 @@ jobs:
   # inside flatpak-builder would double the build time and needs network access for libwebrtc.
   flatpak:
     name: Flatpak
-    needs: build
+    needs: [notices, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
@@ -121,6 +134,9 @@ jobs:
         with:
           name: linux-binary
           path: target/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notices-linux
       # flatpak-builder directly, not flatpak/flatpak-github-actions: that action always passes
       # --install-deps-from=flathub, which updates the container's runtime and SDK whenever
       # Flathub has newer ones, and the update fails in the container ("Invalid cross-device

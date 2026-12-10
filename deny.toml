@@ -1,0 +1,108 @@
+# cargo-deny configuration. Run with:
+#   cargo deny --locked check
+# CI (.github/workflows/ci.yml, job "deny") runs the same checks on every PR.
+# The configuration is checked against the whole workspace; the license policy
+# is what must hold for shipping Diddy under AGPL-3.0-only.
+#
+# about.toml (the third-party notices, `cargo xtask notices`) accepts the same
+# licenses for the same targets; crates/xtask/tests/workspace_rules.rs checks that.
+#
+# Code that is not a Cargo crate (libwebrtc, vendored C libraries, fonts, icons)
+# is invisible to cargo-deny: review its license when adding or updating it, and
+# list it in crates/xtask/src/notices.rs or packaging/licenses/bundled.md.
+
+[graph]
+# Only the platforms we ship; wasm/android-only dependencies would otherwise
+# add noise that we never have to deal with.
+targets = [
+    { triple = "x86_64-unknown-linux-gnu" },
+    { triple = "aarch64-unknown-linux-gnu" },
+    { triple = "x86_64-apple-darwin" },
+    { triple = "aarch64-apple-darwin" },
+    { triple = "x86_64-pc-windows-msvc" },
+]
+# The notices are generated with every feature enabled, so check them all here:
+# a license that only a non-default feature pulls in must not fail a release.
+all-features = true
+exclude = []
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+# Fail on any advisory that affects a shipped platform. Each ignore below must
+# carry a comment saying why it is acceptable.
+yanked = "warn"
+ignore = [
+    # chrono is unmaintained (RUSTSEC-2026-0543) but has no known vulnerabilities
+    # and no fixed version: it is pulled in transitively by matrix-sdk-ui,
+    # oauth2 (matrix-sdk), livekit and pbjson-types, none of which expose a way
+    # to drop it yet. Revisit when those move to jiff/time.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, not vulnerable; transitive via matrix-sdk-ui/oauth2/livekit, no upgrade path yet" },
+]
+
+[licenses]
+version = 2
+# Expressions are evaluated per license id: for `A OR B` it is enough that one
+# side is allowed, for `A AND B` every side must be. The list below is what we
+# may ship alongside an AGPL-3.0-only work; anything new must be reviewed here.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "AGPL-3.0-only",            # our own crates
+    "BlueOak-1.0.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    # MPL-2.0: file-level copyleft (symphonia audio decoding, imbl/eyeball,
+    # readlock, ...). Fine to link from an AGPL application; the MPL files keep
+    # their own license, which is why MPL sources should stay attributable.
+    "MPL-2.0",
+    "Unlicense",               # ksni
+    "Unicode-3.0",
+    "Zlib",
+    # Element's MatrixRTC SDK (matrix-rust-rtc) is dual-licensed
+    # "AGPL-3.0-only OR LicenseRef-Element-Commercial"; we ship it under the
+    # AGPL side, so the LicenseRef alternative never applies. Allow it anyway so
+    # the expression resolves instead of failing the whole check.
+    "LicenseRef-Element-Commercial",
+    # GPL-2.0-only appears only as one OR-alternative (self_cell); AGPL-3.0-only
+    # is one way to satisfy it.
+    "GPL-2.0-only",
+    # CDLA-Permissive-2.0: permissive license with a compatibility commitment
+    # (webpki-roots). Compatible with AGPL.
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+# Duplicate versions are common in a tree this size (multiple zbus, base64, ...
+# majors); they only bloat the binary, so warn instead of failing.
+multiple-versions = "warn"
+# A `*` dependency silently picks up whatever is newest and can break the build.
+wildcards = "deny"
+highlight = "all"
+allow-wildcard-paths = true
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = [
+    # Pinned to Element's MatrixRTC rev so matrix-sdk and the RTC SDK share one
+    # copy of matrix-sdk (see Cargo.toml).
+    "https://github.com/element-hq/matrix-rust-rtc",
+    "https://github.com/matrix-org/matrix-rust-sdk",
+    # matrix-sdk pulls ruma from a pinned rev.
+    "https://github.com/ruma/ruma",
+    # Zed's forks of crates.io crates (see [patch.crates-io] in Cargo.toml).
+    "https://github.com/zed-industries/calloop",
+    "https://github.com/zed-industries/khronos-egl",
+]

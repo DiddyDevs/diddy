@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Builds a universal (arm64 + x86_64) Diddy.app and packs it into a .dmg.
 #
+# The bundle ships THIRD_PARTY_NOTICES.md from the repository root: write it first with
+# `cargo xtask notices` (needs cargo-about).
+#
 # The app is ad-hoc signed and not notarised: Gatekeeper blocks the first start until the
 # user allows it under System Settings → Privacy & Security (or runs
 # `xattr -dr com.apple.quarantine /Applications/Diddy.app`).
@@ -35,6 +38,11 @@ require() {
 for tool in lipo rsvg-convert iconutil codesign hdiutil; do
 	require "$tool"
 done
+notices="$root/THIRD_PARTY_NOTICES.md"
+if [[ ! -f "$notices" ]]; then
+	echo "error: no $notices: run 'cargo xtask notices' first" >&2
+	exit 1
+fi
 
 # 1. Build both architectures with the locked dependency set, unless they are given.
 arm64_binary=${DIDDY_BINARY_ARM64:-}
@@ -80,6 +88,11 @@ for size in 16 32 128 256 512; do
 	rsvg-convert -w "$((size * 2))" -h "$((size * 2))" "$svg" -o "$iconset/icon_${size}x${size}@2x.png"
 done
 iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns"
+
+# The license and the third-party notices, as .txt so that macOS opens them. Before signing:
+# the signature covers the resources.
+cp "$root/LICENSE" "$contents/Resources/LICENSE.txt"
+cp "$notices" "$contents/Resources/THIRD_PARTY_NOTICES.txt"
 
 # 5. Sign ad-hoc, last: lipo invalidates the per-architecture signatures, and Apple Silicon
 #    refuses to run unsigned code.

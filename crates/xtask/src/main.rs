@@ -6,10 +6,14 @@
 //! cargo xtask set-version <ver> [--if-newer]
 //!                                  write <ver> into Cargo.toml and Cargo.lock, with
 //!                                  --if-newer only when it is newer than the current one
+//! cargo xtask notices [<file>]     write the third-party notices that the packages ship,
+//!                                  by default to THIRD_PARTY_NOTICES.md (needs cargo-about,
+//!                                  curl and unzip)
 //! ```
 
 mod files;
 mod gate;
+mod notices;
 mod plan;
 mod time;
 mod version;
@@ -32,6 +36,13 @@ fn main() -> Result<()> {
             let changed = files::set_version(Path::new("."), &version, flag.is_some())?;
             plan::output(&[("changed", changed.to_string())])
         }
-        _ => bail!("Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer]"),
+        (Some("notices"), output, None, None) => notices::run(
+            Path::new("."),
+            Path::new(output.as_deref().unwrap_or("THIRD_PARTY_NOTICES.md")),
+        ),
+        _ => bail!(
+            "Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer] | \
+             cargo xtask notices [<file>]"
+        ),
     }
 }

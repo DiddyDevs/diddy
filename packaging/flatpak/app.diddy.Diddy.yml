@@ -5,6 +5,7 @@
 #
 # Build and run locally (from the repository root):
 #   cargo build --release --locked -p diddy
+#   cargo xtask notices
 #   flatpak-builder --user --install --force-clean build-dir packaging/flatpak/app.diddy.Diddy.yml
 #   flatpak run app.diddy.Diddy
 #
@@ -40,6 +41,7 @@ modules:
       - install -Dm644 app.diddy.Diddy.desktop /app/share/applications/app.diddy.Diddy.desktop
       - install -Dm644 app.diddy.Diddy.metainfo.xml /app/share/metainfo/app.diddy.Diddy.metainfo.xml
       - install -Dm644 diddy-pink-rounded.svg /app/share/icons/hicolor/scalable/apps/app.diddy.Diddy.svg
+      - install -Dm644 -t /app/share/licenses/app.diddy.Diddy LICENSE THIRD_PARTY_NOTICES.md
     sources:
       # Paths are relative to this manifest's directory (packaging/flatpak).
       - type: file
@@ -50,3 +52,7 @@ modules:
         path: ../linux/app.diddy.Diddy.metainfo.xml
       - type: file
         path: ../../assets/icons/diddy-pink-rounded.svg
+      - type: file
+        path: ../../LICENSE
+      - type: file
+        path: ../../THIRD_PARTY_NOTICES.md
