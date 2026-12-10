@@ -144,8 +144,10 @@ a vanished UI receiver can never block the core.
 
 ### Start-up, login and restore
 
-1. [`main.rs`](../crates/diddy/src/main.rs) initialises `tracing` (filter from
-   `DIDDY_LOG`, default `info,matrix_sdk=warn,matrix_sdk_ui=warn,matrix_sdk::http_client=off`), resolves
+1. [`main.rs`](../crates/diddy/src/main.rs) initialises `tracing` through
+   [`logging.rs`](../crates/diddy/src/logging.rs) (filter from `DIDDY_LOG`, default
+   `info,matrix_sdk=warn,matrix_sdk_ui=warn,matrix_sdk::http_client=info`; see
+   [Log filtering](#log-filtering)), resolves
    the data directory (`DIDDY_PROFILE_DIR` or the system one via
    [`AppPaths`](../crates/diddy-core/src/paths.rs)), creates the
    [`Audio`](../crates/diddy-ui/src/audio.rs) global and `Core::new`.
@@ -436,6 +438,32 @@ rem size that scales all text. [`diddy_ui::init`](../crates/diddy-ui/src/lib.rs)
 observes the store and pushes the core-enforced switches
 (`apply_settings_to_core`) into `Core` after every change.
 
+### Log filtering
+
+matrix-sdk logs every failed request as ERROR from `matrix_sdk::http_client`
+(`Error while sending request: …`), also the ones it handles itself: an account
+without recovery or key backup gets 404s for
+`account_data/m.secret_storage.default_key`, `room_keys/version` and similar
+optional resources on every login. Turning the target off would also hide
+timeouts, connection failures, 5xx and unexpected 4xx from the logs users send
+us, so [`logging.rs`](../crates/diddy/src/logging.rs) does it per event:
+
+- The event only carries the error's debug text. The method, URI and status are
+  fields of the enclosing `send` span, which the SDK records as the request goes.
+  The default filter therefore enables that span (`matrix_sdk::http_client=info`;
+  the module logs nothing else at info or above but real failures), and the fmt
+  layer prints it in front of a failed request, so the log says which URI failed.
+- `ExpectedNotFound`, a `tracing_subscriber` per-layer filter combined with the
+  `EnvFilter`, copies those fields into the span's extensions and drops a
+  `matrix_sdk::http_client` event when `is_expected_not_found` accepts its
+  request: status 404, method GET, path containing one of `OPTIONAL_RESOURCES`
+  (account data, `room_keys/version`, dehydrated device, `m.room.encryption` and
+  `m.room.pinned_events` state). Anything else is logged as before.
+- A new optional resource that logs noise on login is one more entry in
+  `OPTIONAL_RESOURCES`. Only add resources for which the SDK itself maps the 404
+  to "not set".
+- `DIDDY_LOG` replaces the whole default, `ExpectedNotFound` included.
+
 ### Auto-update
 
 [`update.rs`](../crates/diddy-core/src/update.rs) checks the GitHub releases
@@ -480,7 +508,8 @@ One line per file. Paths are relative to the repository root.
 ### `crates/diddy` (binary)
 
 - [`build.rs`](../crates/diddy/build.rs) — Windows: embeds the icon and version resource into `diddy.exe` via `winresource`.
-- [`src/main.rs`](../crates/diddy/src/main.rs) — Entry point: logging, data directory, `Core`, GPUI app, actions, menus, key bindings.
+- [`src/main.rs`](../crates/diddy/src/main.rs) — Entry point: data directory, `Core`, GPUI app, actions, menus, key bindings.
+- [`src/logging.rs`](../crates/diddy/src/logging.rs) — `tracing` setup: the default filter and `ExpectedNotFound`, the filter that drops the SDK's expected-404 errors (see [Log filtering](#log-filtering)).
 - [`src/desktop.rs`](../crates/diddy/src/desktop.rs) — Tray-icon plumbing: action loop (show/quit), unread badge icon rendered from the bundled SVG with resvg.
 - [`src/desktop/linux.rs`](../crates/diddy/src/desktop/linux.rs) — Linux tray as a ksni StatusNotifierItem over DBus (zbus).
 - [`src/desktop/native.rs`](../crates/diddy/src/desktop/native.rs) — macOS/Windows tray via the `tray-icon` crate, plus the macOS dock badge (NSDockTile).

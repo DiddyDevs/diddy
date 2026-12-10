@@ -6,26 +6,14 @@ use anyhow::Result;
 use diddy_core::{AppPaths, Core};
 use diddy_ui::OpenSettings;
 use gpui::{App, KeyBinding, Menu, MenuItem, actions};
-use tracing_subscriber::EnvFilter;
 
 mod desktop;
+mod logging;
 
 actions!(diddy, [Quit]);
 
-/// Used unless `DIDDY_LOG` is set. The SDK logs every failed request as an
-/// error, including the 404s for account data and key backups that accounts
-/// without recovery expect on every login, so its HTTP client stays silent.
-/// Real failures still reach the UI as errors.
-const DEFAULT_LOG_FILTER: &str =
-    "info,matrix_sdk=warn,matrix_sdk_ui=warn,matrix_sdk::http_client=off";
-
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_env("DIDDY_LOG")
-                .unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER)),
-        )
-        .init();
+    logging::init();
 
     // A separate profile, e.g. to run two accounts side by side.
     let paths = match std::env::var_os("DIDDY_PROFILE_DIR") {
@@ -74,14 +62,4 @@ fn install_actions(cx: &mut App) {
         ],
         disabled: false,
     }]);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_log_filter_parses() {
-        assert!(EnvFilter::builder().parse(DEFAULT_LOG_FILTER).is_ok());
-    }
 }
