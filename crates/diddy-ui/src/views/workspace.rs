@@ -958,13 +958,7 @@ impl Render for Workspace {
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.background)
-                            .shadow(vec![gpui::BoxShadow {
-                                color: theme.shadow,
-                                offset: gpui::point(px(0.), px(4.)),
-                                blur_radius: px(12.),
-                                spread_radius: px(0.),
-                                inset: false,
-                            }])
+                            .shadow(theme.shadow_2())
                             .child(self.sidebar.clone())
                             .map(|row| match page {
                                 Some(page) => row.child(page),

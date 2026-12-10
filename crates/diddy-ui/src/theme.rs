@@ -167,7 +167,8 @@ pub struct Theme {
     /// Folds `Success.Container` / `OnContainer`.
     pub success_container: Hsla,
     pub success_on_container: Hsla,
-    /// Floating material (call bar, call cards): `Surface` at 78 %.
+    /// Floating material (call bar, call cards): `--diddy-material`,
+    /// `SurfaceVariant` at 78 % in dark themes and `Surface` in light ones.
     pub material: Hsla,
     /// Shadow of the main card and menus (`--diddy-shadow-2`).
     pub shadow: Hsla,
@@ -294,7 +295,7 @@ impl Theme {
             critical_on_container: t(CRITICAL + 9),
             success_container: t(SUCCESS + 5),
             success_on_container: t(SUCCESS + 9),
-            material: t(SURFACE).opacity(0.78),
+            material: t(if dark { VARIANT } else { SURFACE }).opacity(0.78),
             shadow,
             rim: rgba_of(ink, 0.1),
             menu: if dark {
@@ -311,7 +312,8 @@ impl Theme {
     }
 
     /// The previous client's `--diddy-shadow-2` (menus, popovers and the main
-    /// card): a hairline ring, a near and a far shadow.
+    /// card): a hairline ring, a near and a far shadow (dark alphas
+    /// .45/.28/.36, light .12/.10/.14).
     pub fn shadow_2(&self) -> Vec<gpui::BoxShadow> {
         let alphas = if self.dark {
             [0.45, 0.28, 0.36]
@@ -512,6 +514,23 @@ mod tests {
         assert_eq!(rem_size(100), gpui::px(16.));
         assert_eq!(rem_size(130), gpui::px(20.8));
         assert_eq!(rem_size(90), gpui::px(14.4));
+    }
+
+    #[test]
+    fn dark_themes_use_the_variant_material() {
+        let dark = Theme::dark(None);
+        assert_eq!(dark.material, Hsla::from(rgb(0x333333)).opacity(0.78));
+        let light = Theme::light(None);
+        assert_eq!(light.material, Hsla::from(rgb(0xffffff)).opacity(0.78));
+    }
+
+    #[test]
+    fn card_shadow_is_layered() {
+        let shadows = Theme::dark(None).shadow_2();
+        assert_eq!(shadows.len(), 3);
+        assert_eq!(shadows[0].spread_radius, gpui::px(0.5));
+        assert_eq!(shadows[2].blur_radius, gpui::px(32.));
+        assert!(Theme::light(None).shadow_2()[2].color.a < shadows[2].color.a);
     }
 
     #[test]
