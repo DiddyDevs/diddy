@@ -394,8 +394,14 @@ impl Core {
     }
 
     /// Opens the direct chat with `user_id` and returns its room id. Reuses an
-    /// existing chat instead of creating a second one.
+    /// existing chat instead of creating a second one; a new one is encrypted.
     pub fn start_dm(&self, user_id: String) -> CoreFuture<String> {
+        self.create_chat(user_id, true)
+    }
+
+    /// The Create Chat page: like [`Core::start_dm`], with the choice whether
+    /// a new chat is end-to-end encrypted. An existing chat is reused as it is.
+    pub fn create_chat(&self, user_id: String, encrypted: bool) -> CoreFuture<String> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
@@ -407,9 +413,7 @@ impl Core {
             }
             let room = match client.get_dm_room(&user_id) {
                 Some(room) => room,
-                None => membership::create_dm(&client, user_id)
-                    .await
-                    .context("Could not create the chat.")?,
+                None => membership::create_dm(&client, user_id, encrypted).await?,
             };
             // The room list only refreshes on the next sync; the UI wants to
             // select the room right away.
