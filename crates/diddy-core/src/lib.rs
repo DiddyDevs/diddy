@@ -69,8 +69,8 @@ pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
-    MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
-    format_size, kind_for_mime, kind_label, media_summary,
+    MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
+    format_size, image_blurhash, kind_for_mime, kind_label, media_summary,
 };
 pub use membership::{
     CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
