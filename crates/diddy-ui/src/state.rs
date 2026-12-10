@@ -27,6 +27,8 @@ use crate::views::update_banner::Updates;
 pub enum Page {
     /// The public room directory.
     Explore,
+    /// Starting a direct chat, behind "New Message".
+    CreateChat,
     /// Everything a space lists, joined or not (its ID).
     Lobby(String),
     /// The Inbox's pages (see [`rail::INBOX_PAGES`]).
@@ -77,8 +79,6 @@ pub struct AppState {
     pub rail: RailSelection,
     /// What each rail entry showed when the user last left it.
     rail_views: HashMap<RailSelection, RailView>,
-    /// Sub-spaces the user folded in the room list.
-    pub collapsed_spaces: HashSet<String>,
     /// A room we created and want to select as soon as it shows up in `rooms`.
     pending_room: Option<String>,
     /// Whether the rail should also move to where that room is listed.
@@ -252,7 +252,6 @@ impl AppState {
             spaces: Vec::new(),
             rail: RailSelection::default(),
             rail_views: HashMap::new(),
-            collapsed_spaces: HashSet::new(),
             pending_room: None,
             reveal_pending: false,
             event_target: None,
@@ -911,10 +910,29 @@ impl AppState {
             || self.spaces.iter().any(|space| space.id == room_id)
     }
 
-    pub fn toggle_space_collapsed(&mut self, space_id: &str, cx: &mut Context<Self>) {
-        if !self.collapsed_spaces.remove(space_id) {
-            self.collapsed_spaces.insert(space_id.to_owned());
-        }
+    /// The room list categories the signed-in user folded (or, for those
+    /// that start folded, opened), kept in the settings across restarts.
+    /// See [`rail::is_folded`].
+    pub fn toggled_categories(&self, cx: &App) -> HashSet<String> {
+        self.own_user_id()
+            .map(|user_id| {
+                crate::settings::store(cx)
+                    .read(cx)
+                    .settings()
+                    .folded_categories(user_id)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Folds or opens a room list category and remembers it.
+    pub fn toggle_category(&mut self, category: &str, cx: &mut Context<Self>) {
+        let Some(user_id) = self.own_user_id().map(str::to_owned) else {
+            return;
+        };
+        let toggled = !self.toggled_categories(cx).contains(category);
+        crate::settings::edit(cx, |settings| {
+            settings.set_category_folded(&user_id, category, toggled)
+        });
         cx.notify();
     }
 
@@ -1081,7 +1099,6 @@ impl AppState {
                     self.spaces.clear();
                     self.rail = RailSelection::default();
                     self.rail_views.clear();
-                    self.collapsed_spaces.clear();
                     self.pending_room = None;
                     self.invites.clear();
                     self.invites_loaded = false;

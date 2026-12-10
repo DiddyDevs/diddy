@@ -36,10 +36,12 @@ pub mod planned;
 pub mod polls;
 pub mod presence;
 pub mod profile;
+pub mod room_access;
 pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
+pub mod scheduled;
 pub mod search;
 pub mod server_acl;
 mod service;
@@ -78,8 +80,8 @@ pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
-    MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
-    format_size, kind_for_mime, kind_label, media_summary,
+    MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
+    format_size, image_blurhash, kind_for_mime, kind_label, media_summary,
 };
 pub use membership::{
     CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
@@ -102,6 +104,7 @@ pub use profile::{
     AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,
     SaveOutcome, UserProfile,
 };
+pub use room_access::{ComposerAccess, ComposerSlot, Tombstone, composer_slot};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
@@ -110,12 +113,16 @@ pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
 };
+pub use scheduled::{
+    Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledMention, ScheduledReply, ScheduledRow,
+};
 pub use search::{SearchHit, SearchResults};
 pub use service::{
     BackgroundAccount, Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest,
     PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand, RegistrationPolicy,
     RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,
-    RoomAvatar, SwitchedAccount, normalize_registration_username,
+    RoomAvatar, RoutePreview, ScheduleOutcome, ScheduleRequest, SwitchedAccount,
+    normalize_registration_username,
 };
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use space_join::{JoinAll, JoinOutcome};

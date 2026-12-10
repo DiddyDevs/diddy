@@ -23,10 +23,12 @@ impl Sidebar {
             return None;
         };
         let space_id = space_id.clone();
+        let open = self.state.read(cx).page == Some(Page::Lobby(space_id.clone()));
         Some(v_flex().flex_none().pb(px(8.)).child(self.nav_row(
             "space-lobby",
             Icon::Flag,
             "Lobby",
+            open,
             theme,
             cx.listener(move |this, _, _, cx| {
                 let page = Page::Lobby(space_id.clone());

@@ -57,6 +57,8 @@ mod password_reset;
 
 mod slash;
 pub use slash::{RedactReport, RoomAvatar};
+mod scheduled;
+pub use scheduled::{RoutePreview, ScheduleOutcome, ScheduleRequest};
 mod thread_unread;
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
@@ -143,6 +145,8 @@ struct Inner {
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
     profiles: profiles::Profiles,
+    /// Messages scheduled to be sent later, see [`Core::schedule_message`].
+    scheduled: scheduled::ScheduledState,
     /// Set while [`Core::clear_cache`] runs.
     clearing_cache: AtomicBool,
 }
@@ -224,6 +228,7 @@ impl Core {
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
+                scheduled: Default::default(),
                 clearing_cache: AtomicBool::new(false),
             }),
         };
@@ -391,8 +396,14 @@ impl Core {
     }
 
     /// Opens the direct chat with `user_id` and returns its room id. Reuses an
-    /// existing chat instead of creating a second one.
+    /// existing chat instead of creating a second one; a new one is encrypted.
     pub fn start_dm(&self, user_id: String) -> CoreFuture<String> {
+        self.create_chat(user_id, true)
+    }
+
+    /// The Create Chat page: like [`Core::start_dm`], with the choice whether
+    /// a new chat is end-to-end encrypted. An existing chat is reused as it is.
+    pub fn create_chat(&self, user_id: String, encrypted: bool) -> CoreFuture<String> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
@@ -404,9 +415,7 @@ impl Core {
             }
             let room = match client.get_dm_room(&user_id) {
                 Some(room) => room,
-                None => membership::create_dm(&client, vec![user_id])
-                    .await
-                    .context("Could not create the chat.")?,
+                None => membership::create_dm(&client, vec![user_id], encrypted).await?,
             };
             // The room list only refreshes on the next sync; the UI wants to
             // select the room right away.
@@ -635,6 +644,7 @@ impl Core {
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
+            self.spawn(self.clone().watch_scheduled(client.clone())),
         ];
         // Before the first sync, so no incoming verification request or call
         // is missed.
@@ -736,6 +746,7 @@ impl Core {
         self.inner.members.close();
         self.inner.space_listings.clear();
         self.inner.profiles.clear();
+        self.inner.scheduled.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();

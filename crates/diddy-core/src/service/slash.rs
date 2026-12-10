@@ -219,9 +219,7 @@ impl Core {
             };
             let room = match existing {
                 Some(room) => room,
-                None => super::membership::create_dm(&client, invitees)
-                    .await
-                    .context("Could not create the chat.")?,
+                None => super::membership::create_dm(&client, invitees, true).await?,
             };
             // The room list only refreshes on the next sync; the UI wants to
             // select the room right away.

@@ -311,6 +311,7 @@ mod tests {
             preview: None,
             animated: false,
             upload: None,
+            spoiler: None,
         }));
         let Some(ComposerMode::Reply { snippet, .. }) = ComposerMode::reply_to(&file) else {
             panic!("expected a reply");
