@@ -1,9 +1,9 @@
 name: Release Linux
 
-# Builds the Linux packages: .deb, .rpm, AppImage and Flatpak. Called by release.yml, which
-# publishes them; run by hand it builds the commit as it is and keeps the packages as
-# workflow artifacts. ubuntu-22.04 keeps the glibc of the binaries old enough for older
-# distributions.
+# Builds the Linux packages: .deb, .rpm, AppImage and Flatpak, all from one release binary.
+# Called by release.yml, which publishes them; run by hand it builds the commit as it is and
+# keeps the packages as workflow artifacts. ubuntu-22.04 keeps the glibc of the binary old
+# enough for older distributions.
 on:
   workflow_call:
     inputs:
@@ -24,38 +24,19 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
+  # Pinned packaging tools, installed once and then restored from the cache.
+  CARGO_DEB_VERSION: 3.8.0
+  CARGO_GENERATE_RPM_VERSION: 0.21.1
 
 jobs:
-  # The Flatpak build runs in a container without Rust: it gets the version files from here.
-  version:
-    name: Version files
-    if: inputs.version != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-      - run: cargo run --quiet --profile ci --package xtask -- set-version "$VERSION"
-        env:
-          VERSION: ${{ inputs.version }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: version-files
-          path: |
-            Cargo.toml
-            Cargo.lock
-          if-no-files-found: error
-          retention-days: 1
-
+  # No Rust cache here: a release build cache is as large as a CI one, and the repository's
+  # 10 GB are better spent on CI, which runs far more often. See docs/RELEASING.md.
   build:
     name: .deb, .rpm and AppImage
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,42 +45,40 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - name: System packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake clang pkg-config \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
-            libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev \
-            libfontconfig-dev libfreetype-dev libssl-dev librsvg2-bin \
-            libasound2-dev libglib2.0-dev
-      - name: Clang 21 for libwebrtc (Linux)
-        # webrtc-sys compiles against libwebrtc's hermetic libc++, which needs clang >= 21.
-        run: |
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21
-          echo "CC=clang-21" >> "$GITHUB_ENV"
-          echo "CXX=clang++-21" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/linux-deps
         with:
-          # Previews and manual runs from branches would fill the quota with their own caches.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          extra-packages: librsvg2-bin
       - name: Set the version
         if: inputs.version != ''
         run: cargo run --quiet --profile ci --package xtask -- set-version "$VERSION"
         env:
           VERSION: ${{ inputs.version }}
+      - name: Read the version
+        id: version
+        run: echo "value=$(packaging/version.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the packaging tools
+        id: tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deb
+            ~/.cargo/bin/cargo-generate-rpm
+          key: packaging-tools-${{ runner.os }}-${{ runner.arch }}-deb-${{ env.CARGO_DEB_VERSION }}-rpm-${{ env.CARGO_GENERATE_RPM_VERSION }}
+      - name: Install the packaging tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: cargo install --locked "cargo-deb@$CARGO_DEB_VERSION" "cargo-generate-rpm@$CARGO_GENERATE_RPM_VERSION"
+
       - name: Build release binary
-        run: cargo build --release --locked
+        run: cargo build --release --locked -p diddy
       - name: Build .deb
-        run: |
-          cargo install cargo-deb --locked
-          cargo deb -p diddy --no-build
+        run: cargo deb -p diddy --no-build
       - name: Build .rpm
-        run: |
-          cargo install cargo-generate-rpm --locked
-          # RPM versions cannot contain "-": a pre-release suffix becomes "~" (sorts before the
-          # release, like cargo-deb does for the .deb).
-          version="$(packaging/version.sh)"
-          cargo generate-rpm -p crates/diddy -s "version = \"${version/-/\~}\""
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        # RPM versions cannot contain "-": a pre-release suffix becomes "~" (sorts before the
+        # release, like cargo-deb does for the .deb).
+        run: cargo generate-rpm -p crates/diddy -s "version = \"${VERSION/-/\~}\""
       - name: Build AppImage
         run: packaging/linux/build-appimage.sh target/release/diddy
       - name: Collect packages
@@ -114,16 +93,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      # For the Flatpak job; not a release asset (release.yml only collects `diddy-*`).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-binary
+          path: target/release/diddy
+          if-no-files-found: error
+          retention-days: 1
 
+  # Packs the binary from `build` (packaging/flatpak/app.diddy.Diddy.yml); compiling it again
+  # inside flatpak-builder would double the build time and needs network access for libwebrtc.
   flatpak:
     name: Flatpak
-    needs: version
-    # `version` is skipped for runs without a version, which must not skip this job.
-    if: ${{ !cancelled() && (needs.version.result == 'success' || needs.version.result == 'skipped') }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
+      # Comes with the runtime and SDK the manifest names, so nothing is downloaded from Flathub.
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,13 +118,13 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.version != ''
         with:
-          name: version-files
-          path: .
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6
+          name: linux-binary
+          path: target/release
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         with:
-          bundle: Diddy-${{ inputs.version || 'dev' }}-x86_64.flatpak
+          bundle: Diddy-${{ needs.build.outputs.version }}-x86_64.flatpak
           manifest-path: packaging/flatpak/app.diddy.Diddy.yml
           artifact-name: diddy-linux-flatpak
-          cache-key: flatpak-builder-${{ github.sha }}
+          # Nothing worth caching: the build only copies files.
+          cache: false

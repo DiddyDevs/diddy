@@ -15,7 +15,10 @@ use serde::Deserialize;
 
 use crate::{
     files,
-    gate::{CiRun, LastNightly, checks_decision, ci_state, is_automatic_nightly, nightly_gate},
+    gate::{
+        CiRun, Comparison, LastNightly, checks_decision, ci_state, is_automatic_nightly,
+        nightly_gate,
+    },
     time,
     version::{
         Channel, channel_of_tag, is_plain_release, next_patch, nightly_target_version, parse,
@@ -119,30 +122,38 @@ fn latest_nightly(releases: &[Release]) -> Result<Option<LastNightly>> {
     Ok(newest)
 }
 
-fn compare_status(repo: &str, base: &str, head: &str) -> Result<String> {
-    gh(&[
+#[derive(Deserialize)]
+struct CompareResponse {
+    status: String,
+    files: Vec<String>,
+}
+
+/// GitHub's comparison of `base...head`: the status and the changed files.
+fn compare(repo: &str, base: &str, head: &str) -> Result<Comparison> {
+    let json = gh(&[
         "api",
         &format!("repos/{repo}/compare/{base}...{head}"),
         "--jq",
-        ".status",
-    ])
+        "{status, files: [.files // [] | .[].filename]}",
+    ])?;
+    let CompareResponse { status, files } = serde_json::from_str(&json)?;
+    Ok(Comparison { status, files })
 }
 
-/// The `ci.yml` runs started by pushes (to the default branch) of one commit.
+/// The `ci.yml` runs of one commit, of every event (`ci_state` picks the ones that count).
 fn ci_runs(repo: &str, sha: &str) -> Result<Vec<CiRun>> {
-    let path =
-        format!("repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=20");
+    let path = format!("repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=50");
     let json = gh(&[
         "api",
         &path,
         "--jq",
-        "[.workflow_runs[] | {status, conclusion}]",
+        "[.workflow_runs[] | {status, conclusion, event}]",
     ])?;
     Ok(serde_json::from_str(&json)?)
 }
 
 fn assert_on_default_branch(repo: &str, sha: &str, branch: &str) -> Result<()> {
-    let status = compare_status(repo, sha, branch)?;
+    let status = compare(repo, sha, branch)?.status;
     if status != "ahead" && status != "identical" {
         bail!("Commit {sha} is not contained in {branch} ({status}).");
     }
@@ -186,7 +197,7 @@ pub fn run() -> Result<()> {
         let last = latest_nightly(&releases)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
         let gate = nightly_gate(last.as_ref(), now, || {
-            compare_status(
+            compare(
                 &repo,
                 &last.as_ref().map(|l| l.tag.clone()).unwrap_or_default(),
                 &sha,
