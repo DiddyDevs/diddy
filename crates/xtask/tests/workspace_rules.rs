@@ -6,6 +6,8 @@
 //! - `diddy-audio` and `diddy-call` know nothing of GPUI.
 //! - One copy each of `matrix-sdk` (or the `Client`/`Room` types of matrix-rust-rtc and ours
 //!   differ) and `gpui`.
+//! - One license policy: what CI checks (`deny.toml`) is what the release can attribute
+//!   (`about.toml`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -159,4 +161,40 @@ fn one_matrix_sdk_and_one_gpui() {
              matrix-rust-rtc pins, and GPUI is upstream Zed GPUI only"
         );
     }
+}
+
+fn read_toml(file: &str) -> toml::Table {
+    std::fs::read_to_string(workspace_root().join(file))
+        .unwrap_or_else(|error| panic!("{file}: {error}"))
+        .parse()
+        .unwrap_or_else(|error| panic!("{file}: {error}"))
+}
+
+/// The strings of an array, from either `"x"` or `{ <key> = "x" }` entries, sorted.
+fn strings(value: &toml::Value, key: &str) -> Vec<String> {
+    let mut strings: Vec<String> = value
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|entry| entry.get(key).unwrap_or(entry))
+        .map(|entry| entry.as_str().expect("a string").to_owned())
+        .collect();
+    strings.sort();
+    strings
+}
+
+#[test]
+fn deny_and_about_agree_on_licenses_and_targets() {
+    let deny = read_toml("deny.toml");
+    let about = read_toml("about.toml");
+    assert_eq!(
+        strings(&deny["licenses"]["allow"], "license"),
+        strings(&about["accepted"], "license"),
+        "deny.toml (CI) and about.toml (release notices) must accept the same licenses"
+    );
+    assert_eq!(
+        strings(&deny["graph"]["targets"], "triple"),
+        strings(&about["targets"], "triple"),
+        "deny.toml and about.toml must look at the same targets"
+    );
 }

@@ -1,6 +1,7 @@
 ; Inno Setup script for the Diddy installer.
 ; Build with: ISCC.exe /DAppVersion=<version> [/DAppNumericVersion=<x.y.z>] packaging\windows\diddy.iss
-; CI runs it in .github/workflows/release-windows.yml.
+; CI runs it in .github/workflows/release-windows.yml. It installs THIRD_PARTY_NOTICES.md from
+; the repository root next to the license: write it first with `cargo xtask notices`.
 ;
 ; Per-user by default (no admin rights, installs under %LocalAppData%\Programs).
 ; The installer dialog offers "Install for all users", which asks for admin
@@ -62,6 +63,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+; As .txt: Windows has no application for .md or for files without an extension.
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_NOTICES.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppUserModelId}"
