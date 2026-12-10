@@ -112,7 +112,7 @@
                 # matrix-org/matrix-rust-sdk (all matrix-sdk* crates)
                 "matrix-sdk-0.19.1" = nixpkgs.lib.fakeHash;
                 # ruma/ruma (all ruma* crates)
-                "ruma-0.17.2" = nixpkgs.lib.fakeHash;
+                "ruma-0.17.2" = "sha256-UYt5NBV6elBcObGI4ywX3CfFlbH5iuHLPAmE8TJzY1M=";
                 # element-hq/matrix-rust-rtc (all matrix-rtc* crates)
                 "matrix-rtc-call-sdk-0.6.1" = nixpkgs.lib.fakeHash;
               };
