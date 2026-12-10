@@ -18,7 +18,7 @@ use crate::call_state::{self, CallUiState};
 use crate::components::IdleTracker;
 use crate::desktop;
 use crate::idle;
-use crate::rail::{self, RailSelection};
+use crate::rail::{self, RailSelection, RailView};
 use crate::views::update_banner::Updates;
 
 /// A page shown in place of the selected room.
@@ -45,6 +45,8 @@ pub struct AppState {
     pub profiles: HashMap<String, Arc<UserProfile>>,
     /// When each profile was last asked for, so rendering does not ask again.
     profile_requests: HashMap<String, Instant>,
+    /// Direct-chat partners whose presence has been asked for this session.
+    presence_requests: HashSet<String>,
     /// MXC URI of the user's own avatar, fetched after signing in.
     pub own_avatar_url: Option<String>,
     pub selected_room: Option<String>,
@@ -52,6 +54,8 @@ pub struct AppState {
     pub spaces: Vec<SpaceSummary>,
     /// Entry of the space rail; kept for the whole session.
     pub rail: RailSelection,
+    /// What each rail entry showed when the user last left it.
+    rail_views: HashMap<RailSelection, RailView>,
     /// Sub-spaces the user folded in the room list.
     pub collapsed_spaces: HashSet<String>,
     /// A room we created and want to select as soon as it shows up in `rooms`.
@@ -130,11 +134,13 @@ impl AppState {
             own_presence: PresenceSettings::default(),
             profiles: HashMap::new(),
             profile_requests: HashMap::new(),
+            presence_requests: HashSet::new(),
             own_avatar_url: None,
             selected_room: None,
             session_expired: false,
             spaces: Vec::new(),
             rail: RailSelection::default(),
+            rail_views: HashMap::new(),
             collapsed_spaces: HashSet::new(),
             pending_room: None,
             reveal_pending: false,
@@ -264,6 +270,27 @@ impl AppState {
         .detach();
     }
 
+    /// Asks once for the presence of every new direct-chat partner, for the
+    /// badge on their avatar in the room list. Updates arrive as presence
+    /// events afterwards.
+    fn request_dm_presence(&mut self, cx: &mut Context<Self>) {
+        let new: Vec<String> = rail::dm_presence_to_request(&self.rooms, &self.presence_requests)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for user_id in new {
+            self.presence_requests.insert(user_id.clone());
+            let request = self.core.request_presence(user_id);
+            cx.background_spawn(async move {
+                // Common: many servers do not share presence.
+                if let Err(err) = request.await {
+                    tracing::debug!("no presence: {err:#}");
+                }
+            })
+            .detach();
+        }
+    }
+
     pub fn selected_room(&self) -> Option<&RoomSummary> {
         let id = self.selected_room.as_ref()?;
         self.rooms.iter().find(|room| &room.id == id)
@@ -288,6 +315,47 @@ impl AppState {
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.rail = selection;
         self.page = None;
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    /// Opens a rail entry the way its tile does: it shows again the room or
+    /// lobby it showed when the user left it (see [`rail::view_to_restore`]).
+    pub fn open_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
+        let leaving = match &self.page {
+            None => Some(
+                self.selected_room
+                    .clone()
+                    .map_or(RailView::Welcome, RailView::Room),
+            ),
+            Some(Page::Lobby(space)) => Some(RailView::Lobby(space.clone())),
+            // Explore belongs to no rail entry.
+            Some(_) => None,
+        };
+        if let Some(view) = leaving {
+            self.rail_views.insert(self.rail.clone(), view);
+        }
+        let view = rail::view_to_restore(
+            &selection,
+            self.rail_views.get(&selection),
+            &self.rooms,
+            &self.spaces,
+        );
+        self.rail = selection;
+        match view {
+            RailView::Welcome => {
+                self.selected_room = None;
+                self.page = None;
+            }
+            RailView::Room(room_id) => {
+                self.selected_room = Some(room_id);
+                self.page = None;
+            }
+            RailView::Lobby(space) => {
+                self.selected_room = None;
+                self.page = Some(Page::Lobby(space));
+            }
+        }
         self.update_focused_room();
         cx.notify();
     }
@@ -465,6 +533,7 @@ impl AppState {
                     self.sync = SyncState::Idle;
                     self.spaces.clear();
                     self.rail = RailSelection::default();
+                    self.rail_views.clear();
                     self.collapsed_spaces.clear();
                     self.pending_room = None;
                     self.invites.clear();
@@ -480,6 +549,7 @@ impl AppState {
                     self.own_presence = PresenceSettings::default();
                     self.profiles.clear();
                     self.profile_requests.clear();
+                    self.presence_requests.clear();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
                     self.notification_defaults = None;
@@ -565,6 +635,7 @@ impl AppState {
                     self.update_focused_room();
                 }
                 self.rooms = rooms;
+                self.request_dm_presence(cx);
             }
             CoreEvent::SessionExpired => {
                 self.session_expired = true;

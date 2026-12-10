@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use diddy_core::{RoomSummary, SpaceSummary};
 
 /// The entry selected in the space rail.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RailSelection {
     /// Rooms outside any space, without direct chats.
     #[default]
@@ -110,9 +110,27 @@ fn home_sort_key(room: &RoomSummary) -> String {
     room.title().replace('#', "").to_lowercase()
 }
 
+/// Home's "Favourites", A to Z: every joined room tagged `m.favourite`, also
+/// one inside a space, but never a direct chat (as in the previous client).
+pub fn home_favourites(rooms: &[RoomSummary]) -> Vec<&RoomSummary> {
+    let mut favourites: Vec<&RoomSummary> = rooms
+        .iter()
+        .filter(|room| room.is_favourite && !room.is_direct)
+        .collect();
+    favourites.sort_by_cached_key(|room| home_sort_key(room));
+    favourites
+}
+
+/// Whether Home shows its "Rooms" category: when it has rooms that are not
+/// favourites, or no favourites to show instead.
+pub fn shows_home_rooms(other_rooms: usize, favourites: usize) -> bool {
+    other_rooms > 0 || favourites == 0
+}
+
 /// The rows to show for `selection`. Home lists its rooms A to Z (see
-/// [`home_sort_key`]); direct messages keep `rooms`' order (most recent
-/// first); inside a space the space's own child order wins.
+/// [`home_sort_key`]), favourites aside (see [`home_favourites`]); direct
+/// messages keep `rooms`' order (most recent first); inside a space the
+/// space's own child order wins.
 pub fn room_list<'a>(
     selection: &RailSelection,
     rooms: &'a [RoomSummary],
@@ -124,7 +142,7 @@ pub fn room_list<'a>(
             let known = known_spaces(spaces);
             let mut home: Vec<&RoomSummary> = rooms
                 .iter()
-                .filter(|room| is_home_room(room, &known))
+                .filter(|room| is_home_room(room, &known) && !room.is_favourite)
                 .collect();
             home.sort_by_cached_key(|room| home_sort_key(room));
             home.into_iter()
@@ -223,6 +241,22 @@ fn aggregate(
     unread
 }
 
+/// Partners of direct chats whose presence has not been asked for yet, each
+/// once: the room list shows it on their avatar, and sliding sync does not
+/// deliver presence by itself.
+pub fn dm_presence_to_request<'a>(
+    rooms: &'a [RoomSummary],
+    requested: &HashSet<String>,
+) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    rooms
+        .iter()
+        .filter(|room| room.is_direct)
+        .filter_map(|room| room.dm_user_id.as_deref())
+        .filter(|user_id| !requested.contains(*user_id) && seen.insert(*user_id))
+        .collect()
+}
+
 /// The old client's empty states of the room list. Home counts its direct
 /// chats too (it lists them as a category there), so it is only empty
 /// without any room at all.
@@ -246,7 +280,7 @@ pub fn empty_list(
             let known = known_spaces(spaces);
             let empty = !rooms
                 .iter()
-                .any(|room| room.is_direct || is_home_room(room, &known));
+                .any(|room| room.is_direct || room.is_favourite || is_home_room(room, &known));
             empty.then_some(EmptyList::Home)
         }
         RailSelection::DirectMessages => {
@@ -299,22 +333,25 @@ pub fn invite_badge(invites: usize) -> Unread {
     }
 }
 
+/// Whether the list of `selection` has `room`, folded sections included.
+fn lists_room(selection: &RailSelection, room: &RoomSummary, spaces: &[SpaceSummary]) -> bool {
+    room_list(
+        selection,
+        std::slice::from_ref(room),
+        spaces,
+        &HashSet::new(),
+    )
+    .iter()
+    .any(|entry| matches!(entry, ListEntry::Room { .. }))
+}
+
 /// The rail entry whose list has `room`, staying on the current one if it does.
 pub fn selection_showing(
     room: &RoomSummary,
     current: &RailSelection,
     spaces: &[SpaceSummary],
 ) -> RailSelection {
-    let shows = |selection: &RailSelection| {
-        room_list(
-            selection,
-            std::slice::from_ref(room),
-            spaces,
-            &HashSet::new(),
-        )
-        .iter()
-        .any(|entry| matches!(entry, ListEntry::Room { .. }))
-    };
+    let shows = |selection: &RailSelection| lists_room(selection, room, spaces);
     if shows(current) {
         return current.clone();
     }
@@ -326,6 +363,42 @@ pub fn selection_showing(
         .map(|space| RailSelection::Space(space.id.clone()))
         .find(shows)
         .unwrap_or(RailSelection::Home)
+}
+
+/// What a rail entry showed when the user left it, to show again when they
+/// come back, as the previous client does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RailView {
+    /// No room open: the welcome page.
+    Welcome,
+    Room(String),
+    /// A space's lobby (its ID).
+    Lobby(String),
+}
+
+/// What opening `selection` from the rail shows: the room or lobby it showed
+/// last, as long as it is still there. Otherwise, as on the first visit, a
+/// space opens its lobby and Home and direct messages the welcome page.
+pub fn view_to_restore(
+    selection: &RailSelection,
+    remembered: Option<&RailView>,
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+) -> RailView {
+    let still_there = match remembered {
+        Some(RailView::Welcome) => true,
+        Some(RailView::Room(id)) => rooms
+            .iter()
+            .find(|room| &room.id == id)
+            .is_some_and(|room| lists_room(selection, room, spaces)),
+        Some(RailView::Lobby(id)) => spaces.iter().any(|space| &space.id == id),
+        None => false,
+    };
+    match (remembered, selection) {
+        (Some(view), _) if still_there => view.clone(),
+        (_, RailSelection::Space(id)) => RailView::Lobby(id.clone()),
+        _ => RailView::Welcome,
+    }
 }
 
 /// Name of the selected entry for the sidebar title.
@@ -442,6 +515,30 @@ mod tests {
     }
 
     #[test]
+    fn asks_once_for_each_dm_partners_presence() {
+        let mut rooms = vec![
+            room("!dm1", &[], true, (0, 0)),
+            room("!dm2", &[], true, (0, 0)),
+            room("!dm3", &[], true, (0, 0)),
+            room("!group", &[], false, (0, 0)),
+            room("!dm4", &[], true, (0, 0)),
+        ];
+        rooms[0].dm_user_id = Some("@a:x".into());
+        rooms[1].dm_user_id = Some("@b:x".into());
+        // A second chat with the same person.
+        rooms[2].dm_user_id = Some("@a:x".into());
+        rooms[3].dm_user_id = Some("@c:x".into());
+        // No partner known (everyone left).
+        rooms[4].dm_user_id = None;
+        assert_eq!(
+            dm_presence_to_request(&rooms, &HashSet::new()),
+            ["@a:x", "@b:x"]
+        );
+        let requested = HashSet::from(["@a:x".to_owned()]);
+        assert_eq!(dm_presence_to_request(&rooms, &requested), ["@b:x"]);
+    }
+
+    #[test]
     fn empty_states_follow_the_old_client() {
         let (rooms, spaces) = fixture();
         // Rooms exist: no empty state anywhere.
@@ -476,6 +573,49 @@ mod tests {
     }
 
     #[test]
+    fn rail_entries_reopen_what_they_showed() {
+        let (rooms, spaces) = fixture();
+        let top = RailSelection::Space("!top".into());
+        let restore = |selection: &RailSelection, view: Option<RailView>| {
+            view_to_restore(selection, view.as_ref(), &rooms, &spaces)
+        };
+        // First visit: a space opens its lobby, Home the welcome page.
+        assert_eq!(restore(&top, None), RailView::Lobby("!top".into()));
+        assert_eq!(restore(&RailSelection::Home, None), RailView::Welcome);
+        assert_eq!(
+            restore(&RailSelection::DirectMessages, None),
+            RailView::Welcome
+        );
+        // The room it showed last, also inside a sub-space.
+        assert_eq!(
+            restore(&top, Some(RailView::Room("!c".into()))),
+            RailView::Room("!c".into())
+        );
+        assert_eq!(
+            restore(&RailSelection::Home, Some(RailView::Room("!loose".into()))),
+            RailView::Room("!loose".into())
+        );
+        assert_eq!(
+            restore(&top, Some(RailView::Lobby("!sub".into()))),
+            RailView::Lobby("!sub".into())
+        );
+        assert_eq!(restore(&top, Some(RailView::Welcome)), RailView::Welcome);
+        // Left since, or no longer listed there: as on the first visit.
+        assert_eq!(
+            restore(&RailSelection::Home, Some(RailView::Room("!gone".into()))),
+            RailView::Welcome
+        );
+        assert_eq!(
+            restore(&RailSelection::Home, Some(RailView::Room("!a".into()))),
+            RailView::Welcome
+        );
+        assert_eq!(
+            restore(&top, Some(RailView::Lobby("!gone".into()))),
+            RailView::Lobby("!top".into())
+        );
+    }
+
+    #[test]
     fn home_shows_orphans_without_dms() {
         let (rooms, spaces) = fixture();
         let list = room_list(&RailSelection::Home, &rooms, &spaces, &HashSet::new());
@@ -501,6 +641,35 @@ mod tests {
         rooms[5].name = "Beta".into();
         let list = room_list(&RailSelection::Home, &rooms, &[], &HashSet::new());
         assert_eq!(ids(&list), ["0:!hash", "0:!b", "0:!b2", "0:!upper", "0:!z"]);
+    }
+
+    #[test]
+    fn favourites_leave_rooms_and_skip_direct_chats() {
+        let (mut rooms, spaces) = fixture();
+        for room in &mut rooms {
+            // A Home room, a room inside a space and a direct chat.
+            room.is_favourite = matches!(room.id.as_str(), "!loose" | "!c" | "!dm");
+        }
+        rooms[0].name = "Zoo".into();
+        let favourites: Vec<_> = home_favourites(&rooms)
+            .iter()
+            .map(|room| room.id.as_str())
+            .collect();
+        assert_eq!(favourites, ["!c", "!loose"]);
+        // Home's "Rooms" no longer lists the favourite, and with nothing left
+        // the category gives way to "Favourites".
+        let list = room_list(&RailSelection::Home, &rooms, &spaces, &HashSet::new());
+        assert!(ids(&list).is_empty());
+        assert!(!shows_home_rooms(list.len(), favourites.len()));
+        assert!(shows_home_rooms(0, 0));
+        assert!(shows_home_rooms(2, 1));
+        // A favourite inside a space keeps Home from looking empty.
+        let only_c: Vec<_> = rooms
+            .iter()
+            .filter(|room| room.id == "!c")
+            .cloned()
+            .collect();
+        assert_eq!(empty_list(&RailSelection::Home, &only_c, &spaces), None);
     }
 
     #[test]
