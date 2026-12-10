@@ -8,6 +8,7 @@ pub mod create_space;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
 mod keychain;
@@ -46,6 +47,7 @@ pub use encryption::{
 };
 pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,

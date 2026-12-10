@@ -12,7 +12,6 @@ use crate::service::{Core, CoreFuture};
 /// Issue numbers of the open backends.
 pub mod issue {
     pub const EXPLORE_ROOMS: u32 = 47;
-    pub const NOTIFICATIONS_INBOX: u32 = 49;
     pub const VOICE_MESSAGES: u32 = 54;
     pub const STICKERS: u32 = 55;
     pub const PASSWORD_RESET: u32 = 57;
