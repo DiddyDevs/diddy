@@ -1,4 +1,5 @@
 mod attachments;
+mod auth;
 mod call;
 mod call_devices;
 mod image_viewer;

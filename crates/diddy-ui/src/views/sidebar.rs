@@ -318,9 +318,10 @@ impl Sidebar {
             Unread::default(),
             icon(Icon::Plus, px(24.)).into_any_element(),
             &theme,
-            cx.listener(|this, _, _, cx| {
-                let request = this.state.read(cx).core().create_space(Default::default());
-                this.show_not_implemented(request, cx);
+            cx.listener(|this, _, window, cx| {
+                this.membership
+                    .dialogs()
+                    .update(cx, |dialogs, cx| dialogs.open_create_space(window, cx));
             }),
         );
         let divider = || {

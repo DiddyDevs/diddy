@@ -38,6 +38,7 @@ pub use register::{
     normalize_registration_username,
 };
 
+mod create_space;
 mod members;
 mod membership;
 mod message_actions;
@@ -730,6 +731,10 @@ mod tests {
             dm_display_name: None,
             avatar_url: None,
             notification_level: Default::default(),
+            topic: None,
+            member_count: 0,
+            is_encrypted: false,
+            is_public: false,
         }
     }
 
