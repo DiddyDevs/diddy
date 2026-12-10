@@ -218,6 +218,8 @@ impl AppState {
                 self.rooms = rooms;
             }
             CoreEvent::SessionExpired => self.session_expired = true,
+            // Not shown yet.
+            CoreEvent::Invites(_) | CoreEvent::LeftRooms(_) | CoreEvent::Members { .. } => {}
             CoreEvent::Encryption(status) => self.encryption = status,
             CoreEvent::Verification(flow) => {
                 if self.dismissed_verifications.contains(&flow.flow_id) {
