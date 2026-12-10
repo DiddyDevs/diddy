@@ -535,6 +535,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/membership.rs`](../crates/diddy-core/src/membership.rs) — Plain-data invites, members and roles; pure rules for leave warnings, join errors and new room addresses.
 - [`src/room_address.rs`](../crates/diddy-core/src/room_address.rs) — Parses what the "join room" field accepts: alias, room ID or `matrix.to` link with `via` servers.
 - [`src/spaces.rs`](../crates/diddy-core/src/spaces.rs) — Pure space-hierarchy builder: child ordering, dangling/duplicate children, cycle cutting, parent computation.
+- [`src/stickers.rs`](../crates/diddy-core/src/stickers.rs) — MSC2545 image packs (`im.ponies.user_emotes`, `im.ponies.room_emotes` of the room and its spaces, global packs from `im.ponies.emote_rooms`): pure parsing and merging into stickers and custom emoji, `sticker_packs` and `send_sticker` (`m.sticker`).
 - [`src/timeline.rs`](../crates/diddy-core/src/timeline.rs) — Plain-data timeline DTOs and the SDK→DTO conversion (`NameCache`, message/state wording, receipt ordering).
 - [`src/message_actions.rs`](../crates/diddy-core/src/message_actions.rs) — Plain-data `MessageRelations` on each event: grouped reactions, reply previews, thread summaries, edit/delete eligibility and power-level checks.
 - [`src/notifications.rs`](../crates/diddy-core/src/notifications.rs) — Push-rule notification handler: live/own/dedup/focus filters, title/body building.
@@ -584,6 +585,7 @@ One line per file. Paths are relative to the repository root.
 - [`src/components/undo.rs`](../crates/diddy-ui/src/components/undo.rs) — Undo history for text fields (snapshot-based, GPUI Kit grouping rules).
 - [`src/emoji/mod.rs`](../crates/diddy-ui/src/emoji/mod.rs) — Emoji metadata, search and ranking, shortcode replacement/completion, usage recents (`emoji-recents.json`).
 - [`src/emoji/picker.rs`](../crates/diddy-ui/src/emoji/picker.rs) — Searchable, virtualised emoji picker with category tabs and skin tones.
+- [`src/emoji/sticker_picker.rs`](../crates/diddy-ui/src/emoji/sticker_picker.rs) — Sticker board of the composer: one tab per pack, a grid of stickers, click sends.
 - [`src/rich_text/mod.rs`](../crates/diddy-ui/src/rich_text/mod.rs) — Re-exports for the rich-text pipeline.
 - [`src/rich_text/parse.rs`](../crates/diddy-ui/src/rich_text/parse.rs) — Parses Matrix-formatted HTML (html5ever) or plain text into a safe document model: runs, blocks, links, mentions, spoilers.
 - [`src/rich_text/render.rs`](../crates/diddy-ui/src/rich_text/render.rs) — Renders the document as GPUI elements; spoiler reveal state; emoji-only enlargement.

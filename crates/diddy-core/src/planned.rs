@@ -16,7 +16,6 @@ pub mod issue {
     pub const CREATE_SPACE: u32 = 48;
     pub const NOTIFICATIONS_INBOX: u32 = 49;
     pub const VOICE_MESSAGES: u32 = 54;
-    pub const STICKERS: u32 = 55;
 }
 
 /// The error every planned command returns. The text is shown to the user.
@@ -85,22 +84,6 @@ pub struct VoiceClip {
     pub waveform: Vec<u16>,
 }
 
-/// A sticker pack: the user's own, a room's or a global one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StickerPack {
-    pub id: String,
-    pub name: String,
-    pub stickers: Vec<StickerRef>,
-}
-
-/// One sticker of a pack.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StickerRef {
-    pub shortcode: String,
-    pub body: String,
-    pub mxc_uri: String,
-}
-
 impl Core {
     /// Searches message text, in one room or in all rooms (#46).
     pub fn search_messages(
@@ -135,16 +118,6 @@ impl Core {
         _reply_to: Option<String>,
     ) -> CoreFuture<()> {
         planned("Voice messages", issue::VOICE_MESSAGES)
-    }
-
-    /// Sticker packs usable in a room (#55).
-    pub fn sticker_packs(&self, _room_id: Option<String>) -> CoreFuture<Vec<StickerPack>> {
-        planned("Stickers", issue::STICKERS)
-    }
-
-    /// Sends a sticker (#55).
-    pub fn send_sticker(&self, _room_id: String, _sticker: StickerRef) -> CoreFuture<()> {
-        planned("Stickers", issue::STICKERS)
     }
 }
 

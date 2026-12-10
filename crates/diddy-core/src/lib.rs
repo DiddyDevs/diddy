@@ -27,6 +27,7 @@ mod service;
 mod session;
 pub mod settings;
 mod spaces;
+pub mod stickers;
 mod sync_state;
 pub mod timeline;
 mod update;
@@ -60,8 +61,8 @@ pub use message_actions::{
 pub use oauth::LoginOptions;
 pub use paths::AppPaths;
 pub use planned::{
-    CreateSpaceRequest, PublicRoom, PublicRooms, SearchHit, SearchResults, StickerPack, StickerRef,
-    VoiceClip, not_implemented,
+    CreateSpaceRequest, PublicRoom, PublicRooms, SearchHit, SearchResults, VoiceClip,
+    not_implemented,
 };
 pub use presence::{Presence, PresenceSettings};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
@@ -78,6 +79,7 @@ pub use service::{
     RegistrationRequest, RegistrationStep, RegistrationVerification,
     normalize_registration_username,
 };
+pub use stickers::{StickerInfo, StickerPack, StickerRef};
 pub use timeline::{
     EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
     TimelineUpdate, UserRef,
