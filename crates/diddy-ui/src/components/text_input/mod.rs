@@ -61,6 +61,7 @@ actions!(
         SelectDown,
         Enter,
         ShiftEnter,
+        SecondaryEnter,
         FocusNext,
         FocusPrev,
         ShowCharacterPalette,
@@ -96,7 +97,7 @@ pub(super) fn bind_keys(cx: &mut App) {
 
     #[cfg(target_os = "macos")]
     cx.bind_keys([
-        KeyBinding::new("cmd-enter", Enter, c),
+        KeyBinding::new("cmd-enter", SecondaryEnter, c),
         KeyBinding::new("cmd-a", SelectAll, c),
         KeyBinding::new("cmd-c", Copy, c),
         KeyBinding::new("cmd-x", Cut, c),
@@ -120,7 +121,7 @@ pub(super) fn bind_keys(cx: &mut App) {
 
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
-        KeyBinding::new("ctrl-enter", Enter, c),
+        KeyBinding::new("ctrl-enter", SecondaryEnter, c),
         KeyBinding::new("ctrl-a", SelectAll, c),
         KeyBinding::new("ctrl-insert", Copy, c),
         KeyBinding::new("ctrl-c", Copy, c),
@@ -146,6 +147,9 @@ pub enum InputEvent {
     Change,
     PressEnter {
         shift: bool,
+        /// Cmd+Enter on macOS, Ctrl+Enter elsewhere: sends even where Enter
+        /// makes a new line (Settings → Chat → ENTER for Newline).
+        secondary: bool,
     },
     /// Up arrow in a single-line field, or on the first row of a multi-line
     /// one. Owners can use it, e.g. to edit the last message. Still reaches parents.
@@ -817,7 +821,17 @@ impl TextInput {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(InputEvent::PressEnter { shift: false });
+        cx.emit(InputEvent::PressEnter {
+            shift: false,
+            secondary: false,
+        });
+    }
+
+    fn secondary_enter(&mut self, _: &SecondaryEnter, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(InputEvent::PressEnter {
+            shift: false,
+            secondary: true,
+        });
     }
 
     /// A line break in a multi-line field; the owner hears of it as a shifted
@@ -826,7 +840,10 @@ impl TextInput {
         if self.is_multiline() {
             self.insert("\n", window, cx);
         } else {
-            cx.emit(InputEvent::PressEnter { shift: true });
+            cx.emit(InputEvent::PressEnter {
+                shift: true,
+                secondary: false,
+            });
         }
     }
 
@@ -1323,6 +1340,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_down))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::shift_enter))
+            .on_action(cx.listener(Self::secondary_enter))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_prev))
             .on_action(cx.listener(Self::show_character_palette))

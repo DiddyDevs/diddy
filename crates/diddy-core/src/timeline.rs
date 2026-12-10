@@ -50,7 +50,9 @@ pub enum EventContent {
     },
     /// An image, sticker, video, audio clip or file.
     Media(Box<crate::media_message::MediaContent>),
-    /// Message types we cannot show yet (polls, locations, …) as one line.
+    /// A poll and its votes (#105).
+    Poll(Box<crate::polls::PollContent>),
+    /// Message types we cannot show yet (locations, …) as one line.
     Placeholder(String),
     Redacted,
     /// Keys are missing; the SDK retries when they arrive.
@@ -70,6 +72,65 @@ pub enum SendState {
     },
 }
 
+/// What kind of event an item is, for the timeline settings that hide some
+/// of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EventCategory {
+    /// Messages, stickers, polls and messages that could not be decrypted.
+    #[default]
+    Message,
+    /// Joins, leaves, invites, kicks and bans.
+    Membership,
+    /// Display name and avatar changes.
+    Profile,
+    /// The room's name, topic and avatar.
+    RoomDetails,
+    /// A call starting.
+    Call,
+    /// Everything the previous client draws only with "Show Hidden Events":
+    /// other state (permissions, join rules, …) and unknown event types.
+    Hidden,
+}
+
+/// The settings that decide which timeline items are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimelineFilter {
+    pub hide_membership: bool,
+    pub hide_profile: bool,
+    pub show_hidden: bool,
+}
+
+impl TimelineFilter {
+    /// Draws every event, for views the settings do not apply to.
+    pub const SHOW_ALL: Self = Self {
+        hide_membership: false,
+        hide_profile: false,
+        show_hidden: true,
+    };
+
+    pub fn from_settings(settings: &crate::settings::Settings) -> Self {
+        Self {
+            hide_membership: settings.hide_membership_events,
+            hide_profile: settings.hide_profile_events,
+            show_hidden: settings.show_hidden_events,
+        }
+    }
+
+    /// Whether `event` is drawn, like the previous client: deleted messages
+    /// and events without a renderer only with "Show Hidden Events".
+    pub fn shows(&self, event: &EventItem) -> bool {
+        if matches!(event.content, EventContent::Redacted) {
+            return self.show_hidden;
+        }
+        match event.category {
+            EventCategory::Membership => !self.hide_membership,
+            EventCategory::Profile => !self.hide_profile,
+            EventCategory::Hidden => self.show_hidden,
+            EventCategory::Message | EventCategory::RoomDetails | EventCategory::Call => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventItem {
     /// Set once the server accepted the event.
@@ -83,6 +144,7 @@ pub struct EventItem {
     /// Other users whose read receipt sits on this event, most recent first.
     pub read_receipts: Vec<UserRef>,
     pub content: EventContent,
+    pub category: EventCategory,
     /// Reactions, the quoted message and thread information.
     pub relations: MessageRelations,
 }
@@ -331,6 +393,7 @@ impl NameCache {
             send_state: event.send_state().map_or(SendState::Sent, map_send_state),
             read_receipts: receipts.into_iter().map(|(_, user)| user).collect(),
             content,
+            category: category_of(event.content()),
             relations: message_actions::map_relations(event, &self.own_user_id, &|user| {
                 self.cached(user).name
             }),
@@ -360,6 +423,38 @@ pub(crate) fn fallback_name(user_id: &str) -> String {
     id.split(':').next().unwrap_or(id).to_owned()
 }
 
+fn category_of(content: &TimelineItemContent) -> EventCategory {
+    match content {
+        TimelineItemContent::MsgLike(msg) => match &msg.kind {
+            MsgLikeKind::Other(_) | MsgLikeKind::LiveLocation(_) => EventCategory::Hidden,
+            _ => EventCategory::Message,
+        },
+        TimelineItemContent::MembershipChange(_) => EventCategory::Membership,
+        TimelineItemContent::ProfileChange(_) => EventCategory::Profile,
+        TimelineItemContent::OtherState(state) => other_state_category(state.content()),
+        TimelineItemContent::FailedToParseMessageLike { event_type, .. }
+            if is_notification_event(&event_type.to_string()) =>
+        {
+            EventCategory::Call
+        }
+        TimelineItemContent::FailedToParseMessageLike { .. }
+        | TimelineItemContent::FailedToParseState { .. } => EventCategory::Hidden,
+        TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
+            EventCategory::Call
+        }
+    }
+}
+
+/// The room's name, topic and avatar have their own line in the previous
+/// client; other state only shows with "Show Hidden Events".
+fn other_state_category(content: &AnyOtherStateEventContentChange) -> EventCategory {
+    use AnyOtherStateEventContentChange as C;
+    match content {
+        C::RoomName(_) | C::RoomTopic(_) | C::RoomAvatar(_) => EventCategory::RoomDetails,
+        _ => EventCategory::Hidden,
+    }
+}
+
 fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
     match content {
         TimelineItemContent::MsgLike(msg) => match &msg.kind {
@@ -374,7 +469,9 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
                     &content.source.clone().into(),
                 )
             }
-            MsgLikeKind::Poll(_) => EventContent::Placeholder("[Poll]".into()),
+            MsgLikeKind::Poll(poll) => EventContent::Poll(Box::new(
+                crate::polls::PollContent::from_result(poll.results()),
+            )),
             MsgLikeKind::Redacted => EventContent::Redacted,
             MsgLikeKind::UnableToDecrypt(_) => EventContent::UnableToDecrypt,
             MsgLikeKind::Other(_) => EventContent::Placeholder("[Unsupported message]".into()),
@@ -674,6 +771,49 @@ mod tests {
             describe_other_state(&content, "Alice"),
             "Alice changed the room name to Lounge"
         );
+    }
+
+    #[test]
+    fn the_filter_follows_the_previous_clients_settings() {
+        let event = |category, content| EventItem {
+            event_id: None,
+            transaction_id: None,
+            sender: UserRef {
+                id: "@a:x".into(),
+                name: "a".into(),
+                avatar_url: None,
+            },
+            timestamp_ms: 0,
+            is_own: false,
+            send_state: SendState::Sent,
+            read_receipts: Vec::new(),
+            content,
+            category,
+            relations: Default::default(),
+        };
+        let state = |category| event(category, EventContent::State("x".into()));
+        let defaults = TimelineFilter::from_settings(&crate::settings::Settings::default());
+        // Profile changes are hidden by default, like in the previous client.
+        assert!(defaults.shows(&state(EventCategory::Membership)));
+        assert!(!defaults.shows(&state(EventCategory::Profile)));
+        assert!(defaults.shows(&state(EventCategory::RoomDetails)));
+        assert!(defaults.shows(&state(EventCategory::Call)));
+        assert!(!defaults.shows(&state(EventCategory::Hidden)));
+        assert!(!defaults.shows(&event(EventCategory::Message, EventContent::Redacted)));
+        assert!(defaults.shows(&event(
+            EventCategory::Message,
+            EventContent::UnableToDecrypt
+        )));
+
+        let all = TimelineFilter::SHOW_ALL;
+        assert!(all.shows(&state(EventCategory::Hidden)));
+        assert!(all.shows(&event(EventCategory::Message, EventContent::Redacted)));
+        let no_members = TimelineFilter {
+            hide_membership: true,
+            ..all
+        };
+        assert!(!no_members.shows(&state(EventCategory::Membership)));
+        assert!(no_members.shows(&state(EventCategory::Profile)));
     }
 
     #[test]

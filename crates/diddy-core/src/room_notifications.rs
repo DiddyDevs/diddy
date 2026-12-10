@@ -73,6 +73,8 @@ pub struct NotificationDefaults {
     pub keywords: Vec<String>,
     /// Sound, Silent or Off for each kind of message and keyword.
     pub modes: crate::notify_modes::NotifyModes,
+    /// How many rooms have a notification mode of their own.
+    pub room_overrides: usize,
 }
 
 /// The level a room has according to its own push rules, if it has any.
@@ -145,6 +147,7 @@ impl NotificationRules {
 }
 
 async fn read_defaults(settings: &NotificationSettings) -> NotificationDefaults {
+    let ruleset = settings.ruleset().await;
     let mode = async |encrypted, one_to_one| {
         settings
             .get_default_room_notification_mode(encrypted, one_to_one)
@@ -170,7 +173,8 @@ async fn read_defaults(settings: &NotificationSettings) -> NotificationDefaults 
         group,
         room_mentions,
         keywords: settings.enabled_keywords().await.into_iter().collect(),
-        modes: crate::notify_modes::read_modes(&settings.ruleset().await),
+        modes: crate::notify_modes::read_modes(&ruleset),
+        room_overrides: crate::notify_modes::room_override_count(&ruleset),
     }
 }
 

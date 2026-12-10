@@ -376,6 +376,13 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Whether a press of Enter in the composer sends the message. With
+    /// "ENTER for Newline" Enter makes a new line and only Cmd+Enter (macOS)
+    /// or Ctrl+Enter sends; otherwise both send.
+    pub fn enter_sends(&self, secondary: bool) -> bool {
+        secondary || !self.enter_for_newline
+    }
+
     pub fn sound_enabled(&self, id: &str) -> bool {
         !self.disabled_sounds.iter().any(|sound| sound == id)
     }
@@ -532,6 +539,16 @@ pub fn format_date(pattern: &str, year: i32, month: u32, day: u32, weekday: u32)
 mod tests {
     use super::*;
     use crate::session::random_string;
+
+    #[test]
+    fn enter_for_newline_leaves_sending_to_the_modifier() {
+        let mut settings = Settings::default();
+        assert!(settings.enter_sends(false));
+        assert!(settings.enter_sends(true));
+        settings.enter_for_newline = true;
+        assert!(!settings.enter_sends(false));
+        assert!(settings.enter_sends(true));
+    }
 
     #[test]
     fn dates_follow_the_previous_clients_tokens() {

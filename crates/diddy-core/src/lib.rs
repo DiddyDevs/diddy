@@ -26,6 +26,7 @@ pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
 pub mod planned;
+pub mod polls;
 pub mod presence;
 pub mod profile;
 pub mod room_address;
@@ -83,6 +84,7 @@ pub use outgoing::{Mention, Outgoing, TextKind, link_mentions};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
 pub use planned::{DeviceInfo, PluginInfo, ThirdPartyId, not_implemented};
+pub use polls::{PollAnswer, PollContent, PollDraft, PollTally};
 pub use presence::{Presence, PresenceSettings};
 pub use profile::{
     AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,
@@ -109,8 +111,8 @@ pub use threads::{
     RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,
 };
 pub use timeline::{
-    EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
-    TimelineUpdate, UserRef,
+    EventCategory, EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff,
+    TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
 pub use voice::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};
