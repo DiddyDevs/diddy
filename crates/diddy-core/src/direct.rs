@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use matrix_sdk::ruma::api::error::ErrorKind;
+
 /// The content of `m.direct`: a person and the rooms that are direct chats
 /// with them.
 pub type DirectMap = BTreeMap<String, Vec<String>>;
@@ -68,9 +70,40 @@ pub fn dm_invitees(users: &[String], own: &str) -> Vec<String> {
     invitees
 }
 
+/// Why a new direct chat with `user_id` is not created, given the Matrix
+/// error code of looking up their profile (`None` when the lookup worked or
+/// failed without one). Only `M_NOT_FOUND` says the user does not exist: a
+/// server that hides profiles (`M_FORBIDDEN`) or cannot reach the other
+/// server must not stop the chat.
+pub fn unknown_user_error(lookup_error: Option<&ErrorKind>, user_id: &str) -> Option<String> {
+    match lookup_error {
+        Some(ErrorKind::NotFound) => Some(format!(
+            "User not found: {user_id}. Check the ID and try again."
+        )),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_user_error_only_for_not_found() {
+        assert_eq!(
+            unknown_user_error(Some(&ErrorKind::NotFound), "@nobody:localhost").as_deref(),
+            Some("User not found: @nobody:localhost. Check the ID and try again.")
+        );
+        assert_eq!(unknown_user_error(None, "@alice:example.org"), None);
+        assert_eq!(
+            unknown_user_error(Some(&ErrorKind::Forbidden), "@alice:example.org"),
+            None
+        );
+        assert_eq!(
+            unknown_user_error(Some(&ErrorKind::Unrecognized), "@alice:example.org"),
+            None
+        );
+    }
 
     #[test]
     fn dm_invitees_drop_the_user_and_repeats() {
