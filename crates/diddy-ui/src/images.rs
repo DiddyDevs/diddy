@@ -22,6 +22,8 @@ enum Entry {
 enum Variant {
     /// Cropped to a square of this many logical pixels.
     Square(u32),
+    /// The same, moving if the picture does.
+    AnimatedSquare(u32),
     /// Scaled down with its own aspect ratio, for profile banners.
     Banner,
 }
@@ -37,6 +39,12 @@ impl Global for ImageCache {}
 /// loads or if it failed. Asks for twice the size so HiDPI screens stay sharp.
 pub fn thumbnail(mxc_uri: &str, size: u32, cx: &mut App) -> Option<Arc<Image>> {
     load(mxc_uri, Variant::Square(size), cx)
+}
+
+/// [`thumbnail`], moving if the picture is a GIF or animated WebP. Until
+/// the moving one has loaded, or if it fails, the still one is shown.
+pub fn animated_thumbnail(mxc_uri: &str, size: u32, cx: &mut App) -> Option<Arc<Image>> {
+    load(mxc_uri, Variant::AnimatedSquare(size), cx).or_else(|| thumbnail(mxc_uri, size, cx))
 }
 
 /// The profile banner at `mxc_uri`, or `None` while it loads or if it failed.
@@ -60,6 +68,10 @@ fn load(mxc_uri: &str, variant: Variant, cx: &mut App) -> Option<Arc<Image>> {
         Variant::Square(size) => {
             let pixels = size.saturating_mul(2);
             core.fetch_thumbnail(key.0.clone(), pixels, pixels)
+        }
+        Variant::AnimatedSquare(size) => {
+            let pixels = size.saturating_mul(2);
+            core.fetch_animated_thumbnail(key.0.clone(), pixels, pixels)
         }
         Variant::Banner => core.fetch_scaled_thumbnail(key.0.clone(), 800, 600),
     };
