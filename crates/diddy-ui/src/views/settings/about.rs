@@ -100,35 +100,10 @@ impl SettingsView {
                         "sync-settings",
                         "Sync settings between devices",
                         Some(
-                            "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device. Not implemented yet (#85).",
+                            "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device.",
                         ),
                         s.sync_settings,
-                        {
-                            let view = view.clone();
-                            move |v, _, cx| {
-                                prefs::edit(cx, |s| s.sync_settings = v);
-                                if v {
-                                    view.update(cx, |this, cx| {
-                                        let request = this
-                                            .state
-                                            .read(cx)
-                                            .core()
-                                            .push_synced_settings(String::new());
-                                        cx.spawn(async move |this, cx| {
-                                            let result = request.await;
-                                            this.update(cx, |this, cx| {
-                                                this.about.error =
-                                                    result.err().map(|e| format!("{e:#}").into());
-                                                cx.notify();
-                                            })
-                                            .ok();
-                                        })
-                                        .detach();
-                                    })
-                                    .ok();
-                                }
-                            }
-                        },
+                        |v, _, cx| prefs::edit(cx, |s| s.sync_settings = v),
                     ),
                     row(
                         cx,
