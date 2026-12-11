@@ -3,8 +3,13 @@
 
 use diddy_core::{MediaContent, MediaKind, UploadProgress, format_size};
 
-/// Largest box an inline picture is shown in, in logical pixels.
-pub const IMAGE_MAX: (f32, f32) = (420., 320.);
+/// Largest box an inline picture is shown in, in logical pixels (the
+/// previous client's 400 × 320 media box).
+pub const IMAGE_MAX: (f32, f32) = (400., 320.);
+/// Videos may be a little taller than pictures, as in the previous client.
+pub const VIDEO_MAX: (f32, f32) = (400., 360.);
+/// Corner radius of an inline picture or video, like a file card's.
+pub const PICTURE_RADIUS: f32 = 12.;
 /// Stickers are drawn smaller than photos.
 pub const STICKER_MAX: (f32, f32) = (160., 160.);
 /// The box used before the real size is known, so the row keeps its height.
@@ -24,10 +29,10 @@ pub fn fit_within(natural: (f32, f32), max: (f32, f32)) -> (f32, f32) {
 /// The box for an inline picture or sticker with the dimensions the sender
 /// declared (which may be missing or nonsense).
 pub fn inline_box(media: &MediaContent) -> (f32, f32) {
-    let max = if media.kind == MediaKind::Sticker {
-        STICKER_MAX
-    } else {
-        IMAGE_MAX
+    let max = match media.kind {
+        MediaKind::Sticker => STICKER_MAX,
+        MediaKind::Video => VIDEO_MAX,
+        _ => IMAGE_MAX,
     };
     match (media.width, media.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => fit_within((w as f32, h as f32), max),
@@ -393,13 +398,25 @@ mod tests {
         assert_eq!(inline_box(&image), UNKNOWN_BOX);
         image.width = Some(840);
         image.height = Some(420);
-        assert_eq!(inline_box(&image), (420., 210.));
+        assert_eq!(inline_box(&image), (400., 200.));
         image.width = Some(0);
         assert_eq!(inline_box(&image), UNKNOWN_BOX);
         let mut sticker = media(MediaKind::Sticker, "s");
         sticker.width = Some(512);
         sticker.height = Some(512);
         assert_eq!(inline_box(&sticker), (160., 160.));
+    }
+
+    #[test]
+    fn videos_may_be_taller_than_pictures() {
+        let mut video = media(MediaKind::Video, "v.mp4");
+        video.width = Some(720);
+        video.height = Some(1280);
+        assert_eq!(inline_box(&video), (203., 360.));
+        let mut image = media(MediaKind::Image, "p.png");
+        image.width = Some(720);
+        image.height = Some(1280);
+        assert_eq!(inline_box(&image), (180., 320.));
     }
 
     #[test]
