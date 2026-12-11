@@ -30,6 +30,7 @@ use crate::camera;
 use crate::microphone::{self, MicCommand};
 use crate::model::{self, LocalFlags, SessionInputs};
 use crate::pcm;
+use crate::ping;
 use crate::screen::{self, ScreenCapture};
 use crate::soundboard;
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
@@ -295,6 +296,8 @@ pub async fn join(
     info!(room = %room_id, "joined the call");
 
     let local_member = call.membership_id().to_owned();
+    // Off in a room that is not encrypted.
+    let encrypted = call.session().room().e2ee_manager().enabled();
     let processing = Processing::new(options.voice);
     let mut notice = None;
 
@@ -359,6 +362,11 @@ pub async fn join(
         },
         notice,
         speaking: HashSet::new(),
+        lingering: model::Lingering::default(),
+        encrypted,
+        keyed: HashSet::new(),
+        ping_ms: None,
+        ping: None,
         processing,
         input_device: options.input_device,
         output_device: options.output_device,
@@ -398,6 +406,8 @@ fn connecting_view(room_id: &str, audio: CallAudio) -> CallSessionView {
         participants: Vec::new(),
         video: Vec::new(),
         notice: None,
+        missing_keys: 0,
+        ping_ms: None,
     }
 }
 
@@ -475,6 +485,16 @@ struct Actor {
     local: LocalFlags,
     notice: Option<String>,
     speaking: HashSet<String>,
+    /// Remote members without a media connection, to leave out once gone.
+    lingering: model::Lingering,
+    /// Whether the call's media is end-to-end encrypted.
+    encrypted: bool,
+    /// The members whose media key has reached us.
+    keyed: HashSet<String>,
+    /// The last measured round trip to the call server.
+    ping_ms: Option<u32>,
+    /// A measurement under way.
+    ping: Option<JoinHandle<Option<u32>>>,
     processing: Processing,
     input_device: Option<String>,
     output_device: Option<String>,
@@ -509,10 +529,15 @@ impl Actor {
         let mut roster = call.subscribe_participants();
         let mut status = call.subscribe_status();
         self.sync_streams();
+        self.note_lingering();
         self.publish();
+
+        let mut ping_due = tokio::time::interval(ping::EVERY);
+        ping_due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         let mut leaving: Option<oneshot::Sender<()>> = None;
         loop {
+            let gone_at = self.lingering.next_change(Instant::now());
             tokio::select! {
                 command = commands.recv() => match command {
                     Ok(Command::Leave(done)) => {
@@ -535,14 +560,36 @@ impl Actor {
                         break;
                     }
                     self.sync_streams();
+                    self.note_lingering();
                     self.publish();
                 }
                 changed = status.changed() => {
                     if changed.is_err() || self.status_ended(&status) {
                         break;
                     }
+                    self.note_lingering();
                     self.publish();
                 }
+                _ = ping_due.tick(), if self.ping.is_none() => self.measure_ping(),
+                measured = async {
+                    match self.ping.as_mut() {
+                        Some(task) => task.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.ping = None;
+                    let ping_ms = measured.ok().flatten();
+                    if self.ping_ms != ping_ms {
+                        self.ping_ms = ping_ms;
+                        self.publish();
+                    }
+                }
+                () = async move {
+                    match gone_at {
+                        Some(at) => tokio::time::sleep_until(at.into()).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.publish(),
                 result = async {
                     match self.system_sound.as_mut() {
                         Some(sound) => (&mut sound.task).await,
@@ -577,6 +624,35 @@ impl Actor {
             }
         }
         self.finish(leaving).await;
+    }
+
+    /// Asks the connection for the round trip to the call server, without
+    /// making the call wait for the answer.
+    fn measure_ping(&mut self) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let session = call.session();
+        self.ping = Some(tokio::spawn(async move {
+            let stats = tokio::time::timeout(ping::TIMEOUT, session.room().get_stats())
+                .await
+                .ok()?
+                .ok()?;
+            ping::ping_ms(&[
+                ping::round_trips(&stats.publisher_stats),
+                ping::round_trips(&stats.subscriber_stats),
+            ])
+        }));
+    }
+
+    /// Notes who has lost their media connection (#38).
+    fn note_lingering(&mut self) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let connected = model::status(&call.status()) == crate::view::CallStatus::Connected;
+        self.lingering
+            .update(&call.participants(), connected, Instant::now());
     }
 
     fn status_ended(&self, status: &watch::Receiver<RtcStatus>) -> bool {
@@ -870,6 +946,9 @@ impl Actor {
                     .map(|speaker| speaker.member_id)
                     .collect();
             }
+            SdkEvent::KeyImported { member_id, .. } => {
+                self.keyed.insert(member_id);
+            }
             SdkEvent::StreamStarted { member_id, kind } => {
                 self.start_receiving(&member_id, kind);
             }
@@ -1011,7 +1090,9 @@ impl Actor {
 
     fn view(&self) -> Option<CallSessionView> {
         let call = self.call.as_ref()?;
-        let participants = call.participants();
+        let gone = self.lingering.gone(Instant::now());
+        let mut participants = call.participants();
+        participants.retain(|p| !gone.contains(&p.member_id));
         let status = call.status();
         let mut video: Vec<_> = self
             .video
@@ -1047,7 +1128,7 @@ impl Actor {
             participants: &participants,
             speaking: &self.speaking,
             video,
-            encrypted: true,
+            encrypted: self.encrypted,
         });
         view.camera_on = self.camera.is_some();
         view.system_sound = if self.system_sound.is_some() {
@@ -1057,6 +1138,10 @@ impl Actor {
         } else {
             SystemSoundState::Off
         };
+        if self.encrypted {
+            view.missing_keys = model::missing_keys(&participants, &self.keyed);
+        }
+        view.ping_ms = self.ping_ms;
         if let Some(local) = view.participants.iter_mut().find(|p| p.is_local) {
             local.camera_on = view.camera_on;
             // The track is unmuted while a clip plays; our microphone is not.
@@ -1077,6 +1162,9 @@ impl Actor {
     }
 
     async fn finish(mut self, leaving: Option<oneshot::Sender<()>>) {
+        if let Some(ping) = self.ping.take() {
+            ping.abort();
+        }
         if let Some(camera) = self.camera.take() {
             camera.stop().await;
         }
