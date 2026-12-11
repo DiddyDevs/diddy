@@ -52,10 +52,13 @@ pub fn contrast_ratio(a: u32, b: u32) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Whether text on `background` should be light: white has more contrast
-/// than black there.
+/// Whether text on `background` should be light. Mid-greys and darker
+/// (`#777777` and below) take light text: the previous client treats its
+/// custom theme as dark whatever colour is picked, and a mid grey reads
+/// as dark. Lighter backgrounds take dark text, which keeps enough
+/// contrast on the panels derived from them.
 pub fn is_dark(background: u32) -> bool {
-    luminance(background) <= 0.179
+    luminance(background) <= 0.185
 }
 
 /// Readable text colour for something painted in `color`.
@@ -335,7 +338,9 @@ mod tests {
         ] {
             let (tokens, _) = custom_tokens(background, 0xff4fa3, text);
             for panel in [0, 5, 10, 30] {
-                for shown in [4, 9, 14, 29] {
+                // The text slot of the window, surface, variant and
+                // secondary blocks; token 29 is the background itself.
+                for shown in [4, 9, 14, 25] {
                     let ratio = contrast_ratio(tokens[shown], tokens[panel]);
                     assert!(
                         ratio >= MIN_TEXT_CONTRAST,
