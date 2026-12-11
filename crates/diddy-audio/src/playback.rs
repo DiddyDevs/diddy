@@ -68,6 +68,14 @@ impl AudioPlayer {
         handle
     }
 
+    /// Plays a sound that is not in the library yet at the app's volume,
+    /// replacing the one heard before. A track of a message goes on.
+    pub fn play_preview(&self, pcm: TrackPcm) -> TrackHandle {
+        let handle = TrackHandle::default();
+        let _ = self.0.send(Command::PlayPreview(handle.clone(), pcm));
+        handle
+    }
+
     /// Play a clip locally, replacing the currently playing clip.
     pub fn play_clip(&self, soundboard: &Soundboard, id: ClipId) {
         let _ = self.0.send(Command::PlayClip(soundboard.clone(), id));
@@ -83,6 +91,7 @@ enum Command {
     CustomSounds(CustomSounds),
     Reload(AppSound),
     PlayTrack(TrackHandle, TrackPcm, Duration, f32),
+    PlayPreview(TrackHandle, TrackPcm),
 }
 
 struct Output {
@@ -127,6 +136,8 @@ fn run(commands: Receiver<Command>) {
     // The track of a message; its handle owns the sink, so the older one
     // stops when this is replaced.
     let mut _track: Option<TrackHandle> = None;
+    // A sound being heard before it is imported.
+    let mut listening: Option<TrackHandle> = None;
 
     for command in commands {
         app_sounds.retain(|_, sink| !sink.empty());
@@ -212,6 +223,19 @@ fn run(commands: Receiver<Command>) {
                 sink.append(TrackSource::new(pcm, start));
                 handle.attach(sink);
                 _track = Some(handle);
+            }
+            Command::PlayPreview(handle, pcm) => {
+                if let Some(old) = listening.take() {
+                    old.stop();
+                }
+                let Some(output) = output.get_or_init(Output::open) else {
+                    handle.fail();
+                    continue;
+                };
+                let sink = output.sink(gain(config.volume));
+                sink.append(TrackSource::new(pcm, Duration::ZERO));
+                handle.attach(sink);
+                listening = Some(handle);
             }
         }
     }

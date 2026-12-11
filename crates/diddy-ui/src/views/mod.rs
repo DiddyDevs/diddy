@@ -27,6 +27,7 @@ mod message_dialogs;
 mod message_fallback;
 mod message_menu;
 mod message_search;
+mod myinstants;
 mod oauth;
 mod onboarding;
 mod page_kit;

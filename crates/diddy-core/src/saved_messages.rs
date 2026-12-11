@@ -178,7 +178,7 @@ fn is_id(value: &str, sigil: char) -> bool {
 }
 
 /// A non-negative finite JSON number, as milliseconds.
-fn timestamp(value: &Value) -> Option<u64> {
+pub(crate) fn timestamp(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| {
         let ts = value.as_f64()?;
         // Saturating float-to-int cast; JavaScript clients write integers.
@@ -280,7 +280,7 @@ fn needs_rewrite(remote: &Value, ours: &SavedList, now: u64) -> bool {
     parse(remote, now) != merge(remote, ours, now)
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| {

@@ -28,6 +28,7 @@ pub mod media_model;
 pub mod membership_model;
 mod message_menu_model;
 pub mod message_model;
+mod myinstants_model;
 pub mod name_style_model;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
@@ -43,6 +44,7 @@ pub mod search_model;
 pub mod send_later_model;
 mod sender_model;
 pub mod settings;
+mod soundboard_sync;
 mod space_auto_join;
 pub mod space_model;
 pub mod space_order;
@@ -126,6 +128,7 @@ pub fn init(
     desktop::init(cx);
     idle::init(cx);
     push_to_talk::init(cx);
+    soundboard_sync::init(cx);
     leave_call_on_quit(cx);
 }
 
