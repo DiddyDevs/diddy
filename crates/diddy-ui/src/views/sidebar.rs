@@ -3,13 +3,16 @@
 mod lobby;
 mod membership;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary};
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
-    Anchor, Div, ElementId, Entity, FocusHandle, FontWeight, MouseButton, SharedString, Window,
-    anchored, deferred, div, point, px,
+    Anchor, Bounds, Div, ElementId, Entity, FocusHandle, FontWeight, MouseButton, Pixels,
+    SharedString, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use self::membership::{Menu, SidebarMembership};
@@ -53,8 +56,11 @@ pub struct Sidebar {
     over_menu_button: bool,
     /// Invites, left rooms and the room menus.
     membership: SidebarMembership,
-    /// Provides the notification and settings entries of a room's menu.
+    /// Provides the entries of a room's menu.
     room_menu: Entity<RoomMenu>,
+    /// The room row under the pointer: it shows its "⋮" button in place of
+    /// its badges.
+    hovered_room: Option<String>,
     /// An anchor for actions dispatched from here: with nothing focused they
     /// would never reach the handlers on the window's root view.
     focus_handle: FocusHandle,
@@ -69,6 +75,8 @@ impl Sidebar {
     ) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        // "Invite" is enabled once the room menu has read the permission.
+        cx.observe(&room_menu, |_, _, cx| cx.notify()).detach();
 
         Self {
             state,
@@ -80,6 +88,7 @@ impl Sidebar {
             over_menu_button: false,
             membership: SidebarMembership::new(dialogs, cx.new(SpaceAutoJoin::new)),
             room_menu,
+            hovered_room: None,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -1025,6 +1034,11 @@ impl Sidebar {
             room_id: room.id.clone(),
             name: title.clone(),
         };
+        let menu_open = self.room_menu_open() == Some(room.id.as_str());
+        // Like the previous client, hovering a row or opening its menu swaps
+        // its badges and bell for the "⋮" button.
+        let options = menu_open || self.hovered_room.as_deref() == Some(room.id.as_str());
+        let hovered_id = room.id.clone();
         let hover = theme.list_hover;
         // Unread rooms are set in semibold, like the previous client.
         let weight = if unread.notifications > 0 {
@@ -1090,11 +1104,25 @@ impl Sidebar {
             })
             .child(leading)
             .child(div().flex_1().min_w_0().truncate().child(title))
-            .children((unread.notifications > 0).then(|| room_badge(unread, &theme)))
-            .when(rail::shows_typing(typing, active, unread), |el| {
-                el.child(typing_badge(&theme))
+            .when(!options, |el| {
+                el.children((unread.notifications > 0).then(|| room_badge(unread, &theme)))
+                    .when(rail::shows_typing(typing, active, unread), |el| {
+                        el.child(typing_badge(&theme))
+                    })
+                    .children(bell.map(|bell| icon(bell, px(16.)).color(theme.foreground)))
             })
-            .children(bell.map(|bell| icon(bell, px(16.)).color(theme.foreground)))
+            .when(options, |el| {
+                el.pr(px(8.))
+                    .child(room_options_button(&room.id, menu_open, menu.clone(), cx))
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.hovered_room = Some(hovered_id.clone());
+                } else if this.hovered_room.as_ref() == Some(&hovered_id) {
+                    this.hovered_room = None;
+                }
+                cx.notify();
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
                 this.state
@@ -1480,6 +1508,59 @@ fn typing_badge(theme: &Theme) -> impl IntoElement {
 /// The badge of a rail tile that sums rooms, if any of them is unread.
 fn rail_badge(unread: Unread, theme: &Theme) -> Option<gpui::AnyElement> {
     (!unread.is_empty()).then(|| room_badge(unread, theme).into_any_element())
+}
+
+/// The "⋮" button of a room row: folds' `IconButton` of size 300 (24 px, a
+/// 16 px icon, 6 px corners), pressed while the menu it opened is shown. The
+/// menu hangs below it.
+fn room_options_button(
+    room_id: &str,
+    menu_open: bool,
+    menu: Menu,
+    cx: &mut Context<Sidebar>,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme().clone();
+    // Where the button was drawn last, for the menu to hang below it.
+    let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+    let recorded = bounds.clone();
+    let (hover, pressed) = (theme.list_hover, theme.ghost_active);
+    div()
+        .id(SharedString::from(format!("room-options-{room_id}")))
+        .relative()
+        .size(px(24.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_color(theme.foreground)
+        .when(menu_open, |el| el.bg(pressed))
+        .hover(move |el| el.bg(hover))
+        .active(move |el| el.bg(pressed))
+        .child(icon(Icon::VerticalDots, px(16.)).color(theme.foreground))
+        .child(
+            canvas(move |area, _, _| recorded.set(Some(area)), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        // A press outside closes the open menu before the button hears of
+        // it, so a second press on the button closes its menu, like the
+        // header's "⋮".
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, _| this.membership.menu_was_open = menu_open),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if std::mem::take(&mut this.membership.menu_was_open) {
+                this.close_menu(cx);
+                return;
+            }
+            if let Some(button) = bounds.get() {
+                this.open_menu_below(button, menu.clone(), cx);
+            }
+        }))
 }
 
 fn room_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<'_> {
