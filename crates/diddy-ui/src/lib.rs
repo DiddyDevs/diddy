@@ -31,6 +31,7 @@ mod load_more_model;
 pub mod lobby_model;
 mod media_cache;
 pub mod media_model;
+pub mod members_page_model;
 pub mod membership_model;
 mod message_menu_model;
 pub mod message_model;
