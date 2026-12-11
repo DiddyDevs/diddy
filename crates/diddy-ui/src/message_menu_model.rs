@@ -229,6 +229,46 @@ mod tests {
     }
 
     #[test]
+    fn delete_is_offered_only_where_we_may_redact() {
+        use diddy_core::{RoomPermissions, can_delete_message};
+        // Power level 0 where `redact` needs 50: our own messages only.
+        let member = RoomPermissions {
+            can_redact_own: true,
+            ..RoomPermissions::default()
+        };
+        let moderator = RoomPermissions {
+            can_redact_other: true,
+            ..member
+        };
+        let offers_delete = |is_own: bool, permissions: RoomPermissions| {
+            let available = Available {
+                copy: true,
+                delete: can_delete_message(is_own, permissions),
+                report: !is_own,
+                ..Available::default()
+            };
+            menu_groups(available, false)
+                .concat()
+                .contains(&MenuItem::Delete)
+        };
+        assert!(offers_delete(true, member));
+        assert!(!offers_delete(false, member));
+        assert!(offers_delete(false, moderator));
+        assert!(!offers_delete(true, RoomPermissions::default()));
+        // Someone else's message without the right still offers Report.
+        let available = Available {
+            copy: true,
+            delete: can_delete_message(false, member),
+            report: true,
+            ..Available::default()
+        };
+        assert_eq!(
+            menu_groups(available, false),
+            [vec![MenuItem::CopyText], vec![MenuItem::Report]]
+        );
+    }
+
+    #[test]
     fn four_recent_emojis_and_only_when_reacting_works() {
         let ranked: Vec<String> = ["👍", "❤️", "😂", "😮", "😢"].map(str::to_owned).to_vec();
         assert_eq!(quick_reactions(&ranked, true), ranked[..4]);
