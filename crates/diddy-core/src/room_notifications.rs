@@ -71,6 +71,10 @@ pub struct NotificationDefaults {
     /// Whether `@room` notifies. `None` if the server has no such rule.
     pub room_mentions: Option<bool>,
     pub keywords: Vec<String>,
+    /// Sound, Silent or Off for each kind of message and keyword.
+    pub modes: crate::notify_modes::NotifyModes,
+    /// How many rooms have a notification mode of their own.
+    pub room_overrides: usize,
 }
 
 /// The level a room has according to its own push rules, if it has any.
@@ -124,7 +128,7 @@ pub fn normalize_keyword(input: &str) -> Result<String> {
 pub(crate) struct NotificationRules {
     settings: RwLock<Option<NotificationSettings>>,
     /// Each change is computed from the current rules, so one at a time.
-    writes: Mutex<()>,
+    pub(crate) writes: Mutex<()>,
 }
 
 impl NotificationRules {
@@ -143,6 +147,7 @@ impl NotificationRules {
 }
 
 async fn read_defaults(settings: &NotificationSettings) -> NotificationDefaults {
+    let ruleset = settings.ruleset().await;
     let mode = async |encrypted, one_to_one| {
         settings
             .get_default_room_notification_mode(encrypted, one_to_one)
@@ -168,6 +173,8 @@ async fn read_defaults(settings: &NotificationSettings) -> NotificationDefaults 
         group,
         room_mentions,
         keywords: settings.enabled_keywords().await.into_iter().collect(),
+        modes: crate::notify_modes::read_modes(&ruleset),
+        room_overrides: crate::notify_modes::room_override_count(&ruleset),
     }
 }
 
@@ -243,7 +250,8 @@ impl Core {
         })
     }
 
-    /// Notify about every message that contains `keyword`.
+    /// Notify about every message that contains `keyword`: silently and as a
+    /// mention, as the previous client adds keywords.
     pub fn add_notification_keyword(&self, keyword: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
@@ -251,9 +259,15 @@ impl Core {
             let settings = core.push_settings()?;
             let _write = core.notification_rules().writes.lock().await;
             settings
-                .add_keyword(keyword)
+                .add_keyword(keyword.clone())
                 .await
                 .context("Could not add the keyword.")?;
+            let changes = crate::notify_modes::keyword_changes(
+                &settings.ruleset().await,
+                &keyword,
+                crate::notify_modes::NotifyMode::Silent,
+            );
+            core.write_rule_changes(changes).await?;
             core.emit_notification_defaults(&settings).await;
             Ok(())
         })
@@ -273,7 +287,7 @@ impl Core {
         })
     }
 
-    fn push_settings(&self) -> Result<NotificationSettings> {
+    pub(crate) fn push_settings(&self) -> Result<NotificationSettings> {
         self.notification_rules().get().context("not logged in")
     }
 

@@ -7,6 +7,7 @@
 //! their defaults, and unknown enum values fall back to the default variant, so
 //! a file written by a newer version still loads in an older one.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -235,6 +236,10 @@ pub struct Settings {
     pub dynamic_page_title: bool,
     /// A collapsible "Direct Messages" section in every space's room list.
     pub direct_messages_in_spaces: bool,
+    /// Room list categories each account folded, by user ID, like the
+    /// previous client's `closedNavCategories` (`home|room`, `space|sub-space`).
+    /// A category that starts folded is listed once opened instead.
+    pub folded_categories: BTreeMap<String, Vec<String>>,
     /// Where animated profile pictures play: `profile-card`, `chat`,
     /// `member-list`, `account` and `calls`; elsewhere they stand still.
     pub animated_avatars: Vec<String>,
@@ -257,6 +262,8 @@ pub struct Settings {
     /// Enter inserts a newline, Ctrl+Enter sends.
     pub enter_for_newline: bool,
     pub markdown_formatting: bool,
+    /// Misspelled words in the composer get a red wavy underline.
+    pub spell_check: bool,
     /// Off: only "stopped typing" is sent.
     pub send_typing_notifications: bool,
     /// Off: rooms are marked read with a private receipt.
@@ -300,6 +307,11 @@ pub struct Settings {
     pub watch_together_sponsorblock: bool,
     pub call_devices: CallDevicePreferences,
 
+    // Spaces
+    /// Spaces with "Auto-Join Rooms" on, each with the rooms auto-join has
+    /// seen in it so far (see `space_join::unseen`).
+    pub auto_join_spaces: std::collections::BTreeMap<String, Vec<String>>,
+
     // Developer and updates
     pub developer_tools: bool,
     pub check_updates_at_start: bool,
@@ -323,6 +335,7 @@ impl Default for Settings {
             background_file: None,
             dynamic_page_title: false,
             direct_messages_in_spaces: false,
+            folded_categories: BTreeMap::new(),
             animated_avatars: ANIMATED_AVATAR_PLACES
                 .iter()
                 .map(|p| (*p).to_owned())
@@ -342,6 +355,7 @@ impl Default for Settings {
             url_preview_encrypted: true,
             enter_for_newline: false,
             markdown_formatting: true,
+            spell_check: true,
             send_typing_notifications: true,
             send_read_receipts: true,
             hour24_clock: false,
@@ -365,6 +379,7 @@ impl Default for Settings {
             agent_voice_show_others: true,
             watch_together_sponsorblock: false,
             call_devices: CallDevicePreferences::default(),
+            auto_join_spaces: Default::default(),
             developer_tools: false,
             check_updates_at_start: true,
             sync_settings: false,
@@ -373,6 +388,30 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Whether "Auto-Join Rooms" is on for `space_id`.
+    pub fn auto_joins(&self, space_id: &str) -> bool {
+        self.auto_join_spaces.contains_key(space_id)
+    }
+
+    /// Turns "Auto-Join Rooms" on or off for `space_id`. Turning it on again
+    /// keeps what it has seen; off forgets it.
+    pub fn set_auto_join(&mut self, space_id: &str, on: bool) {
+        if on {
+            self.auto_join_spaces
+                .entry(space_id.to_owned())
+                .or_default();
+        } else {
+            self.auto_join_spaces.remove(space_id);
+        }
+    }
+
+    /// Whether a press of Enter in the composer sends the message. With
+    /// "ENTER for Newline" Enter makes a new line and only Cmd+Enter (macOS)
+    /// or Ctrl+Enter sends; otherwise both send.
+    pub fn enter_sends(&self, secondary: bool) -> bool {
+        secondary || !self.enter_for_newline
+    }
+
     pub fn sound_enabled(&self, id: &str) -> bool {
         !self.disabled_sounds.iter().any(|sound| sound == id)
     }
@@ -381,6 +420,30 @@ impl Settings {
         self.disabled_sounds.retain(|sound| sound != id);
         if !enabled {
             self.disabled_sounds.push(id.to_owned());
+        }
+    }
+
+    /// The room list categories `user_id` folded.
+    pub fn folded_categories(&self, user_id: &str) -> HashSet<String> {
+        self.folded_categories
+            .get(user_id)
+            .map(|categories| categories.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Folds or unfolds `category` for `user_id`. An account without folds
+    /// leaves no entry behind.
+    pub fn set_category_folded(&mut self, user_id: &str, category: &str, folded: bool) {
+        let categories = self
+            .folded_categories
+            .entry(user_id.to_owned())
+            .or_default();
+        categories.retain(|stored| stored != category);
+        if folded {
+            categories.push(category.to_owned());
+        }
+        if categories.is_empty() {
+            self.folded_categories.remove(user_id);
         }
     }
 }
@@ -531,6 +594,16 @@ mod tests {
     use crate::session::random_string;
 
     #[test]
+    fn enter_for_newline_leaves_sending_to_the_modifier() {
+        let mut settings = Settings::default();
+        assert!(settings.enter_sends(false));
+        assert!(settings.enter_sends(true));
+        settings.enter_for_newline = true;
+        assert!(!settings.enter_sends(false));
+        assert!(settings.enter_sends(true));
+    }
+
+    #[test]
     fn dates_follow_the_previous_clients_tokens() {
         // Thursday 10 December 2026.
         let f = |pattern: &str| format_date(pattern, 2026, 12, 10, 4);
@@ -553,6 +626,32 @@ mod tests {
         assert_eq!(settings.disabled_sounds, ["invitation", "message"]);
         settings.set_sound_enabled("invitation", true);
         assert_eq!(settings.disabled_sounds, ["message"]);
+    }
+
+    #[test]
+    fn folds_are_kept_per_account() {
+        let mut settings = Settings::default();
+        settings.set_category_folded("@a:x", "home|room", true);
+        settings.set_category_folded("@a:x", "!s|!sub", true);
+        settings.set_category_folded("@b:x", "home|favourite", true);
+        // Folding twice stores it once.
+        settings.set_category_folded("@a:x", "home|room", true);
+        assert_eq!(
+            settings.folded_categories("@a:x"),
+            HashSet::from(["home|room".to_owned(), "!s|!sub".to_owned()])
+        );
+        assert_eq!(
+            settings.folded_categories("@b:x"),
+            HashSet::from(["home|favourite".to_owned()])
+        );
+        assert!(settings.folded_categories("@c:x").is_empty());
+        settings.set_category_folded("@b:x", "home|favourite", false);
+        assert!(!settings.folded_categories.contains_key("@b:x"));
+        settings.set_category_folded("@a:x", "home|room", false);
+        assert_eq!(
+            settings.folded_categories("@a:x"),
+            HashSet::from(["!s|!sub".to_owned()])
+        );
     }
 
     fn temp_path() -> std::path::PathBuf {
@@ -609,6 +708,10 @@ mod tests {
             agent_voice_mute: AgentMute::FullMute,
             background_file: Some("/pictures/wall.png".into()),
             check_updates_at_start: false,
+            folded_categories: BTreeMap::from([(
+                "@a:x".to_owned(),
+                vec!["home|room".to_owned(), "!s|!sub".to_owned()],
+            )]),
             ..Settings::default()
         };
         save(&path, &settings).unwrap();
@@ -756,6 +859,21 @@ mod tests {
         assert_eq!(settings.message_layout, MessageLayout::Bubble);
         let settings = parse(br#"{"compact_layout":false}"#).unwrap();
         assert_eq!(settings.message_layout, MessageLayout::Modern);
+    }
+
+    #[test]
+    fn auto_join_keeps_what_it_saw_until_turned_off() {
+        let mut settings = Settings::default();
+        assert!(!settings.auto_joins("!space"));
+        settings.set_auto_join("!space", true);
+        assert!(settings.auto_joins("!space"));
+        settings
+            .auto_join_spaces
+            .insert("!space".into(), vec!["!room".into()]);
+        settings.set_auto_join("!space", true);
+        assert_eq!(settings.auto_join_spaces["!space"], ["!room"]);
+        settings.set_auto_join("!space", false);
+        assert!(!settings.auto_joins("!space"));
     }
 
     #[test]

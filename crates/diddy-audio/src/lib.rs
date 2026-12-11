@@ -1,19 +1,23 @@
 //! App sounds, local soundboard playback and voice message recording,
 //! independent of the UI and Matrix.
 
+mod custom_sounds;
 mod decode;
 mod playback;
 mod recorder;
 mod soundboard;
 mod synthesis;
+mod track;
 mod voice_encode;
 
 use std::collections::HashSet;
 
+pub use custom_sounds::{CustomSounds, MAX_CUSTOM_SOUND_BYTES};
 pub use decode::PcmClip;
 pub use playback::AudioPlayer;
 pub use recorder::{VoiceRecorder, VoiceRecording};
 pub use soundboard::{Clip, ClipId, Soundboard};
+pub use track::{MAX_TRACK_SAMPLES, TrackHandle, TrackPcm, decode_track};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AppSound {

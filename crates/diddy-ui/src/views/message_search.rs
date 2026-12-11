@@ -8,11 +8,12 @@ use diddy_core::{RoomSummary, SearchHit, SearchOrder};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, ElementId, Entity, Focusable, FontWeight, HighlightStyle, Pixels,
-    Point, ScrollHandle, SharedString, StyledText, Window, anchored, deferred, div, px,
+    Point, ScrollHandle, StyledText, Window, anchored, deferred, div, px,
 };
 
 use super::page_kit::{
-    Tone, card, chip, field_label, hero, note, page_body, page_column, page_header, section_title,
+    Tone, card, chip, field_label, hero, note, page_body, page_column, page_header, pill,
+    section_title,
 };
 use crate::components::{
     Avatar, Button, ContextMenu, InputEvent, Spinner, TextInput, h_flex, icon, v_flex,
@@ -26,7 +27,7 @@ use crate::search_model::{
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
-use crate::timeline_model::local_stamp_label;
+use crate::timeline_model::local_message_time_label;
 
 /// More results are asked for when the end of the list is this close.
 const LOAD_MORE_WITHIN: Pixels = px(400.);
@@ -207,39 +208,66 @@ impl MessageSearchView {
     fn render_search_field(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let active = !self.list.term().is_empty();
         let loading = self.list.status() == &SearchStatus::Loading && self.list.hits().is_empty();
+        // One field with a pill at its end, like the previous client's
+        // `SearchInput`: "Enter" before a search, "Clear ×" after one.
+        let action = if active {
+            let hover = theme.secondary_hover;
+            h_flex()
+                .id("message-search-clear")
+                .flex_none()
+                .h(px(28.))
+                .px(px(10.))
+                .gap(px(4.))
+                .rounded_full()
+                .bg(theme.secondary)
+                .border_1()
+                .border_color(theme.secondary_line)
+                .text_size(px(font_size::CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(move |el| el.bg(hover))
+                .child("Clear")
+                .child(icon(Icon::Cross, px(12.)))
+                .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))
+        } else {
+            let hover = theme.primary_container.opacity(0.85);
+            h_flex()
+                .id("message-search-enter")
+                .flex_none()
+                .h(px(28.))
+                .px(px(10.))
+                .rounded_full()
+                .bg(theme.primary_container)
+                .border_1()
+                .border_color(theme.primary.opacity(0.4))
+                .text_color(theme.primary_on_container)
+                .text_size(px(font_size::CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(move |el| el.bg(hover))
+                .child("Enter")
+                .on_click(cx.listener(|this, _, _, cx| this.search(cx)))
+        };
         v_flex()
             .gap(px(4.))
             .child(field_label("Search", theme))
             .child(
                 h_flex()
-                    .h(px(44.))
-                    .pl(px(12.))
-                    .pr(px(6.))
-                    .gap(px(8.))
+                    .h(px(48.))
+                    .pl(px(16.))
+                    .pr(px(12.))
+                    .gap(px(12.))
                     .rounded(radius::CONTROL)
                     .bg(theme.input_background)
                     .border_1()
                     .border_color(theme.input_border)
                     .child(if loading {
-                        Spinner::new().size(px(16.)).into_any_element()
+                        Spinner::new().size(px(18.)).into_any_element()
                     } else {
-                        icon(Icon::Search, px(16.)).into_any_element()
+                        icon(Icon::Search, px(18.)).into_any_element()
                     })
                     .child(div().flex_1().min_w_0().child(self.term.clone()))
-                    .when(active, |el| {
-                        el.child(
-                            Button::new("message-search-clear", "Clear")
-                                .ghost()
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.clear(window, cx)),
-                                ),
-                        )
-                    })
-                    .child(
-                        Button::new("message-search-enter", "Enter")
-                            .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
-                    ),
+                    .child(action),
             )
             .into_any_element()
     }
@@ -283,21 +311,6 @@ impl MessageSearchView {
                 .on_click(cx.listener(move |this, _, _, cx| this.remove_room(&id, cx)))
                 .into_any_element()
         });
-        let quiet_button = |id: &'static str, glyph: Icon, label: SharedString| {
-            let hover = theme.list_hover;
-            h_flex()
-                .id(id)
-                .flex_none()
-                .h(px(28.))
-                .px(px(10.))
-                .gap(px(4.))
-                .rounded(px(8.))
-                .text_size(px(font_size::CAPTION))
-                .cursor_pointer()
-                .hover(move |el| el.bg(hover))
-                .child(icon(glyph, px(14.)))
-                .child(label)
-        };
         v_flex()
             .gap(px(4.))
             .child(field_label("Filter", theme))
@@ -316,14 +329,20 @@ impl MessageSearchView {
                     .child(divider)
                     .children(room_chips)
                     .child(
-                        quiet_button("search-select-rooms", Icon::Plus, "Select Rooms".into())
+                        pill("search-select-rooms", theme)
+                            .pl(px(8.))
+                            .child(icon(Icon::PlusCircle, px(16.)))
+                            .child("Select Rooms")
                             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                                 this.open_picker(event.position(), window, cx)
                             })),
                     )
                     .child(div().flex_1())
                     .child(
-                        quiet_button("search-order", Icon::Sort, order_label(order).into())
+                        pill("search-order", theme)
+                            .pr(px(8.))
+                            .child(order_label(order))
+                            .child(icon(Icon::Sort, px(12.)))
                             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                                 this.order_menu = Some(event.position());
                                 cx.notify();
@@ -347,11 +366,12 @@ impl MessageSearchView {
             .as_ref()
             .map_or_else(|| room_id.to_owned(), |room| room.title().to_owned());
         let marks = self.list.marks();
+        // The previous client's soft accent mark.
         let mark = HighlightStyle {
-            background_color: Some(theme.warning.opacity(0.35)),
-            font_weight: Some(FontWeight::SEMIBOLD),
+            background_color: Some(theme.primary.opacity(0.3)),
             ..Default::default()
         };
+        let open_hover = theme.secondary_hover;
         let cards: Vec<AnyElement> = hits
             .iter()
             .enumerate()
@@ -395,21 +415,29 @@ impl MessageSearchView {
                                             .flex_none()
                                             .text_size(px(font_size::CAPTION))
                                             .text_color(theme.muted_foreground)
-                                            .child(local_stamp_label(hit.timestamp_ms)),
+                                            .child(local_message_time_label(hit.timestamp_ms)),
                                     ),
                             )
                             .child(
-                                Button::new(
-                                    ElementId::NamedInteger(
+                                h_flex()
+                                    .id(ElementId::NamedInteger(
                                         "search-open".into(),
                                         (index * 1000 + row) as u64,
-                                    ),
-                                    "Open",
-                                )
-                                .secondary()
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.open_hit(&target, cx)),
-                                ),
+                                    ))
+                                    .flex_none()
+                                    .h(px(22.))
+                                    .px(px(10.))
+                                    .rounded_full()
+                                    .bg(theme.secondary)
+                                    .border_1()
+                                    .border_color(theme.secondary_line)
+                                    .text_size(px(font_size::CAPTION))
+                                    .cursor_pointer()
+                                    .hover(move |el| el.bg(open_hover))
+                                    .child("Open")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_hit(&target, cx)
+                                    })),
                             ),
                     )
                     .child(div().pl(px(40.)).text_size(px(font_size::BODY)).child(text))
@@ -734,13 +762,7 @@ impl Render for MessageSearchView {
         if self.list.status() == &SearchStatus::More && max + offset < LOAD_MORE_WITHIN {
             cx.defer_in(window, |this, _, cx| this.load_more(cx));
         }
-        let header = page_header(
-            "message-search-close",
-            Icon::Search,
-            "Message Search",
-            cx.listener(|this, _, _, cx| this.state.update(cx, |state, cx| state.close_page(cx))),
-            cx,
-        );
+        let header = page_header(Icon::Search, "Message Search", cx);
         let column = page_column()
             .gap(px(24.))
             .child(

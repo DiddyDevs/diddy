@@ -2,9 +2,9 @@
 //! creating spaces and for inviting people. One at a time, owned by the workspace; the sidebar, room
 //! header and member panel open them.
 
-use diddy_core::{CreateSpaceRequest, LeaveWarning, NewRoom, parse_room_address};
+use diddy_core::{AddressError, CreateSpaceRequest, LeaveWarning, NewRoom, parse_room_address};
 use gpui::prelude::*;
-use gpui::{AnyElement, Entity, Focusable, SharedString, Window, div};
+use gpui::{AnyElement, Entity, Focusable, FontWeight, SharedString, Window, div};
 
 use crate::components::{Button, InputEvent, Modal, TextInput, Toggle, h_flex, v_flex};
 use crate::rail::{self, RailSelection};
@@ -30,6 +30,8 @@ enum Dialog {
     Leave {
         room_id: String,
         name: String,
+        /// Leaving a space, with its own wording.
+        space: bool,
         check: LeaveCheck,
     },
     Forget {
@@ -128,9 +130,17 @@ impl RoomDialogs {
     }
 
     pub fn open_join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let address = self.input("#room:example.org or a matrix.to link", window, cx);
+        let address = self.input(JOIN_EXAMPLES[0], window, cx);
         address.focus_handle(cx).focus(window, cx);
         self.show(Dialog::Join { address }, cx);
+    }
+
+    /// The join dialog with `address` filled in, e.g. for a room someone mentioned.
+    pub fn open_join_at(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input(JOIN_EXAMPLES[0], window, cx);
+        input.update(cx, |input, cx| input.set_value(address, window, cx));
+        input.focus_handle(cx).focus(window, cx);
+        self.show(Dialog::Join { address: input }, cx);
     }
 
     pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -194,11 +204,27 @@ impl RoomDialogs {
     }
 
     pub fn open_leave(&mut self, room_id: String, name: String, cx: &mut Context<Self>) {
+        self.open_leave_dialog(room_id, name, false, cx);
+    }
+
+    /// "Leave Space" of a space's menu.
+    pub fn open_leave_space(&mut self, space_id: String, name: String, cx: &mut Context<Self>) {
+        self.open_leave_dialog(space_id, name, true, cx);
+    }
+
+    fn open_leave_dialog(
+        &mut self,
+        room_id: String,
+        name: String,
+        space: bool,
+        cx: &mut Context<Self>,
+    ) {
         let request = self.state.read(cx).core().leave_check(room_id.clone());
         self.show(
             Dialog::Leave {
                 room_id,
                 name,
+                space,
                 check: LeaveCheck::Pending,
             },
             cx,
@@ -231,13 +257,20 @@ impl RoomDialogs {
     }
 
     pub fn open_invite(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self
-            .state
-            .read(cx)
+        let state = self.state.read(cx);
+        let name = state
             .rooms
             .iter()
             .find(|room| room.id == room_id)
-            .map_or_else(|| "this room".to_owned(), |room| room.title().to_owned());
+            .map(|room| room.title().to_owned())
+            .or_else(|| {
+                state
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == room_id)
+                    .map(|space| space.name.clone())
+            })
+            .unwrap_or_else(|| "this room".to_owned());
         let user = self.input("@user:example.org", window, cx);
         user.focus_handle(cx).focus(window, cx);
         self.show(
@@ -336,7 +369,13 @@ impl RoomDialogs {
         let address = address.read(cx).value().trim().to_owned();
         // Typos are reported without a round trip.
         if let Err(err) = parse_room_address(&address) {
-            self.fail(err.message(), cx);
+            match join_address_error(err) {
+                Some(message) => self.fail(message, cx),
+                None => {
+                    self.error = None;
+                    cx.notify();
+                }
+            }
             return;
         }
         let request = self.state.read(cx).core().join_room(address);
@@ -607,6 +646,27 @@ impl RoomDialogs {
     }
 }
 
+/// The previous client's examples under "Join with Address"; the first is
+/// also the field's placeholder.
+const JOIN_EXAMPLES: [&str; 3] = [
+    "#community:server",
+    "https://matrix.to/#/#community:server",
+    "https://matrix.to/#/!xYzAj?via=server",
+];
+
+/// What "Join with Address" says about an address it cannot open. The
+/// previous client has one message for every kind of mistake and none for an
+/// empty field, which it does not submit.
+fn join_address_error(err: AddressError) -> Option<&'static str> {
+    match err {
+        AddressError::Empty => None,
+        AddressError::IsUser
+        | AddressError::MissingServer
+        | AddressError::UnsupportedLink
+        | AddressError::Invalid => Some("Invalid Address"),
+    }
+}
+
 fn muted(text: &'static str, theme: &Theme) -> impl IntoElement + use<> {
     div()
         .text_xs()
@@ -621,29 +681,66 @@ impl Render for RoomDialogs {
             return div().into_any_element();
         };
         match dialog {
-            Dialog::Join { address } => self
-                .modal("Join room".into(), "Join", cx)
-                .child("Enter a room's address, its ID or a matrix.to link.")
-                .child(address.clone())
-                .children(self.render_error(&theme))
-                .into_any_element(),
+            Dialog::Join { address } => {
+                self.modal("Join with Address".into(), "Open", cx)
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(div().child(
+                                "Enter public address to join the community. Addresses looks like:",
+                            ))
+                            .child(
+                                v_flex()
+                                    .pl_4()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .children(JOIN_EXAMPLES.iter().map(|example| {
+                                        h_flex().gap_2().child("•").child(*example)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Address"),
+                            )
+                            .child(address.clone())
+                            .children(self.error.clone().map(|error| {
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.danger)
+                                    .child(error)
+                            })),
+                    )
+                    .into_any_element()
+            }
             Dialog::Create(form) => self.render_create(form, cx),
             Dialog::CreateSpace(form) => self.render_create_space(form, cx),
-            Dialog::Leave { name, check, .. } => {
+            Dialog::Leave {
+                name, space, check, ..
+            } => {
+                let wording = leave_wording(*space);
                 let warning = match check {
-                    LeaveCheck::Pending => {
-                        Some(muted("Checking who else is in the room…", &theme).into_any_element())
-                    }
+                    LeaveCheck::Pending => Some(muted(wording.checking, &theme).into_any_element()),
                     LeaveCheck::Done(Some(warning)) => Some(
                         div()
                             .when(warning.is_severe(), |el| el.text_color(theme.danger))
-                            .child(warning.message())
+                            .child(if *space {
+                                warning.space_message()
+                            } else {
+                                warning.message().to_owned()
+                            })
                             .into_any_element(),
                     ),
                     LeaveCheck::Done(None) | LeaveCheck::Failed => None,
                 };
                 self.modal(format!("Leave {name}?"), "Leave", cx)
-                    .child("You will stop receiving messages from this room.")
+                    .child(wording.consequence)
                     .children(warning)
                     .children(self.render_error(&theme))
                     .into_any_element()
@@ -669,6 +766,73 @@ impl Render for RoomDialogs {
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 )
                 .into_any_element(),
+        }
+    }
+}
+
+/// What the leave dialog says while it checks and what leaving does, for a
+/// room or, as the previous client's `LeaveSpacePrompt` asks, a space.
+struct LeaveWording {
+    checking: &'static str,
+    consequence: &'static str,
+}
+
+fn leave_wording(space: bool) -> LeaveWording {
+    if space {
+        LeaveWording {
+            checking: "Checking who else is in the space…",
+            consequence: "Are you sure you want to leave this space?",
+        }
+    } else {
+        LeaveWording {
+            checking: "Checking who else is in the room…",
+            consequence: "You will stop receiving messages from this room.",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_a_space_asks_like_the_previous_client() {
+        let space = leave_wording(true);
+        assert_eq!(
+            space.consequence,
+            "Are you sure you want to leave this space?"
+        );
+        assert!(space.checking.contains("space"));
+        let room = leave_wording(false);
+        assert_eq!(
+            room.consequence,
+            "You will stop receiving messages from this room."
+        );
+    }
+
+    #[test]
+    fn join_shows_the_old_message_for_every_mistake() {
+        for input in [
+            "@ava:example.org",
+            "#room",
+            "https://example.org/room",
+            "room",
+        ] {
+            let err = parse_room_address(input).unwrap_err();
+            assert_eq!(join_address_error(err), Some("Invalid Address"), "{input}");
+        }
+    }
+
+    #[test]
+    fn join_says_nothing_for_an_empty_field() {
+        let err = parse_room_address("   ").unwrap_err();
+        assert_eq!(join_address_error(err), None);
+    }
+
+    #[test]
+    fn join_examples_parse() {
+        for example in JOIN_EXAMPLES {
+            assert!(parse_room_address(example).is_ok(), "{example}");
         }
     }
 }

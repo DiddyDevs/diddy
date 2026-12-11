@@ -54,6 +54,15 @@ pub fn current(cx: &App) -> Settings {
     cx.global::<GlobalSettings>().0.read(cx).settings.clone()
 }
 
+/// Whether the composer's text is read as Markdown when sent.
+pub fn markdown(cx: &App) -> bool {
+    cx.global::<GlobalSettings>()
+        .0
+        .read(cx)
+        .settings
+        .markdown_formatting
+}
+
 /// Applies `change`, saves and redraws. Call from event handlers.
 pub fn edit(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let store = cx.global::<GlobalSettings>().0.clone();

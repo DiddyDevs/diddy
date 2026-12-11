@@ -1,7 +1,9 @@
 //! Settings → About: version, links, updates and credits.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
+use std::time::Duration;
+
+use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, Task, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{self, Tone, card, error_line, fs, hint, pill, row, section, switch_row};
@@ -10,14 +12,18 @@ use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 
-/// Project home, linked from the About section.
-const REPO_URL: &str = "https://github.com/DiddyDevs/diddy";
-const CINNY_URL: &str = "https://github.com/cinnyapp/cinny";
+use crate::views::auth::TAGLINE;
+use crate::views::welcome::{REPO_URL, releases_url};
 
 #[derive(Default)]
 pub struct AboutState {
     error: Option<SharedString>,
+    /// "Copy Path" reads "Copied" until this task ends.
+    copied: Option<Task<()>>,
 }
+
+/// How long "Copy Path" reads "Copied", as in the previous client.
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 /// A credit line with its links: text before, then `(label, url)` pairs.
 struct Credit {
@@ -57,8 +63,8 @@ impl SettingsView {
         let source = kit::pill_icon(cx, "source-code", Icon::Code, "Source Code", |_, _, cx| {
             cx.open_url(REPO_URL)
         });
-        let cinny = kit::pill_icon(cx, "cinny", Icon::Heart, "Cinny", |_, _, cx| {
-            cx.open_url(CINNY_URL)
+        let releases = kit::pill_icon(cx, "releases", Icon::Heart, "What's New", |_, _, cx| {
+            cx.open_url(&releases_url())
         });
         let header = v_flex()
             .items_center()
@@ -79,12 +85,8 @@ impl SettingsView {
                     .text_color(theme.muted_foreground)
                     .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
             )
-            .child(
-                div()
-                    .text_size(fs(14.))
-                    .child("A Matrix chat client based on Cinny."),
-            )
-            .child(h_flex().gap(px(8.)).child(source).child(cinny))
+            .child(div().text_size(fs(14.)).child(TAGLINE))
+            .child(h_flex().gap(px(8.)).child(source).child(releases))
             .into_any_element();
 
         let view = cx.weak_entity();
@@ -229,6 +231,7 @@ impl SettingsView {
                 hint(cx, "Diddy shows a notice when a newer release exists."),
             ],
         );
+        let diagnostics = self.diagnostics_section(cx);
         let credits = section(
             "Credits",
             vec![card(
@@ -264,10 +267,94 @@ impl SettingsView {
                 ],
             )],
         );
-        let mut sections = vec![header, diddy, options, updates, credits];
+        let mut sections = vec![header, diddy, options, updates, diagnostics, credits];
         if let Some(error) = self.about.error.clone() {
             sections.push(error_line(cx, error));
         }
         sections
+    }
+}
+
+impl SettingsView {
+    /// "Diagnostics": where the log file is, to attach it to a bug report.
+    fn diagnostics_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let path = diddy_core::log_file::log_file();
+        let shown: SharedString = path.as_ref().map_or_else(
+            || "Not available".into(),
+            |path| path.display().to_string().into(),
+        );
+        let view = cx.weak_entity();
+        let open = pill(
+            cx,
+            "log-open-folder",
+            "Open Folder",
+            Tone::Secondary,
+            |_, _, cx| {
+                if let Some(dir) = diddy_core::log_file::log_dir() {
+                    // The folder only exists once something was logged.
+                    let _ = std::fs::create_dir_all(&dir);
+                    cx.open_with_system(&dir);
+                }
+            },
+        )
+        .h(px(32.))
+        .px(px(16.));
+        let copy_label = if self.about.copied.is_some() {
+            "Copied"
+        } else {
+            "Copy Path"
+        };
+        let copy = match path {
+            Some(path) => pill(
+                cx,
+                "log-copy-path",
+                copy_label,
+                Tone::Secondary,
+                move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                    view.update(cx, |this, cx| {
+                        this.about.copied = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(COPIED_FOR).await;
+                            this.update(cx, |this, cx| {
+                                this.about.copied = None;
+                                cx.notify();
+                            })
+                            .ok();
+                        }));
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
+            .h(px(32.))
+            .px(px(16.))
+            .into_any_element(),
+            None => kit::disabled_button(cx, "log-copy-path", copy_label, Tone::Secondary)
+                .into_any_element(),
+        };
+        section(
+            "Diagnostics",
+            vec![
+                card(
+                    cx,
+                    vec![row(
+                        cx,
+                        "Log file",
+                        Some(shown),
+                        Some(
+                            h_flex()
+                                .gap(px(8.))
+                                .child(open)
+                                .child(copy)
+                                .into_any_element(),
+                        ),
+                    )],
+                ),
+                hint(
+                    cx,
+                    "The log file holds technical events and errors, no message texts. Attach it to a bug report.",
+                ),
+            ],
+        )
     }
 }

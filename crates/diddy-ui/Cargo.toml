@@ -15,16 +15,19 @@ workspace = true
 diddy-audio.workspace = true
 diddy-core.workspace = true
 diddy-idle.workspace = true
+diddy-spell.workspace = true
 gpui.workspace = true
 unicode-segmentation.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
+# Syntax highlighting in code blocks, with the pure-Rust regex engine (no Oniguruma to build).
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 async-channel.workspace = true
 emojis = "0.9.1"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 tempfile = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Remote video frames are handed to GPUI as `RenderImage`s.

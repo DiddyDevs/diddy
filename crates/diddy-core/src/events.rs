@@ -47,6 +47,11 @@ pub struct RoomSummary {
     pub is_encrypted: bool,
     /// Anyone can join (shown as a globe on the room icon).
     pub is_public: bool,
+    /// A room made for calls (`org.matrix.msc3417.call`), shown with a
+    /// speaker instead of a hash.
+    pub is_call_room: bool,
+    /// Tagged `m.favourite`, so it shows under "Favourites" in Home.
+    pub is_favourite: bool,
 }
 
 impl RoomSummary {
@@ -129,6 +134,12 @@ pub enum CoreEvent {
         room_id: String,
         users: Vec<String>,
     },
+    /// Whether someone other than us is typing in a joined room, open or
+    /// not (the room list's typing badge). Sent on every typing update.
+    RoomTyping {
+        room_id: String,
+        typing: bool,
+    },
     /// Group-call state: who is in a room's call, and our own call.
     Call(diddy_call::CallEvent),
     /// Someone is calling us, or started a call in one of our rooms. Replaces
@@ -163,6 +174,11 @@ pub enum CoreEvent {
     NotificationDefaults(NotificationDefaults),
     /// The settings of a room watched with `Core::watch_room_settings`.
     RoomSettings(crate::room_settings::RoomSettings),
+    /// Sync brought an `m.space.child` event: a room was added to the space
+    /// `space_id`, removed from it or moved. Drives "Auto-Join Rooms".
+    SpaceChildChanged {
+        space_id: String,
+    },
     /// The threads of an open room: which are unread, and the thread list.
     /// Sent after `Core::open_room` and whenever it changes.
     RoomThreads {

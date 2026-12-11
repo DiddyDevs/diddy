@@ -6,6 +6,7 @@ use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
 use super::Workspace;
 use crate::components::ContextMenu;
+use crate::icons::Icon;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
@@ -120,11 +121,12 @@ impl Workspace {
         Some(
             room_menu::settings_item(menu, &self.room_menu, &room_id)
                 .separator()
-                .item("Leave room…", None, false, move |_, _, cx| {
+                .item_with_icon("Leave room…", Icon::ArrowGoLeft, move |_, _, cx| {
                     dialogs.update(cx, |dialogs, cx| {
                         dialogs.open_leave(room_id.clone(), name.clone(), cx)
                     });
-                }),
+                })
+                .danger(),
         )
     }
 
@@ -133,6 +135,25 @@ impl Workspace {
             .panel
             .clone()
             .map(IntoElement::into_any_element)
+    }
+
+    /// Opens a room someone mentioned: one we are in is shown, any other (or an
+    /// address) is offered in the join dialog.
+    pub(super) fn open_mentioned_room(
+        &mut self,
+        room: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.clone();
+        if state.read(cx).is_joined(room) {
+            let room = room.to_owned();
+            state.update(cx, |state, cx| state.reveal_room(room, cx));
+            return;
+        }
+        self.membership
+            .dialogs
+            .update(cx, |dialogs, cx| dialogs.open_join_at(room, window, cx));
     }
 
     /// The open room dialog, to be near the end of the workspace.

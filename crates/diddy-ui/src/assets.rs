@@ -8,6 +8,26 @@ pub const LOGO_MARK: &str = "brand/diddy-mark.svg";
 pub const APP_ICON: &str = "brand/diddy-pink-rounded.svg";
 pub const SPINNER: &str = "icons/spinner.svg";
 pub const BELL_OFF: &str = "icons/bell-off.svg";
+/// Presence shapes (filled circle, crescent, circle with a bar, ring), drawn
+/// in the presence colours.
+pub const STATUS_ONLINE: &str = "icons/status/online.svg";
+pub const STATUS_IDLE: &str = "icons/status/idle.svg";
+pub const STATUS_DND: &str = "icons/status/dnd.svg";
+pub const STATUS_OFFLINE: &str = "icons/status/offline.svg";
+/// Glyphs of bot and music cards the icon set does not have (the previous
+/// client draws them inline in `BotCard.tsx` and `MusicCard.tsx`).
+pub const CARD_PREV: &str = "icons/cards/prev.svg";
+pub const CARD_SKIP: &str = "icons/cards/skip.svg";
+pub const CARD_PLAY: &str = "icons/cards/play.svg";
+pub const CARD_PAUSE: &str = "icons/cards/pause.svg";
+pub const CARD_VOLUME: &str = "icons/cards/volume.svg";
+pub const CARD_MORE: &str = "icons/cards/more.svg";
+pub const CARD_MUSIC: &str = "icons/cards/music.svg";
+pub const CARD_DASHBOARD: &str = "icons/cards/dashboard.svg";
+pub const CARD_APPLE: &str = "icons/cards/apple.svg";
+pub const CARD_PREVIEW_PLAY: &str = "icons/cards/preview-play.svg";
+pub const CARD_PREVIEW_PAUSE: &str = "icons/cards/preview-pause.svg";
+pub const CARD_EXTERNAL: &str = "icons/cards/external.svg";
 
 const FILES: &[(&str, &[u8])] = &[
     (
@@ -22,6 +42,70 @@ const FILES: &[(&str, &[u8])] = &[
     (
         BELL_OFF,
         include_bytes!("../../../assets/icons/bell-off.svg"),
+    ),
+    (
+        STATUS_ONLINE,
+        include_bytes!("../../../assets/icons/status/online.svg"),
+    ),
+    (
+        STATUS_IDLE,
+        include_bytes!("../../../assets/icons/status/idle.svg"),
+    ),
+    (
+        STATUS_DND,
+        include_bytes!("../../../assets/icons/status/dnd.svg"),
+    ),
+    (
+        STATUS_OFFLINE,
+        include_bytes!("../../../assets/icons/status/offline.svg"),
+    ),
+    (
+        CARD_PREV,
+        include_bytes!("../../../assets/icons/cards/prev.svg"),
+    ),
+    (
+        CARD_SKIP,
+        include_bytes!("../../../assets/icons/cards/skip.svg"),
+    ),
+    (
+        CARD_PLAY,
+        include_bytes!("../../../assets/icons/cards/play.svg"),
+    ),
+    (
+        CARD_PAUSE,
+        include_bytes!("../../../assets/icons/cards/pause.svg"),
+    ),
+    (
+        CARD_VOLUME,
+        include_bytes!("../../../assets/icons/cards/volume.svg"),
+    ),
+    (
+        CARD_MORE,
+        include_bytes!("../../../assets/icons/cards/more.svg"),
+    ),
+    (
+        CARD_MUSIC,
+        include_bytes!("../../../assets/icons/cards/music.svg"),
+    ),
+    (
+        CARD_DASHBOARD,
+        include_bytes!("../../../assets/icons/cards/dashboard.svg"),
+    ),
+    (
+        CARD_APPLE,
+        include_bytes!("../../../assets/icons/cards/apple.svg"),
+    ),
+    (
+        CARD_PREVIEW_PLAY,
+        include_bytes!("../../../assets/icons/cards/preview-play.svg"),
+    ),
+    (
+        CARD_PREVIEW_PAUSE,
+        include_bytes!("../../../assets/icons/cards/preview-pause.svg"),
+    ),
+    (
+        CARD_EXTERNAL,
+        include_bytes!("../../../assets/icons/cards/external.svg"),
     ),
 ];
 

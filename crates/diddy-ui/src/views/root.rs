@@ -2,14 +2,16 @@ use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{Entity, Window, div};
 
+use super::backdrop::BackdropView;
 use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
 use super::login::{CreateAccount, ResetPassword};
 use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
-use super::settings::{OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView};
-use super::{LoginView, Workspace};
-use crate::components::{Spinner, v_flex};
+use super::settings::{
+    OpenDevicesSettings, OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView,
+};
+use super::{LoginView, Workspace, auth};
 use crate::idle;
 use crate::settings as prefs;
 use crate::state::AppState;
@@ -27,6 +29,8 @@ pub struct DiddyRoot {
     connections: Option<Entity<ConnectionsView>>,
     /// [`AppState::core_generation`] the views below were made for.
     core_generation: u64,
+    /// The glows and shapes of the Diddy and occasion themes.
+    backdrop: Entity<BackdropView>,
 }
 
 impl DiddyRoot {
@@ -75,6 +79,7 @@ impl DiddyRoot {
             settings_open: false,
             connections: None,
             core_generation,
+            backdrop: cx.new(|cx| BackdropView::new(window, cx)),
         }
     }
 
@@ -200,6 +205,19 @@ impl DiddyRoot {
     }
 }
 
+impl DiddyRoot {
+    /// Opens or closes the quick switcher; ignored while signed out or while
+    /// the settings are open.
+    pub fn toggle_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let signed_in = matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
+        if signed_in && !self.settings_open {
+            self.workspace.update(cx, |workspace, cx| {
+                workspace.toggle_quick_search(window, cx)
+            });
+        }
+    }
+}
+
 impl Render for DiddyRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -215,44 +233,37 @@ impl Render for DiddyRoot {
                 }
             }
             SessionState::LoggedIn { .. } => self.workspace.clone().into_any_element(),
-            SessionState::Restoring => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(Spinner::new())
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Loading session…"),
-                )
-                .into_any_element(),
+            SessionState::Restoring => auth::splash(cx).into_any_element(),
         };
         div()
+            .relative()
             .size_full()
-            .bg(theme.window)
+            .bg(theme.window_bg)
             .text_color(theme.foreground)
             .font_family(theme::ui_font())
+            // Emoji are drawn from the system's colour emoji font.
+            .map(|mut root| {
+                root.text_style().font_fallbacks = Some(theme::emoji_fallbacks());
+                root
+            })
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenProfileSettings, window, cx| {
                 this.open_settings(Some(Page::Profile), window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenDevicesSettings, window, cx| {
+                this.open_settings(Some(Page::Devices), window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
                 this.open_connections(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleQuickSearch, window, cx| {
-                let signed_in =
-                    matches!(this.state.read(cx).session, SessionState::LoggedIn { .. });
-                if signed_in && !this.settings_open {
-                    this.workspace.update(cx, |workspace, cx| {
-                        workspace.toggle_quick_search(window, cx)
-                    });
-                }
+                this.toggle_quick_search(window, cx);
             }))
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))
+            .child(self.backdrop.clone())
             .child(content)
             .when(self.settings_open, |el| el.child(self.settings.clone()))
             .when_some(self.connections.clone(), |el, connections| {

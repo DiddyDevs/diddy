@@ -9,9 +9,7 @@ use gpui::{
     ScrollHandle, SharedString, StyledText, Window, actions, div, hsla, px,
 };
 
-use crate::components::{
-    Avatar, InputEvent, TextInput, h_flex, icon, icon_20, unread_badge, v_flex,
-};
+use crate::components::{Avatar, InputEvent, TextInput, h_flex, icon, unread_badge, v_flex};
 use crate::icons::Icon;
 use crate::search_model::{
     SwitchItem, SwitchKind, match_ranges, parse_switch_query, step_selection, switch_items,
@@ -122,13 +120,15 @@ impl QuickSearch {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = index == self.selected;
+        // A 24 px slot like the previous client's `Avatar size="200"`: the
+        // avatar for chats and spaces, the bare 16 px room icon otherwise.
         let leading = match item.kind {
             SwitchKind::Direct | SwitchKind::Space => {
                 let avatar = Avatar::new(item.name.clone())
                     .seed(item.avatar_seed.clone())
                     .image(item.avatar_url.clone())
                     .tinted()
-                    .size(px(32.));
+                    .size(px(24.));
                 if item.kind == SwitchKind::Space {
                     avatar.radius(radius::CONTROL).into_any_element()
                 } else {
@@ -136,20 +136,18 @@ impl QuickSearch {
                 }
             }
             SwitchKind::Room => div()
-                .size(px(32.))
+                .size(px(24.))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(radius::CONTROL)
-                .bg(theme.foreground.opacity(0.07))
                 .child(icon(
                     match (item.is_encrypted, item.is_public) {
                         (_, true) => Icon::HashGlobe,
                         (true, false) => Icon::HashLock,
                         _ => Icon::Hash,
                     },
-                    px(18.),
+                    px(16.),
                 ))
                 .into_any_element(),
         };
@@ -163,15 +161,22 @@ impl QuickSearch {
         };
         let quiet = theme.foreground.opacity(0.6);
         let id = item.id.clone();
+        // The top-level space sits at the end like a chat's server; a nearer
+        // space it is listed in follows the name.
+        let inline_parent = item
+            .parent
+            .clone()
+            .filter(|parent| item.top_space.as_ref() != Some(parent));
+        let trailing = item.server.clone().or_else(|| item.top_space.clone());
         h_flex()
             .id(ElementId::NamedInteger(
                 "quick-search-item".into(),
                 index as u64,
             ))
-            .h(px(44.))
+            .h(px(40.))
             .flex_none()
             .px(px(8.))
-            .gap(px(10.))
+            .gap(px(8.))
             .rounded(radius::ROW)
             .cursor_pointer()
             .when(selected, |el| el.bg(theme.list_active))
@@ -196,7 +201,7 @@ impl QuickSearch {
                             .text_color(quiet)
                             .child(marked(format!("@{username}")))
                     }))
-                    .children(item.parent.clone().map(|parent| {
+                    .children(inline_parent.map(|parent| {
                         div()
                             .min_w_0()
                             .truncate()
@@ -205,13 +210,15 @@ impl QuickSearch {
                             .child(format!("— {parent}"))
                     })),
             )
-            .children(item.server.clone().map(|server| {
+            .children(trailing.map(|trailing| {
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .max_w(px(200.))
+                    .truncate()
                     .text_size(px(font_size::CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(quiet)
-                    .child(server)
+                    .child(trailing)
             }))
             .children((item.unread.notifications > 0).then(|| {
                 unread_badge(
@@ -353,7 +360,11 @@ impl Render for QuickSearch {
                             .my(px(8.))
                             .px(px(8.))
                             .gap(px(12.))
-                            .child(icon_20(Icon::Search).color(theme.foreground.opacity(0.55)))
+                            // Our glyph fills less of its box than the
+                            // previous client's, so 24 px draws it as large.
+                            .child(
+                                icon(Icon::Search, px(24.)).color(theme.foreground.opacity(0.55)),
+                            )
                             .child(div().flex_1().min_w_0().child(self.input.clone())),
                     )
                     .child(div().h(px(1.)).flex_none().bg(theme.border))

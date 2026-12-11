@@ -1,5 +1,6 @@
 //! `cargo xtask notices`: writes `THIRD_PARTY_NOTICES.md`, the file every package ships and
-//! every release attaches (`.github/workflows/notices.yml` runs it in CI and for releases).
+//! every release attaches (`.github/workflows/release-inputs.yml` runs it in CI and for
+//! releases).
 //!
 //! cargo-about covers the Cargo crates (`about.toml`, `about.hbs`). This adds what it does not
 //! see, each part read from where the build takes it:
@@ -698,7 +699,7 @@ fn cargo_about(root: &Path, scratch: &Path) -> Result<String> {
     ensure!(
         status.success(),
         "cargo about failed (is cargo-about installed? the version is in \
-         .github/workflows/notices.yml)"
+         .github/workflows/release-inputs.yml)"
     );
     fs::read_to_string(scratch).context("cargo about wrote no output")
 }

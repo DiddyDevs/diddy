@@ -9,12 +9,15 @@
 //! cargo xtask notices [<file>]     write the third-party notices that the packages ship,
 //!                                  by default to THIRD_PARTY_NOTICES.md (needs cargo-about,
 //!                                  curl and unzip)
+//! cargo xtask retry                re-run the failed jobs of a CI or release run that failed
+//!                                  for want of a runner (reads GH_REPO, RUN_ID, RUN_ATTEMPT)
 //! ```
 
 mod files;
 mod gate;
 mod notices;
 mod plan;
+mod retry;
 mod time;
 mod version;
 
@@ -31,6 +34,7 @@ fn main() -> Result<()> {
         args.next(),
     ) {
         (Some("plan"), None, None, None) => plan::run(),
+        (Some("retry"), None, None, None) => retry::run(),
         (Some("set-version"), Some(raw), flag @ (None | Some("--if-newer")), None) => {
             let version = version::parse(&raw)?.to_string();
             let changed = files::set_version(Path::new("."), &version, flag.is_some())?;
@@ -42,7 +46,7 @@ fn main() -> Result<()> {
         ),
         _ => bail!(
             "Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer] | \
-             cargo xtask notices [<file>]"
+             cargo xtask notices [<file>] | cargo xtask retry"
         ),
     }
 }
