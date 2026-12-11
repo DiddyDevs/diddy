@@ -56,7 +56,7 @@ impl Core {
     }
 }
 
-async fn load_senders(room: &Room) -> RoomSenders {
+pub(super) async fn load_senders(room: &Room) -> RoomSenders {
     let levels = state_values(room, "m.room.power_levels").await;
     let levels = levels.first().map_or(Value::Null, |e| e["content"].clone());
     let tags = state_values(room, POWER_LEVEL_TAGS_EVENT).await;

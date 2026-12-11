@@ -73,17 +73,16 @@ impl Unread {
 /// One row of the room list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListEntry<'a> {
-    /// A sub-space, as a foldable category.
+    /// A space's own rooms or a sub-space, as a foldable category (see
+    /// [`category_title`]).
     Header {
         space: &'a SpaceSummary,
-        depth: usize,
         /// Its ID for [`is_folded`] and the settings.
         category: String,
         collapsed: bool,
     },
     Room {
         room: &'a RoomSummary,
-        depth: usize,
     },
 }
 
@@ -246,8 +245,9 @@ pub fn shows_home_rooms(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> bool 
 
 /// The rows to show for `selection`. Home's "Rooms" lists its rooms A to Z
 /// (see [`home_sort_key`]), favourites and direct chats aside (see
-/// [`home_favourites`] and [`home_direct_messages`]); inside a space the
-/// space's own child order wins. `toggled` are the categories the user
+/// [`home_favourites`] and [`home_direct_messages`]); a space lists its own
+/// rooms under "Rooms" and each sub-space as a category of its own, in the
+/// spaces' child order (see [`push_category`]). `toggled` are the categories the user
 /// folded or opened (see [`is_folded`]); a folded one still lists the rooms
 /// `kept` keeps.
 pub fn room_list<'a>(
@@ -271,7 +271,7 @@ pub fn room_list<'a>(
                 rooms.sort_by_cached_key(|room| home_sort_key(room))
             })
             .into_iter()
-            .map(|room| ListEntry::Room { room, depth: 0 })
+            .map(|room| ListEntry::Room { room })
             .collect()
         }
         // The Inbox lists its pages, not rooms; the sidebar draws them itself.
@@ -287,7 +287,6 @@ pub fn room_list<'a>(
             let lookup = Lookup {
                 root: &root.id,
                 rooms: &rooms_by_id,
-                spaces: &spaces_by_id,
                 rank: rooms
                     .iter()
                     .enumerate()
@@ -297,70 +296,93 @@ pub fn room_list<'a>(
                 kept,
             };
             let mut out = Vec::new();
-            let mut visited = HashSet::from([root.id.as_str()]);
-            push_space(root, 0, &lookup, &mut visited, &mut out);
+            for space in space_and_sub_spaces(root, &spaces_by_id) {
+                push_category(space, &lookup, &mut out);
+            }
             out
         }
     }
 }
 
-/// What [`push_space`] needs besides the space it lists.
+/// What [`push_category`] needs besides the space it lists.
 struct Lookup<'a, 'b> {
     /// The selected top-level space, for [`space_category`].
     root: &'b str,
     rooms: &'b HashMap<&'a str, &'a RoomSummary>,
-    spaces: &'b HashMap<&'a str, &'a SpaceSummary>,
     /// Position of each room in `rooms`, most recent first.
     rank: HashMap<&'a str, usize>,
     toggled: &'b HashSet<String>,
     kept: Kept<'b>,
 }
 
-/// Direct rooms first, then sub-spaces as sections. `visited` guards against
-/// cycles even though the core already removes them. A folded sub-space
-/// still lists the rooms below it that [`Kept`] keeps, by activity.
-fn push_space<'a>(
+/// `root` and every joined space below it, each once, depth first in child
+/// order: the categories of its room list. `seen` guards against cycles even
+/// though the core already removes them.
+fn space_and_sub_spaces<'a>(
+    root: &'a SpaceSummary,
+    spaces: &HashMap<&str, &'a SpaceSummary>,
+) -> Vec<&'a SpaceSummary> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut pending = vec![root];
+    while let Some(space) = pending.pop() {
+        if !seen.insert(space.id.as_str()) {
+            continue;
+        }
+        out.push(space);
+        // Reversed, so the first child comes off the stack first.
+        pending.extend(
+            space
+                .children
+                .iter()
+                .rev()
+                .filter_map(|id| spaces.get(id.as_str()).copied()),
+        );
+    }
+    out
+}
+
+/// One category of a space's room list, like the previous client: the
+/// space's own joined rooms (no direct chats) under a header, in child order
+/// while open; folded, only those [`Kept`] keeps, by activity. A space
+/// without such rooms has no category. Sub-spaces get categories of their
+/// own, all at the same level.
+fn push_category<'a>(
     space: &'a SpaceSummary,
-    depth: usize,
     lookup: &Lookup<'a, '_>,
-    visited: &mut HashSet<&'a str>,
     out: &mut Vec<ListEntry<'a>>,
 ) {
-    let children = || space.children.iter().map(String::as_str);
-    out.extend(
-        children()
-            .filter_map(|id| lookup.rooms.get(id))
-            .filter(|room| !room.is_direct)
-            .map(|&room| ListEntry::Room { room, depth }),
-    );
-    for id in children() {
-        let Some(&sub) = lookup.spaces.get(id) else {
-            continue;
-        };
-        if !visited.insert(sub.id.as_str()) {
-            continue;
-        }
-        let category = space_category(lookup.root, &sub.id);
-        let folded = is_folded(lookup.toggled, &category);
-        out.push(ListEntry::Header {
-            space: sub,
-            depth,
-            category,
-            collapsed: folded,
-        });
-        if folded {
-            let mut kept: Vec<&RoomSummary> = rooms_below(sub, lookup.rooms, lookup.spaces)
-                .into_iter()
-                .filter(|room| lookup.kept.keeps(room))
-                .collect();
-            kept.sort_by_key(|room| lookup.rank.get(room.id.as_str()).copied());
-            out.extend(kept.into_iter().map(|room| ListEntry::Room {
-                room,
-                depth: depth + 1,
-            }));
-        } else {
-            push_space(sub, depth + 1, lookup, visited, out);
-        }
+    let mut seen = HashSet::new();
+    let mut rooms: Vec<&RoomSummary> = space
+        .children
+        .iter()
+        .filter_map(|id| lookup.rooms.get(id.as_str()).copied())
+        .filter(|room| !room.is_direct && seen.insert(room.id.as_str()))
+        .collect();
+    if rooms.is_empty() {
+        return;
+    }
+    let category = space_category(lookup.root, &space.id);
+    let folded = is_folded(lookup.toggled, &category);
+    if folded {
+        rooms.retain(|room| lookup.kept.keeps(room));
+        rooms.sort_by_key(|room| lookup.rank.get(room.id.as_str()).copied());
+    }
+    out.push(ListEntry::Header {
+        space,
+        category,
+        collapsed: folded,
+    });
+    out.extend(rooms.into_iter().map(|room| ListEntry::Room { room }));
+}
+
+/// The name of a space's category in its room list: "Rooms" for the space's
+/// own rooms, as in the previous client, else the sub-space's name.
+pub fn category_title<'a>(space: &'a SpaceSummary, root: &str) -> &'a str {
+    if space.id == root {
+        "Rooms"
+    } else {
+        &space.name
     }
 }
 
@@ -838,13 +860,10 @@ mod tests {
         entries
             .iter()
             .map(|entry| match entry {
-                ListEntry::Room { room, depth } => format!("{depth}:{}", room.id),
+                ListEntry::Room { room } => room.id.clone(),
                 ListEntry::Header {
-                    space,
-                    depth,
-                    collapsed,
-                    ..
-                } => format!("{depth}:{}{}", space.id, if *collapsed { "+" } else { "-" }),
+                    space, collapsed, ..
+                } => format!("[{}{}]", space.id, if *collapsed { "+" } else { "-" }),
             })
             .collect()
     }
@@ -981,7 +1000,7 @@ mod tests {
             &HashSet::new(),
             Kept::default(),
         );
-        assert_eq!(ids(&list), ["0:!loose"]);
+        assert_eq!(ids(&list), ["!loose"]);
     }
 
     #[test]
@@ -1008,7 +1027,7 @@ mod tests {
             &HashSet::new(),
             Kept::default(),
         );
-        assert_eq!(ids(&list), ["0:!hash", "0:!b", "0:!b2", "0:!upper", "0:!z"]);
+        assert_eq!(ids(&list), ["!hash", "!b", "!b2", "!upper", "!z"]);
     }
 
     #[test]
@@ -1078,11 +1097,11 @@ mod tests {
         // A muted room only stays for a mention; Home keeps no call room.
         assert_eq!(
             ids(&list),
-            ["0:!unread-new", "0:!open", "0:!mentioned", "0:!unread-old"]
+            ["!unread-new", "!open", "!mentioned", "!unread-old"]
         );
         // Open again: everything, A to Z.
         let list = room_list(&RailSelection::Home, &rooms, &[], &HashSet::new(), kept);
-        assert_eq!(ids(&list)[..2], ["0:!quiet-new", "0:!unread-old"]);
+        assert_eq!(ids(&list)[..2], ["!quiet-new", "!unread-old"]);
         assert_eq!(list.len(), 6);
         let favourites = |folded| {
             home_favourites(&rooms, folded, kept)
@@ -1119,7 +1138,7 @@ mod tests {
             &HashSet::new(),
             Kept::default(),
         );
-        assert_eq!(ids(&list), ["0:!a", "0:!b", "0:!c", "0:!loose"]);
+        assert_eq!(ids(&list), ["!a", "!b", "!c", "!loose"]);
     }
 
     #[test]
@@ -1172,7 +1191,7 @@ mod tests {
     }
 
     #[test]
-    fn space_lists_rooms_in_child_order_then_sub_spaces() {
+    fn space_lists_its_rooms_under_rooms_then_flat_sub_spaces() {
         let (rooms, spaces) = fixture();
         let list = room_list(
             &RailSelection::Space("!top".into()),
@@ -1181,32 +1200,60 @@ mod tests {
             &HashSet::new(),
             Kept::default(),
         );
-        assert_eq!(ids(&list), ["0:!b", "0:!a", "0:!sub-", "1:!c"]);
+        assert_eq!(ids(&list), ["[!top-]", "!b", "!a", "[!sub-]", "!c"]);
+        let ListEntry::Header {
+            space, category, ..
+        } = &list[0]
+        else {
+            panic!("expected a header");
+        };
+        assert_eq!(category, "!top|!top");
+        assert_eq!(category_title(space, "!top"), "Rooms");
+        assert_eq!(category_title(&spaces[0], "!top"), "sub");
     }
 
     #[test]
-    fn folded_sub_space_keeps_unread_open_and_call_rooms_below_it() {
-        // !top { !sub { !c, !quiet, !deep { !d, !call } } }; most recent first.
+    fn nested_sub_spaces_are_categories_side_by_side() {
+        // !top { !sub { !c, !deep { !d } }, !empty { !not-joined }, !e }.
         let rooms = vec![
-            room("!call", &["!deep"], false, (0, 0)),
+            room("!c", &["!sub"], false, (0, 0)),
+            room("!d", &["!deep"], false, (0, 0)),
+        ];
+        let spaces = vec![
+            space("!top", &[], &["!sub", "!empty"]),
+            space("!sub", &["!top"], &["!c", "!deep"]),
+            space("!deep", &["!sub"], &["!d"]),
+            space("!empty", &["!top"], &["!not-joined"]),
+        ];
+        let top = RailSelection::Space("!top".into());
+        let list = room_list(&top, &rooms, &spaces, &HashSet::new(), Kept::default());
+        // No "Rooms" without rooms of its own, no category for an empty space.
+        assert_eq!(ids(&list), ["[!sub-]", "!c", "[!deep-]", "!d"]);
+        // Folding a sub-space leaves the one inside it alone.
+        let folded = HashSet::from([space_category("!top", "!sub")]);
+        let list = room_list(&top, &rooms, &spaces, &folded, Kept::default());
+        assert_eq!(ids(&list), ["[!sub+]", "[!deep-]", "!d"]);
+    }
+
+    #[test]
+    fn folded_category_keeps_unread_open_and_call_rooms_by_activity() {
+        // !top { !sub { !c, !quiet, !call, !d } }; most recent first.
+        let rooms = vec![
+            room("!call", &["!sub"], false, (0, 0)),
             room("!quiet", &["!sub"], false, (0, 0)),
-            room("!d", &["!deep"], false, (1, 0)),
+            room("!d", &["!sub"], false, (1, 0)),
             room("!c", &["!sub"], false, (3, 2)),
         ];
         let spaces = vec![
             space("!top", &[], &["!sub"]),
-            space("!sub", &["!top"], &["!c", "!quiet", "!deep"]),
-            space("!deep", &["!sub"], &["!d", "!call"]),
+            space("!sub", &["!top"], &["!c", "!quiet", "!call", "!d"]),
         ];
         let top = RailSelection::Space("!top".into());
         let open = room_list(&top, &rooms, &spaces, &HashSet::new(), Kept::default());
-        assert_eq!(
-            ids(&open),
-            ["0:!sub-", "1:!c", "1:!quiet", "1:!deep-", "2:!d", "2:!call"]
-        );
+        assert_eq!(ids(&open), ["[!sub-]", "!c", "!quiet", "!call", "!d"]);
         let folded = HashSet::from([space_category("!top", "!sub")]);
         let list = room_list(&top, &rooms, &spaces, &folded, Kept::default());
-        assert_eq!(ids(&list), ["0:!sub+", "1:!d", "1:!c"]);
+        assert_eq!(ids(&list), ["[!sub+]", "!d", "!c"]);
         let ListEntry::Header { category, .. } = &list[0] else {
             panic!("expected a header");
         };
@@ -1216,14 +1263,17 @@ mod tests {
             call: Some("!call"),
         };
         let list = room_list(&top, &rooms, &spaces, &folded, kept);
-        assert_eq!(
-            ids(&list),
-            ["0:!sub+", "1:!call", "1:!quiet", "1:!d", "1:!c"]
-        );
+        assert_eq!(ids(&list), ["[!sub+]", "!call", "!quiet", "!d", "!c"]);
         // Folded under another space, the sub-space stays open here.
         let elsewhere = HashSet::from([space_category("!other", "!sub")]);
         let list = room_list(&top, &rooms, &spaces, &elsewhere, Kept::default());
         assert_eq!(list.len(), open.len());
+        // The space's own rooms fold under "Rooms".
+        let rooms = vec![room("!own", &["!top"], false, (0, 0))];
+        let spaces = vec![space("!top", &[], &["!own"])];
+        let folded = HashSet::from([space_category("!top", "!top")]);
+        let list = room_list(&top, &rooms, &spaces, &folded, Kept::default());
+        assert_eq!(ids(&list), ["[!top+]"]);
     }
 
     #[test]
@@ -1259,7 +1309,7 @@ mod tests {
             &HashSet::new(),
             Kept::default(),
         );
-        assert_eq!(ids(&list), ["0:!r", "0:!y-"]);
+        assert_eq!(ids(&list), ["[!x-]", "!r"]);
         assert_eq!(unread_for(&selection, &rooms, &spaces).notifications, 1);
         assert!(top_level_spaces(&spaces).is_empty());
     }

@@ -163,6 +163,7 @@ impl Workspace {
                     )
                 });
             }
+            MessageIntent::PinsChanged => self.load_pins(cx),
         }
     }
 

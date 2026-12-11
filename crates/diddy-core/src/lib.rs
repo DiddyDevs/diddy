@@ -25,6 +25,7 @@ pub mod link_preview;
 pub mod log_file;
 pub mod media;
 pub mod media_message;
+pub mod member_moderation;
 pub mod membership;
 pub mod message_actions;
 mod message_preview;
@@ -94,6 +95,7 @@ pub use media_message::{
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
     format_size, image_blurhash, kind_for_mime, kind_label, media_summary,
 };
+pub use member_moderation::{MemberModeration, MemberNotice, MemberStanding, PowerChange};
 pub use membership::{
     CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole, MemberSort,
     MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,

@@ -368,7 +368,7 @@ pub(super) async fn create_dm(
     })
 }
 
-fn find_room(client: &Client, room_id: &str) -> Result<Room> {
+pub(super) fn find_room(client: &Client, room_id: &str) -> Result<Room> {
     let room_id = RoomId::parse(room_id)?;
     client.get_room(&room_id).context("unknown room")
 }
