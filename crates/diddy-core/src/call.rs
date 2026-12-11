@@ -16,6 +16,7 @@
 //!   which carry the current-format memberships.
 
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "livekit")]
 use anyhow::Context as _;
@@ -68,6 +69,8 @@ pub(crate) struct Calls {
     devices: StdMutex<CallDevicePreferences>,
     /// The microphone processing of Settings → Calls.
     voice: StdMutex<VoiceSettings>,
+    /// The switch "Share system sound" of the share menu.
+    share_system_sound: AtomicBool,
     pub(crate) incoming: IncomingCalls,
 }
 
@@ -227,6 +230,20 @@ impl Core {
             && let Err(err) = call.set_voice_settings(voice)
         {
             tracing::debug!("changing the microphone processing failed: {err:#}");
+        }
+    }
+
+    /// Whether a screen share sends the system sound too, for later calls and
+    /// the running one.
+    pub fn set_call_share_system_sound(&self, on: bool) {
+        if self.calls().share_system_sound.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        #[cfg(feature = "livekit")]
+        if let Some(call) = self.calls().current()
+            && let Err(err) = call.set_share_system_sound(on)
+        {
+            tracing::debug!("changing the system sound failed: {err:#}");
         }
     }
 
@@ -712,6 +729,7 @@ impl Core {
                         camera_device: devices.camera,
                         audio,
                         voice,
+                        share_system_sound: self.calls().share_system_sound.load(Ordering::Relaxed),
                     },
                     call_events,
                 )

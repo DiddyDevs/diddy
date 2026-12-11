@@ -39,6 +39,8 @@ pub mod observe;
 pub mod screen;
 #[cfg(feature = "livekit")]
 pub mod session;
+#[cfg(feature = "livekit")]
+mod system_audio;
 
 /// Whether this build includes a native camera backend.
 pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
@@ -50,8 +52,15 @@ pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
     )
 ));
 
+/// Whether this build can share the system's sound along with a screen share.
+/// Without it the app offers no switch for it.
+pub fn system_audio_supported() -> bool {
+    cfg!(all(feature = "livekit", target_os = "linux"))
+}
+
 pub use view::{
     AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallMember,
     CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice,
-    ProcessingConfig, ShareSource, VideoFrame, VideoSource, VideoStream, VoiceSettings,
+    ProcessingConfig, ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream,
+    VoiceSettings,
 };

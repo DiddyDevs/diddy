@@ -27,6 +27,7 @@ livekit = [
     "dep:async-channel",
     "dep:camera",
     "dep:image",
+    "dep:pulseaudio",
 ]
 
 [dependencies]
@@ -59,3 +60,8 @@ async-trait = "0.1"
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.
 camera = { package = "camera-rs", version = "0.5.1", default-features = false, features = ["backend-v4l2", "backend-avfoundation", "backend-mf", "convert-rgb"], optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The PulseAudio protocol in Rust, for sharing the system sound: no libpulse to link, and
+# PipeWire speaks it too (pipewire-pulse).
+pulseaudio = { version = "0.3.2", optional = true }
