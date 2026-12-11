@@ -16,7 +16,7 @@ use gpui::{
 use super::widgets::shadow;
 use super::{CallView, CallViewEvent, run_command};
 use crate::audio_model::seek_fraction;
-use crate::call_volume_model::MemberVolume;
+use crate::call_volume_model::{MemberVolume, Sound};
 use crate::components::ContextMenu;
 use crate::components::{Avatar, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -102,7 +102,11 @@ impl CallView {
                 name: format!("{}\u{2019}s Stream", person.name),
                 avatar_url: None,
                 speaking: false,
-                muted: false,
+                // Turned down to nothing for us: shown on the name tag.
+                muted: self
+                    .volumes
+                    .get(&(stream.member_id.clone(), Sound::Stream))
+                    .is_some_and(|volume| volume.is_silent()),
                 image,
                 waiting: false,
             });
@@ -132,11 +136,19 @@ impl CallView {
     }
 
     /// The right-click menu of the person whose tile was right-clicked, with
-    /// their volume for everybody but us.
+    /// their volume for everybody but us. On a screen share's tile the
+    /// stream's volume comes first, as in the previous client.
     pub(super) fn participant_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let (position, user, member_id) = self.user_menu.clone()?;
+        let (position, user, member_id, sound) = self.user_menu.clone()?;
         let is_me = self.state.read(cx).own_user_id() == Some(user.id.as_str());
-        let volume = (!is_me).then(|| self.volume_row(&member_id, cx));
+        let volume = (!is_me).then(|| match sound {
+            Sound::Voice => self.volume_row(&member_id, Sound::Voice, cx),
+            Sound::Stream => v_flex()
+                .gap(px(4.))
+                .child(self.volume_row(&member_id, Sound::Stream, cx))
+                .child(self.volume_row(&member_id, Sound::Voice, cx))
+                .into_any_element(),
+        });
         let (profile_view, dismiss_view) = (cx.weak_entity(), cx.weak_entity());
         let profile_user = user.clone();
         Some(user_menu(
@@ -165,24 +177,27 @@ impl CallView {
         ))
     }
 
-    /// Changes how loud `member_id` plays for us and tells the call.
+    /// Changes how loud `member_id`'s voice or stream plays for us and tells
+    /// the call.
     fn change_volume(
         &mut self,
         member_id: &str,
+        sound: Sound,
         change: impl FnOnce(MemberVolume) -> MemberVolume,
         cx: &mut Context<Self>,
     ) {
-        let before = self.volumes.get(member_id).copied().unwrap_or_default();
+        let key = (member_id.to_owned(), sound);
+        let before = self.volumes.get(&key).copied().unwrap_or_default();
         let after = change(before);
         if after == before {
             return;
         }
-        self.volumes.insert(member_id.to_owned(), after);
+        self.volumes.insert(key, after);
         if after.effective() != before.effective() {
             let member_id = member_id.to_owned();
             let state = self.state.clone();
             run_command(&state, cx, move |core| {
-                core.set_call_participant_volume(member_id, false, after.effective())
+                core.set_call_participant_volume(member_id, sound.is_stream(), after.effective())
             });
         }
         cx.notify();
@@ -190,15 +205,23 @@ impl CallView {
 
     /// "Volume" with the level, the "Mute for me" button and the slider, like
     /// the previous client's `StreamVolume` block.
-    fn volume_row(&self, member_id: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn volume_row(&self, member_id: &str, sound: Sound, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let volume = self.volumes.get(member_id).copied().unwrap_or_default();
+        let volume = self
+            .volumes
+            .get(&(member_id.to_owned(), sound))
+            .copied()
+            .unwrap_or_default();
         let silent = volume.is_silent();
         let (mute_member, slide_member) = (member_id.to_owned(), member_id.to_owned());
         let view = cx.weak_entity();
         let (hover, muted_bg) = (theme.list_hover, theme.danger.opacity(0.12));
         let mute = div()
-            .id("call-volume-mute")
+            .id(if sound.is_stream() {
+                "call-stream-volume-mute"
+            } else {
+                "call-volume-mute"
+            })
             .flex_none()
             .size(px(28.))
             .flex()
@@ -208,7 +231,7 @@ impl CallView {
             .cursor_pointer()
             .when(silent, |el| el.bg(muted_bg))
             .hover(move |el| el.bg(hover))
-            .tooltip(move |_, cx| Tooltip::text(volume.mute_button_label(), cx))
+            .tooltip(move |_, cx| Tooltip::text(volume.mute_button_label(sound), cx))
             .child(
                 icon(
                     if silent {
@@ -226,7 +249,7 @@ impl CallView {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.change_volume(&mute_member, MemberVolume::toggled, cx);
+                this.change_volume(&mute_member, sound, MemberVolume::toggled, cx);
             }));
         let fill = volume.effective();
         let track = div()
@@ -246,7 +269,11 @@ impl CallView {
                     .bg(theme.primary),
             );
         let slider = div()
-            .id("call-volume-slider")
+            .id(if sound.is_stream() {
+                "call-stream-volume-slider"
+            } else {
+                "call-volume-slider"
+            })
             .relative()
             .flex_1()
             .min_w(px(120.))
@@ -273,6 +300,7 @@ impl CallView {
                                     .update(cx, |this, cx| {
                                         this.change_volume(
                                             &down_member,
+                                            sound,
                                             |v| v.with_level(level),
                                             cx,
                                         )
@@ -291,6 +319,7 @@ impl CallView {
                                     .update(cx, |this, cx| {
                                         this.change_volume(
                                             &drag_member,
+                                            sound,
                                             |v| v.with_level(level),
                                             cx,
                                         )
@@ -311,7 +340,7 @@ impl CallView {
                 h_flex()
                     .justify_between()
                     .gap(px(8.))
-                    .child(div().text_size(px(font_size::BODY)).child("Volume"))
+                    .child(div().text_size(px(font_size::BODY)).child(sound.title()))
                     .child(
                         div()
                             .text_size(px(font_size::CAPTION))
@@ -326,17 +355,31 @@ impl CallView {
     fn tile(&self, tile: Tile, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let key = tile.key.clone();
-        // People have a menu; streams and the person still being called do not.
-        let menu_user = (!tile.share && !tile.waiting)
-            .then(|| key.strip_prefix("p:"))
+        // People have a menu, and so do their streams, for the stream's
+        // volume; the person still being called has none.
+        let menu_user = (!tile.waiting)
+            .then(|| match (key.strip_prefix("p:"), key.strip_prefix("s:")) {
+                (Some(member_id), _) if !tile.share => Some((member_id, Sound::Voice)),
+                (_, Some(member_id)) if tile.share => Some((member_id, Sound::Stream)),
+                _ => None,
+            })
             .flatten()
-            .map(|member_id| {
+            .map(|(member_id, sound)| {
+                let person = self.person(&tile.user_id);
                 let user = UserRef {
                     id: tile.user_id.clone(),
-                    name: tile.name.clone(),
-                    avatar_url: tile.avatar_url.clone(),
+                    name: if tile.share {
+                        person.name
+                    } else {
+                        tile.name.clone()
+                    },
+                    avatar_url: if tile.share {
+                        person.avatar_url
+                    } else {
+                        tile.avatar_url.clone()
+                    },
                 };
-                (user, member_id.to_owned())
+                (user, member_id.to_owned(), sound)
             });
         let bg = if tile.share {
             theme.window.blend(gpui::black().opacity(0.55))
@@ -449,7 +492,9 @@ impl CallView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(
                         icon(
-                            if tile.share {
+                            if tile.share && tile.muted {
+                                Icon::VolumeMute
+                            } else if tile.share {
                                 Icon::ScreenShare
                             } else if tile.muted {
                                 Icon::MicMute
@@ -458,7 +503,7 @@ impl CallView {
                             },
                             px(15.),
                         )
-                        .color(if tile.muted && !tile.share {
+                        .color(if tile.muted {
                             rgb(0xff8a8f).into()
                         } else {
                             tag_text
@@ -478,11 +523,12 @@ impl CallView {
                 };
                 cx.notify();
             }))
-            .when_some(menu_user, |el, (user, member_id)| {
+            .when_some(menu_user, |el, (user, member_id, sound)| {
                 el.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.user_menu = Some((event.position, user.clone(), member_id.clone()));
+                        this.user_menu =
+                            Some((event.position, user.clone(), member_id.clone(), sound));
                         cx.stop_propagation();
                         cx.notify();
                     }),

@@ -18,7 +18,7 @@ use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
 use crate::call_state::{self, CallPrefs, CallUiState};
-use crate::call_volume_model::MemberVolume;
+use crate::call_volume_model::{MemberVolume, Sound};
 use crate::components::v_flex;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -211,11 +211,13 @@ pub struct CallView {
     /// The last message of a planned feature, above the bar.
     pub(super) notice: Option<SharedString>,
     /// The right-click menu of a person on the stage: where it was opened,
-    /// who and their call member ID.
-    pub(super) user_menu: Option<(Point<Pixels>, UserRef, String)>,
-    /// How loud each call member plays for us (#88), by member ID. The call
-    /// keeps the volumes until we leave it, so they are forgotten then too.
-    pub(super) volumes: HashMap<String, MemberVolume>,
+    /// who, their call member ID and whether it was opened on their screen
+    /// share's tile.
+    pub(super) user_menu: Option<(Point<Pixels>, UserRef, String, Sound)>,
+    /// How loud each call member's voice and screen share play for us (#88),
+    /// by member ID. The call keeps the volumes until we leave it, so they
+    /// are forgotten then too.
+    pub(super) volumes: HashMap<(String, Sound), MemberVolume>,
 }
 
 /// What the call view asks of the workspace.
