@@ -9,6 +9,7 @@ mod account;
 mod appearance;
 mod calls;
 mod chat;
+mod controls;
 mod developer;
 mod devices;
 mod emojis;

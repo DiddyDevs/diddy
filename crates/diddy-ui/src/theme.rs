@@ -2,10 +2,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use diddy_core::settings::{Accent, Settings, ThemeMode};
+use diddy_core::settings::{Settings, ThemeMode};
 use gpui::{App, Global, Hsla, Window, WindowAppearance, rgb};
 
-use crate::background_model::{AppBackground, CARD_OPACITY, SIDE_PANEL_OPACITY};
+use crate::background_model::AppBackground;
+use crate::custom_theme_model::{panel_alphas, theme_def};
 use crate::settings;
 use crate::theme_data::{THEMES, ThemeDef};
 
@@ -16,31 +17,6 @@ const BASE_REM_PX: f32 = 16.;
 /// primary colour follows the theme, see [`Theme::primary`].
 pub fn brand() -> Hsla {
     rgb(0xe5517c).into()
-}
-
-/// The primary colour of an accent preset; `None` keeps the theme's own, as
-/// in the previous client.
-pub fn accent_color(accent: Accent) -> Option<Hsla> {
-    match accent {
-        Accent::Default => None,
-        Accent::Pink => Some(rgb(0xe5517c).into()),
-        Accent::Blue => Some(rgb(0x2563eb).into()),
-        Accent::Green => Some(rgb(0x15803d).into()),
-        Accent::Violet => Some(rgb(0x7c3aed).into()),
-        Accent::Orange => Some(rgb(0xea580c).into()),
-    }
-}
-
-/// The swatch colour of an accent preset in the settings: the theme's own
-/// primary for [`Accent::Default`].
-pub fn swatch_color(accent: Accent, dark: bool) -> Hsla {
-    accent_color(accent).unwrap_or_else(|| {
-        if dark {
-            rgb(0xbdb6ec).into()
-        } else {
-            rgb(0x1858d5).into()
-        }
-    })
 }
 
 /// Size of one rem for a font scale in percent. Text sizes are rem based, so
@@ -449,25 +425,24 @@ impl Theme {
     }
 
     /// The card and the lists on it let a background behind the app show
-    /// through, like the previous client's translucent panels.
-    pub fn over_background(mut self) -> Self {
-        self.card = self.background.opacity(CARD_OPACITY);
-        self.side_panel = self.sidebar.opacity(SIDE_PANEL_OPACITY);
+    /// through, like the previous client's translucent panels. `panel_percent`
+    /// is the "Panel opacity" setting.
+    pub fn over_background(mut self, panel_percent: u8) -> Self {
+        let (card, side_panel) = panel_alphas(panel_percent);
+        self.card = self.background.opacity(card);
+        self.side_panel = self.sidebar.opacity(side_panel);
         self
     }
 
     /// The palette for the user's settings. `appearance` is the OS setting,
     /// used only when the mode is [`ThemeMode::System`].
     pub fn resolve(settings: &Settings, appearance: WindowAppearance) -> Self {
-        let mut theme = Self::from_def(
-            theme_for(settings, appearance),
-            accent_color(settings.accent),
-        );
+        let mut theme = Self::from_def(&theme_for(settings, appearance), None);
         if settings.monochrome_mode {
             theme = theme.into_monochrome();
         }
         if app_background(settings).is_shown() {
-            theme = theme.over_background();
+            theme = theme.over_background(settings.panel_opacity);
         }
         theme
     }
@@ -542,17 +517,18 @@ pub fn def(id: &str) -> &'static ThemeDef {
 /// The theme the settings ask for: with "Match System Appearance" the light
 /// or dark theme of the operating system's appearance, otherwise the chosen
 /// one.
-pub fn theme_for(settings: &Settings, appearance: WindowAppearance) -> &'static ThemeDef {
-    match settings.theme_mode {
+pub fn theme_for(settings: &Settings, appearance: WindowAppearance) -> ThemeDef {
+    let id = match settings.theme_mode {
         ThemeMode::System => {
             if is_dark(ThemeMode::System, appearance) {
-                def(&settings.dark_theme)
+                &settings.dark_theme
             } else {
-                def(&settings.light_theme)
+                &settings.light_theme
             }
         }
-        ThemeMode::Light | ThemeMode::Dark => def(&settings.theme),
-    }
+        ThemeMode::Light | ThemeMode::Dark => &settings.theme,
+    };
+    theme_def(settings, id)
 }
 
 /// Which of the eight user colours a Matrix ID gets: the previous client's
@@ -582,10 +558,7 @@ pub fn is_dark(mode: ThemeMode, appearance: WindowAppearance) -> bool {
 
 /// What the settings draw behind the app.
 pub fn app_background(settings: &Settings) -> AppBackground {
-    AppBackground::from_settings(
-        settings.gradient_background,
-        settings.background_file.as_deref(),
-    )
+    AppBackground::from_settings(settings)
 }
 
 /// Rebuilds the global palette. Windows must be redrawn afterwards.
@@ -651,10 +624,39 @@ mod tests {
 
     #[test]
     fn accent_applies_to_primary_colours() {
-        let violet = accent_color(Accent::Violet).unwrap();
+        let violet = Hsla::from(rgb(0x7c3aed));
         for theme in [Theme::light(Some(violet)), Theme::dark(Some(violet))] {
             assert_eq!(theme.primary, violet);
         }
+    }
+
+    #[test]
+    fn the_custom_theme_uses_the_chosen_colours() {
+        let mut settings = Settings {
+            theme_mode: ThemeMode::Dark,
+            theme: "custom".into(),
+            custom_accent: "#12AB34".into(),
+            custom_background: "#101820".into(),
+            custom_text: "#EEEEEE".into(),
+            ..Settings::default()
+        };
+        let theme = Theme::resolve(&settings, WindowAppearance::Dark);
+        assert_eq!(theme.id, "custom");
+        assert!(theme.dark);
+        assert_eq!(theme.primary, Hsla::from(rgb(0x12ab34)));
+        assert_eq!(theme.window, Hsla::from(rgb(0x101820)));
+        assert_eq!(theme.foreground, Hsla::from(rgb(0xeeeeee)));
+        // Match System Appearance picks it as well.
+        settings.theme_mode = ThemeMode::System;
+        settings.dark_theme = "custom".into();
+        let theme = Theme::resolve(&settings, WindowAppearance::Dark);
+        assert_eq!(theme.primary, Hsla::from(rgb(0x12ab34)));
+        // Another theme is not touched by the custom colours.
+        settings.dark_theme = "dark".into();
+        assert_eq!(
+            Theme::resolve(&settings, WindowAppearance::Dark).primary,
+            Theme::dark(None).primary
+        );
     }
 
     #[test]
@@ -692,9 +694,12 @@ mod tests {
         let plain = Theme::dark(None);
         assert_eq!(plain.card, plain.background);
         assert_eq!(plain.side_panel, plain.sidebar);
-        let over = Theme::dark(None).over_background();
-        assert_eq!(over.card, plain.background.opacity(CARD_OPACITY));
-        assert_eq!(over.side_panel, plain.sidebar.opacity(SIDE_PANEL_OPACITY));
+        let over = Theme::dark(None).over_background(80);
+        assert_eq!(over.card, plain.background.opacity(0.8));
+        assert_eq!(over.side_panel, plain.sidebar.opacity(0.5));
+        // The panel opacity setting changes the card.
+        let solid = Theme::dark(None).over_background(100);
+        assert_eq!(solid.card, plain.background.opacity(1.));
         // Everything else stays as it is.
         assert_eq!(over.background, plain.background);
         assert_eq!(over.menu, plain.menu);

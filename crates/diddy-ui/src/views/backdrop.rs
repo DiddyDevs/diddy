@@ -27,7 +27,7 @@ use gpui::{
     linear_color_stop, linear_gradient, px, rgb,
 };
 
-use crate::background_model::{AppBackground, GRADIENT_ANGLE, GRADIENT_FROM, GRADIENT_TO};
+use crate::background_model::AppBackground;
 use crate::settings;
 use crate::theme::{ActiveTheme as _, app_background};
 use crate::theme_data::{Backdrop, Glow, Motion, Shape, ShapeLayer, backdrop};
@@ -245,11 +245,11 @@ fn user_background(background: AppBackground, cx: &App) -> AnyElement {
         .absolute()
         .inset_0()
         .overflow_hidden()
-        .when(background.gradient, |el| {
+        .when_some(background.gradient, |el, gradient| {
             el.bg(linear_gradient(
-                GRADIENT_ANGLE,
-                linear_color_stop(color(GRADIENT_FROM), 0.),
-                linear_color_stop(color(GRADIENT_TO), 1.),
+                gradient.angle,
+                linear_color_stop(color(gradient.from), 0.),
+                linear_color_stop(color(gradient.to), 1.),
             ))
         })
         .children(background.image.map(|path| {

@@ -8,18 +8,7 @@
 
 use std::path::Path;
 
-/// The previous client's default gradient (`DEFAULT_CUSTOM_THEME`): from
-/// `#1B0B2E` to `#0B1F3A` at 135°.
-pub const GRADIENT_FROM: u32 = 0x1b_0b_2e;
-pub const GRADIENT_TO: u32 = 0x0b_1f_3a;
-pub const GRADIENT_ANGLE: f32 = 135.;
-
-/// How opaque the card is over a background: the previous client's default
-/// `surfaceOpacity`.
-pub const CARD_OPACITY: f32 = 0.8;
-/// The room and member lists lie on the card, so their own fill only tints
-/// it: together they cover 90 % of the background.
-pub const SIDE_PANEL_OPACITY: f32 = 0.5;
+use diddy_core::settings::{GRADIENT_FROM_DEFAULT, GRADIENT_TO_DEFAULT, Settings, stored_color};
 
 /// What a background file is, by its extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,20 +29,36 @@ pub fn media_kind(path: &str) -> Option<MediaKind> {
     }
 }
 
+/// The gradient behind the app: two colours (`0xRRGGBB`) and the CSS angle in
+/// degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gradient {
+    pub from: u32,
+    pub to: u32,
+    pub angle: f32,
+}
+
 /// What is drawn behind the app.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppBackground {
-    pub gradient: bool,
+    pub gradient: Option<Gradient>,
     /// The picture or GIF over the gradient, as a path on this device.
     pub image: Option<String>,
 }
 
 impl AppBackground {
-    /// From the settings' "Gradient Background" and "Image, GIF or Video".
-    pub fn from_settings(gradient: bool, file: Option<&str>) -> Self {
+    /// From the settings' "Gradient Background" with its colours and angle and
+    /// "Image, GIF or Video".
+    pub fn from_settings(settings: &Settings) -> Self {
         Self {
-            gradient,
-            image: file
+            gradient: settings.gradient_background.then(|| Gradient {
+                from: stored_color(&settings.gradient_from, GRADIENT_FROM_DEFAULT),
+                to: stored_color(&settings.gradient_to, GRADIENT_TO_DEFAULT),
+                angle: f32::from(settings.gradient_angle),
+            }),
+            image: settings
+                .background_file
+                .as_deref()
                 .filter(|path| media_kind(path) == Some(MediaKind::Image))
                 .map(str::to_owned),
         }
@@ -61,8 +66,14 @@ impl AppBackground {
 
     /// Something is drawn, so the panels are translucent.
     pub fn is_shown(&self) -> bool {
-        self.gradient || self.image.is_some()
+        self.gradient.is_some() || self.image.is_some()
     }
+}
+
+/// Whether the settings' background file is a video, which has a sound and a
+/// volume.
+pub fn is_video(file: Option<&str>) -> bool {
+    file.is_some_and(|path| media_kind(path) == Some(MediaKind::Video))
 }
 
 /// The settings page's line under the background: why a chosen file does
@@ -88,18 +99,58 @@ mod tests {
         assert_eq!(media_kind("no-extension"), None);
     }
 
+    fn settings(gradient: bool, file: Option<&str>) -> Settings {
+        Settings {
+            gradient_background: gradient,
+            background_file: file.map(str::to_owned),
+            ..Settings::default()
+        }
+    }
+
     #[test]
     fn only_pictures_and_the_gradient_are_drawn() {
-        assert!(!AppBackground::from_settings(false, None).is_shown());
-        assert!(AppBackground::from_settings(true, None).is_shown());
-        let picture = AppBackground::from_settings(false, Some("/a/wall.jpg"));
+        assert!(!AppBackground::from_settings(&settings(false, None)).is_shown());
+        assert!(AppBackground::from_settings(&settings(true, None)).is_shown());
+        let picture = AppBackground::from_settings(&settings(false, Some("/a/wall.jpg")));
         assert_eq!(picture.image.as_deref(), Some("/a/wall.jpg"));
         assert!(picture.is_shown());
         // A video is kept in the settings but draws nothing.
-        let video = AppBackground::from_settings(false, Some("/a/clip.mp4"));
+        let video = AppBackground::from_settings(&settings(false, Some("/a/clip.mp4")));
         assert_eq!(video, AppBackground::default());
         assert!(!video.is_shown());
-        assert!(AppBackground::from_settings(true, Some("/a/clip.mp4")).is_shown());
+        assert!(AppBackground::from_settings(&settings(true, Some("/a/clip.mp4"))).is_shown());
+    }
+
+    #[test]
+    fn the_gradient_has_the_chosen_colours_and_angle() {
+        let defaults = AppBackground::from_settings(&settings(true, None));
+        assert_eq!(
+            defaults.gradient,
+            Some(Gradient {
+                from: 0x1b0b2e,
+                to: 0x0b1f3a,
+                angle: 135.
+            })
+        );
+        let chosen = AppBackground::from_settings(&Settings {
+            gradient_background: true,
+            gradient_from: "#ff0000".into(),
+            gradient_to: "not a colour".into(),
+            gradient_angle: 45,
+            ..Settings::default()
+        });
+        let gradient = chosen.gradient.unwrap();
+        assert_eq!((gradient.from, gradient.angle), (0xff0000, 45.));
+        // A stored value that is no colour falls back to the default end.
+        assert_eq!(gradient.to, 0x0b1f3a);
+    }
+
+    #[test]
+    fn only_videos_have_a_sound() {
+        assert!(is_video(Some("/a/clip.MP4")));
+        assert!(!is_video(Some("/a/wall.gif")));
+        assert!(!is_video(Some("/a/notes.txt")));
+        assert!(!is_video(None));
     }
 
     #[test]
