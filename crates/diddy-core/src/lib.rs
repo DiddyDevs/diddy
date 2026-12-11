@@ -38,6 +38,7 @@ pub mod presence;
 pub mod profile;
 pub mod room_access;
 pub mod room_address;
+pub mod room_intro;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
@@ -51,6 +52,7 @@ pub mod slash_commands;
 pub mod space_hierarchy;
 pub mod space_join;
 mod spaces;
+pub mod state_text;
 pub mod stickers;
 mod sync_state;
 pub mod threads;
@@ -106,6 +108,7 @@ pub use profile::{
 };
 pub use room_access::{ComposerAccess, ComposerSlot, Tombstone, composer_slot};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
+pub use room_intro::RoomIntroInfo;
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
 };

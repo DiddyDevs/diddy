@@ -1,8 +1,8 @@
 //! The ⋮ menu in the room list's header, as the previous client has it:
-//! Home and direct messages only offer "Mark as Read" (`home/Home.tsx`,
-//! `direct/Direct.tsx`), a space has its own menu (`space/Space.tsx`), and
-//! the invite list has none. Creating and joining rooms live in the list's
-//! own rows, security and signing out in the settings.
+//! Home only offers "Mark as Read" (`home/Home.tsx`), a space has its own
+//! menu (`space/Space.tsx`), and the invite list has none. Creating and
+//! joining rooms live in the list's own rows, security and signing out in
+//! the settings.
 
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use crate::rail::{self, RailSelection};
 /// Which menu the header's ⋮ opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListMenu {
-    /// Home and direct messages.
+    /// Home.
     MarkAsRead,
     /// The space with this ID.
     Space(String),
@@ -23,7 +23,7 @@ pub enum ListMenu {
 /// The menu of `selection`'s header; `None` hides the ⋮.
 pub fn list_menu(selection: &RailSelection) -> Option<ListMenu> {
     match selection {
-        RailSelection::Home | RailSelection::DirectMessages => Some(ListMenu::MarkAsRead),
+        RailSelection::Home => Some(ListMenu::MarkAsRead),
         RailSelection::Space(id) => Some(ListMenu::Space(id.clone())),
         RailSelection::Inbox => None,
     }
@@ -171,12 +171,8 @@ mod tests {
     }
 
     #[test]
-    fn home_and_direct_messages_only_mark_as_read_and_invites_have_no_menu() {
+    fn home_only_marks_as_read_and_the_inbox_has_no_menu() {
         assert_eq!(list_menu(&RailSelection::Home), Some(ListMenu::MarkAsRead));
-        assert_eq!(
-            list_menu(&RailSelection::DirectMessages),
-            Some(ListMenu::MarkAsRead)
-        );
         assert_eq!(
             list_menu(&RailSelection::Space("!s".into())),
             Some(ListMenu::Space("!s".into()))
@@ -196,13 +192,10 @@ mod tests {
             room("!ping", 0, 1),
             dm,
         ];
+        // Home leaves its direct chats alone, like the previous client.
         assert_eq!(
             rooms_to_mark_read(&RailSelection::Home, &rooms, &[]),
             ["!new", "!ping"]
-        );
-        assert_eq!(
-            rooms_to_mark_read(&RailSelection::DirectMessages, &rooms, &[]),
-            ["!dm"]
         );
         let space = SpaceSummary {
             id: "!s".into(),

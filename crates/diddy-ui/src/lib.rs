@@ -26,6 +26,7 @@ mod space_auto_join;
 pub mod space_model;
 mod spelling;
 pub mod state;
+pub mod state_rows_model;
 pub mod theme;
 mod theme_data;
 pub mod timeline_model;

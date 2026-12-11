@@ -1,0 +1,440 @@
+//! State rows ("Ava invited Leo"), the folded summary of a run of them, the
+//! room intro at the top and the skeleton rows while history loads. The rules
+//! are in `state_rows_model`; this is the drawing.
+
+use diddy_core::EventItem;
+use diddy_core::state_text::StateContent;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ElementId, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, SharedString,
+    StyledText, div, px,
+};
+
+use super::{GUTTER, MessageIntent, TimelineView, actions};
+use crate::components::{Avatar, Button, h_flex, icon, v_flex};
+use crate::message_model::Available;
+use crate::state_rows_model::{self as rows, UpdateRun};
+use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::timeline_model as model;
+
+impl TimelineView {
+    /// Finds the runs of updates again after the items changed and tells the
+    /// list which rows now look different.
+    pub(super) fn refresh_runs(&mut self) {
+        let runs = rows::find_update_runs(&self.items, &self.filter);
+        if runs == self.runs {
+            return;
+        }
+        for run in self.runs.iter().chain(runs.iter()) {
+            let end = run.range.end.min(self.items.len());
+            if run.range.start < end {
+                self.list.remeasure_items(run.range.start..end);
+            }
+        }
+        self.runs = runs;
+    }
+
+    /// Renders row `ix`: items in a folded run are hidden but for the summary
+    /// on top; the first row also carries the skeleton while history loads.
+    pub(super) fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let row = match self.run_row(ix) {
+            Some((run, open)) => {
+                let first = ix == run.range.start;
+                let summary = first.then(|| {
+                    let ts = match self.items.get(ix).map(|item| &item.kind) {
+                        Some(diddy_core::ItemKind::Event(event)) => event.timestamp_ms,
+                        _ => 0,
+                    };
+                    self.render_run_summary(ix, &run, open, ts, cx)
+                });
+                match (open, summary) {
+                    (false, Some(summary)) => summary,
+                    (false, None) => div().into_any_element(),
+                    (true, Some(summary)) => v_flex()
+                        .w_full()
+                        .child(summary)
+                        .child(self.render_item(ix, cx))
+                        .into_any_element(),
+                    (true, None) => self.render_item(ix, cx),
+                }
+            }
+            None => self.render_item(ix, cx),
+        };
+        if ix == 0 && self.paginating {
+            return v_flex()
+                .w_full()
+                .child(self.render_skeleton(cx))
+                .child(row)
+                .into_any_element();
+        }
+        row
+    }
+
+    /// Loads what the room intro shows besides the room summary.
+    pub(super) fn load_intro(&self, room_id: String, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().room_intro(room_id.clone());
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(info) => {
+                this.update(cx, |this, cx| {
+                    if this.is_current(&room_id) {
+                        this.intro = Some(info);
+                        this.list.remeasure_items(0..1);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            Err(err) => tracing::warn!("loading the room intro failed: {err:#}"),
+        })
+        .detach();
+    }
+
+    /// "Open Old Room" selects the room we upgraded from; "Join Old Room"
+    /// joins it first.
+    pub(super) fn open_old_room(&mut self, old_id: String, joined: bool, cx: &mut Context<Self>) {
+        if joined {
+            self.state
+                .update(cx, |state, cx| state.select_room(old_id, cx));
+            return;
+        }
+        if self.joining_old_room {
+            return;
+        }
+        self.joining_old_room = true;
+        self.list.remeasure_items(0..1);
+        cx.notify();
+        let request = self.state.read(cx).core().join_room(old_id);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.joining_old_room = false;
+                this.list.remeasure_items(0..1);
+                match result {
+                    Ok(room_id) => this.state.update(cx, |state, cx| {
+                        state.select_room_when_available(room_id, cx)
+                    }),
+                    Err(err) => tracing::warn!("joining the old room failed: {err:#}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Unfolds the run row `ix` is in, so a message jumped to is not hidden
+    /// in a folded run.
+    pub(super) fn open_run_at(&mut self, ix: usize) {
+        self.refresh_runs();
+        if let Some(run) = rows::run_at(&self.runs, ix) {
+            self.open_runs.insert(run.key.clone());
+            self.list.remeasure_items(run.range.clone());
+        }
+    }
+
+    fn toggle_run(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.open_runs.remove(key) {
+            self.open_runs.insert(key.to_owned());
+        }
+        if let Some(run) = self.runs.iter().find(|run| run.key == key) {
+            self.list.remeasure_items(run.range.clone());
+        }
+        cx.notify();
+    }
+
+    /// The row at `ix` if it belongs to a folded run: `Some(None)` for a row
+    /// that is hidden, `Some(Some(..))` for the summary row on top.
+    pub(super) fn run_row(&self, ix: usize) -> Option<(UpdateRun, bool)> {
+        let run = rows::run_at(&self.runs, ix)?;
+        Some((run.clone(), self.open_runs.contains(&run.key)))
+    }
+
+    /// The summary of a run: User icon, the counts and Show/Hide.
+    pub(super) fn render_run_summary(
+        &self,
+        ix: usize,
+        run: &UpdateRun,
+        open: bool,
+        timestamp_ms: u64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let key = run.key.clone();
+        let label = if open { "Hide" } else { "Show" };
+        let content = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(8.))
+            .items_center()
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .text_size(px(font_size::BODY))
+                    .truncate()
+                    .child(SharedString::from(run.summary.clone())),
+            )
+            .child(
+                Button::new(ElementId::named_usize("run-toggle", ix), label)
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(&key, cx))),
+            );
+        let row = state_row_shell(
+            ix,
+            crate::icons::Icon::User,
+            content.into_any_element(),
+            timestamp_ms,
+            &theme,
+        );
+        div()
+            .w_full()
+            .px(px(8.))
+            .pt(px(12.))
+            .child(row)
+            .into_any_element()
+    }
+
+    pub(super) fn render_state_event(
+        &self,
+        ix: usize,
+        event: &EventItem,
+        content: &StateContent,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (text, bold) = rows::bold_ranges(content);
+        let highlights = bold.into_iter().map(|range| {
+            (
+                range,
+                HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    ..Default::default()
+                },
+            )
+        });
+        let line = div()
+            .flex_1()
+            .min_w_0()
+            .text_color(theme.muted_foreground)
+            .text_size(px(font_size::BODY))
+            .child(StyledText::new(text).with_highlights(highlights))
+            .into_any_element();
+
+        let available = Available::for_event(event, self.permissions, false);
+        let handler = self.action_handler(event, cx);
+        let group = SharedString::from(format!("message-{ix}"));
+        let context_event = event.clone();
+        let more: actions::MoreHandler = {
+            let view = cx.weak_entity();
+            let event = event.clone();
+            std::rc::Rc::new(move |position, _, cx| {
+                view.update(cx, |this, cx| this.open_menu(position, &event, cx))
+                    .ok();
+            })
+        };
+        let row = state_row_shell(
+            ix,
+            rows::state_icon(content.kind),
+            line,
+            event.timestamp_ms,
+            &theme,
+        )
+        .group(group.clone())
+        .relative()
+        .when(available.any(), |row| {
+            row.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, down: &MouseDownEvent, _, cx| {
+                    this.open_menu(down.position, &context_event, cx)
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-16.))
+                    .right(px(8.))
+                    .invisible()
+                    .group_hover(group, |style| style.visible())
+                    .child(actions::hover_bar_with_more(
+                        ix,
+                        available,
+                        &handler,
+                        Some(more),
+                        &theme,
+                    )),
+            )
+        });
+        div().w_full().px(px(8.)).child(row).into_any_element()
+    }
+
+    /// Three grey placeholder messages above the first row while older
+    /// history loads.
+    pub(super) fn render_skeleton(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let bar = |width: f32| {
+            div()
+                .h(px(12.))
+                .w(px(width))
+                .rounded_full()
+                .bg(theme.muted_foreground.opacity(0.12))
+        };
+        v_flex()
+            .w_full()
+            .children((0..3).map(|n| {
+                h_flex()
+                    .w_full()
+                    .px(px(20.))
+                    .pt(px(12.))
+                    .pb(px(4.))
+                    .gap(px(12.))
+                    .items_start()
+                    .child(
+                        div()
+                            .size(px(36.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(theme.muted_foreground.opacity(0.12)),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(px(8.))
+                            .pt(px(4.))
+                            .child(bar(110.))
+                            .child(bar(if n == 1 { 320. } else { 240. })),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    /// The start of the room: avatar, name, topic, who made it and the buttons.
+    pub(super) fn render_intro(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let room = self.state.read(cx).selected_room().cloned();
+        let name = room
+            .as_ref()
+            .map_or_else(String::new, |room| room.title().to_owned());
+        let topic = room.as_ref().and_then(|room| room.topic.clone());
+        let is_direct = room.as_ref().is_some_and(|room| room.is_direct);
+        let seed = room.as_ref().map(|room| room.id.clone());
+        let image = room.as_ref().and_then(|room| room.avatar_url.clone());
+        let info = self.intro.clone().unwrap_or_default();
+
+        let avatar = Avatar::new(name.clone())
+            .seed(seed.unwrap_or_default())
+            .image(image)
+            .tinted()
+            .size(px(64.));
+        let avatar = if is_direct {
+            avatar.person()
+        } else {
+            avatar.radius(px(16.))
+        };
+
+        let created = info
+            .creator_name
+            .as_deref()
+            .zip(info.created_ms)
+            .and_then(|(creator, ts)| rows::created_by_text(creator, ts));
+
+        let room_id = self.room_id.clone().unwrap_or_default();
+        let invite = info.can_invite.then(|| {
+            let room_id = room_id.clone();
+            Button::new("intro-invite", "Invite Member")
+                .secondary()
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(MessageIntent::InviteToRoom(room_id.clone()))
+                }))
+        });
+        let old_room =
+            info.predecessor_room_id.clone().map(|old_id| {
+                let joined = info.predecessor_joined;
+                Button::new("intro-old-room", rows::old_room_label(joined))
+                    .soft()
+                    .loading(self.joining_old_room)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_old_room(old_id.clone(), joined, cx)
+                    }))
+            });
+
+        v_flex()
+            .w_full()
+            .gap(px(20.))
+            .pl(px(64.))
+            .pr(px(16.))
+            .pt(px(24.))
+            .pb(px(20.))
+            .child(avatar)
+            .child(
+                v_flex()
+                    .gap(px(12.))
+                    .child(
+                        v_flex()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(font_size::TITLE2))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(SharedString::from(name)),
+                            )
+                            .child(div().text_size(px(14.)).text_color(theme.foreground).child(
+                                SharedString::from(rows::intro_topic(topic.as_deref()).to_owned()),
+                            ))
+                            .children(created.map(|line| {
+                                div()
+                                    .text_size(px(font_size::CAPTION))
+                                    .text_color(theme.muted_foreground)
+                                    .child(SharedString::from(line))
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .flex_wrap()
+                            .children(invite)
+                            .children(old_room),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// The frame all state rows share: the icon centred in the avatar column, the
+/// content, the time at the right.
+fn state_row_shell(
+    ix: usize,
+    glyph: crate::icons::Icon,
+    content: AnyElement,
+    timestamp_ms: u64,
+    theme: &crate::theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let hover_bg = theme.list_hover;
+    h_flex()
+        .id(ElementId::named_usize("state-row", ix))
+        .items_center()
+        .w_full()
+        .flex_none()
+        .pl(px(12.))
+        .pr(px(8.))
+        .py(px(4.))
+        .gap(px(12.))
+        .rounded(radius::ROW)
+        .hover(|style| style.bg(hover_bg))
+        .child(
+            div()
+                .w(GUTTER - px(12.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .opacity(0.6)
+                .text_color(theme.foreground)
+                .child(icon(glyph, px(16.))),
+        )
+        .child(content)
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
+                .child(model::local_message_time_label(timestamp_ms)),
+        )
+}
