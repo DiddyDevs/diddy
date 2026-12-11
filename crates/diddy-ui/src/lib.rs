@@ -40,6 +40,7 @@ mod sender_model;
 pub mod settings;
 mod space_auto_join;
 pub mod space_model;
+pub mod space_order;
 mod spelling;
 pub mod state;
 pub mod state_rows_model;

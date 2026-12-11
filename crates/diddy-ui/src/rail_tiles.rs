@@ -35,10 +35,14 @@ pub fn space_tooltip(space_id: &str, rooms: &[RoomSummary], spaces: &[SpaceSumma
 
 /// The groups of a space tile's right-click menu, split by hairlines: less
 /// than the list header's menu, like the previous client's `SpaceMenu`
-/// (`SpaceTabs.tsx`).
-pub fn space_tile_menu() -> Vec<Vec<SpaceEntry>> {
+/// (`SpaceTabs.tsx`). A sub-space `pinned` to the rail can be unpinned.
+pub fn space_tile_menu(pinned: bool) -> Vec<Vec<SpaceEntry>> {
     use SpaceEntry::*;
-    vec![vec![MarkAsRead], vec![Invite, CopyLink, Settings]]
+    let mut first = vec![MarkAsRead];
+    if pinned {
+        first.push(Unpin);
+    }
+    vec![first, vec![Invite, CopyLink, Settings]]
 }
 
 /// A card of the "+" popover.
@@ -138,7 +142,12 @@ mod tests {
     #[test]
     fn the_tile_menu_is_the_old_one() {
         assert_eq!(
-            space_tile_menu(),
+            space_tile_menu(true)[0],
+            [SpaceEntry::MarkAsRead, SpaceEntry::Unpin]
+        );
+        assert_eq!(SpaceEntry::Unpin.label(), "Unpin");
+        assert_eq!(
+            space_tile_menu(false),
             [
                 vec![SpaceEntry::MarkAsRead],
                 vec![

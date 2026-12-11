@@ -58,6 +58,8 @@ pub enum SpaceEntry {
     Invite,
     CopyLink,
     Settings,
+    /// Only on the rail tile of a sub-space pinned to the rail.
+    Unpin,
     /// Only with the developer tools on.
     EventTimeline,
     Leave,
@@ -74,6 +76,7 @@ impl SpaceEntry {
             Self::Invite => "Invite",
             Self::CopyLink => "Copy Link",
             Self::Settings => "Space Settings",
+            Self::Unpin => "Unpin",
             Self::EventTimeline => "Event Timeline",
             Self::Leave => "Leave Space",
         }
@@ -89,6 +92,7 @@ impl SpaceEntry {
             Self::Invite => Some(Icon::UserPlus),
             Self::CopyLink => Some(Icon::Link),
             Self::Settings => Some(Icon::Setting),
+            Self::Unpin => Some(Icon::Pin),
             Self::EventTimeline => Some(Icon::Terminal),
             Self::Leave => Some(Icon::ArrowGoLeft),
         }

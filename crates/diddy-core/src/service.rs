@@ -627,6 +627,8 @@ impl Core {
             },
         );
 
+        crate::space_order::watch_space_order(&client, self.inner.events.clone()).await;
+
         // Off by default in the SDK; without it attachments show no progress.
         client.send_queue().enable_upload_progress(true);
 

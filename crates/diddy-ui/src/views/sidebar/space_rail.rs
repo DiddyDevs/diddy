@@ -15,19 +15,20 @@ use gpui::{
 
 use super::Sidebar;
 use super::membership::Menu;
-use crate::components::{self, Avatar, Tooltip, h_flex, icon, v_flex};
+use crate::components::{self, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
 use crate::rail_tiles::{self, AddEntry};
+use crate::space_order::{Dragged, DropTarget, Zone};
 use crate::state::Page;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 use crate::views::settings::OpenDevicesSettings;
 
 /// Rail buttons and the avatars inside them.
-const TILE: f32 = 42.;
+pub(super) const TILE: f32 = 42.;
 /// Gap between a tile and the menu or popover it opens (folds `PopOut`'s
 /// default `offset={10}`).
-const POP_OUT_GAP: f32 = 10.;
+pub(super) const POP_OUT_GAP: f32 = 10.;
 /// Height of the accent pill under the pointer: the selection pill scaled to
 /// 36 % (`Sidebar.css.ts`).
 const HOVER_PILL: f32 = 10.;
@@ -40,17 +41,23 @@ pub(super) struct RailTiles {
     add_open: bool,
     /// It was open when the "+" was pressed: the click closes it.
     add_was_open: bool,
+    /// Where a dragged tile would land, while one is dragged.
+    pub(super) drop_hint: Option<(DropTarget, Zone)>,
 }
 
 /// What a tile shows.
-struct Tile {
-    id: ElementId,
-    tooltip: SharedString,
-    selected: bool,
-    badge: Option<AnyElement>,
-    body: AnyElement,
+pub(super) struct Tile {
+    pub(super) id: ElementId,
+    pub(super) tooltip: SharedString,
+    pub(super) selected: bool,
+    pub(super) badge: Option<AnyElement>,
+    pub(super) body: AnyElement,
     /// Opened by a right click, beside the tile.
-    menu: Option<Menu>,
+    pub(super) menu: Option<Menu>,
+    /// Its side: 42 px, 34 px inside an open folder.
+    pub(super) size: f32,
+    /// What dragging it moves, and what dropping onto it means.
+    pub(super) drag: Option<(Dragged, DropTarget)>,
 }
 
 impl Sidebar {
@@ -78,6 +85,8 @@ impl Sidebar {
                 ),
                 body: icon(Icon::Home, px(24.)).filled(at_home).into_any_element(),
                 menu: Some(Menu::RailHome),
+                size: TILE,
+                drag: None,
             },
             &theme,
             cx,
@@ -108,6 +117,8 @@ impl Sidebar {
                     .filled(in_inbox)
                     .into_any_element(),
                 menu: None,
+                size: TILE,
+                drag: None,
             },
             &theme,
             cx,
@@ -116,37 +127,7 @@ impl Sidebar {
                     .update(cx, |state, cx| state.open_inbox(None, cx));
             }),
         );
-        let tiles: Vec<_> = rail::top_level_spaces(&spaces)
-            .into_iter()
-            .map(|space| {
-                let target = RailSelection::Space(space.id.clone());
-                let for_click = target.clone();
-                self.rail_tile(
-                    Tile {
-                        id: ElementId::Name(format!("rail-{}", space.id).into()),
-                        tooltip: rail_tiles::space_tooltip(&space.id, &rooms, &spaces).into(),
-                        selected: selection.as_ref() == Some(&target),
-                        badge: rail_badge(rail::unread_for(&target, &rooms, &spaces), &theme),
-                        body: Avatar::new(space.name.clone())
-                            .seed(space.id.clone())
-                            .image(space.avatar_url.clone())
-                            .tinted()
-                            .letters(2)
-                            .radius(radius::ROW)
-                            .size(px(TILE))
-                            .into_any_element(),
-                        menu: Some(Menu::RailSpace(space.id.clone())),
-                    },
-                    &theme,
-                    cx,
-                    cx.listener(move |this, _, _, cx| {
-                        let target = for_click.clone();
-                        this.state
-                            .update(cx, |state, cx| state.open_rail(target, cx));
-                    }),
-                )
-            })
-            .collect();
+        let tiles = self.render_rail_items(selection.as_ref(), &theme, cx);
         let explore = self.rail_tile(
             Tile {
                 id: "rail-explore".into(),
@@ -157,6 +138,8 @@ impl Sidebar {
                     .filled(exploring)
                     .into_any_element(),
                 menu: None,
+                size: TILE,
+                drag: None,
             },
             &theme,
             cx,
@@ -262,6 +245,8 @@ impl Sidebar {
                 badge: None,
                 body: body.into_any_element(),
                 menu: None,
+                size: TILE,
+                drag: None,
             },
             theme,
             cx,
@@ -315,6 +300,7 @@ impl Sidebar {
             Rc::default(),
             rail_tiles::ADD_TOOLTIP.into(),
             false,
+            TILE,
             theme,
         )
     }
@@ -400,7 +386,7 @@ impl Sidebar {
     /// One 42 px tile of the space rail. A right click opens `menu` beside
     /// it, its top left corner level with the tile's top, like folds
     /// `PopOut position="Right" align="Start"`.
-    fn rail_tile<F: Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>(
+    pub(super) fn rail_tile<F: Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>(
         &self,
         tile: Tile,
         theme: &Theme,
@@ -416,6 +402,8 @@ impl Sidebar {
             badge,
             body,
             menu,
+            size,
+            drag,
         } = tile;
         let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
         let for_menu = bounds.clone();
@@ -425,7 +413,7 @@ impl Sidebar {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(TILE))
+            .size(px(size))
             .rounded(radius::ROW)
             .cursor_pointer()
             .text_color(if selected {
@@ -449,7 +437,11 @@ impl Sidebar {
                     }),
                 )
             });
-        rail_tile_frame(inner, bounds, tooltip, selected, theme)
+        let inner = match drag {
+            Some((dragged, target)) => self.drag_and_drop(inner, dragged, target, theme, cx),
+            None => inner,
+        };
+        rail_tile_frame(inner, bounds, tooltip, selected, size, theme)
     }
 }
 
@@ -464,16 +456,18 @@ fn rail_tile_frame(
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     tooltip: SharedString,
     selected: bool,
+    size: f32,
     theme: &Theme,
 ) -> AnyElement {
     let recorded = bounds.clone();
     let pill_height = if selected { SELECTED_PILL } else { HOVER_PILL };
-    // The tile is centred in the 66 px rail, so its left edge is 12 px in.
-    let edge = (super::RAIL_WIDTH - TILE) / 2.;
+    // The tile is centred in the 66 px rail, so a 42 px tile's left edge is
+    // 12 px in.
+    let edge = (super::RAIL_WIDTH - size) / 2.;
     let pill = div()
         .absolute()
         .left(px(-edge))
-        .top(px((TILE - pill_height) / 2.))
+        .top(px((size - pill_height) / 2.))
         .w(px(4.))
         .h(px(pill_height))
         .rounded_r(px(4.))
@@ -493,13 +487,13 @@ fn rail_tile_frame(
         .tooltip(move |_, cx| Tooltip::beside(tooltip.clone(), bounds.get(), cx));
     h_flex()
         .w_full()
-        .h(px(TILE))
+        .h(px(size))
         .justify_center()
         .child(tile)
         .into_any_element()
 }
 
 /// The badge of a rail tile that sums rooms, if any of them is unread.
-fn rail_badge(unread: rail::Unread, theme: &Theme) -> Option<AnyElement> {
+pub(super) fn rail_badge(unread: rail::Unread, theme: &Theme) -> Option<AnyElement> {
     (!unread.is_empty()).then(|| super::room_badge(unread, theme).into_any_element())
 }

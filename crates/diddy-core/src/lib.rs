@@ -63,6 +63,7 @@ pub mod settings;
 pub mod slash_commands;
 pub mod space_hierarchy;
 pub mod space_join;
+pub mod space_order;
 mod spaces;
 pub mod state_text;
 pub mod stickers;
