@@ -12,6 +12,7 @@ use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme};
 use crate::views::message_actions::{MessageIntent, sender_link};
+use crate::views::styled_name::{name_style_of, styled_name};
 
 /// The colour of a sender's name in this room, or `None` for the text colour.
 pub fn name_colour(
@@ -97,7 +98,11 @@ pub fn sender_name<V: EventEmitter<MessageIntent>>(
         .font_weight(FontWeight::SEMIBOLD)
         .when_some(color, |el, color| el.text_color(color))
         .hover(|style| style.underline())
-        .child(sender.name.clone());
+        .child(styled_name(
+            sender.name.clone(),
+            &name_style_of(state.read(cx).profile(&sender.id), cx),
+            None,
+        ));
     h_flex()
         .min_w_0()
         .gap(px(8.))

@@ -28,6 +28,10 @@ pub const CARD_APPLE: &str = "icons/cards/apple.svg";
 pub const CARD_PREVIEW_PLAY: &str = "icons/cards/preview-play.svg";
 pub const CARD_PREVIEW_PAUSE: &str = "icons/cards/preview-pause.svg";
 pub const CARD_EXTERNAL: &str = "icons/cards/external.svg";
+/// The corners of the "Vines" profile frame, top left and bottom right
+/// (full colour, drawn with `img`).
+pub const VINE_CORNER: &str = "decor/vine-corner.svg";
+pub const VINE_CORNER_FLIPPED: &str = "decor/vine-corner-flipped.svg";
 
 const FILES: &[(&str, &[u8])] = &[
     (
@@ -106,6 +110,14 @@ const FILES: &[(&str, &[u8])] = &[
     (
         CARD_EXTERNAL,
         include_bytes!("../../../assets/icons/cards/external.svg"),
+    ),
+    (
+        VINE_CORNER,
+        include_bytes!("../../../assets/decor/vine-corner.svg"),
+    ),
+    (
+        VINE_CORNER_FLIPPED,
+        include_bytes!("../../../assets/decor/vine-corner-flipped.svg"),
     ),
 ];
 

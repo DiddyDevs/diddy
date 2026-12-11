@@ -5,6 +5,8 @@ use diddy_core::{RoomSummary, SpaceSummary};
 
 /// Width of the card, as the previous client's popout.
 pub const CARD_WIDTH: f32 = 340.;
+/// Width of the large profile window.
+pub const LARGE_CARD_WIDTH: f32 = 600.;
 /// Space between the click and the card.
 const CARD_GAP: f32 = 12.;
 /// How far above the click the card starts, so its top lines up with the
