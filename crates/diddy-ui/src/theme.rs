@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use diddy_core::settings::{Accent, Settings, ThemeMode};
 use gpui::{App, Global, Hsla, Window, WindowAppearance, rgb};
 
+use crate::background_model::{AppBackground, CARD_OPACITY, SIDE_PANEL_OPACITY};
 use crate::settings;
 use crate::theme_data::{THEMES, ThemeDef};
 
@@ -148,6 +149,12 @@ pub struct Theme {
     pub popover: Hsla,
     /// Navigation column (room list): a mix of `Background` and `Surface`.
     pub sidebar: Hsla,
+    /// Fill of the main card: [`Theme::background`], translucent while a
+    /// background is drawn behind the app ([`Theme::over_background`]).
+    pub card: Hsla,
+    /// Fill of the room and member lists on the card: [`Theme::sidebar`],
+    /// translucent while a background is drawn behind the app.
+    pub side_panel: Hsla,
     pub sidebar_foreground: Hsla,
     pub sidebar_border: Hsla,
     /// Quiet fill under the pointer: `--diddy-hover`.
@@ -298,6 +305,8 @@ impl Theme {
             border,
             popover: t(SURFACE),
             sidebar: mix(window, background, 0.45),
+            card: t(SURFACE),
+            side_panel: mix(window, background, 0.45),
             sidebar_foreground: t(SURFACE + 4),
             sidebar_border: border,
             list_hover: rgba_of(ink, hover),
@@ -387,6 +396,8 @@ impl Theme {
             &mut self.border,
             &mut self.popover,
             &mut self.sidebar,
+            &mut self.card,
+            &mut self.side_panel,
             &mut self.sidebar_foreground,
             &mut self.sidebar_border,
             &mut self.list_hover,
@@ -437,18 +448,28 @@ impl Theme {
         self
     }
 
+    /// The card and the lists on it let a background behind the app show
+    /// through, like the previous client's translucent panels.
+    pub fn over_background(mut self) -> Self {
+        self.card = self.background.opacity(CARD_OPACITY);
+        self.side_panel = self.sidebar.opacity(SIDE_PANEL_OPACITY);
+        self
+    }
+
     /// The palette for the user's settings. `appearance` is the OS setting,
     /// used only when the mode is [`ThemeMode::System`].
     pub fn resolve(settings: &Settings, appearance: WindowAppearance) -> Self {
-        let theme = Self::from_def(
+        let mut theme = Self::from_def(
             theme_for(settings, appearance),
             accent_color(settings.accent),
         );
         if settings.monochrome_mode {
-            theme.into_monochrome()
-        } else {
-            theme
+            theme = theme.into_monochrome();
         }
+        if app_background(settings).is_shown() {
+            theme = theme.over_background();
+        }
+        theme
     }
 
     /// The sender / avatar colour of a Matrix ID or room ID: one of eight
@@ -559,6 +580,14 @@ pub fn is_dark(mode: ThemeMode, appearance: WindowAppearance) -> bool {
     }
 }
 
+/// What the settings draw behind the app.
+pub fn app_background(settings: &Settings) -> AppBackground {
+    AppBackground::from_settings(
+        settings.gradient_background,
+        settings.background_file.as_deref(),
+    )
+}
+
 /// Rebuilds the global palette. Windows must be redrawn afterwards.
 pub fn apply(appearance: WindowAppearance, settings: &Settings, cx: &mut App) {
     let theme = Theme::resolve(settings, appearance);
@@ -656,6 +685,36 @@ mod tests {
         assert_eq!(grey.danger.s, 0.);
         assert_eq!(grey.user_color("@ava:x").s, 0.);
         assert!(colourful.user_color("@ava:x").s > 0.);
+    }
+
+    #[test]
+    fn a_background_makes_the_card_and_lists_translucent() {
+        let plain = Theme::dark(None);
+        assert_eq!(plain.card, plain.background);
+        assert_eq!(plain.side_panel, plain.sidebar);
+        let over = Theme::dark(None).over_background();
+        assert_eq!(over.card, plain.background.opacity(CARD_OPACITY));
+        assert_eq!(over.side_panel, plain.sidebar.opacity(SIDE_PANEL_OPACITY));
+        // Everything else stays as it is.
+        assert_eq!(over.background, plain.background);
+        assert_eq!(over.menu, plain.menu);
+
+        let mut settings = Settings::default();
+        let resolved = Theme::resolve(&settings, WindowAppearance::Dark);
+        assert_eq!(resolved.card, resolved.background);
+        settings.gradient_background = true;
+        assert!(Theme::resolve(&settings, WindowAppearance::Dark).card.a < 1.);
+        // A video draws nothing, so nothing turns translucent.
+        settings.gradient_background = false;
+        settings.background_file = Some("/a/clip.mp4".into());
+        assert_eq!(Theme::resolve(&settings, WindowAppearance::Dark).card.a, 1.);
+        settings.background_file = Some("/a/wall.png".into());
+        assert!(
+            Theme::resolve(&settings, WindowAppearance::Dark)
+                .side_panel
+                .a
+                < 1.
+        );
     }
 
     #[test]

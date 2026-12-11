@@ -1266,6 +1266,11 @@ impl AppState {
                 if !rail::is_valid(&self.rail, &spaces) {
                     self.rail = RailSelection::default();
                 }
+                // The lobby of a space that was just left has nothing to show.
+                if rail::left_lobby(self.page.as_ref(), &self.spaces, &spaces) {
+                    self.page = None;
+                    self.update_focused_room();
+                }
                 self.spaces = spaces;
                 if let Some(room) = self.space_room.take() {
                     match self.spaces.iter().find(|space| space.id == room.id) {
@@ -1470,7 +1475,8 @@ impl AppState {
             | CoreEvent::Thread { .. }
             | CoreEvent::Members { .. }
             | CoreEvent::RoomSettings(_)
-            | CoreEvent::SpaceChildChanged { .. } => {
+            | CoreEvent::SpaceChildChanged { .. }
+            | CoreEvent::SoundboardChanged => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;
@@ -1519,6 +1525,7 @@ mod tests {
             id: "!space:example.org".to_owned(),
             name: "Guild".to_owned(),
             avatar_url: Some("mxc://example.org/a".to_owned()),
+            topic: None,
             parent_ids: Vec::new(),
             children: vec!["!room:example.org".to_owned()],
         };

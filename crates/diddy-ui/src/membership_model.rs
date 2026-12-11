@@ -7,6 +7,8 @@ use diddy_core::membership::CREATOR_POWER;
 use diddy_core::senders::{creator_tag, power_tag};
 use diddy_core::{MemberSort, MemberSummary, Membership, PowerTag, Presence};
 
+use crate::state::Page;
+
 /// Tooltip of the filter button.
 pub fn filter_title(filter: Membership) -> String {
     format!("Show: {}", filter.label())
@@ -202,6 +204,22 @@ pub fn compact_count(count: u64) -> String {
         }
     }
     count.to_string()
+}
+
+/// Whose members the drawer shows while it is switched on: the space's on
+/// its lobby, else the selected room's.
+pub fn drawer_room<'a>(
+    shown: bool,
+    page: Option<&'a Page>,
+    selected_room: Option<&'a str>,
+) -> Option<&'a str> {
+    if !shown {
+        return None;
+    }
+    match page {
+        Some(Page::Lobby(space_id)) => Some(space_id),
+        _ => selected_room,
+    }
 }
 
 #[cfg(test)]
@@ -446,5 +464,17 @@ mod tests {
         assert_eq!(compact_count(15_300), "15.3K");
         assert_eq!(compact_count(999_999), "1000K");
         assert_eq!(compact_count(2_000_000), "2M");
+    }
+
+    #[test]
+    fn the_lobby_shows_the_members_of_its_space() {
+        let lobby = Page::Lobby("!space".into());
+        assert_eq!(
+            drawer_room(true, Some(&lobby), Some("!room")),
+            Some("!space")
+        );
+        assert_eq!(drawer_room(true, None, Some("!room")), Some("!room"));
+        assert_eq!(drawer_room(true, None, None), None);
+        assert_eq!(drawer_room(false, Some(&lobby), Some("!room")), None);
     }
 }
