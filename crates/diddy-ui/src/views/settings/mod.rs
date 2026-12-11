@@ -166,6 +166,9 @@ impl SettingsView {
     ) -> Self {
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
+        // Sounds imported or synced while the page is open.
+        cx.observe_global::<crate::audio::Audio>(|_, cx| soundboard::load(cx))
+            .detach();
         let state = AppState::global(cx);
         cx.observe(&state, |this, state, cx| {
             // Signed out or expired: nothing of this window applies any more.

@@ -11,6 +11,7 @@ use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, Soundboard, import_clips};
 use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
+use crate::views::myinstants::OpenMyInstantsImport;
 
 /// Step of the volume buttons, in percent.
 const VOLUME_STEP: u8 = 10;
@@ -45,7 +46,7 @@ impl SoundboardState {
 
 /// Reads the library off the UI thread. Clips from before durations were
 /// stored get theirs from the file.
-fn load(cx: &mut Context<SettingsView>) {
+pub(super) fn load(cx: &mut Context<SettingsView>) {
     let library = library(cx);
     let list = cx.background_spawn(async move {
         let mut clips = library.list()?;
@@ -177,6 +178,20 @@ impl SettingsView {
             cx.listener(|this, _, _, cx| this.add_clips(cx)),
         )
         .when(self.soundboard.busy, |el| el.opacity(0.6));
+        let import = pill(
+            cx,
+            "clip-myinstants",
+            "Import from MyInstants",
+            Tone::Secondary,
+            cx.listener(|_, _, window, cx| {
+                window.dispatch_action(Box::new(OpenMyInstantsImport), cx);
+            }),
+        );
+        let actions = h_flex()
+            .gap(px(8.))
+            .child(import)
+            .child(add)
+            .into_any_element();
 
         // The rows borrow the view mutably, so they work on a copy.
         let clips = self.soundboard.clips.clone();
@@ -194,7 +209,7 @@ impl SettingsView {
         if let Some(error) = self.soundboard.error.clone() {
             children.push(error_line(cx, error));
         }
-        section_with("Soundboard", add, children)
+        section_with("Soundboard", actions, children)
     }
 
     fn clip_row(&mut self, clip: &Clip, cx: &mut Context<Self>) -> AnyElement {

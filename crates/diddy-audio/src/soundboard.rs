@@ -6,11 +6,15 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use crate::decode::{self, PcmClip};
+use crate::decode::{self, MAX_SECONDS, PcmClip};
+use crate::track::{TrackPcm, to_i16};
 
 pub type ClipId = uuid::Uuid;
 
-const MAX_BYTES: u64 = 1_000_000;
+const MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// Names of downloaded sounds are cut to this length, as the previous client
+/// does.
+pub const MAX_NAME_CHARS: usize = 40;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Clip {
@@ -22,7 +26,116 @@ pub struct Clip {
     /// Older libraries did not store the duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// Where the clip came from on MyInstants (`/media/sounds/…`). `None`
+    /// for own files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub myinstants: Option<String>,
     format: Format,
+}
+
+/// A sound from the web, ready to be heard and to be added to the library.
+#[derive(Debug)]
+pub struct DownloadedClip {
+    /// The file to store.
+    bytes: Vec<u8>,
+    format: Format,
+    pcm: PcmClip,
+}
+
+impl DownloadedClip {
+    /// What the clip will sound like.
+    pub fn preview(&self) -> TrackPcm {
+        TrackPcm {
+            sample_rate: self.pcm.sample_rate,
+            channels: self.pcm.channels,
+            samples: self.pcm.samples.iter().map(|s| to_i16(*s)).collect(),
+        }
+    }
+}
+
+/// Reads a downloaded sound and cuts it to the longest a clip may be. The
+/// file is kept as it is when all of it can be used, and otherwise stored as
+/// WAV. Decodes, so call it off the UI thread.
+pub fn prepare_download(bytes: Vec<u8>, extension: &str) -> Result<DownloadedClip> {
+    let (pcm, left_out) = decode::decode_start(bytes.clone(), extension, MAX_SECONDS)
+        .context("this sound cannot be read")?;
+    let (bytes, format) = match Format::from_extension(extension) {
+        Some(format) if !left_out && bytes.len() as u64 <= MAX_BYTES => (bytes, format),
+        _ => (wav(&pcm), Format::Wav),
+    };
+    ensure!(
+        bytes.len() as u64 <= MAX_BYTES,
+        "soundboard clips must be at most {MAX_BYTES} bytes"
+    );
+    Ok(DownloadedClip { bytes, format, pcm })
+}
+
+/// A 16-bit WAV file of `pcm`.
+fn wav(pcm: &PcmClip) -> Vec<u8> {
+    let data_len = (pcm.samples.len() * 2) as u32;
+    let block_align = pcm.channels * 2;
+    let mut wav = Vec::with_capacity(44 + pcm.samples.len() * 2);
+    wav.extend(b"RIFF");
+    wav.extend((36 + data_len).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    // Uncompressed PCM.
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(pcm.channels.to_le_bytes());
+    wav.extend(pcm.sample_rate.to_le_bytes());
+    wav.extend((pcm.sample_rate * u32::from(block_align)).to_le_bytes());
+    wav.extend(block_align.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(data_len.to_le_bytes());
+    for sample in &pcm.samples {
+        wav.extend(to_i16(*sample).to_le_bytes());
+    }
+    wav
+}
+
+/// What adding a downloaded sound did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Added {
+    New(Clip),
+    /// A clip of the same name was there without a source; it is now known as
+    /// this sound.
+    Linked(Clip),
+    AlreadyThere,
+}
+
+impl Added {
+    /// The clip that is now known by its source for the first time.
+    pub fn changed(&self) -> Option<&Clip> {
+        match self {
+            Added::New(clip) | Added::Linked(clip) => Some(clip),
+            Added::AlreadyThere => None,
+        }
+    }
+}
+
+/// The name a downloaded sound is kept under.
+pub fn clip_name(name: &str) -> String {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = name.chars().take(MAX_NAME_CHARS).collect();
+    match name.trim_end() {
+        "" => "sound".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
+/// The clip that already is the sound `name` from `source`: the one from that
+/// source, else one of that name.
+fn existing(clips: &[Clip], name: &str, source: &str) -> Option<usize> {
+    let name = name.to_lowercase();
+    clips
+        .iter()
+        .position(|clip| clip.myinstants.as_deref() == Some(source))
+        .or_else(|| {
+            clips
+                .iter()
+                .position(|clip| clip.name.to_lowercase() == name)
+        })
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -37,12 +150,19 @@ enum Format {
 impl Format {
     fn from_path(path: &Path) -> Result<Self> {
         let extension = path.extension().and_then(|extension| extension.to_str());
-        match extension.map(str::to_ascii_lowercase).as_deref() {
-            Some("ogg") => Ok(Self::Ogg),
-            Some("mp3") => Ok(Self::Mp3),
-            Some("wav") => Ok(Self::Wav),
-            Some("flac") => Ok(Self::Flac),
-            _ => bail!("soundboard clips must be Ogg, MP3, WAV or FLAC"),
+        match extension.and_then(Self::from_extension) {
+            Some(format) => Ok(format),
+            None => bail!("soundboard clips must be Ogg, MP3, WAV or FLAC"),
+        }
+    }
+
+    fn from_extension(extension: &str) -> Option<Self> {
+        match extension.to_ascii_lowercase().as_str() {
+            "ogg" => Some(Self::Ogg),
+            "mp3" => Some(Self::Mp3),
+            "wav" => Some(Self::Wav),
+            "flac" => Some(Self::Flac),
+            _ => None,
         }
     }
 
@@ -99,12 +219,49 @@ impl Soundboard {
             emoji: None,
             volume: 100,
             duration_ms: Some(pcm.duration_ms()),
+            myinstants: None,
             format,
         };
         let _lock = self.lock()?;
+        let clips = self.list()?;
+        self.store(clips, clip, &bytes)
+    }
+
+    /// Adds a sound downloaded from `source`, unless it is already there.
+    pub fn add_download(
+        &self,
+        name: &str,
+        source: &str,
+        download: DownloadedClip,
+    ) -> Result<Added> {
+        let name = clip_name(name);
+        let _lock = self.lock()?;
         let mut clips = self.list()?;
+        if let Some(index) = existing(&clips, &name, source) {
+            if clips[index].myinstants.is_some() {
+                return Ok(Added::AlreadyThere);
+            }
+            clips[index].myinstants = Some(source.to_owned());
+            self.save(&clips)?;
+            return Ok(Added::Linked(clips.swap_remove(index)));
+        }
+        let clip = Clip {
+            id: ClipId::new_v4(),
+            name,
+            emoji: None,
+            volume: 100,
+            duration_ms: Some(download.pcm.duration_ms()),
+            myinstants: Some(source.to_owned()),
+            format: download.format,
+        };
+        self.store(clips, clip, &download.bytes).map(Added::New)
+    }
+
+    /// Writes the file of `clip` and appends it to `clips`. The caller holds
+    /// the lock.
+    fn store(&self, mut clips: Vec<Clip>, clip: Clip, bytes: &[u8]) -> Result<Clip> {
         let mut file = NamedTempFile::new_in(&self.directory)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.as_file().sync_all()?;
         let path = self.clip_path(&clip);
         file.persist_noclobber(&path)
@@ -296,16 +453,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let soundboard = Soundboard::new(dir.path());
         let source = dir.path().join("import.wav");
-        write_wav(&source, 8_000, 1, &vec![0; 40_000]);
+        write_wav(&source, 8_000, 1, &vec![0; 160_000]);
         let accepted = soundboard.import(&source).unwrap();
 
-        write_wav(&source, 8_000, 1, &vec![0; 40_001]);
+        write_wav(&source, 8_000, 1, &vec![0; 160_001]);
         let error = soundboard.import(&source).unwrap_err();
-        assert!(format!("{error:#}").contains("5 seconds"));
+        assert!(format!("{error:#}").contains("20 seconds"));
 
         fs::write(&source, vec![0; MAX_BYTES as usize + 1]).unwrap();
         let error = soundboard.import(&source).unwrap_err();
-        assert!(format!("{error:#}").contains("1000000 bytes"));
+        assert!(format!("{error:#}").contains("8388608 bytes"));
 
         fs::write(&source, b"not a WAV file").unwrap();
         assert!(soundboard.import(&source).is_err());
@@ -330,5 +487,79 @@ mod tests {
         assert_eq!(pcm.sample_rate, 16_000);
         assert_eq!(pcm.channels, 2);
         assert_eq!(pcm.samples, [0.0, 0.5, -0.5, -1.0]);
+    }
+
+    fn wav_bytes(rate: u32, samples: &[i16]) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.wav");
+        write_wav(&path, rate, 1, samples);
+        fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn a_long_download_is_cut_to_twenty_seconds() {
+        let long = wav_bytes(8_000, &vec![1_000; 30 * 8_000]);
+        let cut = prepare_download(long, "wav").unwrap();
+        assert_eq!(cut.pcm.duration_ms(), 20_000);
+        assert_eq!(cut.preview().duration().as_secs(), 20);
+
+        let dir = tempfile::tempdir().unwrap();
+        let soundboard = Soundboard::new(dir.path());
+        let added = soundboard
+            .add_download("Long", "/media/sounds/long.wav", cut)
+            .unwrap();
+        let clip = added.changed().unwrap();
+        assert_eq!(clip.duration_ms, Some(20_000));
+        // What was stored plays, and is no longer than that.
+        let pcm = soundboard.decode_pcm(clip.id).unwrap();
+        assert_eq!(pcm.samples.len(), 20 * 8_000);
+    }
+
+    #[test]
+    fn a_short_download_keeps_its_file_and_an_unknown_format_becomes_wav() {
+        let short = wav_bytes(8_000, &[0, 100, -100, 0]);
+        let kept = prepare_download(short.clone(), "WAV").unwrap();
+        assert_eq!(kept.bytes, short);
+        let converted = prepare_download(short, "bin").unwrap();
+        assert_eq!(converted.format, Format::Wav);
+        assert_eq!(converted.pcm.samples.len(), 4);
+        assert!(prepare_download(b"<html>".to_vec(), "mp3").is_err());
+    }
+
+    #[test]
+    fn a_download_is_added_once_and_remembers_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let soundboard = Soundboard::new(dir.path());
+        let download = || prepare_download(wav_bytes(8_000, &[0; 8]), "wav").unwrap();
+        let add =
+            |name: &str, source: &str| soundboard.add_download(name, source, download()).unwrap();
+
+        let Added::New(clip) = add("  Air \n horn ", "/media/sounds/a.wav") else {
+            panic!("not added");
+        };
+        assert_eq!(clip.name, "Air horn");
+        // The same source, even under another name, and the same name.
+        assert_eq!(add("Other", "/media/sounds/a.wav"), Added::AlreadyThere);
+        assert_eq!(add("air HORN", "/media/sounds/b.wav"), Added::AlreadyThere);
+        assert_eq!(soundboard.list().unwrap(), [clip]);
+
+        // An own file of that name is linked to the source.
+        let source = dir.path().join("Bell.wav");
+        write_wav(&source, 8_000, 1, &[0; 8]);
+        let own = soundboard.import(&source).unwrap();
+        assert_eq!(own.myinstants, None);
+        let Added::Linked(linked) = add("bell", "/media/sounds/bell.wav") else {
+            panic!("not linked");
+        };
+        assert_eq!(linked.id, own.id);
+        assert_eq!(linked.myinstants.as_deref(), Some("/media/sounds/bell.wav"));
+        assert_eq!(soundboard.list().unwrap()[1], linked);
+    }
+
+    #[test]
+    fn names_are_tidied_and_cut() {
+        assert_eq!(clip_name(" \t "), "sound");
+        assert_eq!(clip_name(&"é".repeat(50)), "é".repeat(MAX_NAME_CHARS));
+        assert_eq!(clip_name(&format!("{} x", "a".repeat(39))), "a".repeat(39));
     }
 }

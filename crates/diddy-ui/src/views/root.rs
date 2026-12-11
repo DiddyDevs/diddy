@@ -8,6 +8,7 @@ use super::backdrop::BackdropView;
 use super::connection_recovery::{self, Recovery};
 use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
 use super::login::{CreateAccount, ResetPassword};
+use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport};
 use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
@@ -30,6 +31,8 @@ pub struct DiddyRoot {
     settings_open: bool,
     /// The "Your connections" dialog, while open.
     connections: Option<Entity<ConnectionsView>>,
+    /// The "Import from MyInstants" dialog, while open.
+    myinstants: Option<Entity<MyInstantsImport>>,
     /// [`AppState::core_generation`] the views below were made for.
     core_generation: u64,
     /// The glows and shapes of the Diddy and occasion themes.
@@ -94,6 +97,7 @@ impl DiddyRoot {
             settings,
             settings_open: false,
             connections: None,
+            myinstants: None,
             core_generation,
             backdrop: cx.new(|cx| BackdropView::new(window, cx)),
             toasts: cx.new(|cx| ToastHost::new(window, cx)),
@@ -249,6 +253,33 @@ impl DiddyRoot {
         self.workspace = cx.new(|cx| Workspace::new(window, cx));
         self.settings = Self::new_settings(&self.workspace, window, cx);
         self.settings_open = false;
+        self.myinstants = None;
+    }
+
+    fn open_myinstants(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let signed_in = matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
+        if !signed_in || self.myinstants.is_some() {
+            return;
+        }
+        // Closing gives the keyboard back, to the settings for one.
+        let before = window.focused(cx);
+        let dialog = cx.new(|cx| MyInstantsImport::new(window, cx));
+        cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, event: &MyInstantsEvent, window, cx| {
+                match event {
+                    MyInstantsEvent::Close => this.myinstants = None,
+                }
+                if let Some(before) = &before {
+                    before.focus(window, cx);
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.myinstants = Some(dialog);
+        cx.notify();
     }
 
     fn open_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -336,6 +367,9 @@ impl Render for DiddyRoot {
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
                 this.open_connections(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenMyInstantsImport, window, cx| {
+                this.open_myinstants(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleQuickSearch, window, cx| {
                 this.toggle_quick_search(window, cx);
             }))
@@ -347,6 +381,7 @@ impl Render for DiddyRoot {
             .when_some(self.connections.clone(), |el, connections| {
                 el.child(connections)
             })
+            .children(self.myinstants.clone())
             .child(self.toasts.clone())
     }
 }
