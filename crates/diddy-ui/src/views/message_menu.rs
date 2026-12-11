@@ -23,6 +23,7 @@ impl MenuItem {
             Self::ReplyInThread => MessageAction::ReplyInThread,
             Self::EndPoll => MessageAction::EndPoll,
             Self::Edit => MessageAction::Edit,
+            Self::ReadReceipts => MessageAction::ViewReaders,
             Self::ViewSource => MessageAction::ViewSource,
             Self::CopyText => MessageAction::Copy,
             Self::CopyLink => MessageAction::CopyLink,

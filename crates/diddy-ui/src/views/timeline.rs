@@ -573,6 +573,9 @@ impl TimelineView {
                     ReactionViewer::open(event.relations.reactions.clone(), key.as_deref());
                 cx.notify();
             }
+            MessageAction::ViewReaders => cx.emit(MessageIntent::ViewReaders(
+                super::workspace::event_readers(&self.items, &event_id),
+            )),
         }
     }
 

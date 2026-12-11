@@ -36,6 +36,37 @@ pub fn latest_readers(items: &[TimelineItem], own_id: Option<&str>) -> Option<Re
     })
 }
 
+/// Everyone who has read up to the event `event_id`: whose read receipt sits
+/// on it or on a newer event, newest first and each once, as the previous
+/// client's "Read Receipts" (`useRoomEventReaders`). Nobody if the event is not
+/// in `items`.
+pub fn event_readers(items: &[TimelineItem], event_id: &str) -> Vec<UserRef> {
+    let mut users: Vec<UserRef> = Vec::new();
+    for item in items.iter().rev() {
+        let ItemKind::Event(event) = &item.kind else {
+            continue;
+        };
+        for user in &event.read_receipts {
+            if !users.iter().any(|known| known.id == user.id) {
+                users.push(user.clone());
+            }
+        }
+        if event.event_id.as_deref() == Some(event_id) {
+            return users;
+        }
+    }
+    Vec::new()
+}
+
+/// Which readers the "Seen by" dialog lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadersDialog {
+    /// Those of the newest event, kept current: the row under the composer.
+    Latest,
+    /// Those of one message, from its menu's "Read Receipts".
+    Of(Vec<UserRef>),
+}
+
 /// "Seen by Ava" for one reader, "Seen by 3" for more; nothing for nobody.
 pub fn seen_by_text(users: &[UserRef]) -> Option<String> {
     match users {
@@ -118,27 +149,39 @@ impl Workspace {
                     .child(text),
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.readers_open = true;
+                this.readers = Some(ReadersDialog::Latest);
                 cx.notify();
             }))
             .into_any_element()
     }
 
-    /// The dialog listing everyone who read up to the newest event. Opened by
-    /// the row, and by `open_readers` for the message menu later.
+    /// The dialog listing everyone who read up to the newest event, or up to
+    /// the message whose "Read Receipts" was picked. We are left out.
     pub(super) fn render_readers_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.readers_open {
-            return None;
-        }
         let own = self.state.read(cx).own_user_id().map(str::to_owned);
-        let readers = self.timeline.read(cx).readers(own.as_deref())?;
+        let users: Vec<UserRef> = match self.readers.as_ref()? {
+            ReadersDialog::Latest => self.timeline.read(cx).readers(own.as_deref())?.users,
+            ReadersDialog::Of(users) => users
+                .iter()
+                .filter(|user| Some(user.id.as_str()) != own.as_deref())
+                .cloned()
+                .collect(),
+        };
         let close = Button::new("readers-close", "Close")
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| {
-                this.readers_open = false;
+                this.readers = None;
                 cx.notify();
             }));
-        let rows = readers.users.iter().enumerate().map(|(index, user)| {
+        let empty = users.is_empty().then(|| {
+            div()
+                .px(px(8.))
+                .py(px(12.))
+                .text_size(px(font_size::BODY))
+                .text_color(cx.theme().muted_foreground)
+                .child("Nobody has read this yet.")
+        });
+        let rows = users.iter().enumerate().map(|(index, user)| {
             let hover = cx.theme().list_hover;
             let target = user.clone();
             h_flex()
@@ -165,7 +208,7 @@ impl Workspace {
                         .child(user.name.clone()),
                 )
                 .on_click(cx.listener(move |this, _, window: &mut Window, cx| {
-                    this.readers_open = false;
+                    this.readers = None;
                     this.open_profile_card(target.clone(), window, cx);
                 }))
         });
@@ -177,6 +220,7 @@ impl Workspace {
                         .id("readers-list")
                         .max_h(px(360.))
                         .overflow_y_scroll()
+                        .children(empty)
                         .children(rows),
                 )
                 .footer(close)
@@ -184,10 +228,9 @@ impl Workspace {
         )
     }
 
-    /// Opens the readers dialog for the newest event.
-    #[allow(dead_code)]
-    pub(super) fn open_readers(&mut self, cx: &mut Context<Self>) {
-        self.readers_open = true;
+    /// "Read Receipts" from a message's menu.
+    pub(super) fn open_readers(&mut self, users: Vec<UserRef>, cx: &mut Context<Self>) {
+        self.readers = Some(ReadersDialog::Of(users));
         cx.notify();
     }
 }
@@ -271,5 +314,21 @@ mod tests {
         assert_eq!(readers.event_id, "$2");
         assert_eq!(readers.users, vec![user("@b:x", "Ben")]);
         assert_eq!(latest_readers(&[], Some("@me:x")), None);
+    }
+
+    #[test]
+    fn a_message_is_read_by_everyone_at_it_or_past_it() {
+        let items = vec![
+            event(Some("$1"), vec![user("@a:x", "Ava")]),
+            event(Some("$2"), vec![user("@b:x", "Ben")]),
+            event(None, Vec::new()),
+            event(Some("$3"), vec![user("@c:x", "Cy"), user("@b:x", "Ben")]),
+        ];
+        let ids = |users: Vec<UserRef>| users.into_iter().map(|u| u.id).collect::<Vec<_>>();
+        assert_eq!(ids(event_readers(&items, "$3")), ["@c:x", "@b:x"]);
+        // Ben counts once, though two receipts are seen on the way down.
+        assert_eq!(ids(event_readers(&items, "$2")), ["@c:x", "@b:x"]);
+        assert_eq!(ids(event_readers(&items, "$1")), ["@c:x", "@b:x", "@a:x"]);
+        assert!(event_readers(&items, "$gone").is_empty());
     }
 }
