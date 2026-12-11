@@ -344,10 +344,8 @@ impl RoomSettingsDialog {
                 Tone::Critical,
                 cx.listener(|this, _, _, cx| this.upgrade_to(cx)),
             )
-            .into_any_element()
         } else {
             kit::disabled_button(cx, "room-upgrade-confirm", label, Tone::Critical)
-                .into_any_element()
         };
         Some(
             Modal::new("room-upgrade-dialog", dialog_title(is_space))
