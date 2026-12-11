@@ -149,6 +149,8 @@ pub struct TimelineView {
     joining_old_room: bool,
     /// Which events the timeline settings hide.
     filter: TimelineFilter,
+    /// The "Message Spacing" setting.
+    spacing: diddy_core::settings::MessageSpacing,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -178,9 +180,14 @@ impl TimelineView {
         let handled_target = state.read(cx).event_target.as_ref().map_or(0, |t| t.seq);
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
             let filter = TimelineFilter::from_settings(&crate::settings::current(cx));
+            let spacing = crate::settings::current(cx).message_spacing;
+            let spacing_changed = std::mem::replace(&mut this.spacing, spacing) != spacing;
             if std::mem::replace(&mut this.filter, filter) != filter {
                 this.list.reset(this.items.len());
                 this.refresh_runs();
+                cx.notify();
+            } else if spacing_changed {
+                this.list.remeasure();
                 cx.notify();
             }
         })
@@ -232,6 +239,7 @@ impl TimelineView {
             intro: None,
             joining_old_room: false,
             filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
+            spacing: crate::settings::current(cx).message_spacing,
         }
     }
 
@@ -1510,7 +1518,11 @@ impl TimelineView {
         div()
             .w_full()
             .px(px(8.))
-            .pt(if group_start { px(12.) } else { px(0.) })
+            .pt(if group_start {
+                px(model::group_gap(12., self.spacing))
+            } else {
+                px(0.)
+            })
             .child(row)
             .into_any_element()
     }

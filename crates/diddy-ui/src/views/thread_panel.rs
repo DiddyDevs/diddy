@@ -79,6 +79,8 @@ pub struct ThreadPanel {
     viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
     rich: Bodies,
+    /// The "Message Spacing" setting.
+    spacing: diddy_core::settings::MessageSpacing,
 }
 
 impl EventEmitter<ThreadPanelEvent> for ThreadPanel {}
@@ -190,7 +192,16 @@ impl ThreadPanel {
             viewer: None,
             picker: None,
             rich: Bodies::default(),
+            spacing: crate::settings::current(cx).message_spacing,
         };
+        cx.observe(&crate::settings::store(cx), |this, _, cx| {
+            let spacing = crate::settings::current(cx).message_spacing;
+            if std::mem::replace(&mut this.spacing, spacing) != spacing {
+                this.list.remeasure();
+                cx.notify();
+            }
+        })
+        .detach();
         panel.load_senders(cx);
         panel
     }
@@ -778,7 +789,11 @@ impl ThreadPanel {
             .relative()
             .w_full()
             .px_3()
-            .pt(if group_start { px(8.) } else { px(0.) })
+            .pt(if group_start {
+                px(crate::timeline_model::group_gap(8., self.spacing))
+            } else {
+                px(0.)
+            })
             // Mentions of us and replies to us, tinted like in the timeline.
             .when(for_me, |row| {
                 row.rounded(radius::ROW).bg(theme.primary.opacity(0.08))
