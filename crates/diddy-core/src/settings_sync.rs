@@ -71,7 +71,7 @@ pub type Values = Map<String, Value>;
 pub type Stamps = BTreeMap<String, u64>;
 
 fn is_synced(key: &str) -> bool {
-    SYNCED_KEYS.iter().any(|synced| *synced == key)
+    SYNCED_KEYS.contains(&key)
 }
 
 /// Only plain values: a broken or hostile event cannot bring in objects.
