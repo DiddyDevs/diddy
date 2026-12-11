@@ -7,16 +7,16 @@ use crate::view::MicProblem;
 
 /// What the system says about Diddy using the microphone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-// Linux has no such setting, so there it is always `Open`.
-#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
 pub(crate) enum MicAccess {
     /// Allowed, or the system has no such setting (Linux) or has not asked
     /// yet.
     #[default]
     Open,
     /// Windows' privacy settings keep desktop apps away from it.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     BlockedForDesktopApps,
     /// Diddy itself was refused (macOS).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Refused,
 }
 
