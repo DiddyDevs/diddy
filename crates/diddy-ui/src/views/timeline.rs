@@ -866,6 +866,11 @@ impl TimelineView {
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.state.read(cx).core().data_dir());
         self.menu = Some((position, Box::new(event.clone())));
+        // Read what we may do again, so the menu never offers Delete (or
+        // Pin) on rights we have lost since the room opened.
+        if let Some(room_id) = self.room_id.clone() {
+            self.load_permissions(room_id, cx);
+        }
         if self.permissions.can_pin {
             self.load_pinned(cx);
         }
@@ -1046,6 +1051,9 @@ impl TimelineView {
                 if let Some(room_id) = self.room_id.clone()
                     && diffs.iter().any(model::diff_touches_state)
                 {
+                    // A power level change can take away (or give) the right
+                    // to delete other people's messages.
+                    self.load_permissions(room_id.clone(), cx);
                     self.load_senders(room_id, cx);
                 }
                 for diff in diffs {
@@ -1365,19 +1373,24 @@ impl TimelineView {
                 ),
             )
         } else {
-            // Follow-up messages show their time in the avatar column while hovered.
-            div()
-                .w(GUTTER)
-                .flex_none()
-                .pt(px(3.))
-                .pr(px(12.))
-                .text_size(px(font_size::CAPTION2))
-                .text_color(theme.muted_foreground)
-                .invisible()
-                .group_hover(SharedString::from(format!("message-{ix}")), |style| {
-                    style.visible()
-                })
-                .child(time)
+            // Follow-up messages show their time in the avatar column while
+            // hovered: on one line and out of the layout, so the row is only
+            // as tall as its text, as in the previous client.
+            div().w(GUTTER).flex_none().relative().child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .left(px(0.))
+                    .whitespace_nowrap()
+                    .text_size(px(font_size::CAPTION2))
+                    .line_height(px(16.))
+                    .text_color(theme.muted_foreground)
+                    .invisible()
+                    .group_hover(SharedString::from(format!("message-{ix}")), |style| {
+                        style.visible()
+                    })
+                    .child(time),
+            )
         };
 
         let header = shape.header_above.then(|| {
@@ -1508,7 +1521,8 @@ impl TimelineView {
             // groups are the padding of the wrapper below.
             .pl(px(12.))
             .pr(px(8.))
-            .py(px(4.))
+            .pt(px(model::row_padding_top(self.layout, group_start)))
+            .pb(px(4.))
             .rounded(radius::ROW)
             .text_size(px(15.))
             .line_height(px(22.))
