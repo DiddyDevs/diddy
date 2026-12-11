@@ -4,7 +4,8 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::{
     OwnedUserId, UserId,
     events::{
@@ -62,6 +63,7 @@ mod password_reset;
 mod senders;
 
 mod slash;
+mod space_edit;
 pub use slash::{RedactReport, RoomAvatar};
 mod scheduled;
 pub use scheduled::{RoutePreview, ScheduleOutcome, ScheduleRequest};
@@ -71,6 +73,8 @@ pub use timelines::PAGINATION_BATCH;
 
 /// How long logging out of an OAuth session waits for a fresh access token.
 const REFRESH_BEFORE_LOGOUT: Duration = Duration::from_secs(10);
+/// How long logging out waits for the server before it counts as failed.
+const LOGOUT_WAIT: Duration = Duration::from_secs(30);
 
 /// How long the room list waits after new unread counts before it is rebuilt,
 /// so that the counts of one sync response are shown together.
@@ -322,9 +326,22 @@ impl Core {
         })
     }
 
+    /// Ends the session on the server and removes it from this device. If
+    /// the server cannot be told, nothing is removed and the session goes
+    /// on; [`Core::logout_locally`] removes it all the same.
     pub fn logout(&self) -> CoreFuture<()> {
         let core = self.clone();
-        self.run(async move { core.logout_inner().await })
+        self.run(async move {
+            core.end_server_session().await?;
+            core.remove_session().await
+        })
+    }
+
+    /// Removes the session from this device without telling the server,
+    /// where it stays signed in until it is removed from another device.
+    pub fn logout_locally(&self) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.remove_session().await })
     }
 
     /// "Try again" of the connection card: stops the sync and starts it
@@ -649,6 +666,7 @@ impl Core {
         );
 
         crate::space_order::watch_space_order(&client, self.inner.events.clone()).await;
+        crate::soundboard_sync::watch(&client, self.inner.events.clone());
 
         // Off by default in the SDK; without it attachments show no progress.
         client.send_queue().enable_upload_progress(true);
@@ -786,24 +804,58 @@ impl Core {
         Some(active)
     }
 
-    async fn logout_inner(&self) -> Result<()> {
-        let Some(active) = self.stop_session().await else {
+    /// Tells the server the session is over. On failure it carries on as
+    /// before.
+    async fn end_server_session(&self) -> Result<()> {
+        let session = self.inner.active.lock().await.as_ref().map(|active| {
+            (
+                active.client.clone(),
+                active.sync.clone(),
+                active.stored.session.is_oauth(),
+            )
+        });
+        let Some((client, sync, oauth)) = session else {
             return Ok(());
         };
-        if active.stored.session.is_oauth() {
+        // Leaving a call needs the session too.
+        self.leave_call_inner().await;
+        // A running sync would report the ended session as an expired one.
+        sync.stop().await;
+        if oauth {
             // Logging out revokes the access token, and issuers ignore the
             // revocation of an expired one. Any request refreshes it first.
-            match tokio::time::timeout(REFRESH_BEFORE_LOGOUT, active.client.whoami()).await {
+            match tokio::time::timeout(REFRESH_BEFORE_LOGOUT, client.whoami()).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) => warn!("could not refresh the token before logging out: {err}"),
                 Err(_) => warn!("timed out refreshing the token before logging out"),
             }
         }
         // For OAuth sessions this revokes the tokens at the issuer.
-        if let Err(err) = active.client.logout().await {
-            // Log out locally anyway; the device stays listed on the server.
+        let result = match tokio::time::timeout(LOGOUT_WAIT, client.logout()).await {
+            Ok(Ok(())) => Ok(()),
+            // The server has ended it already.
+            Ok(Err(err))
+                if matches!(
+                    err.client_api_error_kind(),
+                    Some(ErrorKind::UnknownToken { .. })
+                ) =>
+            {
+                Ok(())
+            }
+            Ok(Err(err)) => Err(anyhow!(err)),
+            Err(_) => Err(anyhow!("the server did not answer")),
+        };
+        if let Err(err) = &result {
             warn!("server-side logout failed: {err:#}");
+            sync.start().await;
         }
+        result
+    }
+
+    async fn remove_session(&self) -> Result<()> {
+        let Some(active) = self.stop_session().await else {
+            return Ok(());
+        };
         drop(active.client);
         session::remove(&self.inner.paths.session_file())?;
         if let Err(err) = tokio::fs::remove_dir_all(&active.stored.store_dir).await {

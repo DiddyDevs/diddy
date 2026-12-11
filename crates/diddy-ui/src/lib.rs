@@ -4,9 +4,11 @@
 pub mod assets;
 pub mod audio;
 mod audio_model;
+pub mod background_model;
 mod call_state;
 mod call_volume_model;
 pub mod components;
+pub mod create_model;
 mod desktop;
 pub mod emoji;
 pub mod explore_model;
@@ -14,15 +16,18 @@ pub mod icons;
 mod idle;
 mod images;
 pub mod inbox_model;
+pub mod jump_to_time_model;
 mod licenses;
 mod link_cache;
 mod link_card_model;
 pub mod list_menu;
+pub mod lobby_model;
 mod media_cache;
 pub mod media_model;
 pub mod membership_model;
 mod message_menu_model;
 pub mod message_model;
+mod myinstants_model;
 pub mod name_style_model;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
@@ -38,6 +43,7 @@ pub mod search_model;
 pub mod send_later_model;
 mod sender_model;
 pub mod settings;
+mod soundboard_sync;
 mod space_auto_join;
 pub mod space_model;
 pub mod space_order;
@@ -121,6 +127,7 @@ pub fn init(
     desktop::init(cx);
     idle::init(cx);
     push_to_talk::init(cx);
+    soundboard_sync::init(cx);
     leave_call_on_quit(cx);
 }
 
@@ -192,6 +199,7 @@ pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::setting
     );
     core.set_update_checks(settings.check_updates_at_start);
     core.set_show_options_rooms(settings.developer_tools);
+    core.set_call_voice_settings(settings.voice());
 }
 
 fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {

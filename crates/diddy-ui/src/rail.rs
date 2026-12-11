@@ -103,6 +103,16 @@ pub fn space_category(root: &str, sub_space: &str) -> String {
     format!("{root}|{sub_space}")
 }
 
+/// Whether `page` is the lobby of a space that was joined `before` and is
+/// not any more.
+pub fn left_lobby(page: Option<&Page>, before: &[SpaceSummary], now: &[SpaceSummary]) -> bool {
+    let Some(Page::Lobby(id)) = page else {
+        return false;
+    };
+    let listed = |spaces: &[SpaceSummary]| spaces.iter().any(|space| &space.id == id);
+    listed(before) && !listed(now)
+}
+
 /// Whether `category` is folded, given the categories the user toggled.
 /// Most start open; the left rooms start folded, so for them a stored entry
 /// means open.
@@ -873,6 +883,7 @@ mod tests {
         SpaceSummary {
             id: id.into(),
             avatar_url: None,
+            topic: None,
             name: id.trim_start_matches('!').into(),
             parent_ids: parents.iter().map(|p| p.to_string()).collect(),
             children: children.iter().map(|c| c.to_string()).collect(),
@@ -1574,5 +1585,17 @@ mod tests {
         assert!(!looks_like_user_id("@:example.org"));
         assert!(!looks_like_user_id("@alice:"));
         assert!(!looks_like_user_id("@al ice:example.org"));
+    }
+
+    #[test]
+    fn leaving_a_space_closes_its_lobby() {
+        let spaces = [space("!s", &[], &[])];
+        let lobby = Page::Lobby("!s".into());
+        assert!(left_lobby(Some(&lobby), &spaces, &[]));
+        assert!(!left_lobby(Some(&lobby), &spaces, &spaces));
+        // Not listed yet, as right after signing in.
+        assert!(!left_lobby(Some(&lobby), &[], &[]));
+        assert!(!left_lobby(Some(&Page::Explore), &spaces, &[]));
+        assert!(!left_lobby(None, &spaces, &[]));
     }
 }

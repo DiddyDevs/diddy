@@ -6,24 +6,25 @@
 //! The wording and the rules are in `diddy_core::scheduled` and
 //! `send_later_model`; this is the layout and the clicks.
 
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::Local;
 use diddy_core::scheduled::{
     MAX_AHEAD_MS, MIN_LEAD_MS, SendAtCheck, check_send_at, count_label, route_explanation,
 };
 use diddy_core::{Route, RoutePreview, ScheduledDraft, ScheduledRow};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FontWeight, ScrollHandle, SharedString, Window, div,
-    px,
+    AnyElement, App, Context, Entity, EventEmitter, FontWeight, SharedString, Window, div, px,
 };
 
+use super::date_time_picker::{OnPick, PickerScrolls, date_columns, time_columns, value_chip};
 use crate::components::{Button, Modal, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::send_later_model::{
-    PickerRange, QuickPick, days_in_month, default_custom_time, format_send_at, hour_12, picked_ms,
-    quick_picks, send_at_parts,
+    PickerRange, QuickPick, default_custom_time, format_send_at, picked_ms, quick_picks,
+    send_at_parts,
 };
 use crate::settings;
 use crate::state::AppState;
@@ -70,7 +71,7 @@ pub struct SendLaterDialog {
     preview: Option<RoutePreview>,
     preview_generation: u64,
     open_picker: Option<PickerKind>,
-    scrolls: [ScrollHandle; 5],
+    scrolls: PickerScrolls,
 }
 
 impl EventEmitter<SendLaterEvent> for SendLaterDialog {}
@@ -174,266 +175,30 @@ impl SendLaterDialog {
     }
 }
 
-const CHIP_HEIGHT: f32 = 28.;
-
-/// A chip of a picker column: the selected one is tinted, the ones outside
-/// the range are greyed out and ignore clicks.
-fn chip(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    selected: bool,
-    disabled: bool,
-    cx: &mut App,
-) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme().clone();
-    div()
-        .id(id)
-        .h(px(CHIP_HEIGHT))
-        .flex_none()
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .rounded(px(6.))
-        .text_size(px(font_size::BODY))
-        .when(selected, |el| {
-            el.bg(theme.primary_container)
-                .text_color(theme.primary_on_container)
-        })
-        .when(disabled, |el| el.opacity(0.4))
-        .when(!disabled, |el| {
-            el.cursor_pointer()
-                .when(!selected, |el| el.hover(move |el| el.bg(theme.list_hover)))
-        })
-        .child(label)
-}
-
-use gpui::App;
-
 impl SendLaterDialog {
-    /// One scrollable column of chips with its title.
-    fn column(
-        &self,
-        title: &'static str,
-        scroll: &ScrollHandle,
-        chips: Vec<gpui::Stateful<gpui::Div>>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        v_flex()
-            .gap(px(4.))
-            .child(
-                div()
-                    .px(px(8.))
-                    .text_size(px(font_size::CAPTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .id(title)
-                    .h(px(200.))
-                    .rounded(px(8.))
-                    .bg(theme.surface_variant.opacity(0.5))
-                    .track_scroll(scroll)
-                    .overflow_y_scroll()
-                    .child(v_flex().p(px(8.)).gap(px(4.)).children(chips)),
-            )
-            .into_any_element()
+    /// The picked date and time go to [`Self::pick`].
+    fn on_pick(cx: &mut Context<Self>) -> OnPick {
+        let this = cx.entity();
+        Rc::new(move |picked: chrono::NaiveDateTime, cx: &mut App| {
+            this.update(cx, |this, cx| this.pick(picked, cx))
+        })
     }
 
     fn date_picker(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let range = self.range()?;
-        let value = range.value;
-        let this = cx.entity();
-        let days = (1..=days_in_month(value.year(), value.month()))
-            .map(|day| {
-                let this = this.clone();
-                chip(
-                    ("day", day as usize),
-                    day.to_string(),
-                    day == value.day(),
-                    range.day_disabled(day),
-                    cx,
-                )
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.pick(range.with_day(day), cx));
-                })
-            })
-            .collect();
-        let months = (1..=12u32)
-            .map(|month| {
-                let this = this.clone();
-                chip(
-                    ("month", month as usize),
-                    month_name(month).to_owned(),
-                    month == value.month(),
-                    range.month_disabled(month),
-                    cx,
-                )
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.pick(range.with_month_and_year(month, range.value.year()), cx)
-                    });
-                })
-            })
-            .collect();
-        let years = range
-            .year_range()
-            .map(|year| {
-                let this = this.clone();
-                chip(
-                    ("year", usize::try_from(year).unwrap_or(0)),
-                    year.to_string(),
-                    year == value.year(),
-                    false,
-                    cx,
-                )
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.pick(range.with_month_and_year(range.value.month(), year), cx)
-                    });
-                })
-            })
-            .collect();
-        let [day_scroll, month_scroll, year_scroll, ..] = self.scrolls.clone();
-        day_scroll.scroll_to_item(value.day() as usize - 1);
-        month_scroll.scroll_to_item(value.month() as usize - 1);
-        year_scroll.scroll_to_item(
-            usize::try_from(value.year() - *range.year_range().start()).unwrap_or(0),
-        );
-        Some(
-            h_flex()
-                .gap(px(8.))
-                .child(self.column("Day", &day_scroll, days, cx))
-                .child(self.column("Month", &month_scroll, months, cx))
-                .child(self.column("Year", &year_scroll, years, cx))
-                .into_any_element(),
-        )
+        Some(date_columns(range, &self.scrolls, Self::on_pick(cx), cx))
     }
 
     fn time_picker(&mut self, hour24_clock: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let range = self.range()?;
-        let value = range.value;
-        let this = cx.entity();
-        let hours = if hour24_clock {
-            (0..24u32).collect::<Vec<_>>()
-        } else {
-            [12u32].into_iter().chain(1..12).collect()
-        };
-        let hour_chips = hours
-            .iter()
-            .map(|&hour| {
-                let this = this.clone();
-                let shown = if hour24_clock {
-                    hour
-                } else {
-                    hour_12(value.hour())
-                };
-                let pm = value.hour() >= 12;
-                let hour24 = if hour24_clock {
-                    hour
-                } else {
-                    hour % 12 + if pm { 12 } else { 0 }
-                };
-                chip(
-                    ("hour", hour as usize),
-                    format!("{hour:02}"),
-                    hour == shown,
-                    range.hour_disabled(hour24),
-                    cx,
-                )
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| {
-                        let picked = if hour24_clock {
-                            range.with_hour(hour)
-                        } else {
-                            range.with_hour_12(hour)
-                        };
-                        this.pick(picked, cx)
-                    });
-                })
-            })
-            .collect();
-        let minute_chips = (0..60u32)
-            .map(|minute| {
-                let this = this.clone();
-                chip(
-                    ("minute", minute as usize),
-                    format!("{minute:02}"),
-                    minute == value.minute(),
-                    range.minute_disabled(minute),
-                    cx,
-                )
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.pick(range.with_minute(minute), cx));
-                })
-            })
-            .collect();
-        let [.., hour_scroll, minute_scroll] = self.scrolls.clone();
-        let selected_hour = hours
-            .iter()
-            .position(|&hour| {
-                if hour24_clock {
-                    hour == value.hour()
-                } else {
-                    hour == hour_12(value.hour())
-                }
-            })
-            .unwrap_or(0);
-        hour_scroll.scroll_to_item(selected_hour);
-        minute_scroll.scroll_to_item(value.minute() as usize);
-        let mut row = h_flex()
-            .gap(px(8.))
-            .child(self.column("Hour", &hour_scroll, hour_chips, cx))
-            .child(self.column("Minutes", &minute_scroll, minute_chips, cx));
-        if !hour24_clock {
-            let period = |pm: bool, label: &'static str, cx: &mut Context<Self>| {
-                let this = this.clone();
-                chip(
-                    ("period", usize::from(pm)),
-                    label.to_owned(),
-                    (value.hour() >= 12) == pm,
-                    range.period_disabled(pm),
-                    cx,
-                )
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.pick(range.with_period(pm), cx));
-                })
-            };
-            let chips = vec![period(false, "AM", cx), period(true, "PM", cx)];
-            let theme = cx.theme().clone();
-            row = row.child(
-                v_flex()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .text_size(px(font_size::CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child("Period"),
-                    )
-                    .child(
-                        div()
-                            .rounded(px(8.))
-                            .bg(theme.surface_variant.opacity(0.5))
-                            .child(v_flex().p(px(8.)).gap(px(4.)).children(chips)),
-                    ),
-            );
-        }
-        Some(row.into_any_element())
+        Some(time_columns(
+            range,
+            hour24_clock,
+            &self.scrolls,
+            Self::on_pick(cx),
+            cx,
+        ))
     }
-}
-
-fn month_name(month: u32) -> &'static str {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    MONTHS
-        .get(month.saturating_sub(1) as usize)
-        .copied()
-        .unwrap_or("")
 }
 
 impl Render for SendLaterDialog {
@@ -486,26 +251,11 @@ impl Render for SendLaterDialog {
             })
             .collect();
 
-        let value_chip = |id: &'static str, label: String, kind: PickerKind| {
+        let picker_chip = |id: &'static str, label: String, kind: PickerKind, cx: &App| {
             let this = this.clone();
-            let open = open_picker == Some(kind);
-            h_flex()
-                .id(id)
-                .h(px(32.))
-                .px(px(12.))
-                .gap(px(6.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.surface_variant_line)
-                .text_size(px(font_size::BODY))
-                .cursor_pointer()
-                .when(open, |el| el.bg(theme.list_hover))
-                .hover(|el| el.bg(theme.list_hover))
-                .child(label)
-                .child(icon(Icon::ChevronBottom, px(12.)))
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.toggle_picker(kind, cx));
-                })
+            value_chip(id, label, open_picker == Some(kind), cx).on_click(move |_, _, cx| {
+                this.update(cx, |this, cx| this.toggle_picker(kind, cx));
+            })
         };
 
         let picker = match open_picker {
@@ -613,8 +363,18 @@ impl Render for SendLaterDialog {
                     .child(
                         h_flex()
                             .gap(px(8.))
-                            .child(value_chip("send-later-date", day_label, PickerKind::Date))
-                            .child(value_chip("send-later-time", time_label, PickerKind::Time))
+                            .child(picker_chip(
+                                "send-later-date",
+                                day_label,
+                                PickerKind::Date,
+                                cx,
+                            ))
+                            .child(picker_chip(
+                                "send-later-time",
+                                time_label,
+                                PickerKind::Time,
+                                cx,
+                            ))
                             .child(div().flex_1())
                             .child({
                                 let this = this.clone();

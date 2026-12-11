@@ -571,8 +571,8 @@ impl SettingsView {
     }
 
     fn confirm_logout_from_devices(&mut self, cx: &mut Context<Self>) {
-        self.confirm_logout = true;
-        cx.notify();
+        self.security
+            .update(cx, |security, cx| security.request_logout(cx));
     }
 
     pub(super) fn devices_page(

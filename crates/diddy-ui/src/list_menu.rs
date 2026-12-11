@@ -114,6 +114,12 @@ pub fn space_menu(developer_tools: bool) -> Vec<Vec<SpaceEntry>> {
     vec![vec![MarkAsRead, JoinAll, AutoJoin], tools, vec![Leave]]
 }
 
+/// The menu of the lobby header's ⋮ (`NativeLobbyHeader.tsx`).
+pub fn lobby_menu() -> Vec<Vec<SpaceEntry>> {
+    use SpaceEntry::*;
+    vec![vec![Invite, Settings, JoinAll, AutoJoin], vec![Leave]]
+}
+
 /// Where "Join All Rooms" stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum JoinAllState {
@@ -205,6 +211,7 @@ mod tests {
             id: "!s".into(),
             name: "Space".into(),
             avatar_url: None,
+            topic: None,
             parent_ids: Vec::new(),
             children: vec!["!read".into(), "!new".into()],
         };
@@ -249,6 +256,26 @@ mod tests {
         );
         assert!(JoinAll.keeps_menu_open() && AutoJoin.keeps_menu_open());
         assert!(!Leave.keeps_menu_open());
+    }
+
+    #[test]
+    fn the_lobby_menu_has_the_old_entries_in_order() {
+        let labels: Vec<_> = lobby_menu()
+            .iter()
+            .map(|group| group.iter().map(|e| e.label()).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                vec![
+                    "Invite",
+                    "Space Settings",
+                    "Join All Rooms",
+                    "Auto-Join Rooms"
+                ],
+                vec!["Leave Space"]
+            ]
+        );
     }
 
     #[test]

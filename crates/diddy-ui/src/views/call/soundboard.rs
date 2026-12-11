@@ -11,6 +11,7 @@ use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::views::myinstants::OpenMyInstantsImport;
 use crate::views::settings::kit;
 
 pub(in crate::views) struct SoundboardMenu {
@@ -20,6 +21,8 @@ pub(in crate::views) struct SoundboardMenu {
     /// A clip is being handed to the call, or files are being added.
     busy: bool,
     error: Option<SharedString>,
+    /// Something else took over: the menu is to close.
+    done: bool,
 }
 
 impl SoundboardMenu {
@@ -32,9 +35,14 @@ impl SoundboardMenu {
             clips: None,
             busy: false,
             error: None,
+            done: false,
         };
         menu.reload(cx);
         menu
+    }
+
+    pub(super) fn done(&self) -> bool {
+        self.done
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -228,5 +236,17 @@ impl Render for SoundboardMenu {
                     .overflow_y_scroll()
                     .child(h_flex().flex_wrap().gap(px(8.)).children(tiles)),
             )
+            .child(kit::button(
+                cx,
+                "soundboard-myinstants",
+                "Import from MyInstants",
+                kit::Tone::Secondary,
+                cx.listener(|this, _, window, cx| {
+                    window.dispatch_action(Box::new(OpenMyInstantsImport), cx);
+                    // A menu is drawn above everything, the dialog included.
+                    this.done = true;
+                    cx.notify();
+                }),
+            ))
     }
 }

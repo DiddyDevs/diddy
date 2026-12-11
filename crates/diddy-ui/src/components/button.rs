@@ -22,6 +22,9 @@ pub enum ButtonVariant {
     /// Filled red, for an action that destroys data, as the previous client's
     /// critical buttons.
     Danger,
+    /// Pale red with red text (folds critical `fill="Soft"`), for the
+    /// drastic alternative next to a [`ButtonVariant::Danger`] one.
+    DangerSoft,
 }
 
 /// The buttons of the previous client's dialogs are all filled: a "Cancel"
@@ -127,6 +130,12 @@ impl Button {
         self
     }
 
+    /// Pale red, next to a [`Self::danger`] button.
+    pub fn danger_soft(mut self) -> Self {
+        self.variant = ButtonVariant::DangerSoft;
+        self
+    }
+
     /// Shows a spinner and ignores clicks.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
@@ -181,6 +190,12 @@ impl RenderOnce for Button {
                 theme.danger.opacity(0.85),
                 theme.danger.opacity(0.7),
                 theme.danger_foreground,
+            ),
+            ButtonVariant::DangerSoft => (
+                theme.critical_container,
+                theme.critical_container.opacity(0.85),
+                theme.critical_container.opacity(0.7),
+                theme.critical_on_container,
             ),
         };
 
@@ -255,6 +270,7 @@ mod tests {
             ButtonVariant::Secondary,
             ButtonVariant::Soft,
             ButtonVariant::Danger,
+            ButtonVariant::DangerSoft,
         ] {
             assert_eq!(sheet_variant(variant), variant);
         }
