@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds a universal (arm64 + x86_64) Diddy.app and packs it into a .dmg.
+# Builds Diddy.app for Apple silicon (arm64) and packs it into a .dmg. Intel Macs are not
+# supported: GitHub's Intel macOS runners are scarce and slow, and lipo-ing two builds needed
+# three macOS runners per release.
 #
 # The bundle ships THIRD_PARTY_NOTICES.md from the repository root: write it first with
 # `cargo xtask notices` (needs cargo-about).
@@ -9,10 +11,8 @@
 # `xattr -dr com.apple.quarantine /Applications/Diddy.app`).
 #
 #   DIDDY_DIST_DIR          output directory, default <repo>/dist
-#   DIDDY_BINARY_ARM64, DIDDY_BINARY_X86_64
-#                           already built `diddy` binaries for the two architectures
-#                           (both or neither). The release pipeline builds them in
-#                           parallel jobs; without them this script builds both.
+#   DIDDY_BINARY            an already built arm64 `diddy` binary; without it this script
+#                           builds one
 #   DIDDY_VERSION           version for the bundle and the file name, default the one in
 #                           Cargo.toml (see packaging/version.sh)
 #
@@ -44,32 +44,20 @@ if [[ ! -f "$notices" ]]; then
 	exit 1
 fi
 
-# 1. Build both architectures with the locked dependency set, unless they are given.
-arm64_binary=${DIDDY_BINARY_ARM64:-}
-x86_64_binary=${DIDDY_BINARY_X86_64:-}
-if [[ -n "$arm64_binary" || -n "$x86_64_binary" ]]; then
-	if [[ -z "$arm64_binary" || -z "$x86_64_binary" ]]; then
-		echo "error: set both DIDDY_BINARY_ARM64 and DIDDY_BINARY_X86_64, or neither" >&2
-		exit 1
-	fi
-else
+# 1. Build with the locked dependency set, unless a binary is given.
+binary=${DIDDY_BINARY:-}
+if [[ -z "$binary" ]]; then
 	require cargo
 	if command -v rustup >/dev/null 2>&1; then
-		rustup target add aarch64-apple-darwin x86_64-apple-darwin
+		rustup target add aarch64-apple-darwin
 	fi
-	for target in aarch64-apple-darwin x86_64-apple-darwin; do
-		cargo build --locked --release -p diddy --target "$target"
-	done
-	arm64_binary="$root/target/aarch64-apple-darwin/release/diddy"
-	x86_64_binary="$root/target/x86_64-apple-darwin/release/diddy"
+	cargo build --locked --release -p diddy --target aarch64-apple-darwin
+	binary="$root/target/aarch64-apple-darwin/release/diddy"
 fi
+lipo "$binary" -verify_arch arm64
+cp "$binary" "$work/diddy"
 
-# 2. Join the two binaries into one universal executable.
-lipo -create -output "$work/diddy" "$arm64_binary" "$x86_64_binary"
-lipo -info "$work/diddy"
-lipo "$work/diddy" -verify_arch arm64 x86_64
-
-# 3. Assemble the bundle.
+# 2. Assemble the bundle.
 app="$work/Diddy.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
@@ -79,7 +67,7 @@ chmod 755 "$contents/MacOS/diddy"
 sed "s/__VERSION__/$bundle_version/g" "$packaging/macos/Info.plist" > "$contents/Info.plist"
 printf 'APPL????' > "$contents/PkgInfo"
 
-# 4. Icon: rasterise the SVG at every size an .icns needs, then pack it.
+# 3. Icon: rasterise the SVG at every size an .icns needs, then pack it.
 svg="$root/assets/icons/diddy-pink-rounded.svg"
 iconset="$work/AppIcon.iconset"
 mkdir -p "$iconset"
@@ -94,17 +82,17 @@ iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns"
 cp "$root/LICENSE" "$contents/Resources/LICENSE.txt"
 cp "$notices" "$contents/Resources/THIRD_PARTY_NOTICES.txt"
 
-# 5. Sign ad-hoc, last: lipo invalidates the per-architecture signatures, and Apple Silicon
-#    refuses to run unsigned code.
+# 4. Sign ad-hoc, last: the signature covers the whole bundle, and Apple silicon refuses to
+#    run unsigned code.
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=2 "$app"
 
-# 6. Disk image with the usual drag-to-Applications layout.
+# 5. Disk image with the usual drag-to-Applications layout.
 stage="$work/dmg"
 mkdir -p "$stage" "$dist"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
-dmg="$dist/Diddy-$version-macos-universal.dmg"
+dmg="$dist/Diddy-$version-macos-arm64.dmg"
 rm -f "$dmg"
 hdiutil create -volname "Diddy $version" -srcfolder "$stage" -ov -format UDZO "$dmg"
 
