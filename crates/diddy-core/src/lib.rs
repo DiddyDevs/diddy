@@ -9,6 +9,7 @@ pub mod bot_commands;
 mod call;
 mod call_permissions;
 pub mod child_order;
+pub mod contact_info;
 pub mod create_options;
 pub mod create_space;
 pub mod diddy_rooms;
@@ -85,6 +86,7 @@ pub mod window_state;
 
 pub use accounts::ConnectionProfile;
 pub use child_order::SpaceMove;
+pub use contact_info::ThirdPartyId;
 pub use create_options::{CreateOptions, RoomAccess, RoomVersions};
 pub use create_space::{CreateSpaceRequest, check_space_request};
 pub use diddy_call::{
@@ -131,7 +133,7 @@ pub use onboarding::Onboarding;
 pub use outgoing::{Mention, Outgoing, ROOM_MENTION, TextKind, link_mentions, mention_spans};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
-pub use planned::{DeviceInfo, PluginInfo, ThirdPartyId, not_implemented};
+pub use planned::{DeviceInfo, PluginInfo, not_implemented};
 pub use polls::{PollAnswer, PollContent, PollDraft, PollTally};
 pub use presence::{Presence, PresenceSettings};
 pub use profile::{
