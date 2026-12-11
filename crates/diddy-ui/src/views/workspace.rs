@@ -13,7 +13,7 @@ use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::text_viewer::{TextViewer, TextViewerEvent};
 use super::timeline::TimelineView;
-use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
+use super::voice_recorder::{VoiceEvent, VoiceRecorderButton, notice_after_input};
 use super::{
     CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SidebarEvent, SpaceRail,
 };
@@ -93,6 +93,8 @@ pub struct Workspace {
     heading_menu_open: bool,
     /// The composer's microphone button and the recording it runs.
     voice: Entity<VoiceRecorderButton>,
+    /// The recording failure last put in `notice`, cleared by a new try.
+    voice_failure: Option<SharedString>,
     /// The pages shown in place of the room.
     pages: pages::Pages,
     /// The `@`, `#`, `:` and `/` menu above the composer.
@@ -216,6 +218,7 @@ impl Workspace {
                     if this.composer.read(cx).value().is_empty() {
                         this.mentions.clear();
                     }
+                    this.clear_voice_failure(cx);
                     this.on_composer_change(cx);
                     this.update_autocomplete(window, cx);
                 }
@@ -346,6 +349,7 @@ impl Workspace {
             toolbar_open: false,
             heading_menu_open: false,
             voice,
+            voice_failure: None,
             pages: Default::default(),
             autocomplete: None,
             members: None,
@@ -1244,8 +1248,22 @@ impl Workspace {
                 self.timeline
                     .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
             }
-            VoiceEvent::Failed(message) => self.notice = Some(message.clone().into()),
+            VoiceEvent::Started => self.clear_voice_failure(cx),
+            VoiceEvent::Failed(message) => {
+                let message = SharedString::from(message.clone());
+                self.notice = Some(message.clone());
+                self.voice_failure = Some(message);
+            }
         }
+        cx.notify();
+    }
+
+    /// The user records or types again, so a recording failure is stale.
+    fn clear_voice_failure(&mut self, cx: &mut Context<Self>) {
+        let Some(failure) = self.voice_failure.take() else {
+            return;
+        };
+        self.notice = notice_after_input(self.notice.take(), Some(&failure));
         cx.notify();
     }
 
