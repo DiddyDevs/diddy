@@ -193,10 +193,7 @@ impl SettingsView {
         );
         sections.push(section(
             "Display",
-            vec![
-                display,
-                kit::not_applied(cx, "Monochrome Mode and Direct Messages in Spaces are"),
-            ],
+            vec![display, kit::not_applied(cx, "Monochrome Mode is")],
         ));
 
         // Animated profile pictures.
