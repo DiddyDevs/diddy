@@ -190,6 +190,10 @@ impl ExploreNav {
     ) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
         let modal = Modal::new("explore-add-server", "Add Server")
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.dialog = None;
+                cx.notify();
+            }))
             .child(
                 div()
                     .text_size(px(font_size::BODY))

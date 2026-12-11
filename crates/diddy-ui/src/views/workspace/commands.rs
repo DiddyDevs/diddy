@@ -17,7 +17,7 @@ use gpui::{AnyElement, PathPromptOptions, SharedString, Window, div};
 
 use super::Workspace;
 use super::autocomplete::{Candidate, Query, Trigger, Visual};
-use crate::components::{Button, Modal, v_flex};
+use crate::components::{Alert, Button};
 use crate::rail::RailSelection;
 use crate::theme::ActiveTheme as _;
 
@@ -414,28 +414,23 @@ impl Workspace {
         let pending = self.slash.pending_delete.as_ref()?;
         let theme = cx.theme().clone();
         let cancel = Button::new("slash-delete-cancel", "Cancel")
-            .ghost()
+            .secondary()
             .on_click(cx.listener(|this, _, _, cx| this.cancel_slash_delete(cx)));
         let confirm = Button::new("slash-delete-confirm", "Delete")
-            .primary()
+            .danger()
             .on_click(cx.listener(|this, _, _, cx| this.confirm_slash_delete(cx)));
         let prompt = delete_prompt(&pending.targets, pending.past_ms, pending.reason.as_deref());
         Some(
-            Modal::new("slash-delete", "Delete messages?")
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(prompt)
-                        .when(!pending.event_types.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Only: {}", pending.event_types.join(", "))),
-                            )
-                        }),
-                )
-                .footer(cancel)
-                .footer(confirm)
+            Alert::new("slash-delete", "Delete messages?")
+                .text(prompt)
+                .children((!pending.event_types.is_empty()).then(|| {
+                    div()
+                        .text_center()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Only: {}", pending.event_types.join(", ")))
+                }))
+                .button(confirm)
+                .button(cancel)
                 .into_any_element(),
         )
     }

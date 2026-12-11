@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, FontWeight, Window, div};
 
 use super::Workspace;
-use crate::components::{Button, InputEvent, Modal, TextInput, v_flex};
+use crate::components::{Alert, Button, InputEvent, TextInput, v_flex};
 use crate::emoji;
 use crate::message_model::{ComposerMode, outgoing_text};
 use crate::theme::ActiveTheme as _;
@@ -464,22 +464,18 @@ impl Workspace {
         let pending = self.message_ui.delete.as_ref()?;
         let theme = cx.theme().clone();
         let cancel = Button::new("delete-cancel", "Cancel")
-            .ghost()
+            .secondary()
             .on_click(cx.listener(|this, _, window, cx| this.close_delete(window, cx)));
         let confirm = Button::new("delete-confirm", delete_button_label(pending.deleting))
             .danger()
             .loading(pending.deleting)
             .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(cx)));
         Some(
-            Modal::new("delete-message", DELETE_TITLE)
+            Alert::new("delete-message", DELETE_TITLE)
+                .text(DELETE_WARNING)
                 .child(
                     v_flex()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child(DELETE_WARNING),
-                        )
                         .child(
                             div()
                                 .font_weight(FontWeight::MEDIUM)
@@ -490,8 +486,8 @@ impl Workspace {
                             el.child(div().text_color(theme.danger).child(DELETE_FAILED))
                         }),
                 )
-                .footer(cancel)
-                .footer(confirm)
+                .button(confirm)
+                .button(cancel)
                 .into_any_element(),
         )
     }

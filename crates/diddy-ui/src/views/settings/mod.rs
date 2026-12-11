@@ -28,10 +28,10 @@ use gpui::{
     KeyDownEvent, MouseButton, Window, actions, div, px,
 };
 
-use self::kit::{Tone, button, fs};
+use self::kit::fs;
 use super::SecurityCenter;
 use super::call_devices::DevicePicker;
-use crate::components::{InputEvent, Modal, TextInput, h_flex, icon, v_flex};
+use crate::components::{Alert, Button, InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::AppState;
@@ -522,36 +522,26 @@ impl SettingsView {
     }
 
     fn logout_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        Modal::new("settings-logout-dialog", "Logout")
-            .width(px(400.))
-            .child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child("You’re about to log out. Are you sure?"),
+        Alert::new("settings-logout-dialog", "Logout")
+            .text("You’re about to log out. Are you sure?")
+            .button(
+                Button::new("settings-logout-confirm", "Logout")
+                    .danger()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_logout = false;
+                        this.close(cx);
+                        this.security
+                            .update(cx, |security, cx| security.request_logout(cx));
+                    })),
             )
-            .footer(button(
-                cx,
-                "settings-logout-cancel",
-                "Cancel",
-                Tone::Quiet,
-                cx.listener(|this, _, _, cx| {
-                    this.confirm_logout = false;
-                    cx.notify();
-                }),
-            ))
-            .footer(button(
-                cx,
-                "settings-logout-confirm",
-                "Logout",
-                Tone::Critical,
-                cx.listener(|this, _, _, cx| {
-                    this.confirm_logout = false;
-                    this.close(cx);
-                    this.security
-                        .update(cx, |security, cx| security.request_logout(cx));
-                }),
-            ))
+            .button(
+                Button::new("settings-logout-cancel", "Cancel")
+                    .secondary()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_logout = false;
+                        cx.notify();
+                    })),
+            )
             .into_any_element()
     }
 }

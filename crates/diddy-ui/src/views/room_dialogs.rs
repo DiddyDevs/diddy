@@ -11,7 +11,9 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, FontWeight, SharedString, Window, div, px};
 
-use crate::components::{Avatar, Button, InputEvent, Modal, TextInput, Toggle, h_flex, v_flex};
+use crate::components::{
+    Alert, Avatar, Button, InputEvent, Modal, TextInput, Toggle, h_flex, v_flex,
+};
 use crate::rail::{self, RailSelection};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme};
@@ -640,6 +642,7 @@ impl RoomDialogs {
     /// Cancel plus the main action.
     fn modal(&self, title: String, action: &'static str, cx: &mut Context<Self>) -> Modal {
         Modal::new("room-dialog", title)
+            .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .footer(
                 Button::new("room-dialog-cancel", "Cancel")
                     .ghost()
@@ -650,6 +653,23 @@ impl RoomDialogs {
                     .primary()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+            )
+    }
+
+    /// The confirmation of something that cannot simply be undone: the
+    /// destructive action, then Cancel.
+    fn alert(&self, title: String, action: &'static str, cx: &mut Context<Self>) -> Alert {
+        Alert::new("room-dialog", title)
+            .button(
+                Button::new("room-dialog-confirm", action)
+                    .danger()
+                    .loading(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+            )
+            .button(
+                Button::new("room-dialog-cancel", "Cancel")
+                    .secondary()
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
     }
 
@@ -872,15 +892,15 @@ impl Render for RoomDialogs {
                     ),
                     LeaveCheck::Done(None) | LeaveCheck::Failed => None,
                 };
-                self.modal(format!("Leave {name}?"), "Leave", cx)
-                    .child(wording.consequence)
+                self.alert(format!("Leave {name}?"), "Leave", cx)
+                    .text(wording.consequence)
                     .children(warning)
                     .children(self.render_error(&theme))
                     .into_any_element()
             }
             Dialog::Forget { name, .. } => self
-                .modal(format!("Forget {name}?"), "Forget", cx)
-                .child(
+                .alert(format!("Forget {name}?"), "Forget", cx)
+                .text(
                     "The room and its history are removed from your account. Joining it again \
                      may take a new invite.",
                 )
@@ -974,6 +994,7 @@ impl Render for RoomDialogs {
                     .into_any_element()
             }
             Dialog::Failed { title } => Modal::new("room-dialog", title.clone())
+                .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
                 .children(self.render_error(&theme))
                 .footer(
                     Button::new("room-dialog-ok", "OK")

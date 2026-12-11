@@ -80,6 +80,8 @@ pub mod radius {
     pub const ROW: Pixels = px(12.);
     /// Buttons and inputs.
     pub const CONTROL: Pixels = px(10.);
+    /// Sheets and alerts.
+    pub const SHEET: Pixels = px(20.);
     /// Sign-in cards (previous client's `AuthCard`).
     pub const CARD_AUTH: Pixels = px(20.);
 }
@@ -357,6 +359,18 @@ impl Theme {
             [0.12, 0.10, 0.14]
         };
         layered_shadow(alphas, [(0., 0., 0.5), (4., 12., 0.), (12., 32., 0.)])
+    }
+
+    /// The previous client's `--diddy-shadow-3` (sheets and alerts): like
+    /// [`Theme::shadow_2`] but deeper (dark alphas .50/.32/.50, light
+    /// .14/.14/.24).
+    pub fn shadow_3(&self) -> Vec<gpui::BoxShadow> {
+        let alphas = if self.dark {
+            [0.50, 0.32, 0.50]
+        } else {
+            [0.14, 0.14, 0.24]
+        };
+        layered_shadow(alphas, [(0., 0., 0.5), (10., 24., 0.), (28., 72., 0.)])
     }
 
     /// The same palette in grey, like the previous client's Monochrome Mode
