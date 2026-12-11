@@ -380,6 +380,10 @@ pub fn reply_quote(
     let event_id = reply.event_id.clone();
     let handler = handler.clone();
     let color = sender::name_colour(&who_id, senders, cx, theme).unwrap_or(theme.foreground);
+    let name_style = crate::views::styled_name::name_style_of(
+        crate::state::AppState::global(cx).read(cx).profile(&who_id),
+        cx,
+    );
     let geometry = quote_geometry(f32::from(indent), f32::from(avatar));
     h_flex()
         .id(ElementId::NamedInteger("reply-quote".into(), row as u64))
@@ -411,7 +415,9 @@ pub fn reply_quote(
                     .gap(px(4.))
                     .text_color(color)
                     .child(Avatar::new(who.clone()).seed(who_id).size(px(16.)))
-                    .child(div().truncate().font_weight(FontWeight::BOLD).child(who)),
+                    .child(div().min_w_0().font_weight(FontWeight::BOLD).child(
+                        crate::views::styled_name::styled_name(who, &name_style, None),
+                    )),
             )
         })
         .child(

@@ -10,7 +10,9 @@
 
 mod chips;
 mod dialogs;
+mod modules;
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,17 +25,23 @@ use gpui::{
 };
 
 use self::dialogs::CardDialog;
+use self::modules::{ModuleData, TabHandler, card_modules};
+use super::styled_name::{name_style_of, styled_name};
 use crate::components::{Avatar, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::images;
-use crate::profile_card_model::{CARD_WIDTH, WINDOW_MARGIN, card_position, dark_text_on};
+use crate::profile_card_model::{
+    CARD_WIDTH, LARGE_CARD_WIDTH, WINDOW_MARGIN, card_position, dark_text_on,
+};
 use crate::profile_model::{name_color, parse_color, presence_label, shown_presence};
 use crate::rail::RailSelection;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
+use diddy_core::profile_layout::{
+    CardLayout, CardTab, CardTheme, card_layout, hero_size, meta_chips, shown_layout,
+    visible_modules,
+};
 
-const BANNER_HEIGHT: f32 = 120.;
-const AVATAR_SIZE: f32 = 72.;
 /// Ring around the avatar that sets it off from the banner.
 const AVATAR_RING: f32 = 4.;
 /// How long a chip shows its check after copying.
@@ -57,6 +65,9 @@ pub struct CardData<'a> {
     pub banner_preview: Option<Arc<Image>>,
 }
 
+/// Runs on a click on the card's avatar.
+pub type AvatarHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// What the owner of a card adds to it.
 #[derive(Default)]
 pub struct CardParts {
@@ -66,22 +77,57 @@ pub struct CardParts {
     pub meta: Option<AnyElement>,
     /// Notices and errors at the bottom.
     pub footer: Vec<AnyElement>,
+    /// The large profile window rather than the popover.
+    pub large: bool,
+    /// The mutual rooms chip for the Shared tab of the tabs layout.
+    pub shared_rooms: Option<AnyElement>,
+    /// The open tab of the tabs layout; the first one when `None`.
+    pub tab: Option<CardTab>,
+    pub on_tab: Option<TabHandler>,
+    /// Opens the large profile window.
+    pub on_avatar: Option<AvatarHandler>,
+}
+
+/// The colours of a card: the owner can pin it to light or dark.
+pub fn card_theme(profile: Option<&UserProfile>, cx: &App) -> Theme {
+    let settings = card_layout(profile.and_then(|p| p.diddy.as_ref()));
+    match settings.theme {
+        CardTheme::Auto => cx.theme().clone(),
+        CardTheme::Light => Theme::light(None),
+        CardTheme::Dark => Theme::dark(None),
+    }
+}
+
+/// The card's surface colour: translucent when the owner chose glass.
+pub fn card_surface(profile: Option<&UserProfile>, theme: &Theme) -> Hsla {
+    let glass = card_layout(profile.and_then(|p| p.diddy.as_ref())).glass;
+    if glass {
+        theme.popover.opacity(0.7)
+    } else {
+        theme.popover
+    }
 }
 
 /// The card without the surface around it.
 pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
-    let theme = cx.theme().clone();
+    let theme = card_theme(data.profile, cx);
     let diddy = data.profile.and_then(|p| p.diddy.as_ref());
+    let settings = card_layout(diddy);
+    let layout = shown_layout(&settings, parts.large);
+    let compact = layout == CardLayout::Compact;
+    let (banner_height, avatar_size) = hero_size(layout, parts.large.then_some(&settings.big));
     let name = data
         .profile
         .and_then(|p| p.display_name.clone())
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| data.fallback_name.to_owned());
     let color = name_color(data.user_id, data.profile, &theme);
+    let name_style = name_style_of(data.profile, cx);
+    let accent = accent_of(data.profile).map(|(accent, _)| accent);
 
     let avatar = match data.avatar_preview {
         Some(picture) => img(ImageSource::from(picture))
-            .size(px(AVATAR_SIZE))
+            .size(px(avatar_size))
             .rounded_full()
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
@@ -93,7 +139,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
             let mut avatar = Avatar::new(name.clone())
                 .seed(data.user_id.to_owned())
                 .image(url)
-                .size(px(AVATAR_SIZE));
+                .size(px(avatar_size));
             if let Some(presence) = data.presence {
                 avatar = avatar.presence(presence);
             }
@@ -111,7 +157,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
     .collect::<Vec<_>>()
     .join(" · ");
 
-    let banner = banner(data.profile, data.banner_preview, color, cx);
+    let banner = banner(data.profile, data.banner_preview, color, banner_height, cx);
     let badges: Vec<AnyElement> = data
         .profile
         .iter()
@@ -119,43 +165,61 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
         .enumerate()
         .map(|(ix, badge)| badge_chip(ix, badge, &theme, cx))
         .collect();
-    let facts: Vec<(&'static str, String)> = diddy
-        .and_then(|d| d.about.as_ref())
-        .map(|about| {
-            about
-                .facts()
-                .into_iter()
-                .map(|(label, value)| (label, value.to_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let links = diddy.map(|d| d.links.clone()).unwrap_or_default();
-    let bio = diddy.and_then(|d| d.bio.clone());
     let small = |text: String| {
         div()
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(text)
     };
+    let modules = card_modules(
+        ModuleData {
+            diddy,
+            accent,
+            layout,
+            modules: visible_modules(&settings, layout),
+            shared_rooms: parts.shared_rooms,
+            tab: parts.tab,
+            on_tab: parts.on_tab,
+        },
+        &theme,
+    );
+    let version = diddy
+        .and_then(|d| d.client_version.clone())
+        .map(|version| small(format!("Diddy {version}")));
+
+    let ring = div()
+        .id("profile-card-avatar")
+        .flex_none()
+        .p(px(AVATAR_RING))
+        .rounded_full()
+        .bg(card_surface(data.profile, &theme))
+        .child(avatar)
+        .when_some(parts.on_avatar, |el, on_avatar| {
+            el.cursor_pointer()
+                .hover(|el| el.opacity(0.9))
+                .tooltip(|_, cx| Tooltip::text("View full profile", cx))
+                .on_click(move |_, window, cx| on_avatar(window, cx))
+        });
+    let name_size = if parts.large {
+        px(font_size::TITLE2)
+    } else if compact {
+        px(font_size::CALLOUT)
+    } else {
+        px(font_size::HEADLINE)
+    };
 
     let details = v_flex()
-        .px_4()
-        .pb_4()
-        .gap_2()
+        .px(px(if compact { 12. } else { 16. }))
+        .pb(px(if compact { 12. } else { 16. }))
+        .gap(px(if compact { 8. } else { 12. }))
+        .text_color(theme.foreground)
         .child(
             h_flex()
-                .mt(px(-(AVATAR_SIZE / 2. + AVATAR_RING)))
+                .mt(px(-(avatar_size / 2. + AVATAR_RING)))
                 .items_end()
                 .justify_between()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_none()
-                        .p(px(AVATAR_RING))
-                        .rounded_full()
-                        .bg(theme.popover)
-                        .child(avatar),
-                )
+                .child(ring)
                 .child(
                     h_flex()
                         .gap_2()
@@ -167,40 +231,24 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
         )
         .child(
             v_flex()
+                .gap(px(if compact { 2. } else { 4. }))
                 .child(
                     div()
-                        .text_lg()
+                        .text_size(name_size)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color)
-                        .child(name),
+                        .child(styled_name(name, &name_style, Some(color))),
                 )
-                .child(small(data.user_id.to_owned())),
+                .child(small(data.user_id.to_owned()))
+                .when(!presence_line.is_empty(), |el| {
+                    el.child(small(presence_line))
+                })
+                .when(!badges.is_empty(), |el| {
+                    el.child(h_flex().flex_wrap().gap_1p5().children(badges))
+                }),
         )
-        .when(!presence_line.is_empty(), |el| {
-            el.child(small(presence_line))
-        })
-        .when(!badges.is_empty(), |el| {
-            el.child(h_flex().flex_wrap().gap_1p5().children(badges))
-        })
-        .children(bio.map(|bio| div().text_sm().child(bio)))
-        .children(
-            facts
-                .into_iter()
-                .map(|(label, value)| small(format!("{label}: {value}"))),
-        )
-        .children(links.into_iter().enumerate().map(|(ix, link)| {
-            let url = link.url.clone();
-            div()
-                .id(ElementId::named_usize("profile-link", ix))
-                .text_xs()
-                .truncate()
-                .cursor_pointer()
-                .text_color(theme.link)
-                .hover(|el| el.underline())
-                .child(link.url)
-                .on_click(move |_, _, cx| cx.open_url(&url))
-        }))
+        .children(modules)
         .children(parts.meta)
+        .children(version)
         .children(parts.footer);
 
     v_flex()
@@ -216,6 +264,7 @@ fn banner(
     profile: Option<&UserProfile>,
     preview: Option<Arc<Image>>,
     name: Hsla,
+    height: f32,
     cx: &mut App,
 ) -> AnyElement {
     let diddy = profile.and_then(|p| p.diddy.as_ref());
@@ -227,7 +276,7 @@ fn banner(
     if let Some(picture) = picture {
         return img(ImageSource::from(picture))
             .w_full()
-            .h(px(BANNER_HEIGHT))
+            .h(px(height))
             .flex_none()
             .rounded_t_lg()
             .object_fit(ObjectFit::Cover)
@@ -238,11 +287,7 @@ fn banner(
     let from = card.and_then(|c| color(c.from.as_ref()));
     let to = card.and_then(|c| color(c.to.as_ref()));
     let accent = card.and_then(|c| color(c.accent.as_ref()));
-    let area = div()
-        .w_full()
-        .h(px(BANNER_HEIGHT))
-        .flex_none()
-        .rounded_t_lg();
+    let area = div().w_full().h(px(height)).flex_none().rounded_t_lg();
     match (from, to) {
         (Some(from), Some(to)) => {
             let angle = card.and_then(|c| c.angle).unwrap_or(135.) as f32;
@@ -370,6 +415,10 @@ pub struct ProfileCard {
     /// The action of the notice (Unban, Cancel Invite) is running.
     notice_busy: bool,
     error: Option<SharedString>,
+    /// The large profile window, opened from the avatar.
+    large: bool,
+    /// The open tab of the tabs layout.
+    tab: Option<CardTab>,
 }
 
 impl EventEmitter<ProfileCardEvent> for ProfileCard {}
@@ -428,6 +477,8 @@ impl ProfileCard {
             power_busy: false,
             notice_busy: false,
             error: None,
+            large: false,
+            tab: None,
         };
         this.load_moderation(cx);
         if !own {
@@ -647,6 +698,15 @@ impl ProfileCard {
         cx.notify();
     }
 
+    /// Turns the popover into the large profile window.
+    fn open_large(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.large = true;
+        self.tab = None;
+        self.menu = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             cx.notify();
@@ -748,7 +808,6 @@ fn pill(
 
 impl Render for ProfileCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let id = self.user.id.clone();
         let own = state.own_user_id() == Some(id.as_str());
@@ -769,10 +828,34 @@ impl Render for ProfileCard {
                 known.and_then(|p| p.status_msg.clone()),
             )
         };
+        let card_theme = card_theme(profile.as_deref(), cx);
+        let surface = card_surface(profile.as_deref(), &card_theme);
+        let settings = card_layout(profile.as_deref().and_then(|p| p.diddy.as_ref()));
+        let layout = shown_layout(&settings, self.large);
+        let show = meta_chips(layout, &visible_modules(&settings, layout));
+        let view = cx.weak_entity();
+        let on_tab: TabHandler = Rc::new(move |tab, _, cx| {
+            view.update(cx, |this, cx| {
+                this.tab = Some(tab);
+                cx.notify();
+            })
+            .ok();
+        });
+        let view = cx.weak_entity();
+        let on_avatar: AvatarHandler = Rc::new(move |window, cx| {
+            view.update(cx, |this, cx| this.open_large(window, cx)).ok();
+        });
         let parts = CardParts {
             actions: Some(self.actions(own, cx)),
-            meta: Some(self.chips(own, cx)),
+            meta: Some(self.chips(own, show, &card_theme, cx)),
             footer: self.notices(cx),
+            large: self.large,
+            shared_rooms: (show.mutual_tab && !own)
+                .then(|| self.mutual_chip(&card_theme, cx))
+                .flatten(),
+            tab: self.tab,
+            on_tab: Some(on_tab),
+            on_avatar: (!self.large).then_some(on_avatar),
         };
         let body = card_body(
             CardData {
@@ -790,42 +873,70 @@ impl Render for ProfileCard {
         );
         let viewport = window.viewport_size();
         let max_height = viewport.height - px(2. * WINDOW_MARGIN);
-        let corner = if self.opens_left {
-            Anchor::TopRight
-        } else {
-            Anchor::TopLeft
-        };
+        let accent = accent_of(profile.as_deref()).map(|(accent, _)| accent);
 
-        let card = deferred(
-            anchored()
-                .position(self.corner)
-                .anchor(corner)
-                .snap_to_window_with_margin(px(WINDOW_MARGIN))
-                .child(
-                    v_flex()
-                        .id("profile-card")
-                        .track_focus(&self.focus)
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                            if event.keystroke.key == "escape" {
-                                cx.stop_propagation();
-                                this.escape(window, cx);
-                            }
-                        }))
+        let surface = v_flex()
+            .id("profile-card")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.escape(window, cx);
+                }
+            }))
+            .occlude()
+            .w(px(if self.large {
+                LARGE_CARD_WIDTH
+            } else {
+                CARD_WIDTH
+            }))
+            .max_w(viewport.width - px(2. * WINDOW_MARGIN))
+            .max_h(max_height)
+            .overflow_y_scroll()
+            .rounded_lg()
+            .map(|el| match accent {
+                // The previous client's accent ring.
+                Some(accent) => el.border_2().border_color(accent),
+                None => el.border_1().border_color(card_theme.border),
+            })
+            .bg(surface)
+            .text_color(card_theme.foreground)
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.click_outside(cx)))
+            .child(body);
+
+        let card = if self.large {
+            // Centred over a dimmed window; a click on the dim closes it.
+            deferred(
+                anchored().position(point(px(0.), px(0.))).child(
+                    div()
+                        .id("profile-card-backdrop")
                         .occlude()
-                        .w(px(CARD_WIDTH))
-                        .max_h(max_height)
-                        .overflow_y_scroll()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.popover)
-                        .text_color(theme.foreground)
-                        .shadow_lg()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.click_outside(cx)))
-                        .child(body),
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui::black().opacity(0.5))
+                        .child(surface),
                 ),
-        )
-        .with_priority(1);
+            )
+            .with_priority(1)
+        } else {
+            let corner = if self.opens_left {
+                Anchor::TopRight
+            } else {
+                Anchor::TopLeft
+            };
+            deferred(
+                anchored()
+                    .position(self.corner)
+                    .anchor(corner)
+                    .snap_to_window_with_margin(px(WINDOW_MARGIN))
+                    .child(surface),
+            )
+            .with_priority(1)
+        };
 
         div()
             .absolute()

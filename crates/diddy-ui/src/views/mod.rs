@@ -42,6 +42,7 @@ mod security;
 mod send_later;
 pub mod settings;
 mod sidebar;
+pub mod styled_name;
 mod sync_banner;
 mod thread_list;
 mod thread_panel;

@@ -151,6 +151,9 @@ impl MemberPanel {
                         let name = member.name().to_owned();
                         let user_id = member.user_id.clone();
                         let tooltip = SharedString::from(user_id.clone());
+                        state.update(cx, |state, cx| state.ensure_profile(&user_id, cx));
+                        let name_style =
+                            super::styled_name::name_style_of(state.read(cx).profile(&user_id), cx);
                         let presence = state
                             .read(cx)
                             .presences
@@ -190,7 +193,11 @@ impl MemberPanel {
                                     .when(member.invited, |el| {
                                         el.text_color(theme.muted_foreground)
                                     })
-                                    .child(name),
+                                    .child(super::styled_name::styled_name(
+                                        name,
+                                        &name_style,
+                                        None,
+                                    )),
                             )
                             .children(member.role().label().map(|label| {
                                 div()

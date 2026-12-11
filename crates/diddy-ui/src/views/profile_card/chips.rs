@@ -9,6 +9,7 @@ use gpui::{
 
 use super::{CardMenu, Copied, Mutual, ProfileCard, ProfileCardEvent};
 use diddy_core::member_moderation::menu_label;
+use diddy_core::profile_layout::MetaChips;
 
 use crate::components::{Avatar, Glyph, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -170,8 +171,14 @@ impl ProfileCard {
     }
 
     /// The chips row of the card.
-    pub(super) fn chips(&self, own: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    pub(super) fn chips(
+        &self,
+        own: bool,
+        show: MetaChips,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = theme.clone();
         let state = self.state.read(cx);
         let own_server = state.own_user_id().and_then(server_of).map(str::to_owned);
         let user_id = self.user.id.clone();
@@ -189,78 +196,62 @@ impl ProfileCard {
         .child("Share")
         .on_click(cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Share, event, cx)));
 
-        let server = server_of(&user_id).map(|server| {
-            let foreign = own_server.as_deref() != Some(server);
-            let tone = if self.copied == Some(Copied::Server) {
-                Some(theme.success)
-            } else if foreign {
-                Some(theme.warning)
-            } else {
-                None
-            };
-            chip("profile-chip-server", tone, &theme)
-                .child(if self.copied == Some(Copied::Server) {
-                    icon(Icon::Check, px(14.))
+        let server = server_of(&user_id)
+            .filter(|_| show.server_and_power)
+            .map(|server| {
+                let foreign = own_server.as_deref() != Some(server);
+                let tone = if self.copied == Some(Copied::Server) {
+                    Some(theme.success)
+                } else if foreign {
+                    Some(theme.warning)
                 } else {
-                    lead(self.menu_open(CardMenu::Server), Icon::Server)
+                    None
+                };
+                chip("profile-chip-server", tone, &theme)
+                    .child(if self.copied == Some(Copied::Server) {
+                        icon(Icon::Check, px(14.))
+                    } else {
+                        lead(self.menu_open(CardMenu::Server), Icon::Server)
+                    })
+                    .child(div().truncate().child(server.to_owned()))
+                    .on_click(cx.listener(|this, event, _, cx| {
+                        this.toggle_menu(CardMenu::Server, event, cx)
+                    }))
+            });
+
+        let power = self
+            .moderation
+            .as_ref()
+            .filter(|_| show.server_and_power)
+            .map(|moderation| {
+                let tag = moderation.target_tag();
+                let creator = moderation.target_creator;
+                let busy = self.power_busy;
+                chip(
+                    "profile-chip-power",
+                    creator.then_some(theme.success),
+                    &theme,
+                )
+                .map(|el| {
+                    if busy {
+                        el.child(Spinner::new().size(px(12.)))
+                    } else if self.menu_open(CardMenu::Power) {
+                        el.child(icon(Icon::ChevronBottom, px(14.)))
+                    } else {
+                        el.child(color_dot(tag.color.as_deref(), &theme))
+                    }
                 })
-                .child(div().truncate().child(server.to_owned()))
-                .on_click(
-                    cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Server, event, cx)),
-                )
-        });
+                .child(div().truncate().child(tag.name))
+                .when(!creator, |el| {
+                    el.on_click(cx.listener(|this, event, _, cx| {
+                        this.toggle_menu(CardMenu::Power, event, cx)
+                    }))
+                })
+            });
 
-        let power = self.moderation.as_ref().map(|moderation| {
-            let tag = moderation.target_tag();
-            let creator = moderation.target_creator;
-            let busy = self.power_busy;
-            chip(
-                "profile-chip-power",
-                creator.then_some(theme.success),
-                &theme,
-            )
-            .map(|el| {
-                if busy {
-                    el.child(Spinner::new().size(px(12.)))
-                } else if self.menu_open(CardMenu::Power) {
-                    el.child(icon(Icon::ChevronBottom, px(14.)))
-                } else {
-                    el.child(color_dot(tag.color.as_deref(), &theme))
-                }
-            })
-            .child(div().truncate().child(tag.name))
-            .when(!creator, |el| {
-                el.on_click(
-                    cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Power, event, cx)),
-                )
-            })
-        });
-
-        let mutual = (!own).then(|| match &self.mutual {
-            Mutual::Failed => None,
-            Mutual::Loading => Some(
-                chip("profile-chip-mutual", None, &theme)
-                    .cursor_default()
-                    .child(Spinner::new().size(px(12.)))
-                    .child(mutual_rooms_label(None)),
-            ),
-            Mutual::Loaded(rooms) => {
-                let count = rooms.len();
-                Some(
-                    chip("profile-chip-mutual", None, &theme)
-                        .child(mutual_rooms_label(Some(count)))
-                        .map(|el| {
-                            if count == 0 {
-                                el.cursor_default().opacity(0.6)
-                            } else {
-                                el.on_click(cx.listener(|this, event, _, cx| {
-                                    this.toggle_menu(CardMenu::Mutual, event, cx)
-                                }))
-                            }
-                        }),
-                )
-            }
-        });
+        let mutual = (!own && show.mutual_chip)
+            .then(|| self.mutual_chip(&theme, cx))
+            .flatten();
 
         let options =
             (!own).then(|| {
@@ -286,9 +277,40 @@ impl ProfileCard {
             .child(share)
             .children(server)
             .children(power)
-            .children(mutual.flatten())
+            .children(mutual)
             .children(options)
             .into_any_element()
+    }
+
+    /// The mutual rooms chip; `None` when the server does not tell.
+    pub(super) fn mutual_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = theme.clone();
+        match &self.mutual {
+            Mutual::Failed => None,
+            Mutual::Loading => Some(
+                chip("profile-chip-mutual", None, &theme)
+                    .cursor_default()
+                    .child(Spinner::new().size(px(12.)))
+                    .child(mutual_rooms_label(None)),
+            ),
+            Mutual::Loaded(rooms) => {
+                let count = rooms.len();
+                Some(
+                    chip("profile-chip-mutual", None, &theme)
+                        .child(mutual_rooms_label(Some(count)))
+                        .map(|el| {
+                            if count == 0 {
+                                el.cursor_default().opacity(0.6)
+                            } else {
+                                el.on_click(cx.listener(|this, event, _, cx| {
+                                    this.toggle_menu(CardMenu::Mutual, event, cx)
+                                }))
+                            }
+                        }),
+                )
+            }
+        }
+        .map(IntoElement::into_any_element)
     }
 
     /// The open chip menu, if any.
