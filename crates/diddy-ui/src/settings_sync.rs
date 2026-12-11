@@ -38,14 +38,17 @@ pub struct SettingsSync {
     again: bool,
 }
 
-struct GlobalSettingsSync(Entity<SettingsSync>);
+/// Keeps the sync alive for the app's lifetime.
+struct GlobalSettingsSync {
+    _sync: Entity<SettingsSync>,
+}
 
 impl Global for GlobalSettingsSync {}
 
 /// Call after the settings and the app state are set up.
 pub fn init(cx: &mut App) {
     let sync = cx.new(SettingsSync::new);
-    cx.set_global(GlobalSettingsSync(sync));
+    cx.set_global(GlobalSettingsSync { _sync: sync });
 }
 
 fn now_ms() -> u64 {
