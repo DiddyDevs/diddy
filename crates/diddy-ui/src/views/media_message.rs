@@ -21,8 +21,8 @@ use super::timeline::TimelineView;
 use crate::components::{Button, Spinner, Tooltip, h_flex, v_flex};
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
-    detail_line, file_badge, fit_within, inline_box, is_readable_text, upload_fraction,
-    upload_label, view_key, waits_for_view,
+    PICTURE_RADIUS, detail_line, file_badge, fit_within, inline_box, is_readable_text,
+    upload_fraction, upload_label, view_key, waits_for_view,
 };
 use crate::rich_text::{RichText, rich_text_element};
 use crate::settings as prefs;
@@ -130,7 +130,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .w(px(width))
         .h(px(height))
         .flex_none()
-        .rounded_md()
+        .rounded(px(PICTURE_RADIUS))
         .overflow_hidden()
         .bg(theme.list_hover)
         .cursor_pointer()
@@ -138,6 +138,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .when_some(blur, |el, blur| {
             el.child(
                 img(ImageSource::from(blur))
+                    .rounded(px(PICTURE_RADIUS))
                     .w(px(width))
                     .h(px(height))
                     .object_fit(ObjectFit::Fill),
@@ -146,6 +147,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .when_some(image, |el, image| {
             el.child(
                 img(ImageSource::from(image))
+                    .rounded(px(PICTURE_RADIUS))
                     .absolute()
                     .top_0()
                     .left_0()
@@ -327,6 +329,7 @@ fn render_poster<V: 'static>(
                 .when_some(blur, |el, blur| {
                     el.child(
                         img(ImageSource::from(blur))
+                            .rounded(px(PICTURE_RADIUS))
                             .w(px(width))
                             .h(px(height))
                             .object_fit(ObjectFit::Fill),
@@ -335,12 +338,13 @@ fn render_poster<V: 'static>(
                 .relative()
                 .w(px(width))
                 .h(px(height))
-                .rounded_md()
+                .rounded(px(PICTURE_RADIUS))
                 .overflow_hidden()
                 .bg(theme.list_hover)
                 .when_some(image, |el, image| {
                     el.child(
                         img(ImageSource::from(image))
+                            .rounded(px(PICTURE_RADIUS))
                             .w(px(width))
                             .h(px(height))
                             .object_fit(ObjectFit::Contain),
