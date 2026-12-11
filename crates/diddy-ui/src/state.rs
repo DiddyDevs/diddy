@@ -78,6 +78,9 @@ pub struct AppState {
     space_room: Option<RoomSummary>,
     pub session_expired: bool,
     pub spaces: Vec<SpaceSummary>,
+    /// The rail's order and folders as stored (`in.cinny.spaces`); see
+    /// [`crate::space_order::rail_items`].
+    pub space_order: Vec<diddy_core::space_order::RailItem>,
     /// Entry of the space rail; kept for the whole session.
     pub rail: RailSelection,
     /// What each rail entry showed when the user last left it.
@@ -255,6 +258,7 @@ impl AppState {
             space_room: None,
             session_expired: false,
             spaces: Vec::new(),
+            space_order: Vec::new(),
             rail: RailSelection::default(),
             rail_views: HashMap::new(),
             pending_room: None,
@@ -1166,8 +1170,11 @@ impl AppState {
                     self.threads = None;
                     self.sync_ringing(cx);
                 }
+                // Another account's order must not show for a moment.
+                self.space_order.clear();
                 if let SessionState::LoggedIn { user_id, .. } = &session {
                     self.session_expired = false;
+                    self.load_space_order(cx);
                     // Name, picture and name colour; the answer is applied
                     // below like any other profile.
                     self.request_profile(user_id.clone(), false, cx);
@@ -1176,6 +1183,7 @@ impl AppState {
                 self.report_idle(Instant::now(), cx);
             }
             CoreEvent::Sync(sync) => self.sync = sync,
+            CoreEvent::SpaceOrder(items) => self.space_order = items,
             CoreEvent::Spaces(spaces) => {
                 if !rail::is_valid(&self.rail, &spaces) {
                     self.rail = RailSelection::default();

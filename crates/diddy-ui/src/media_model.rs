@@ -115,6 +115,48 @@ pub fn safe_file_name(name: &str) -> String {
     }
 }
 
+/// The name a video gets in the folder the system's player opens it from:
+/// a tag from its source, so a second Play reuses the file and two videos
+/// with the same name do not overwrite each other, then the file's own name,
+/// with an extension from its type when it has none, since players go by it.
+pub fn playback_file_name(source_uri: &str, filename: &str, mimetype: Option<&str>) -> String {
+    // FNV-1a: stable across runs and platforms, unlike `DefaultHasher`.
+    let tag = source_uri
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let name: String = safe_file_name(filename).chars().take(100).collect();
+    let has_extension = name
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && (1..=5).contains(&ext.len()));
+    let extension = if has_extension {
+        None
+    } else {
+        video_extension(mimetype)
+    };
+    match extension {
+        Some(extension) => format!("{tag:016x}-{name}.{extension}"),
+        None => format!("{tag:016x}-{name}"),
+    }
+}
+
+/// The usual file extension of a video type.
+fn video_extension(mimetype: Option<&str>) -> Option<&'static str> {
+    let essence = mimetype?.split(';').next()?.trim().to_ascii_lowercase();
+    Some(match essence.as_str() {
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "video/x-matroska" => "mkv",
+        "video/ogg" => "ogv",
+        "video/x-msvideo" => "avi",
+        "video/3gpp" => "3gp",
+        "video/mpeg" => "mpeg",
+        _ => return None,
+    })
+}
+
 /// The picture file extensions we offer a thumbnail for when staging a file.
 pub fn is_previewable_image(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
@@ -169,6 +211,42 @@ mod tests {
             spoiler: None,
             voice: None,
         }
+    }
+
+    #[test]
+    fn a_video_to_play_keeps_its_name_behind_a_tag_from_its_source() {
+        let name = playback_file_name("mxc://x/a", "Holiday.mp4", Some("video/mp4"));
+        assert!(name.ends_with("-Holiday.mp4"));
+        assert_eq!(name.len(), 16 + 1 + "Holiday.mp4".len());
+        // The same source gives the same file, another source another one.
+        assert_eq!(
+            name,
+            playback_file_name("mxc://x/a", "Holiday.mp4", Some("video/mp4"))
+        );
+        assert_ne!(
+            name,
+            playback_file_name("mxc://x/b", "Holiday.mp4", Some("video/mp4"))
+        );
+    }
+
+    #[test]
+    fn a_video_without_an_extension_gets_one_from_its_type() {
+        assert!(
+            playback_file_name("mxc://x/a", "clip", Some("video/webm")).ends_with("-clip.webm")
+        );
+        assert!(
+            playback_file_name("mxc://x/a", "clip", Some("video/QuickTime; codecs=x"))
+                .ends_with("-clip.mov")
+        );
+        assert!(
+            playback_file_name("mxc://x/a", "clip", Some("video/x-unknown")).ends_with("-clip")
+        );
+        assert!(playback_file_name("mxc://x/a", "clip", None).ends_with("-clip"));
+        // Folders in the name and hidden-file dots are dropped.
+        assert!(
+            playback_file_name("mxc://x/a", "../../.secret.mp4", None).ends_with("-secret.mp4")
+        );
+        assert!(playback_file_name("mxc://x/a", "", Some("video/mp4")).ends_with("-download.mp4"));
     }
 
     #[test]
