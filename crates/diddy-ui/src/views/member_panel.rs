@@ -152,8 +152,16 @@ impl MemberPanel {
                         let user_id = member.user_id.clone();
                         let tooltip = SharedString::from(user_id.clone());
                         state.update(cx, |state, cx| state.ensure_profile(&user_id, cx));
-                        let name_style =
-                            super::styled_name::name_style_of(state.read(cx).profile(&user_id), cx);
+                        let profile = state.read(cx).profile(&user_id);
+                        let name_style = super::styled_name::name_style_of(profile, cx);
+                        let plate = super::profile_decor::nameplate_of(profile, cx).map(|plate| {
+                            super::profile_decor::nameplate_backdrop(
+                                &plate,
+                                theme.sidebar,
+                                px(0.),
+                                cx,
+                            )
+                        });
                         let presence = state
                             .read(cx)
                             .presences
@@ -183,6 +191,8 @@ impl MemberPanel {
                             .cursor_pointer()
                             .hover(|el| el.bg(theme.list_hover))
                             .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
+                            .when(plate.is_some(), |el| el.relative().overflow_hidden())
+                            .children(plate)
                             .child(avatar)
                             .child(
                                 div()

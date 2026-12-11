@@ -1046,6 +1046,19 @@ impl Sidebar {
         } else {
             FontWeight::MEDIUM
         };
+        // The DM partner's nameplate behind the row.
+        let plate = room
+            .dm_user_id
+            .as_ref()
+            .filter(|_| room.is_direct)
+            .and_then(|user_id| {
+                self.state
+                    .update(cx, |state, cx| state.ensure_profile(user_id, cx));
+                super::profile_decor::nameplate_of(self.state.read(cx).profile(user_id), cx)
+            })
+            .map(|plate| {
+                super::profile_decor::nameplate_backdrop(&plate, theme.sidebar, radius::ROW, cx)
+            });
         let leading = if room.is_direct {
             let seed = room.dm_user_id.clone().unwrap_or_else(|| room.id.clone());
             // The partner's presence, ringed in the room list's tone (the
@@ -1102,6 +1115,8 @@ impl Sidebar {
             } else {
                 theme.foreground.opacity(0.65)
             })
+            .when(plate.is_some(), |el| el.relative().overflow_hidden())
+            .children(plate)
             .child(leading)
             .child(div().flex_1().min_w_0().truncate().child(title))
             .when(!options, |el| {

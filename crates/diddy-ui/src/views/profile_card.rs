@@ -14,18 +14,19 @@ mod modules;
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use diddy_core::{Badge, MemberModeration, Presence, UserProfile, UserRef};
 use gpui::prelude::*;
 use gpui::{
     Anchor, AnyElement, App, ClipboardItem, ElementId, Entity, EventEmitter, FocusHandle,
     FontWeight, Hsla, Image, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point, SharedString,
-    Window, anchored, deferred, div, img, linear_color_stop, linear_gradient, point, px,
+    Task, Window, anchored, deferred, div, img, linear_color_stop, linear_gradient, point, px,
 };
 
 use self::dialogs::CardDialog;
 use self::modules::{ModuleData, TabHandler, card_modules};
+use super::profile_decor::{decor_prefs, effect_overlay, frame_room, framed};
 use super::styled_name::{name_style_of, styled_name};
 use crate::components::{Avatar, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -37,6 +38,7 @@ use crate::profile_model::{name_color, parse_color, presence_label, shown_presen
 use crate::rail::RailSelection;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
+use diddy_core::profile_decor::{fit_card_width, profile_effect, profile_frame};
 use diddy_core::profile_layout::{
     CardLayout, CardTab, CardTheme, card_layout, hero_size, meta_chips, shown_layout,
     visible_modules,
@@ -419,6 +421,10 @@ pub struct ProfileCard {
     large: bool,
     /// The open tab of the tabs layout.
     tab: Option<CardTab>,
+    /// When the card opened: uploaded effect layers are timed from here.
+    opened_at: Instant,
+    /// Redraws the card when an effect layer comes or goes.
+    effect_tick: Option<Task<()>>,
 }
 
 impl EventEmitter<ProfileCardEvent> for ProfileCard {}
@@ -479,6 +485,8 @@ impl ProfileCard {
             error: None,
             large: false,
             tab: None,
+            opened_at: Instant::now(),
+            effect_tick: None,
         };
         this.load_moderation(cx);
         if !own {
@@ -698,6 +706,17 @@ impl ProfileCard {
         cx.notify();
     }
 
+    /// Redraws the card in `ms`, when an effect layer comes or goes.
+    fn schedule_effect(&mut self, ms: Option<f64>, cx: &mut Context<Self>) {
+        self.effect_tick = ms.map(|ms| {
+            let wait = Duration::from_secs_f64((ms + 1.).max(16.) / 1000.);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+        });
+    }
+
     /// Turns the popover into the large profile window.
     fn open_large(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.large = true;
@@ -872,8 +891,22 @@ impl Render for ProfileCard {
             cx,
         );
         let viewport = window.viewport_size();
-        let max_height = viewport.height - px(2. * WINDOW_MARGIN);
         let accent = accent_of(profile.as_deref()).map(|(accent, _)| accent);
+        let diddy = profile.as_deref().and_then(|p| p.diddy.as_ref());
+        let prefs = decor_prefs(cx);
+        let frame = profile_frame(diddy).filter(|_| prefs.frames);
+        let available = f32::from(viewport.width) - 2. * WINDOW_MARGIN;
+        let preferred = if self.large {
+            LARGE_CARD_WIDTH
+        } else {
+            CARD_WIDTH
+        };
+        let width = match &frame {
+            Some(frame) => fit_card_width(preferred, available, frame.geometry()),
+            None => preferred.min(available),
+        };
+        let room = frame_room(frame.as_ref(), width);
+        let max_height = viewport.height - px(2. * WINDOW_MARGIN + room.top + room.bottom);
 
         let surface = v_flex()
             .id("profile-card")
@@ -885,12 +918,7 @@ impl Render for ProfileCard {
                 }
             }))
             .occlude()
-            .w(px(if self.large {
-                LARGE_CARD_WIDTH
-            } else {
-                CARD_WIDTH
-            }))
-            .max_w(viewport.width - px(2. * WINDOW_MARGIN))
+            .w(px(width))
             .max_h(max_height)
             .overflow_y_scroll()
             .rounded_lg()
@@ -904,6 +932,21 @@ impl Render for ProfileCard {
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.click_outside(cx)))
             .child(body);
+        let effect = profile_effect(diddy).map(|effect| {
+            let elapsed = self.opened_at.elapsed().as_secs_f64() * 1000.;
+            effect_overlay(&effect, width, elapsed, cx)
+        });
+        self.schedule_effect(effect.as_ref().and_then(|e| e.next_change_in), cx);
+        let surface = div()
+            .relative()
+            .flex_none()
+            .child(surface)
+            .children(effect.map(|effect| effect.element))
+            .into_any_element();
+        let surface = match &frame {
+            Some(frame) => framed(surface, frame, width, cx),
+            None => surface,
+        };
 
         let card = if self.large {
             // Centred over a dimmed window; a click on the dim closes it.

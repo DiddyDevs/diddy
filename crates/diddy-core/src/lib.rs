@@ -40,6 +40,7 @@ pub mod planned;
 pub mod polls;
 pub mod presence;
 pub mod profile;
+pub mod profile_decor;
 pub mod profile_layout;
 pub mod room_access;
 pub mod room_address;

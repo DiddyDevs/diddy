@@ -30,6 +30,7 @@ mod page_kit;
 mod poll_card;
 mod poll_dialog;
 mod profile_card;
+pub mod profile_decor;
 mod quick_search;
 mod reaction_viewer;
 mod register;
