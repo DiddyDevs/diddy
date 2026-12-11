@@ -764,6 +764,7 @@ impl ThreadPanel {
                 .child(
                     Avatar::new(event.sender.name.clone())
                         .seed(event.sender.id.clone())
+                        .place(crate::avatar_motion_model::AvatarPlace::Chat)
                         .image(event.sender.avatar_url.clone())
                         .size(AVATAR_SIZE),
                 ),

@@ -130,18 +130,6 @@ pub fn hint(cx: &App, text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-/// Under settings that are kept in `settings.json` but that nothing follows
-/// yet; `what` names them ("These options are").
-pub fn not_applied(cx: &App, what: &str) -> AnyElement {
-    hint(
-        cx,
-        format!(
-            "{what} saved, but not applied yet (#{}).",
-            diddy_core::planned::issue::STORED_SETTINGS
-        ),
-    )
-}
-
 /// A title with an optional description on the left and a control on the
 /// right (`InsetRow`).
 pub fn row(
