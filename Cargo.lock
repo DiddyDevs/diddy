@@ -1943,12 +1943,14 @@ dependencies = [
  "html5ever 0.27.0",
  "image",
  "markup5ever_rcdom",
+ "notify-rust",
  "serde",
  "serde_json",
  "syntect",
  "tempfile",
  "tracing",
  "unicode-segmentation",
+ "zbus 5.19.0",
 ]
 
 [[package]]
