@@ -27,6 +27,7 @@ use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
 mod autocomplete;
+mod commands;
 mod custom_emoji;
 mod drafts;
 mod drop_overlay;
@@ -108,6 +109,8 @@ pub struct Workspace {
     readers_open: bool,
     /// Takes the keys no field wants, to start writing or mark the room read.
     focus_handle: gpui::FocusHandle,
+    /// Slash commands that act on rooms, and the bot commands of the `!` menu.
+    slash: commands::SlashUi,
     /// The Send Later menu and dialog, and the bar of scheduled messages.
     send_later: send_later::SendLaterUi,
     /// What stands in place of the composer in a replaced or read-only room.
@@ -326,6 +329,7 @@ impl Workspace {
             drafts_generation: 0,
             readers_open: false,
             focus_handle,
+            slash: commands::SlashUi::default(),
             send_later,
             room_bars: Default::default(),
             onboarding: cx.new(|cx| OnboardingGuide::new(window, cx)),
@@ -467,7 +471,10 @@ impl Workspace {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.send_attachments(window, cx) || self.send_in_mode(window, cx) {
+        if self.send_attachments(window, cx)
+            || self.run_slash_command(window, cx)
+            || self.send_in_mode(window, cx)
+        {
             return;
         }
         let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
@@ -910,7 +917,11 @@ impl Workspace {
                             .id("composer-notice")
                             .mt(px(4.))
                             .text_size(px(font_size::CAPTION))
-                            .text_color(theme.danger)
+                            .text_color(if self.slash.is_success(&notice) {
+                                theme.muted_foreground
+                            } else {
+                                theme.danger
+                            })
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.notice = None;
@@ -1108,6 +1119,7 @@ impl Render for Workspace {
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
             .children(self.render_readers_dialog(cx))
+            .children(self.render_command_dialog(cx))
             .children(self.render_report_dialog(cx))
             .children(self.render_source_dialog(cx))
             .children(self.send_later_dialog())
