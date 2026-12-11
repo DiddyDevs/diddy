@@ -325,6 +325,10 @@ pub struct Settings {
     // Developer and updates
     pub developer_tools: bool,
     pub check_updates_at_start: bool,
+    /// GitHub `owner/name` that publishes the releases; empty means Diddy's own.
+    pub update_repository: String,
+    /// The release the user chose not to be offered again.
+    pub skipped_update_version: String,
     /// Share theme, layout and similar settings between devices through
     /// account data.
     pub sync_settings: bool,
@@ -395,6 +399,8 @@ impl Default for Settings {
             explore_servers: Vec::new(),
             developer_tools: false,
             check_updates_at_start: true,
+            update_repository: String::new(),
+            skipped_update_version: String::new(),
             sync_settings: false,
         }
     }
@@ -747,6 +753,8 @@ mod tests {
             agent_voice_mute: AgentMute::FullMute,
             background_file: Some("/pictures/wall.png".into()),
             check_updates_at_start: false,
+            update_repository: "owner/fork".into(),
+            skipped_update_version: "1.5.1".into(),
             folded_categories: BTreeMap::from([(
                 "@a:x".to_owned(),
                 vec!["home|room".to_owned(), "!s|!sub".to_owned()],

@@ -53,6 +53,7 @@ mod text_viewer;
 mod thread_list;
 mod thread_panel;
 mod timeline;
+pub(crate) mod titlebar;
 mod toasts;
 pub(crate) mod update_banner;
 mod user_menu;

@@ -1,16 +1,18 @@
-//! Discover stable GitHub releases independently of the Matrix session.
+//! Discover stable GitHub releases independently of the Matrix session: the
+//! highest stable release of a configurable repository, checked hourly.
 
 mod install;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
 use reqwest::Client;
 use semver::Version;
 use serde::Deserialize;
+use tokio::sync::Notify;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::CoreEvent;
@@ -19,8 +21,16 @@ pub use install::UpdateOutcome;
 pub(crate) use install::install;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The repository that publishes Diddy's releases, used while none is set.
+pub const DEFAULT_REPOSITORY: &str = "DiddyDevs/diddy";
+/// Where installable assets come from. Only releases of the default repository
+/// are installed in place; any other repository only links to its release page.
 const RELEASES: &str = "https://github.com/DiddyDevs/diddy/releases";
-const LATEST: &str = "https://api.github.com/repos/DiddyDevs/diddy/releases/latest";
+/// How often the releases are looked up. Hourly stays far below GitHub's limit
+/// of 60 unauthenticated requests per hour.
+const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
+const RELEASE_LIST_SIZE: u8 = 30;
 const CHECKSUMS: &str = "SHA256SUMS";
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -79,17 +89,40 @@ struct ReleaseAsset {
 }
 
 impl Release {
-    fn update_for(&self, current: &str, strategy: &InstallStrategy) -> Option<CoreEvent> {
+    /// The update this release offers over `current`, if any. Installable
+    /// assets are only offered for the default repository.
+    fn update_for(
+        &self,
+        current: &str,
+        strategy: &InstallStrategy,
+        repository: &str,
+    ) -> Option<CoreEvent> {
+        let version = self.stable_version()?;
+        if version
+            .cmp_precedence(&Version::parse(current).ok()?)
+            .is_le()
+        {
+            return None;
+        }
+        let asset = repository
+            .eq_ignore_ascii_case(DEFAULT_REPOSITORY)
+            .then(|| self.asset_for(&version, strategy))
+            .flatten();
+        Some(CoreEvent::UpdateAvailable {
+            version: version.to_string(),
+            notes_url: format!("{}/tag/{}", releases_page_url(repository), self.tag_name),
+            asset,
+        })
+    }
+
+    /// The version of a published stable release; drafts, pre-releases and tags
+    /// that are not versions give `None`.
+    fn stable_version(&self) -> Option<Version> {
         if self.draft || self.prerelease {
             return None;
         }
-        let version = newer_stable_version(current, &self.tag_name)?;
-        let asset = self.asset_for(&version, strategy);
-        Some(CoreEvent::UpdateAvailable {
-            version: version.to_string(),
-            notes_url: format!("{RELEASES}/tag/{}", self.tag_name),
-            asset,
-        })
+        let version = Version::parse(self.tag_name.strip_prefix('v').unwrap_or(&self.tag_name));
+        version.ok().filter(|version| version.pre.is_empty())
     }
 
     fn asset_for(&self, version: &Version, strategy: &InstallStrategy) -> Option<UpdateAsset> {
@@ -106,10 +139,96 @@ impl Release {
     }
 }
 
-fn newer_stable_version(current: &str, tag: &str) -> Option<Version> {
-    let current = Version::parse(current).ok()?;
-    let latest = Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()?;
-    (latest.pre.is_empty() && latest.cmp_precedence(&current).is_gt()).then_some(latest)
+/// The release with the highest stable version, not the one GitHub flags as
+/// latest: that flag can lag behind or sit on an older release.
+fn highest_release(releases: &[Release]) -> Option<&Release> {
+    releases
+        .iter()
+        .filter_map(|release| Some((release.stable_version()?, release)))
+        .max_by(|(a, _), (b, _)| a.cmp_precedence(b))
+        .map(|(_, release)| release)
+}
+
+/// "owner/name" as GitHub allows it.
+pub fn is_valid_repository(repository: &str) -> bool {
+    let Some((owner, name)) = repository.trim().split_once('/') else {
+        return false;
+    };
+    let owner_ok = (1..=39).contains(&owner.len())
+        && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !owner.starts_with('-');
+    let name_ok = (1..=100).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        && !matches!(name, "." | "..");
+    owner_ok && name_ok
+}
+
+/// The trimmed repository when it is valid, otherwise the default.
+pub fn effective_repository(repository: &str) -> String {
+    if is_valid_repository(repository) {
+        repository.trim().to_owned()
+    } else {
+        DEFAULT_REPOSITORY.to_owned()
+    }
+}
+
+fn releases_page_url(repository: &str) -> String {
+    format!("https://github.com/{repository}/releases")
+}
+
+fn releases_api_url(repository: &str) -> String {
+    format!("https://api.github.com/repos/{repository}/releases?per_page={RELEASE_LIST_SIZE}")
+}
+
+/// Whether the user chose to skip `version`; a leading `v` does not matter.
+pub fn is_skipped(version: &str, skipped: &str) -> bool {
+    let bare = |version: &str| version.trim().trim_start_matches('v').to_owned();
+    !skipped.trim().is_empty() && bare(version) == bare(skipped)
+}
+
+/// What the update checker reads: switched by the settings while it runs.
+pub(crate) struct Config {
+    enabled: AtomicBool,
+    repository: Mutex<String>,
+    /// Wakes the checker when a look is due before the next hourly one.
+    recheck: Notify,
+}
+
+impl Config {
+    pub(crate) fn new() -> Self {
+        Self {
+            enabled: AtomicBool::new(true),
+            repository: Mutex::new(DEFAULT_REPOSITORY.to_owned()),
+            recheck: Notify::new(),
+        }
+    }
+
+    /// The first look is delayed, so switching it off right after the start
+    /// already prevents it.
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        if !self.enabled.swap(enabled, Ordering::Relaxed) && enabled {
+            self.recheck.notify_one();
+        }
+    }
+
+    /// An invalid repository falls back to the default.
+    pub(crate) fn set_repository(&self, repository: &str) {
+        let repository = effective_repository(repository);
+        let mut current = self.repository.lock().unwrap_or_else(|e| e.into_inner());
+        if *current != repository {
+            *current = repository;
+            self.recheck.notify_one();
+        }
+    }
+
+    fn repository(&self) -> String {
+        self.repository
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 }
 
 fn http_client() -> Result<Client> {
@@ -121,7 +240,7 @@ fn http_client() -> Result<Client> {
         .build()?)
 }
 
-pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, enabled: Arc<AtomicBool>) {
+pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<Config>) {
     if std::env::var_os("DIDDY_NO_UPDATE_CHECK").is_some_and(|value| value == "1") {
         return;
     }
@@ -137,22 +256,25 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, enabled: Arc
         std::env::consts::ARCH,
         std::env::var_os("APPIMAGE").map(PathBuf::from),
     );
-    let mut checks = time::interval_at(
-        Instant::now() + Duration::from_secs(30),
-        Duration::from_secs(6 * 60 * 60),
-    );
+    let mut checks = time::interval_at(Instant::now() + FIRST_CHECK_DELAY, CHECK_INTERVAL);
     checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        checks.tick().await;
+        tokio::select! {
+            _ = checks.tick() => {}
+            () = config.recheck.notified() => {}
+        }
         if events.is_closed() {
             break;
         }
-        if !enabled.load(Ordering::Relaxed) {
+        if !config.enabled.load(Ordering::Relaxed) {
             continue;
         }
-        match latest_release(&client).await {
-            Ok(release) => {
-                if let Some(event) = release.update_for(VERSION, &strategy) {
+        let repository = config.repository();
+        match releases(&client, &repository).await {
+            Ok(releases) => {
+                let update = highest_release(&releases)
+                    .and_then(|release| release.update_for(VERSION, &strategy, &repository));
+                if let Some(event) = update {
                     let _ = events.try_send(event);
                 }
             }
@@ -163,9 +285,9 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, enabled: Arc
     }
 }
 
-async fn latest_release(client: &Client) -> reqwest::Result<Release> {
+async fn releases(client: &Client, repository: &str) -> reqwest::Result<Vec<Release>> {
     client
-        .get(LATEST)
+        .get(releases_api_url(repository))
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .timeout(METADATA_TIMEOUT)
         .send()
@@ -179,6 +301,14 @@ async fn latest_release(client: &Client) -> reqwest::Result<Release> {
 mod tests {
     use super::*;
 
+    fn offered(current: &str, tag: &str) -> bool {
+        let mut release = release(&[]);
+        release.tag_name = tag.into();
+        release
+            .update_for(current, &InstallStrategy::ReleasePage, DEFAULT_REPOSITORY)
+            .is_some()
+    }
+
     #[test]
     fn compares_stable_versions_by_semver_precedence() {
         for (current, tag, newer) in [
@@ -191,8 +321,106 @@ mod tests {
             ("2.0.0-rc.1", "v2.0.0", true),
             ("1.2.3", "latest", false),
         ] {
-            assert_eq!(newer_stable_version(current, tag).is_some(), newer, "{tag}");
+            assert_eq!(offered(current, tag), newer, "{tag}");
         }
+    }
+
+    #[test]
+    fn picks_the_highest_stable_release_of_the_list() {
+        let tagged = |tag: &str, draft: bool, prerelease: bool| Release {
+            tag_name: tag.into(),
+            draft,
+            prerelease,
+            assets: Vec::new(),
+        };
+        let list = [
+            tagged("v1.9.0", false, false),
+            tagged("v1.10.0", false, false),
+            tagged("v1.11.0", true, false),
+            tagged("v2.0.0-rc.1", false, false),
+            tagged("v2.0.0", false, true),
+            tagged("nightly", false, false),
+            tagged("v1.2.0", false, false),
+        ];
+        assert_eq!(highest_release(&list).unwrap().tag_name, "v1.10.0");
+        assert!(highest_release(&list[2..6]).is_none());
+        assert!(highest_release(&[]).is_none());
+    }
+
+    #[test]
+    fn validates_and_defaults_the_repository() {
+        for valid in ["DiddyDevs/diddy", " owner/name.v2_x ", "a/b", "a-b/.github"] {
+            assert!(is_valid_repository(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "diddy",
+            "/diddy",
+            "owner/",
+            "owner/..",
+            "owner/.",
+            "-owner/name",
+            "owner/na me",
+            "owner/name/extra",
+            "owner/na?me",
+            "https://github.com/owner/name",
+        ] {
+            assert!(!is_valid_repository(invalid), "{invalid}");
+        }
+        assert!(!is_valid_repository(&format!("{}/x", "a".repeat(40))));
+        assert_eq!(effective_repository(" owner/name "), "owner/name");
+        assert_eq!(effective_repository("nonsense"), DEFAULT_REPOSITORY);
+        assert_eq!(effective_repository(""), DEFAULT_REPOSITORY);
+    }
+
+    #[test]
+    fn builds_the_urls_of_a_repository() {
+        assert_eq!(
+            releases_api_url("owner/name"),
+            "https://api.github.com/repos/owner/name/releases?per_page=30"
+        );
+        assert_eq!(
+            releases_page_url("owner/name"),
+            "https://github.com/owner/name/releases"
+        );
+    }
+
+    #[test]
+    fn skips_only_the_chosen_version() {
+        assert!(is_skipped("1.5.1", "1.5.1"));
+        assert!(is_skipped("1.5.1", " v1.5.1 "));
+        assert!(!is_skipped("1.5.2", "1.5.1"));
+        assert!(!is_skipped("1.5.1", ""));
+        assert!(!is_skipped("", ""));
+    }
+
+    #[test]
+    fn config_wakes_the_checker_only_when_a_look_is_due() {
+        let config = Config::new();
+        let woken = |config: &Config| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    time::timeout(Duration::from_millis(20), config.recheck.notified())
+                        .await
+                        .is_ok()
+                })
+        };
+        config.set_repository("DiddyDevs/diddy");
+        config.set_repository("not a repository");
+        config.set_enabled(true);
+        assert!(!woken(&config));
+        config.set_repository("owner/name");
+        assert_eq!(config.repository(), "owner/name");
+        assert!(woken(&config));
+        config.set_enabled(false);
+        assert!(!woken(&config));
+        config.set_enabled(true);
+        assert!(woken(&config));
+        config.set_repository("");
+        assert_eq!(config.repository(), DEFAULT_REPOSITORY);
     }
 
     #[test]
@@ -268,9 +496,32 @@ mod tests {
         );
         release.assets.pop();
         assert!(matches!(
-            release.update_for("1.0.0", &InstallStrategy::MacDiskImage),
+            release.update_for("1.0.0", &InstallStrategy::MacDiskImage, DEFAULT_REPOSITORY),
             Some(CoreEvent::UpdateAvailable { asset: None, .. }),
         ));
+    }
+
+    #[test]
+    fn other_repositories_only_link_to_their_release_page() {
+        let release = release(&["Diddy-1.10.0-macos-arm64.dmg", CHECKSUMS]);
+        let strategy = InstallStrategy::MacDiskImage;
+        let Some(CoreEvent::UpdateAvailable { asset, .. }) =
+            release.update_for("1.0.0", &strategy, "diddydevs/DIDDY")
+        else {
+            panic!("an update is offered");
+        };
+        assert!(asset.is_some());
+        let Some(CoreEvent::UpdateAvailable {
+            asset, notes_url, ..
+        }) = release.update_for("1.0.0", &strategy, "owner/fork")
+        else {
+            panic!("an update is offered");
+        };
+        assert!(asset.is_none());
+        assert_eq!(
+            notes_url,
+            "https://github.com/owner/fork/releases/tag/v1.10.0"
+        );
     }
 
     #[test]
@@ -279,14 +530,14 @@ mod tests {
         release.draft = true;
         assert!(
             release
-                .update_for("1.0.0", &InstallStrategy::ReleasePage)
+                .update_for("1.0.0", &InstallStrategy::ReleasePage, DEFAULT_REPOSITORY)
                 .is_none()
         );
         release.draft = false;
         release.prerelease = true;
         assert!(
             release
-                .update_for("1.0.0", &InstallStrategy::ReleasePage)
+                .update_for("1.0.0", &InstallStrategy::ReleasePage, DEFAULT_REPOSITORY)
                 .is_none()
         );
     }

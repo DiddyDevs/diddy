@@ -67,7 +67,7 @@ use std::path::PathBuf;
 
 use diddy_core::{Core, CoreEvent};
 use gpui::prelude::*;
-use gpui::{App, TitlebarOptions, WindowOptions};
+use gpui::{App, WindowOptions};
 
 pub use assets::DiddyAssets;
 pub use state::AppState;
@@ -168,10 +168,9 @@ pub fn open_main_window(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(window_bounds::initial(cx)),
         window_min_size: Some(window_bounds::min_size()),
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            ..Default::default()
-        }),
+        titlebar: Some(views::titlebar::options(title.into())),
+        // The title bar's drag row moves the window itself (macOS only).
+        app_owns_titlebar_drag: views::titlebar::OVERLAY,
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };
@@ -203,6 +202,7 @@ pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::setting
         settings.send_read_receipts,
     );
     core.set_update_checks(settings.check_updates_at_start);
+    core.set_update_repository(&settings.update_repository);
     core.set_show_options_rooms(settings.developer_tools);
     core.set_call_voice_settings(settings.voice());
     core.set_call_share_system_sound(settings.share_system_sound);

@@ -144,7 +144,7 @@ struct Inner {
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
     /// Read by the update watcher before every check.
-    update_checks: Arc<AtomicBool>,
+    update_checks: Arc<update::Config>,
     /// See [`Core::set_show_options_rooms`].
     show_options_rooms: AtomicBool,
     calls: crate::call::Calls,
@@ -209,7 +209,7 @@ impl Core {
             .build()
             .context("failed to start the Tokio runtime")?;
         let (events, receiver) = async_channel::unbounded();
-        let update_checks = Arc::new(AtomicBool::new(true));
+        let update_checks = Arc::new(update::Config::new());
         runtime.spawn(update::watch(events.clone(), update_checks.clone()));
         let core = Self {
             inner: Arc::new(Inner {
@@ -249,7 +249,13 @@ impl Core {
     /// Whether Diddy looks for newer releases. The first look is delayed, so
     /// switching it off right after the start already prevents it.
     pub fn set_update_checks(&self, enabled: bool) {
-        self.inner.update_checks.store(enabled, Ordering::Relaxed);
+        self.inner.update_checks.set_enabled(enabled);
+    }
+
+    /// The GitHub `owner/name` that publishes the releases; empty or invalid
+    /// means Diddy's own. A change is looked up right away.
+    pub fn set_update_repository(&self, repository: &str) {
+        self.inner.update_checks.set_repository(repository);
     }
 
     /// Without typing notices only "stopped typing" is still sent, so nobody

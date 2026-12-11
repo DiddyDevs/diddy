@@ -22,6 +22,7 @@ use crate::components::{
 };
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
+use crate::settings as prefs;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
@@ -1069,10 +1070,13 @@ impl Render for Workspace {
                 .child("Your session has expired. Sign out and sign in again.")
         });
         let sync = super::sync_banner::render(&self.state.read(cx).sync, cx);
-        let notices = sync
-            .into_iter()
-            .chain(expired)
-            .chain(super::update_banner::render(&self.state, cx));
+        let notices = sync.into_iter().chain(expired);
+        let update_card = super::update_banner::render(&self.state, cx);
+        // macOS: the row under the traffic lights that drags the window.
+        let title = prefs::current(cx)
+            .dynamic_page_title
+            .then(|| crate::desktop::current_window_title(cx));
+        let titlebar = super::titlebar::row(title, cx);
         let page = self.page_view(cx);
         let members_fit = header::members_fit(window.viewport_size().width.into());
         // A lobby has the members drawer beside it, like a room.
@@ -1093,6 +1097,7 @@ impl Render for Workspace {
             })
             .capture_key_up(|event, _, cx| crate::push_to_talk::key_up(event, cx))
             .on_modifiers_changed(|event, _, cx| crate::push_to_talk::modifiers_changed(event, cx))
+            .children(titlebar)
             .children(notices)
             .child(
                 h_flex()
@@ -1133,6 +1138,7 @@ impl Render for Workspace {
                     ),
             )
             .children(super::incoming_call::render(&self.state, cx))
+            .children(update_card)
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))
             .children(self.render_send_menu(cx))
