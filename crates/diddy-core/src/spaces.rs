@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::child_order::{ChildOrder, sort_children};
 use crate::events::SpaceSummary;
 
 /// A joined space and the children it advertises, as read from its state.
@@ -23,6 +24,8 @@ pub struct RawChild {
     pub id: String,
     /// The `order` of the `m.space.child` event.
     pub order: Option<String>,
+    /// When the `m.space.child` event was sent, in milliseconds.
+    pub sent: u64,
 }
 
 /// Builds the joined spaces with ordered children and cleaned-up parents.
@@ -50,11 +53,24 @@ pub fn build_spaces(raw: Vec<RawSpace>, rooms: &HashSet<String>) -> Vec<SpaceSum
                     && (rooms.contains(&child.id) || space_ids.contains(child.id.as_str()))
             })
             .collect();
-        // Children with an order come first (spec: "rooms with no order come
-        // last"); ties and the unordered rest fall back to the room id.
-        kept.sort_by(|a, b| {
-            (a.order.is_none(), &a.order, &a.id).cmp(&(b.order.is_none(), &b.order, &b.id))
-        });
+        // The order every client uses ([`sort_children`]): a valid `order`
+        // first, the rest by when they were added, ties by room id.
+        let mut orders: Vec<ChildOrder> = kept
+            .iter()
+            .map(|child| ChildOrder {
+                id: child.id.clone(),
+                order: child.order.clone(),
+                sent: child.sent,
+            })
+            .collect();
+        sort_children(&mut orders);
+        let rank: HashMap<&str, usize> = orders
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(rank, child)| (child.id.as_str(), rank))
+            .collect();
+        kept.sort_by_key(|child| rank[child.id.as_str()]);
         let mut seen = HashSet::new();
         children.insert(
             space.id.as_str(),
@@ -186,6 +202,14 @@ mod tests {
         RawChild {
             id: id.into(),
             order: order.map(Into::into),
+            sent: 0,
+        }
+    }
+
+    fn added(id: &str, order: Option<&str>, sent: u64) -> RawChild {
+        RawChild {
+            sent,
+            ..child(id, order)
         }
     }
 
@@ -222,6 +246,36 @@ mod tests {
             &rooms(&["!z", "!b", "!a", "!c"]),
         );
         assert_eq!(get(&spaces, "!s").children, ["!c", "!b", "!a", "!z"]);
+    }
+
+    #[test]
+    fn unordered_children_follow_by_when_they_were_added() {
+        // Like the previous client: rooms without an order in the order the
+        // space got them, not by their random ids.
+        let spaces = build_spaces(
+            vec![space(
+                "!s",
+                vec![
+                    added("!fahren", None, 50),
+                    added("!looks", None, 40),
+                    added("!call2", None, 20),
+                    added("!chat", None, 30),
+                    added("!call1", None, 10),
+                    added("!bots", None, 60),
+                    added("!pinned", Some("a"), 70),
+                    added("!bad", Some("\u{7f}"), 5),
+                ],
+            )],
+            &rooms(&[
+                "!fahren", "!looks", "!call2", "!chat", "!call1", "!bots", "!pinned", "!bad",
+            ]),
+        );
+        assert_eq!(
+            get(&spaces, "!s").children,
+            [
+                "!pinned", "!bad", "!call1", "!call2", "!chat", "!looks", "!fahren", "!bots"
+            ]
+        );
     }
 
     #[test]
