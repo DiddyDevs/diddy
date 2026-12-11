@@ -293,6 +293,9 @@ pub struct Settings {
     pub noise_suppression: bool,
     pub voice_processing: bool,
     pub automatic_mic_volume: bool,
+    /// A screen share sends what the computer plays too, without Diddy's own
+    /// sound.
+    pub share_system_sound: bool,
     pub input_mode: InputMode,
     /// Push-to-talk key as `ctrl+shift+space`; empty while none is set.
     pub push_to_talk_key: String,
@@ -376,6 +379,7 @@ impl Default for Settings {
             noise_suppression: true,
             voice_processing: false,
             automatic_mic_volume: true,
+            share_system_sound: true,
             input_mode: InputMode::default(),
             push_to_talk_key: String::new(),
             push_to_talk_release_ms: 250,

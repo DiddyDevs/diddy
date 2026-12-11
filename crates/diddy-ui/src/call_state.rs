@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use diddy_core::{
     CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallSessionView, CallStatus,
-    IncomingCall, IncomingCallKind,
+    IncomingCall, IncomingCallKind, SystemSoundState,
 };
 
 use crate::audio::AppSound;
@@ -418,6 +418,19 @@ pub fn leave_label(status: &CallStatus) -> &'static str {
     }
 }
 
+/// The line above the bar about the sound of our screen share, and whether it
+/// is a warning.
+pub fn system_sound_line(sound: &SystemSoundState) -> Option<(String, bool)> {
+    match sound {
+        SystemSoundState::Off => None,
+        SystemSoundState::Sharing => Some((
+            "Sharing your system sound (without Diddy itself)".to_owned(),
+            false,
+        )),
+        SystemSoundState::Failed(why) => Some((format!("Sharing without sound: {why}"), true)),
+    }
+}
+
 /// Somebody else's screen share, as the stage shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageShare {
@@ -566,6 +579,7 @@ mod tests {
             deafened: false,
             camera_on: false,
             screen_sharing: false,
+            system_sound: SystemSoundState::Off,
             watching: Default::default(),
             encrypted: true,
             participants: Vec::new(),
@@ -888,6 +902,18 @@ mod tests {
         assert_eq!(switch_sound(deaf, on), Some(AppSound::Undeafen));
         assert_eq!(switch_sound(deaf, muted), Some(AppSound::Undeafen));
         assert_eq!(switch_sound(on, on), None);
+    }
+
+    #[test]
+    fn the_call_says_whether_the_share_carries_sound() {
+        assert_eq!(system_sound_line(&SystemSoundState::Off), None);
+        let (text, warning) = system_sound_line(&SystemSoundState::Sharing).expect("a line");
+        assert_eq!(text, "Sharing your system sound (without Diddy itself)");
+        assert!(!warning);
+        let failed = SystemSoundState::Failed("No sound server.".into());
+        let (text, warning) = system_sound_line(&failed).expect("a line");
+        assert_eq!(text, "Sharing without sound: No sound server.");
+        assert!(warning);
     }
 
     #[test]

@@ -113,6 +113,7 @@ mod tests {
             deafened: false,
             camera_on: false,
             screen_sharing: false,
+            system_sound: Default::default(),
             watching: Default::default(),
             encrypted: true,
             participants,

@@ -187,6 +187,18 @@ pub struct ClipAudio {
     pub local_volume: u8,
 }
 
+/// The system sound of our own screen share.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SystemSoundState {
+    /// Not sharing, or sharing without it.
+    #[default]
+    Off,
+    /// The others hear what this computer plays, without Diddy itself.
+    Sharing,
+    /// It should be shared but could not be; carries why.
+    Failed(String),
+}
+
 /// Why a call ended, where the UI treats it specially ([`CallStatus::Ended`]).
 pub const CALL_DECLINED: &str = "The call was declined.";
 pub const CONNECTION_LOST: &str = "The connection to the call server was lost.";
@@ -200,6 +212,8 @@ pub struct CallSessionView {
     pub deafened: bool,
     pub camera_on: bool,
     pub screen_sharing: bool,
+    /// Whether the share carries the system sound.
+    pub system_sound: SystemSoundState,
     /// The members whose screen share we watch; everybody else's is not
     /// received.
     pub watching: HashSet<String>,

@@ -15,7 +15,8 @@ use matrix_rtc_call_sdk::Participant;
 use matrix_rtc_transport::{ConnectionState, MediaConstraints, MediaStreamKind, VideoDetail};
 
 use crate::view::{
-    CALL_DECLINED, CONNECTION_LOST, CallParticipant, CallSessionView, CallStatus, VideoStream,
+    CALL_DECLINED, CONNECTION_LOST, CallParticipant, CallSessionView, CallStatus, SystemSoundState,
+    VideoStream,
 };
 
 /// State that lives in the adapter, not in the SDK.
@@ -209,6 +210,7 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
         deafened: inputs.local.deafened,
         camera_on: ours.is_some_and(|p| p.camera_on),
         screen_sharing: ours.is_some_and(|p| p.screen_sharing),
+        system_sound: SystemSoundState::Off,
         watching: HashSet::new(),
         encrypted: inputs.encrypted,
         participants,
