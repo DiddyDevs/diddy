@@ -14,7 +14,6 @@ mod image_viewer;
 mod inbox;
 mod incoming_call;
 mod link_cards;
-mod listing;
 mod lobby;
 mod login;
 mod media_message;
