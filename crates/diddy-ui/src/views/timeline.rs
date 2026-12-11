@@ -322,7 +322,12 @@ impl TimelineView {
             if let Err(err) = request.await {
                 tracing::warn!("changing the pinned messages failed: {err:#}");
             }
-            this.update(cx, |this, cx| this.load_pinned(cx)).ok();
+            this.update(cx, |this, cx| {
+                this.load_pinned(cx);
+                // The header counts the pins.
+                cx.emit(MessageIntent::PinsChanged);
+            })
+            .ok();
         })
         .detach();
     }
