@@ -4,12 +4,13 @@
 
 use std::sync::Arc;
 
+use crate::theme::img;
 use diddy_core::{CallSessionView, CallStatus, UserRef, VideoSource};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, BoxShadow, DispatchPhase, FontWeight, ImageSource, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, Pixels, RenderImage, Window, canvas, div, img, point, px, relative,
-    rgb, rgba,
+    MouseMoveEvent, ObjectFit, Pixels, RenderImage, Window, canvas, div, point, px, relative, rgb,
+    rgba,
 };
 
 use super::widgets::shadow;

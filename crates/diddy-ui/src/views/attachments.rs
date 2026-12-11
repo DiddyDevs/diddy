@@ -6,12 +6,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::theme::img;
 use diddy_core::{AttachmentRequest, AttachmentSource, Mention, check_upload_size, format_size};
 use gpui::prelude::*;
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
     Image, ImageFormat, ImageSource, ObjectFit, PathPromptOptions, SharedString, Stateful, Window,
-    div, img, px, relative,
+    div, px, relative,
 };
 
 use crate::components::{Button, Tooltip, h_flex, icon, v_flex};

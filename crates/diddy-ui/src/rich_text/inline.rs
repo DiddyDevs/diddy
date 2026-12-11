@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use crate::theme::img;
 use diddy_core::{FetchFormat, MediaSourceRef};
 use gpui::prelude::*;
 use gpui::{
@@ -17,7 +18,7 @@ use gpui::{
     ElementId, FontWeight, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla,
     ImageSource, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, StrikethroughStyle,
-    StyledText, TextLayout, UnderlineStyle, Window, div, img, point, px, quad, size,
+    StyledText, TextLayout, UnderlineStyle, Window, div, point, px, quad, size,
 };
 
 use crate::media_cache;

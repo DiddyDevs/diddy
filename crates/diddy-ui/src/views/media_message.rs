@@ -5,11 +5,12 @@
 //! picture never makes the list jump. Videos and audio are shown as cards you
 //! can save: playback is not part of Diddy yet.
 
+use crate::theme::img;
 use diddy_core::{Caption, EventItem, MediaContent, MediaKind};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, ElementId, EventEmitter, FontWeight, ImageSource, MouseButton, ObjectFit,
-    SharedString, div, img, px,
+    SharedString, div, px,
 };
 
 use super::audio_player;
