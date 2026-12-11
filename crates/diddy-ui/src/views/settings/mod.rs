@@ -31,7 +31,7 @@ use gpui::{
 use self::kit::fs;
 use super::SecurityCenter;
 use super::call_devices::DevicePicker;
-use crate::components::{Alert, Button, InputEvent, TextInput, h_flex, icon, v_flex};
+use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::AppState;
@@ -138,7 +138,6 @@ pub struct SettingsView {
     focus: FocusHandle,
     page: Page,
     search: Entity<TextInput>,
-    confirm_logout: bool,
     /// The hotkey the next key press sets.
     pub(super) recording: Option<calls::HotkeyTarget>,
     /// Microphone, speakers and camera of calls.
@@ -215,7 +214,6 @@ impl SettingsView {
             focus: cx.focus_handle(),
             page: Page::Appearance,
             search,
-            confirm_logout: false,
             recording: None,
             devices: cx.new(DevicePicker::for_settings),
             notifications,
@@ -238,7 +236,6 @@ impl SettingsView {
     /// the data of the pages up to date.
     pub fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::Appearance;
-        self.confirm_logout = false;
         self.recording = None;
         self.about = about::AboutState::default();
         self.appearance.error = None;
@@ -300,10 +297,11 @@ impl SettingsView {
             || event.keystroke.modifiers.platform
             || event.keystroke.modifiers.alt;
         match key {
-            "escape" if self.confirm_logout => {
-                self.confirm_logout = false;
-                cx.notify();
-            }
+            // The logout alert closes before the settings do.
+            "escape"
+                if self
+                    .security
+                    .update(cx, |security, cx| security.cancel_logout(cx)) => {}
             "escape" if self.page == Page::Calls && self.soundboard.cancel_edit() => cx.notify(),
             "escape" => self.close(cx),
             // "/" jumps to the search field, unless something else is being typed in.
@@ -451,8 +449,8 @@ impl SettingsView {
                             .child(icon(Icon::Power, px(16.)))
                             .child(div().text_size(fs(13.)).child("Logout"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_logout = true;
-                                cx.notify();
+                                this.security
+                                    .update(cx, |security, cx| security.request_logout(cx));
                             })),
                     ),
             )
@@ -519,30 +517,6 @@ impl SettingsView {
             Page::Developer => (self.developer_page(window, cx), vec![]),
             Page::About => (self.about_page(window, cx), vec![]),
         }
-    }
-
-    fn logout_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
-        Alert::new("settings-logout-dialog", "Logout")
-            .text("You’re about to log out. Are you sure?")
-            .button(
-                Button::new("settings-logout-confirm", "Logout")
-                    .danger()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_logout = false;
-                        this.close(cx);
-                        this.security
-                            .update(cx, |security, cx| security.request_logout(cx));
-                    })),
-            )
-            .button(
-                Button::new("settings-logout-cancel", "Cancel")
-                    .secondary()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_logout = false;
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
     }
 }
 
@@ -631,7 +605,6 @@ impl Render for SettingsView {
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
             .child(panel)
-            .when(self.confirm_logout, |el| el.child(self.logout_dialog(cx)))
             // Dialogs of the security centre (verification, recovery) opened from the pages.
             .child(self.security.clone())
     }
