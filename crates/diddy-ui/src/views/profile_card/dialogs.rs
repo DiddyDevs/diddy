@@ -14,7 +14,7 @@ use gpui::{
 
 use super::ProfileCard;
 use crate::components::{Avatar, Button, InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
-use crate::profile_card_model::{RoomEntry, invite_candidates};
+use crate::profile_card_model::{AwaitedChange, RoomEntry, invite_candidates};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 use crate::timeline_model::{local_clock_label, local_day_label};
 
@@ -100,7 +100,7 @@ impl ProfileCard {
                 match result {
                     Ok(()) => {
                         this.dialog = None;
-                        this.load_moderation(cx);
+                        this.follow_change(AwaitedChange::after(action), cx);
                     }
                     Err(err) => {
                         if let Some(CardDialog::Moderate { busy, error, .. }) = &mut this.dialog {
@@ -161,7 +161,7 @@ impl ProfileCard {
             this.update(cx, |this, cx| {
                 this.notice_busy = false;
                 match result {
-                    Ok(()) => this.load_moderation(cx),
+                    Ok(()) => this.follow_change(AwaitedChange::after(action), cx),
                     Err(err) => this.error = Some(format!("{err:#}").into()),
                 }
                 cx.notify();
@@ -207,7 +207,7 @@ impl ProfileCard {
             this.update(cx, |this, cx| {
                 this.power_busy = false;
                 match result {
-                    Ok(()) => this.load_moderation(cx),
+                    Ok(()) => this.follow_change(AwaitedChange::Power(power), cx),
                     Err(err) => this.error = Some(format!("{err:#}").into()),
                 }
                 cx.notify();
@@ -252,6 +252,9 @@ impl ProfileCard {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                if result.is_ok() && this.room_id.as_deref() == Some(room_id.as_str()) {
+                    this.follow_change(AwaitedChange::after(ModerationAction::Invite), cx);
+                }
                 if let Some(CardDialog::Invite {
                     busy,
                     invited,

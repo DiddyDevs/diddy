@@ -882,7 +882,7 @@ impl SettingsView {
             cx,
             "card-glass",
             "Glass effect",
-            Some("Translucent card with blur"),
+            Some("Translucent card with blur, in clients that can blur"),
             settings.glass,
             {
                 let view = view.clone();
