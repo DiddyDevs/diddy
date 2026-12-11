@@ -2,19 +2,17 @@
 //! creating spaces and for inviting people. One at a time, owned by the workspace; the sidebar, room
 //! header and member panel open them.
 
+mod create;
+
 use std::time::Duration;
 
 use diddy_core::user_directory::{search_term, visible_suggestions};
-use diddy_core::{
-    AddressError, CreateSpaceRequest, LeaveWarning, NewRoom, UserSuggestion, parse_room_address,
-};
+use diddy_core::{AddressError, LeaveWarning, UserSuggestion, parse_room_address};
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, FontWeight, SharedString, Window, div, px};
 
-use crate::components::{
-    Alert, Avatar, Button, InputEvent, Modal, TextInput, Toggle, h_flex, v_flex,
-};
-use crate::rail::{self, RailSelection};
+use crate::components::{Alert, Avatar, Button, InputEvent, Modal, TextInput, h_flex, v_flex};
+use crate::rail;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme};
 
@@ -38,8 +36,8 @@ enum Dialog {
     Join {
         address: Entity<TextInput>,
     },
-    Create(CreateForm),
-    CreateSpace(SpaceForm),
+    /// "Create room" and "create space".
+    Create(Box<create::CreateForm>),
     Leave {
         room_id: String,
         name: String,
@@ -65,26 +63,6 @@ enum Dialog {
     Failed {
         title: SharedString,
     },
-}
-
-struct CreateForm {
-    name: Entity<TextInput>,
-    topic: Entity<TextInput>,
-    alias: Entity<TextInput>,
-    public: bool,
-    encrypted: bool,
-    /// The selected space, once we know the user may add rooms to it.
-    space: Option<(String, String)>,
-    in_space: bool,
-}
-
-/// A minimal Create Space form: name, topic, private/public and address. The
-/// full dialog of the previous client comes with the dialogs work of #45.
-struct SpaceForm {
-    name: Entity<TextInput>,
-    topic: Entity<TextInput>,
-    address: Entity<TextInput>,
-    public: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -160,66 +138,6 @@ impl RoomDialogs {
         input.update(cx, |input, cx| input.set_value(address, window, cx));
         input.focus_handle(cx).focus(window, cx);
         self.show(Dialog::Join { address: input }, cx);
-    }
-
-    pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.input("Name", window, cx);
-        let topic = self.input("Topic (optional)", window, cx);
-        let alias = self.input("my-room", window, cx);
-        name.focus_handle(cx).focus(window, cx);
-        self.show(
-            Dialog::Create(CreateForm {
-                name,
-                topic,
-                alias,
-                public: false,
-                encrypted: true,
-                space: None,
-                in_space: false,
-            }),
-            cx,
-        );
-
-        // Offer the selected space only if the server would accept the child.
-        let state = self.state.read(cx);
-        let RailSelection::Space(space_id) = state.rail.clone() else {
-            return;
-        };
-        let space_name = rail::title(&state.rail, &state.spaces).to_owned();
-        let request = state.core().can_add_to_space(space_id.clone());
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            let allowed = request.await.unwrap_or(false);
-            this.update(cx, |this, cx| {
-                if this.generation == generation
-                    && allowed
-                    && let Some(Dialog::Create(form)) = &mut this.dialog
-                {
-                    form.space = Some((space_id, space_name));
-                    form.in_space = true;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// The rail's "+".
-    pub fn open_create_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.input("Name", window, cx);
-        let topic = self.input("Topic (optional)", window, cx);
-        let address = self.input("my-space", window, cx);
-        name.focus_handle(cx).focus(window, cx);
-        self.show(
-            Dialog::CreateSpace(SpaceForm {
-                name,
-                topic,
-                address,
-                public: false,
-            }),
-            cx,
-        );
     }
 
     pub fn open_leave(&mut self, room_id: String, name: String, cx: &mut Context<Self>) {
@@ -397,7 +315,6 @@ impl RoomDialogs {
         match &self.dialog {
             Some(Dialog::Join { .. }) => self.join(cx),
             Some(Dialog::Create(_)) => self.create(cx),
-            Some(Dialog::CreateSpace(_)) => self.create_space(cx),
             Some(Dialog::Leave { room_id, .. }) => {
                 let request = self.state.read(cx).core().leave_room(room_id.clone());
                 self.run(request, cx);
@@ -538,107 +455,6 @@ impl RoomDialogs {
         .detach();
     }
 
-    fn create(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Create(form)) = &self.dialog else {
-            return;
-        };
-        let space_id = form
-            .space
-            .as_ref()
-            .filter(|_| form.in_space)
-            .map(|(id, _)| id.clone());
-        let new = NewRoom {
-            name: form.name.read(cx).value().trim().to_owned(),
-            topic: form.topic.read(cx).value().trim().to_owned(),
-            public: form.public,
-            alias: form.alias.read(cx).value().trim().to_owned(),
-            encrypted: form.encrypted,
-            space_id: space_id.clone(),
-        };
-        if new.name.is_empty() {
-            self.fail("Give the room a name.", cx);
-            return;
-        }
-        if new.public && new.alias.is_empty() {
-            self.fail("A public room needs an address.", cx);
-            return;
-        }
-        let request = self.state.read(cx).core().create_room(new);
-        self.busy = true;
-        self.error = None;
-        cx.notify();
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(created) => {
-                        this.close(cx);
-                        this.state.update(cx, |state, cx| {
-                            // The space lists the room only after the next
-                            // sync, so stay on it rather than looking for it.
-                            match space_id.filter(|_| created.space_error.is_none()) {
-                                Some(space) => {
-                                    state.select_rail(RailSelection::Space(space), cx);
-                                    state.select_room_when_available(created.room_id, cx);
-                                }
-                                None => state.reveal_room(created.room_id, cx),
-                            }
-                        });
-                        if let Some(error) = created.space_error {
-                            this.show_error("Room created", error, cx);
-                        }
-                    }
-                    Err(err) => this.fail(format!("{err:#}"), cx),
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// The core checks the request (a name, and an address for a public
-    /// space) and words the error.
-    fn create_space(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::CreateSpace(form)) = &self.dialog else {
-            return;
-        };
-        let request = CreateSpaceRequest {
-            name: form.name.read(cx).value().to_string(),
-            topic: Some(form.topic.read(cx).value().to_string()),
-            public: form.public,
-            address: form
-                .public
-                .then(|| form.address.read(cx).value().to_string()),
-        };
-        let request = self.state.read(cx).core().create_space(request);
-        self.busy = true;
-        self.error = None;
-        cx.notify();
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(space_id) => {
-                        this.close(cx);
-                        this.state
-                            .update(cx, |state, cx| state.reveal_room(space_id, cx));
-                    }
-                    Err(err) => this.fail(format!("{err:#}"), cx),
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// Cancel plus the main action.
     fn modal(&self, title: String, action: &'static str, cx: &mut Context<Self>) -> Modal {
         Modal::new("room-dialog", title)
@@ -671,122 +487,6 @@ impl RoomDialogs {
                     .secondary()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
-    }
-
-    fn render_create(&self, form: &CreateForm, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let view = cx.weak_entity();
-        let toggle = |id: &'static str, checked: bool, change: fn(&mut CreateForm, bool)| {
-            let view = view.clone();
-            Toggle::new(id, checked).on_change(move |on, _, cx| {
-                view.update(cx, |this, cx| {
-                    if let Some(Dialog::Create(form)) = &mut this.dialog {
-                        change(form, on);
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-        };
-        let option = |title: String, hint: &'static str, control: Toggle| {
-            h_flex()
-                .gap_3()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(title)
-                        .child(muted(hint, &theme)),
-                )
-                .child(control)
-        };
-
-        let mut body = v_flex()
-            .gap_3()
-            .child(form.name.clone())
-            .child(form.topic.clone())
-            .child(option(
-                "Public room".into(),
-                "Anyone can join with the address. Otherwise people need an invite.",
-                toggle("create-public", form.public, |form, on| form.public = on),
-            ));
-        body = if form.public {
-            body.child(
-                v_flex()
-                    .gap_1()
-                    .child("Address")
-                    .child(form.alias.clone())
-                    .child(muted("The part between # and your server's name.", &theme)),
-            )
-        } else {
-            body.child(option(
-                "End-to-end encryption".into(),
-                "Only members can read messages. It cannot be turned off later.",
-                toggle("create-encrypted", form.encrypted, |form, on| {
-                    form.encrypted = on
-                }),
-            ))
-        };
-        if let Some((_, space)) = &form.space {
-            body = body.child(option(
-                format!("Add to {space}"),
-                "Lists the room in this space.",
-                toggle("create-in-space", form.in_space, |form, on| {
-                    form.in_space = on
-                }),
-            ));
-        }
-        self.modal("Create room".into(), "Create", cx)
-            .child(body)
-            .children(self.render_error(&theme))
-            .into_any_element()
-    }
-
-    fn render_create_space(&self, form: &SpaceForm, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let view = cx.weak_entity();
-        let public = Toggle::new("create-space-public", form.public).on_change(move |on, _, cx| {
-            view.update(cx, |this, cx| {
-                if let Some(Dialog::CreateSpace(form)) = &mut this.dialog {
-                    form.public = on;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
-        let mut body = v_flex()
-            .gap_3()
-            .child(form.name.clone())
-            .child(form.topic.clone())
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child("Public space")
-                            .child(muted(
-                                "Anyone can join with the address. Otherwise people need an \
-                                 invite.",
-                                &theme,
-                            )),
-                    )
-                    .child(public),
-            );
-        if form.public {
-            body = body.child(
-                v_flex()
-                    .gap_1()
-                    .child("Address")
-                    .child(form.address.clone())
-                    .child(muted("The part between # and your server's name.", &theme)),
-            );
-        }
-        self.modal("Create space".into(), "Create", cx)
-            .child(body)
-            .children(self.render_error(&theme))
-            .into_any_element()
     }
 
     fn render_error(&self, theme: &Theme) -> Option<AnyElement> {
@@ -828,7 +528,7 @@ fn muted(text: &'static str, theme: &Theme) -> impl IntoElement + use<> {
 }
 
 impl Render for RoomDialogs {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(dialog) = &self.dialog else {
             return div().into_any_element();
@@ -872,8 +572,7 @@ impl Render for RoomDialogs {
                     )
                     .into_any_element()
             }
-            Dialog::Create(form) => self.render_create(form, cx),
-            Dialog::CreateSpace(form) => self.render_create_space(form, cx),
+            Dialog::Create(form) => self.render_create(form, window, cx),
             Dialog::Leave {
                 name, space, check, ..
             } => {

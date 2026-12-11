@@ -701,6 +701,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             avatar_url: None,
+            topic: None,
             parent_ids: Vec::new(),
             children: children.iter().map(|c| (*c).to_owned()).collect(),
         }

@@ -444,7 +444,11 @@ impl Render for CallView {
             )
         });
         // Clips go into the call on screen, so the soundboard closes with it.
-        if !on_stage && self.soundboard_menu.is_some() {
+        if self
+            .soundboard_menu
+            .as_ref()
+            .is_some_and(|menu| !on_stage || menu.read(cx).done())
+        {
             self.close_menu(cx);
         }
         let body = match session {

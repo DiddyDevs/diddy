@@ -85,11 +85,13 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
 
     // The access token expired since the last request. Logging out has to
     // get a live one to revoke, or the session stays signed in at the issuer.
-    // The revocation itself fails here (see the top of this file), which must
-    // not stop the local logout.
+    // The revocation itself fails here (see the top of this file), so the
+    // session is kept and removing it from this device is left to the user.
     server.expire_access_token();
-    wait(core.logout()).unwrap();
+    wait(core.logout()).unwrap_err();
     assert!(server.refreshes() > third);
+    assert!(paths.session_file().exists());
+    wait(core.logout_locally()).unwrap();
     assert!(!paths.session_file().exists());
 }
 

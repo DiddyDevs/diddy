@@ -1,58 +1,149 @@
-//! The lobby of a space: everything the space lists, joined or not, with
-//! sub-spaces to unfold and a button to join or open each entry. The tree
-//! itself is [`SpaceTree`]; this view only pages it in and draws it.
+//! The lobby of a space: a hero with the space's avatar, name and topic, then
+//! everything the space lists, joined or not, grouped by sub-space. The
+//! grouping is [`SpaceTree`]'s; this view only pages it in and draws it.
 
-use std::collections::HashSet;
+mod add_existing;
+mod drag;
+mod header;
+mod hero;
+mod menus;
+mod rows;
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use diddy_core::SpaceChild;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, FontWeight, SharedString, UniformListScrollHandle, Window, div,
-    px, uniform_list,
+    AnyElement, App, Bounds, Entity, ListAlignment, ListState, Pixels, SharedString, Window, div,
+    list, px,
 };
 
-use super::listing::{Listing, listing_row, note_row};
-use super::sidebar::HEADER_HEIGHT;
-use crate::components::{Avatar, Button, Spinner, h_flex, icon, v_flex};
-use crate::icons::Icon;
-use crate::space_model::{LevelRequest, SpaceRow, SpaceTree, child_detail};
-use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use super::sidebar::Sidebar;
+use crate::components::{h_flex, v_flex};
+use crate::lobby_model::{changed_spaces, joined_children};
+use crate::rail::RailSelection;
+use crate::space_model::{
+    LevelRequest, LobbyRow, SpaceTree, changed_rows, fold_key, lobby_rows, row_key, section_open,
+};
+use crate::state::{AppState, Page};
+use crate::theme::{ActiveTheme as _, font_size};
 
-/// Rows of the same level are this much further in than their space.
-const INDENT: f32 = 24.;
+/// The previous client's content column.
+const CONTENT_WIDTH: Pixels = px(964.);
+/// How far outside the window rows are drawn ahead.
+const OVERDRAW: Pixels = px(400.);
 
 pub struct LobbyView {
     state: Entity<AppState>,
     space_id: String,
     tree: SpaceTree,
-    scroll: UniformListScrollHandle,
+    list: ListState,
+    /// What the list holds, so only the rows that changed are replaced.
+    row_keys: Vec<String>,
     /// IDs of the rooms being joined.
     joining: HashSet<String>,
-    join_error: Option<SharedString>,
+    /// The last join or change that failed.
+    error: Option<SharedString>,
+    /// Whether the user may change what a space lists, by space.
+    editable: HashMap<String, bool>,
+    /// The joined children of each space, to load changed ones again.
+    joined_children: HashMap<String, Vec<String>>,
+    menu: Option<menus::OpenMenu>,
+    /// The "Add Existing" dialog.
+    adding: Option<Entity<add_existing::AddExisting>>,
+    /// A drop is being written.
+    reordering: bool,
+    /// The hero's topic is shown in full.
+    topic_open: bool,
+    /// Draws the header's ⋮ menu.
+    sidebar: Entity<Sidebar>,
+    /// Where the ⋮ was drawn last; its menu hangs below it.
+    menu_button: Rc<Cell<Bounds<Pixels>>>,
+    /// The menu was open when the ⋮ that opened it was pressed: the click
+    /// closes it.
+    menu_was_open: bool,
 }
 
 impl LobbyView {
-    pub fn new(space_id: String, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        space_id: String,
+        sidebar: Entity<Sidebar>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = AppState::global(cx);
-        // Join buttons turn into "Open" when the room list changes.
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        // Join buttons turn into "Open" when the room list changes, and a
+        // joined or opened sub-space has rooms to load.
+        cx.observe(&state, |this, _, cx| {
+            // A move writes several events; look once all of them are in.
+            if !this.reordering {
+                this.load_changed(cx);
+            }
+            this.load_open(cx);
+            this.check_rights(cx);
+            cx.notify();
+        })
+        .detach();
+        // The ⋮ is pressed while the sidebar shows its menu.
+        cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
         let (tree, first) = SpaceTree::new(space_id.clone());
+        let children = joined_children(&state.read(cx).spaces);
         let mut this = Self {
             state,
             space_id,
             tree,
-            scroll: UniformListScrollHandle::new(),
+            list: ListState::new(0, ListAlignment::Top, OVERDRAW),
+            row_keys: Vec::new(),
             joining: HashSet::new(),
-            join_error: None,
+            error: None,
+            editable: HashMap::new(),
+            joined_children: children,
+            menu: None,
+            adding: None,
+            reordering: false,
+            topic_open: false,
+            sidebar,
+            menu_button: Rc::default(),
+            menu_was_open: false,
         };
         this.send(first, cx);
+        this.check_rights(cx);
         this
     }
 
     /// The space the lobby belongs to.
     pub fn space_id(&self) -> &str {
         &self.space_id
+    }
+
+    /// Which sections show their rooms.
+    fn open_sections(&self, cx: &App) -> impl Fn(&str) -> bool + use<> {
+        let state = self.state.read(cx);
+        let toggled = state.toggled_categories(cx);
+        let joined: HashSet<String> = state.spaces.iter().map(|space| space.id.clone()).collect();
+        let root = self.space_id.clone();
+        move |space_id| section_open(&toggled, &root, space_id, joined.contains(space_id))
+    }
+
+    /// Loads the spaces again whose children changed, here or elsewhere.
+    fn load_changed(&mut self, cx: &mut Context<Self>) {
+        let now = joined_children(&self.state.read(cx).spaces);
+        let changed = changed_spaces(&self.joined_children, &now);
+        self.joined_children = now;
+        for space_id in changed {
+            if let Some(request) = self.tree.refresh(&space_id) {
+                self.send(request, cx);
+            }
+        }
+    }
+
+    fn load_open(&mut self, cx: &mut Context<Self>) {
+        let open = self.open_sections(cx);
+        for request in self.tree.load_open(open) {
+            self.send(request, cx);
+        }
     }
 
     fn send(&mut self, request: LevelRequest, cx: &mut Context<Self>) {
@@ -65,6 +156,8 @@ impl LobbyView {
             let result = response.await.map_err(|err| format!("{err:#}"));
             this.update(cx, |this, cx| {
                 if this.tree.apply(&request, result) {
+                    this.load_open(cx);
+                    this.check_rights(cx);
                     cx.notify();
                 }
             })
@@ -74,11 +167,12 @@ impl LobbyView {
         cx.notify();
     }
 
-    fn toggle(&mut self, space_id: &str, cx: &mut Context<Self>) {
-        match self.tree.toggle(space_id) {
-            Some(request) => self.send(request, cx),
-            None => cx.notify(),
-        }
+    fn toggle_section(&mut self, space_id: &str, cx: &mut Context<Self>) {
+        let root = self.space_id.clone();
+        self.state.update(cx, |state, cx| {
+            let joined = state.is_joined(space_id);
+            state.toggle_category(&fold_key(&root, space_id, joined), cx);
+        });
     }
 
     fn load_more(&mut self, space_id: &str, cx: &mut Context<Self>) {
@@ -91,7 +185,7 @@ impl LobbyView {
         if !self.joining.insert(child.room_id.clone()) {
             return;
         }
-        self.join_error = None;
+        self.error = None;
         cx.notify();
         let request = self
             .state
@@ -103,7 +197,7 @@ impl LobbyView {
             this.update(cx, |this, cx| {
                 this.joining.remove(&child.room_id);
                 if let Err(err) = result {
-                    this.join_error = Some(format!("{}: {err:#}", child.name).into());
+                    this.error = Some(format!("{}: {err:#}", child.name).into());
                 }
                 cx.notify();
             })
@@ -112,171 +206,72 @@ impl LobbyView {
         .detach();
     }
 
-    fn render_child(
-        &self,
-        child: &SpaceChild,
-        depth: usize,
-        expanded: Option<bool>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let state = self.state.read(cx);
-        let id = ElementId::Name(format!("lobby-{}", child.room_id).into());
-        let button = if state.is_joined(&child.room_id) {
-            let room_id = child.room_id.clone();
-            let is_space = child.is_space;
-            Button::new(id, "Open").on_click(cx.listener(move |this, _, _, cx| {
-                let room_id = room_id.clone();
-                this.state.update(cx, |state, cx| {
-                    let top_level = state
-                        .spaces
-                        .iter()
-                        .any(|space| space.id == room_id && space.parent_ids.is_empty());
-                    if is_space && top_level {
-                        state.select_rail(crate::rail::RailSelection::Space(room_id), cx);
-                    } else if is_space {
-                        // Sub-spaces have no tile of their own: show their lobby.
-                        state.open_page(crate::state::Page::Lobby(room_id), cx);
-                    } else {
-                        state.reveal_room(room_id, cx);
-                    }
-                });
-            }))
-        } else if child.invite_only {
-            Button::new(id, "Invite only").disabled(true)
-        } else {
-            let target = child.clone();
-            Button::new(id, "Join")
-                .primary()
-                .loading(self.joining.contains(&child.room_id))
-                .on_click(cx.listener(move |this, _, _, cx| this.join(target.clone(), cx)))
-        };
-        let mut badges = Vec::new();
-        if child.is_space {
-            badges.push("Space");
-        }
-        if child.suggested {
-            badges.push("Suggested");
-        }
-        // Unfolding sits in front of the avatar, so rows of one level line up
-        // whether or not they can be unfolded.
-        let chevron = match expanded {
-            Some(open) => {
-                let space_id = child.room_id.clone();
-                div()
-                    .id(ElementId::Name(
-                        format!("lobby-fold-{}", child.room_id).into(),
-                    ))
-                    .size(px(24.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius::CONTROL)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.list_hover))
-                    .child(icon(
-                        if open {
-                            Icon::ChevronBottom
-                        } else {
-                            Icon::ChevronRight
-                        },
-                        px(16.),
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&space_id, cx)))
-                    .into_any_element()
+    /// Goes to a room or sub-space the user is in.
+    fn open(&mut self, room_id: String, is_space: bool, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let top_level = state
+                .spaces
+                .iter()
+                .any(|space| space.id == room_id && space.parent_ids.is_empty());
+            if is_space && top_level {
+                state.select_rail(RailSelection::Space(room_id), cx);
+            } else if is_space {
+                // Sub-spaces have no tile of their own: show their lobby.
+                state.open_page(Page::Lobby(room_id), cx);
+            } else {
+                state.reveal_room(room_id, cx);
             }
-            None => div().size(px(24.)).flex_none().into_any_element(),
+        });
+    }
+
+    /// Row 0 is the hero, the rest are the sections' rows.
+    fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let content = if index == 0 {
+            self.render_hero(cx)
+        } else {
+            let open = self.open_sections(cx);
+            let sections = self.tree.sections(open);
+            let rows = lobby_rows(&sections);
+            let Some(&row) = rows.get(index - 1) else {
+                return div().into_any_element();
+            };
+            match row {
+                LobbyRow::Header(section) => {
+                    let header = rows::Header::of(&sections[section], section == 0);
+                    self.render_section_header(header, cx)
+                }
+                LobbyRow::Room { section, room } => {
+                    let item = rows::Item::of(&sections[section], room);
+                    self.render_room(item, cx)
+                }
+                LobbyRow::Tail(section) => {
+                    let tail = rows::Foot::of(&sections[section]);
+                    self.render_tail(tail, cx)
+                }
+            }
         };
+        // Rows share one centred column.
         h_flex()
             .w_full()
-            .pl(px(depth as f32 * INDENT))
-            .child(chevron)
-            .child(
-                listing_row(
-                    Listing {
-                        id: child.room_id.clone().into(),
-                        title: child.name.clone().into(),
-                        avatar_url: child.avatar_url.clone(),
-                        badges,
-                        detail: child_detail(child).into(),
-                        topic: child.topic.clone().into(),
-                    },
-                    0,
-                    cx,
-                )
-                .flex_1()
-                .min_w_0()
-                .pl(px(4.))
-                .child(button),
-            )
+            .justify_center()
+            .px(px(16.))
+            .child(div().w_full().max_w(CONTENT_WIDTH).child(content))
             .into_any_element()
     }
 
-    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let rows = self.tree.rows();
-        let Some(row) = rows.get(index) else {
-            return div().into_any_element();
-        };
-        let indent = |depth: usize| px(16. + depth as f32 * INDENT);
-        match row {
-            SpaceRow::Child {
-                child,
-                depth,
-                expanded,
-                ..
-            } => {
-                let (child, depth, expanded) = ((*child).clone(), *depth, *expanded);
-                self.render_child(&child, depth, expanded, cx)
-            }
-            SpaceRow::Loading { depth } => note_row()
-                .pl(indent(*depth))
-                .child(Spinner::new())
-                .into_any_element(),
-            SpaceRow::More { space_id, depth } => {
-                let space_id = (*space_id).to_owned();
-                note_row()
-                    .pl(indent(*depth))
-                    .child(
-                        Button::new(
-                            ElementId::Name(format!("lobby-more-{space_id}").into()),
-                            "Load more",
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.load_more(&space_id, cx))),
-                    )
-                    .into_any_element()
-            }
-            SpaceRow::Failed {
-                space_id,
-                error,
-                depth,
-            } => {
-                let space_id = (*space_id).to_owned();
-                note_row()
-                    .pl(indent(*depth))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(font_size::BODY))
-                            .text_color(theme.danger)
-                            .child((*error).to_owned()),
-                    )
-                    .child(
-                        Button::new(
-                            ElementId::Name(format!("lobby-retry-{space_id}").into()),
-                            "Retry",
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.load_more(&space_id, cx))),
-                    )
-                    .into_any_element()
-            }
-            SpaceRow::Empty { depth } => note_row()
-                .pl(indent(*depth))
-                .text_size(px(font_size::BODY))
-                .text_color(theme.muted_foreground)
-                .child("Nothing in this space that you can see.")
-                .into_any_element(),
+    /// Tells the list which rows changed since it was last drawn.
+    fn sync_list(&mut self, cx: &App) {
+        let open = self.open_sections(cx);
+        let sections = self.tree.sections(open);
+        let mut keys = vec!["hero".to_owned()];
+        keys.extend(
+            lobby_rows(&sections)
+                .into_iter()
+                .map(|row| row_key(&sections, row)),
+        );
+        if let Some((range, count)) = changed_rows(&self.row_keys, &keys) {
+            self.list.splice(range, count);
+            self.row_keys = keys;
         }
     }
 }
@@ -284,66 +279,14 @@ impl LobbyView {
 impl Render for LobbyView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let space = self
-            .state
-            .read(cx)
-            .spaces
-            .iter()
-            .find(|space| space.id == self.space_id)
-            .cloned();
-        let name = space
-            .as_ref()
-            .map_or_else(|| "Space".to_owned(), |space| space.name.clone());
-        let avatar_url = space.and_then(|space| space.avatar_url);
-        let count = self.tree.rows().len();
+        self.sync_list(cx);
         v_flex()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(
-                h_flex()
-                    .h(px(HEADER_HEIGHT))
-                    .flex_none()
-                    .pl(px(16.))
-                    .pr(px(8.))
-                    .gap(px(8.))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        Avatar::new(name.clone())
-                            .seed(self.space_id.clone())
-                            .image(avatar_url)
-                            .tinted()
-                            .radius(radius::CONTROL)
-                            .size(px(28.)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(font_size::CALLOUT))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("lobby-close")
-                            .size(px(36.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(radius::CONTROL)
-                            .cursor_pointer()
-                            .hover(|el| el.bg(theme.list_hover))
-                            .child(icon(Icon::Cross, px(20.)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |state, cx| state.close_page(cx))
-                            })),
-                    ),
-            )
-            .children(self.join_error.clone().map(|error| {
+            .child(self.render_header(cx))
+            .children(self.error.clone().map(|error| {
                 div()
                     .flex_none()
                     .px_4()
@@ -353,18 +296,23 @@ impl Render for LobbyView {
                     .child(error)
             }))
             .child(
-                uniform_list(
-                    "lobby-rows",
-                    count,
-                    cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
-                        range
-                            .map(|index| this.render_row(index, cx))
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.scroll)
-                .py_2()
-                .flex_1(),
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .on_drag_move(cx.listener(Self::scroll_while_dragging))
+                    .child(
+                        list(
+                            self.list.clone(),
+                            cx.processor(|this, index, _window, cx| this.render_row(index, cx)),
+                        )
+                        .flex_1()
+                        .w_full()
+                        .pb(px(48.)),
+                    ),
             )
+            .children(self.reordering.then(|| drag::reordering_pill(&theme)))
+            .children(self.render_menu(cx))
+            .children(self.adding.clone())
+            .children(self.render_topic(cx))
     }
 }

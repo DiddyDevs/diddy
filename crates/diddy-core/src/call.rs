@@ -22,7 +22,9 @@ use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
-use diddy_call::{AudioDevices, CallAudio, CallEvent, ClipAudio, MediaDevice, ShareSource};
+use diddy_call::{
+    AudioDevices, CallAudio, CallEvent, ClipAudio, MediaDevice, ShareSource, VoiceSettings,
+};
 use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
@@ -64,6 +66,8 @@ pub(crate) struct Calls {
     #[cfg(feature = "livekit")]
     observer: StdMutex<Option<diddy_call::observe::CallObserver>>,
     devices: StdMutex<CallDevicePreferences>,
+    /// The microphone processing of Settings → Calls.
+    voice: StdMutex<VoiceSettings>,
     pub(crate) incoming: IncomingCalls,
 }
 
@@ -200,6 +204,30 @@ impl Core {
             .devices
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = preferences;
+    }
+
+    /// Sets the microphone processing (Settings → Calls) for later calls and
+    /// the running one.
+    /// Unchanged settings leave the running call alone, so its echo
+    /// canceller keeps what it has learned.
+    pub fn set_call_voice_settings(&self, voice: VoiceSettings) {
+        {
+            let mut stored = self
+                .calls()
+                .voice
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *stored == voice {
+                return;
+            }
+            *stored = voice;
+        }
+        #[cfg(feature = "livekit")]
+        if let Some(call) = self.calls().current()
+            && let Err(err) = call.set_voice_settings(voice)
+        {
+            tracing::debug!("changing the microphone processing failed: {err:#}");
+        }
     }
 
     /// Switches the microphone, now and for later calls (`None`: default).
@@ -641,6 +669,11 @@ impl Core {
         });
 
         let devices = self.calls().devices();
+        let voice = *self
+            .calls()
+            .voice
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let direct = is_one_to_one(
             room.is_direct().await.unwrap_or(false),
             room.active_members_count(),
@@ -678,6 +711,7 @@ impl Core {
                         output_device: devices.speakers,
                         camera_device: devices.camera,
                         audio,
+                        voice,
                     },
                     call_events,
                 )

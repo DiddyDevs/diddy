@@ -8,6 +8,8 @@ pub mod bot_card;
 pub mod bot_commands;
 mod call;
 mod call_permissions;
+pub mod child_order;
+pub mod create_options;
 pub mod create_space;
 pub mod diddy_rooms;
 pub mod direct;
@@ -20,6 +22,7 @@ pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
 mod invite_details;
+pub mod jump_to_time;
 pub mod key_export;
 mod keychain;
 pub mod link_preview;
@@ -32,6 +35,7 @@ pub mod message_actions;
 mod message_preview;
 pub mod moderation;
 pub mod music_card;
+pub mod myinstants;
 mod notifications;
 pub mod notify_modes;
 pub mod oauth;
@@ -61,6 +65,7 @@ mod service;
 mod session;
 pub mod settings;
 pub mod slash_commands;
+pub mod soundboard_sync;
 pub mod space_hierarchy;
 pub mod space_join;
 pub mod space_order;
@@ -73,15 +78,18 @@ pub mod timeline;
 mod update;
 pub mod user_directory;
 pub mod voice;
+mod voice_room;
 pub mod window_state;
 
 pub use accounts::ConnectionProfile;
+pub use child_order::SpaceMove;
+pub use create_options::{CreateOptions, RoomAccess, RoomVersions};
 pub use create_space::{CreateSpaceRequest, check_space_request};
 pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent,
     CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, ShareSource,
-    VideoFrame, VideoSource, VideoStream,
+    VideoFrame, VideoSource, VideoStream, VoiceSettings,
 };
 pub use diddy_rooms::DiddyRoom;
 pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
