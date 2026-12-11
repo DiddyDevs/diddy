@@ -14,7 +14,7 @@ use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
-/// The three signal bars and the ping to the call server next to them.
+/// The three signal bars, with the ping to the call server under them.
 fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
     let signal = call_state::call_signal(&session.status, session.ping_ms);
     let color = if signal.poor {
@@ -23,10 +23,10 @@ fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + u
         theme.success
     };
     let tip = call_state::ping_label(session.ping_ms);
-    h_flex()
+    v_flex()
         .id("call-panel-ping")
         .flex_none()
-        .gap(px(4.))
+        .items_center()
         .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
         .child(
             h_flex()
@@ -45,7 +45,8 @@ fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + u
         )
         .children(session.ping_ms.map(|ms| {
             div()
-                .text_size(px(font_size::CAPTION2))
+                .text_size(px(10.))
+                .line_height(px(11.))
                 .text_color(color)
                 .child(format!("{ms} ms"))
         }))
