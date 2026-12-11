@@ -1,0 +1,804 @@
+//! The "create room" and "create space" dialog, like the previous client's:
+//! tiles for the type and the access, name, topic and address, and the
+//! options below. The rules are in [`crate::create_model`].
+
+use std::time::Duration;
+
+use diddy_core::create_options::{can_knock, creators_supported};
+use diddy_core::{CreateOptions, CreateSpaceRequest, NewRoom, RoomAccess, RoomVersions};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Div, Entity, Focusable as _, FontWeight, SharedString, Stateful, Window, div, px,
+};
+
+use super::{Dialog, RoomDialogs};
+use crate::components::{Button, InputEvent, TextInput, Toggle, h_flex, icon, v_flex};
+use crate::create_model::{
+    ADDRESS_TAKEN, Address, Kind, access, access_choices, access_icon, access_text, address_text,
+    founder_suggestions, refusal, title,
+};
+use crate::icons::Icon;
+use crate::rail::{self, RailSelection};
+use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+
+/// How long the typing pauses before the address is checked.
+const ADDRESS_DELAY: Duration = Duration::from_millis(500);
+
+pub(super) struct CreateForm {
+    kind: Kind,
+    /// Opened for one type, so there are no type tiles.
+    type_fixed: bool,
+    name: Entity<TextInput>,
+    topic: Entity<TextInput>,
+    address: Entity<TextInput>,
+    founder: Entity<TextInput>,
+    /// The access tile the user picked, if any.
+    picked: Option<RoomAccess>,
+    encrypted: bool,
+    knock: bool,
+    federate: bool,
+    advanced: bool,
+    /// What the server offers; empty until it has said.
+    versions: RoomVersions,
+    /// The version the user picked, if not the server's default.
+    version: Option<String>,
+    founders: Vec<String>,
+    address_state: Address,
+    /// Changes with every edit of the address, so only the last is checked.
+    address_serial: u64,
+    /// The space it can go into: ID and name.
+    space: Option<(String, String)>,
+    in_space: bool,
+    /// Opened from that space: it goes there, no question.
+    fixed_space: bool,
+}
+
+impl CreateForm {
+    fn version(&self) -> &str {
+        self.version.as_deref().unwrap_or(&self.versions.default)
+    }
+
+    fn space_id(&self) -> Option<&str> {
+        self.space
+            .as_ref()
+            .filter(|_| self.in_space)
+            .map(|(id, _)| id.as_str())
+    }
+
+    fn choices(&self) -> Vec<RoomAccess> {
+        access_choices(self.space_id().is_some(), self.version())
+    }
+
+    fn access(&self) -> RoomAccess {
+        access(self.picked, &self.choices())
+    }
+}
+
+impl RoomDialogs {
+    /// "Create Room" of the room list, which offers the selected space.
+    pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_create(Kind::ChatRoom, false, None, window, cx);
+
+        // Offer the selected space only if the server would accept the child.
+        let state = self.state.read(cx);
+        let RailSelection::Space(space_id) = state.rail.clone() else {
+            return;
+        };
+        let space_name = rail::title(&state.rail, &state.spaces).to_owned();
+        let request = state.core().can_add_to_space(space_id.clone());
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let allowed = request.await.unwrap_or(false);
+            this.update(cx, |this, cx| {
+                if this.generation == generation && allowed {
+                    this.edit_form(cx, |form| {
+                        form.space = Some((space_id, space_name));
+                        form.in_space = true;
+                    });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Chat Room" and "Voice Room" of a space's "Add Room".
+    pub fn open_create_in(
+        &mut self,
+        space_id: String,
+        space_name: String,
+        voice: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = if voice {
+            Kind::VoiceRoom
+        } else {
+            Kind::ChatRoom
+        };
+        self.show_create(kind, true, Some((space_id, space_name)), window, cx);
+    }
+
+    /// The rail's "+".
+    pub fn open_create_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_create(Kind::Space, true, None, window, cx);
+    }
+
+    /// "New Space" of a space's "Add Space".
+    pub fn open_create_space_in(
+        &mut self,
+        parent_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = rail::title(
+            &RailSelection::Space(parent_id.clone()),
+            &self.state.read(cx).spaces,
+        )
+        .to_owned();
+        self.show_create(Kind::Space, true, Some((parent_id, name)), window, cx);
+    }
+
+    fn show_create(
+        &mut self,
+        kind: Kind,
+        type_fixed: bool,
+        space: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.input("Name", window, cx);
+        let topic = self.input("", window, cx);
+        let address = cx.new(|cx| TextInput::new(window, cx).placeholder("my-address"));
+        cx.subscribe(&address, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.check_address(cx),
+            InputEvent::PressEnter { .. } => this.submit(cx),
+            InputEvent::PressEscape => this.close(cx),
+            _ => {}
+        })
+        .detach();
+        let founder = cx.new(|cx| TextInput::new(window, cx).placeholder("@username:server"));
+        cx.subscribe_in(
+            &founder,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.add_typed_founder(window, cx),
+                InputEvent::PressEscape => this.close(cx),
+                _ => {}
+            },
+        )
+        .detach();
+        name.focus_handle(cx).focus(window, cx);
+        self.show(
+            Dialog::Create(Box::new(CreateForm {
+                kind,
+                type_fixed,
+                name,
+                topic,
+                address,
+                founder,
+                picked: None,
+                encrypted: true,
+                knock: false,
+                federate: true,
+                advanced: false,
+                versions: RoomVersions::default(),
+                version: None,
+                founders: Vec::new(),
+                address_state: Address::Unknown,
+                address_serial: 0,
+                in_space: space.is_some(),
+                fixed_space: space.is_some(),
+                space,
+            })),
+            cx,
+        );
+
+        let request = self.state.read(cx).core().room_versions();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            // Without an answer the server's default is used.
+            let Ok(versions) = request.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.generation == generation {
+                    this.edit_form(cx, |form| form.versions = versions);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn edit_form(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut CreateForm)) {
+        if let Some(Dialog::Create(form)) = &mut self.dialog {
+            edit(form);
+            cx.notify();
+        }
+    }
+
+    /// Asks whether the address is free once the typing pauses.
+    fn check_address(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Create(form)) = &mut self.dialog else {
+            return;
+        };
+        let typed = address_text(form.address.read(cx).value());
+        form.address_serial += 1;
+        let serial = form.address_serial;
+        form.address_state = if typed.is_empty() {
+            Address::Unknown
+        } else {
+            Address::Checking
+        };
+        self.error = None;
+        cx.notify();
+        if typed.is_empty() {
+            return;
+        }
+        let generation = self.generation;
+        let core = self.state.read(cx).core().clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ADDRESS_DELAY).await;
+            let current = this.update(cx, |this, _| {
+                this.generation == generation
+                    && matches!(&this.dialog, Some(Dialog::Create(f)) if f.address_serial == serial)
+            });
+            if !current.unwrap_or(false) {
+                return;
+            }
+            let state = match core.alias_available(typed).await {
+                Ok(true) => Address::Free,
+                Ok(false) => Address::Taken,
+                Err(err) => {
+                    tracing::debug!("checking an address failed: {err:#}");
+                    Address::Unknown
+                }
+            };
+            this.update(cx, |this, cx| {
+                if this.generation == generation {
+                    this.edit_form(cx, |form| {
+                        if form.address_serial == serial {
+                            form.address_state = state;
+                        }
+                    });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn add_founder(&mut self, user_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let own = self.state.read(cx).own_user_id().map(str::to_owned);
+        let Some(Dialog::Create(form)) = &mut self.dialog else {
+            return;
+        };
+        if own.as_deref() != Some(&user_id) && !form.founders.contains(&user_id) {
+            form.founders.push(user_id);
+        }
+        let input = form.founder.clone();
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn add_typed_founder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Create(form)) = &self.dialog else {
+            return;
+        };
+        let typed = form.founder.read(cx).value().trim().to_owned();
+        if rail::looks_like_user_id(&typed) {
+            self.add_founder(typed, window, cx);
+        }
+    }
+
+    pub(super) fn create(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Create(form)) = &self.dialog else {
+            return;
+        };
+        let kind = form.kind;
+        let access = form.access();
+        let name = form.name.read(cx).value().trim().to_owned();
+        if let Some(refusal) = refusal(kind, &name, access, form.address_state) {
+            self.fail(refusal, cx);
+            return;
+        }
+        let version = form.version();
+        let options = CreateOptions {
+            knock: form.knock && can_knock(access, version),
+            federate: form.federate,
+            version: form.version.clone(),
+            creators: if creators_supported(version) {
+                form.founders.clone()
+            } else {
+                Vec::new()
+            },
+        };
+        let topic = form.topic.read(cx).value().trim().to_owned();
+        let address = address_text(form.address.read(cx).value());
+        let space_id = form.space_id().map(str::to_owned);
+        let core = self.state.read(cx).core().clone();
+        // A sub-space shows up in the lobby it was added from, so stay there.
+        let stay = kind == Kind::Space && space_id.is_some();
+        let request = if kind == Kind::Space {
+            core.create_space(CreateSpaceRequest {
+                name,
+                topic: Some(topic),
+                access,
+                address: Some(address),
+                parent_id: space_id.clone(),
+                options,
+            })
+        } else {
+            core.create_room(NewRoom {
+                name,
+                topic,
+                access,
+                alias: address,
+                encrypted: form.encrypted,
+                space_id: space_id.clone(),
+                voice: kind == Kind::VoiceRoom,
+                options,
+            })
+        };
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                let created = match result {
+                    Ok(created) => created,
+                    Err(err) => return this.fail(format!("{err:#}"), cx),
+                };
+                this.close(cx);
+                let listed = space_id.filter(|_| created.space_error.is_none());
+                if !stay {
+                    this.state.update(cx, |state, cx| {
+                        // The space lists the room only after the next sync,
+                        // so stay on it rather than looking for the room.
+                        match listed {
+                            Some(space) => {
+                                // From a lobby the space can be a sub-space
+                                // of the one on the rail.
+                                let rail = match &state.rail {
+                                    RailSelection::Space(_) => state.rail.clone(),
+                                    _ => RailSelection::Space(space),
+                                };
+                                state.select_rail(rail, cx);
+                                state.select_room_when_available(created.room_id, cx);
+                            }
+                            None => state.reveal_room(created.room_id, cx),
+                        }
+                    });
+                }
+                if let Some(error) = created.space_error {
+                    let title = if kind == Kind::Space {
+                        "Space created"
+                    } else {
+                        "Room created"
+                    };
+                    this.show_error(title, error, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn render_create(
+        &self,
+        form: &CreateForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let kind = form.kind;
+        let access = form.access();
+        let version = form.version().to_owned();
+
+        let mut body = v_flex()
+            .id("create-form")
+            // The form is longer than small windows are high.
+            .max_h((window.viewport_size().height - px(200.)).max(px(200.)))
+            .overflow_y_scroll()
+            .gap(px(16.));
+        if !form.type_fixed {
+            body = body.child(self.type_tiles(kind, &theme, cx));
+        }
+        let tiles = form.choices().into_iter().map(|choice| {
+            let (title, text) = access_text(choice);
+            tile(
+                SharedString::from(format!("create-access-{title}")),
+                access_icon(kind, choice),
+                title,
+                text,
+                choice == access,
+                &theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.edit_form(cx, |form| form.picked = Some(choice))
+            }))
+        });
+        body = body
+            .child(field("Access", v_flex().gap(px(4.)).children(tiles)))
+            .child(field("Name", form.name.clone()))
+            .child(field("Topic (Optional)", form.topic.clone()));
+        if access == RoomAccess::Public {
+            body = body.child(self.address_field(form, &theme, cx));
+        }
+        if let Some((_, space)) = &form.space
+            && !form.fixed_space
+        {
+            body = body.child(self.switch_card(
+                "create-in-space",
+                format!("Add to {space}").into(),
+                "Lists the room in this space.",
+                form.in_space,
+                |form, on| form.in_space = on,
+                &theme,
+                cx,
+            ));
+        }
+
+        let advanced = form.advanced;
+        let mut options = v_flex().gap(px(4.)).child(
+            h_flex()
+                .child(label("Options"))
+                .child(div().flex_1())
+                .child(
+                    Button::new("create-advanced", "Advanced Options")
+                        .ghost()
+                        .before(icon(
+                            if advanced {
+                                Icon::ChevronTop
+                            } else {
+                                Icon::ChevronBottom
+                            },
+                            px(14.),
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.edit_form(cx, |form| form.advanced = !form.advanced)
+                        })),
+                ),
+        );
+        if creators_supported(&version) {
+            options = options.child(self.founders_card(form, &theme, cx));
+        }
+        if kind != Kind::Space && access != RoomAccess::Public {
+            options = options.child(self.switch_card(
+                "create-encrypted",
+                "End-to-End Encryption".into(),
+                "Once this feature is enabled, it can't be disabled after the room is created.",
+                form.encrypted,
+                |form, on| form.encrypted = on,
+                &theme,
+                cx,
+            ));
+        }
+        if advanced && can_knock(access, &version) {
+            let text = if kind == Kind::Space {
+                "Anyone can send request to join this space."
+            } else {
+                "Anyone can send request to join this room."
+            };
+            options = options.child(self.switch_card(
+                "create-knock",
+                "Knock to Join".into(),
+                text,
+                form.knock,
+                |form, on| form.knock = on,
+                &theme,
+                cx,
+            ));
+        }
+        options = options.child(self.switch_card(
+            "create-federate",
+            "Allow Federation".into(),
+            "Users from other servers can join.",
+            form.federate,
+            |form, on| form.federate = on,
+            &theme,
+            cx,
+        ));
+        if advanced && !form.versions.available.is_empty() {
+            options = options.child(self.version_card(form, &theme, cx));
+        }
+
+        self.modal(title(kind).into(), "Create", cx)
+            .width(px(480.))
+            .child(body.child(options))
+            .children(self.render_error(&theme))
+            .into_any_element()
+    }
+
+    fn type_tiles(&self, kind: Kind, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let types = [
+            (
+                Kind::ChatRoom,
+                Icon::Hash,
+                "Chat Room",
+                "Messages, photos, and videos.",
+            ),
+            (
+                Kind::VoiceRoom,
+                Icon::VolumeHigh,
+                "Voice Room",
+                "Live audio and video conversations.",
+            ),
+        ];
+        let tiles = types.map(|(choice, glyph, title, text)| {
+            tile(
+                SharedString::from(format!("create-type-{title}")),
+                glyph,
+                title,
+                text,
+                choice == kind,
+                theme,
+            )
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.edit_form(cx, |form| form.kind = choice)),
+            )
+        });
+        field("Type", v_flex().gap(px(4.)).children(tiles))
+    }
+
+    fn address_field(&self, form: &CreateForm, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let server = self
+            .state
+            .read(cx)
+            .own_user_id()
+            .and_then(|id| id.split_once(':'))
+            .map(|(_, server)| server.to_owned())
+            .unwrap_or_default();
+        let note = match form.address_state {
+            Address::Unknown => None,
+            Address::Checking => Some(("Checking…", theme.muted_foreground)),
+            Address::Free => Some(("This address is available.", theme.success)),
+            Address::Taken => Some((ADDRESS_TAKEN, theme.danger)),
+        };
+        field(
+            "Address (Optional)",
+            v_flex()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(font_size::CAPTION))
+                        .text_color(theme.muted_foreground)
+                        .child("Pick a unique address to make it discoverable."),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(form.address.clone()))
+                        .child(
+                            div()
+                                .max_w(px(160.))
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(":{server}")),
+                        ),
+                )
+                .children(note.map(|(text, color)| {
+                    div()
+                        .text_size(px(font_size::CAPTION))
+                        .text_color(color)
+                        .child(text)
+                })),
+        )
+    }
+
+    /// A card with a title, an explanation and a switch.
+    #[allow(clippy::too_many_arguments)]
+    fn switch_card(
+        &self,
+        id: &'static str,
+        title: SharedString,
+        text: &'static str,
+        on: bool,
+        change: fn(&mut CreateForm, bool),
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let view = cx.weak_entity();
+        card(theme).child(
+            h_flex()
+                .gap(px(12.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                        .child(
+                            div()
+                                .text_size(px(font_size::CAPTION))
+                                .text_color(theme.muted_foreground)
+                                .child(text),
+                        ),
+                )
+                .child(Toggle::new(id, on).on_change(move |on, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.edit_form(cx, |form| change(form, on));
+                    })
+                    .ok();
+                })),
+        )
+    }
+
+    fn founders_card(&self, form: &CreateForm, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let state = self.state.read(cx);
+        let own = state.own_user_id().unwrap_or_default().to_owned();
+        let typed = form.founder.read(cx).value().to_owned();
+        let suggestions = founder_suggestions(&state.rooms, &typed, &form.founders);
+        let chip = |text: String| {
+            h_flex()
+                .gap(px(4.))
+                .px(px(10.))
+                .h(px(26.))
+                .rounded_full()
+                .text_size(px(font_size::CAPTION))
+                .child(text)
+        };
+        let picked = form.founders.iter().map(|founder| {
+            let remove = founder.clone();
+            chip(founder.clone())
+                .id(SharedString::from(format!("create-founder-{founder}")))
+                .bg(theme.secondary)
+                .cursor_pointer()
+                .child(icon(Icon::Cross, px(12.)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit_form(cx, |form| form.founders.retain(|id| *id != remove))
+                }))
+        });
+        let suggested =
+            suggestions.into_iter().map(|user_id| {
+                let add = user_id.clone();
+                div()
+                    .id(SharedString::from(format!("create-suggest-{user_id}")))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(radius::CONTROL)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.list_hover))
+                    .text_size(px(font_size::CAPTION))
+                    .child(user_id)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.add_founder(add.clone(), window, cx)
+                    }))
+            });
+        let valid = rail::looks_like_user_id(typed.trim());
+        card(theme)
+            .child(div().font_weight(FontWeight::MEDIUM).child("Founders"))
+            .child(
+                div()
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        "Special privileged users can be assigned during creation. These users \
+                         have elevated control and can only be modified during an upgrade.",
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .child(chip(own).bg(theme.primary_container))
+                    .children(picked),
+            )
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(form.founder.clone()))
+                    .child(
+                        Button::new("create-founder-add", "Add")
+                            .secondary()
+                            .disabled(!valid)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_typed_founder(window, cx)
+                            })),
+                    ),
+            )
+            .children(suggested)
+    }
+
+    fn version_card(&self, form: &CreateForm, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let current = form.version().to_owned();
+        let chips = form.versions.available.iter().map(|version| {
+            let selected = *version == current;
+            let pick = version.clone();
+            h_flex()
+                .id(SharedString::from(format!("create-version-{version}")))
+                .px(px(10.))
+                .h(px(26.))
+                .rounded(radius::CONTROL)
+                .cursor_pointer()
+                .text_size(px(font_size::CAPTION))
+                .when(selected, |el| {
+                    el.bg(theme.primary_container)
+                        .text_color(theme.primary_on_container)
+                })
+                .when(!selected, |el| el.bg(theme.secondary))
+                .child(version.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let pick = pick.clone();
+                    this.edit_form(cx, |form| {
+                        // The default stays "whatever the server says".
+                        form.version = (pick != form.versions.default).then_some(pick);
+                    })
+                }))
+        });
+        card(theme)
+            .child(div().font_weight(FontWeight::MEDIUM).child("Version"))
+            .child(h_flex().flex_wrap().gap(px(4.)).children(chips))
+    }
+}
+
+fn label(text: &'static str) -> Div {
+    div()
+        .text_size(px(font_size::CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+
+/// A part of the form under its label.
+fn field(title: &'static str, content: impl IntoElement) -> Div {
+    v_flex()
+        .flex_none()
+        .gap(px(4.))
+        .child(label(title))
+        .child(content)
+}
+
+fn card(theme: &Theme) -> Div {
+    v_flex()
+        .flex_none()
+        .gap(px(8.))
+        .p(px(12.))
+        .rounded(radius::ROW)
+        .bg(theme.surface_variant)
+}
+
+/// One choice of a group: icon, name, explanation, and a check mark when it
+/// is the chosen one.
+fn tile(
+    id: SharedString,
+    glyph: Icon,
+    title: &'static str,
+    text: &'static str,
+    selected: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .gap(px(12.))
+        .p(px(12.))
+        .rounded(radius::ROW)
+        .cursor_pointer()
+        .when(selected, |el| {
+            el.bg(theme.primary_container)
+                .text_color(theme.primary_on_container)
+        })
+        .when(!selected, |el| {
+            el.bg(theme.surface_variant)
+                .hover(|el| el.bg(theme.surface_variant_active))
+        })
+        .child(icon(glyph, px(24.)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .text_size(px(font_size::CAPTION))
+                        .opacity(0.75)
+                        .child(text),
+                ),
+        )
+        .when(selected, |el| el.child(icon(Icon::Check, px(16.))))
+}

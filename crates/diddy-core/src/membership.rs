@@ -1,6 +1,7 @@
 //! Plain data and rules for invites, joining, leaving, creating rooms and
 //! member lists. The commands that use them are in `service/membership.rs`.
 
+use crate::create_options::{CreateOptions, RoomAccess};
 use std::collections::BTreeMap;
 
 use matrix_sdk::ruma::api::error::ErrorKind;
@@ -398,16 +399,16 @@ pub struct NewRoom {
     pub name: String,
     /// Empty for none.
     pub topic: String,
-    /// Anyone can join through the address. Otherwise invite-only.
-    pub public: bool,
-    /// The wanted address of a public room, as typed.
+    pub access: RoomAccess,
+    /// The wanted address of a public room, as typed; empty for none.
     pub alias: String,
-    /// End-to-end encryption; only for private rooms.
+    /// End-to-end encryption; not for public rooms.
     pub encrypted: bool,
-    /// The space to list the room in.
+    /// The space to list the room in, which restricted access names too.
     pub space_id: Option<String>,
     /// A room made for calls, shown with a speaker.
     pub voice: bool,
+    pub options: CreateOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
