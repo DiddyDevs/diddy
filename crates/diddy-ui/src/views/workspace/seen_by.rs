@@ -1,8 +1,8 @@
 //! The "Seen by" row under the composer, like the previous client's: the
-//! faces of the people who have read the newest event, and a dialog that lists
-//! them. The wording and the face rules are plain functions.
+//! faces of the people who have read our last message, and a dialog that
+//! lists them. The wording and the face rules are plain functions.
 
-use diddy_core::{ItemKind, TimelineItem, UserRef};
+use diddy_core::{EventCategory, ItemKind, TimelineItem, UserRef};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, px};
 
@@ -13,27 +13,29 @@ use crate::theme::{ActiveTheme as _, font_size};
 /// Most faces in the row.
 const MAX_FACES: usize = 4;
 
-/// Who read up to which event: the newest event of the room and its readers.
+/// Who read up to which event: our newest sent message and its readers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Readers {
     pub event_id: String,
     pub users: Vec<UserRef>,
 }
 
-/// The newest event with an ID, and those of its readers who are not `own_id`.
+/// Our newest message with an ID and everyone but `own_id` who has read up to
+/// it: the row reports who has seen *our* last message (#216), so there is
+/// nothing to report in a room where we have not written (#433). Our join and
+/// other state events are not messages and do not count.
 pub fn latest_readers(items: &[TimelineItem], own_id: Option<&str>) -> Option<Readers> {
-    items.iter().rev().find_map(|item| match &item.kind {
-        ItemKind::Event(event) => Some(Readers {
-            event_id: event.event_id.clone()?,
-            users: event
-                .read_receipts
-                .iter()
-                .filter(|user| Some(user.id.as_str()) != own_id)
-                .cloned()
-                .collect(),
-        }),
+    let event_id = items.iter().rev().find_map(|item| match &item.kind {
+        ItemKind::Event(event) if event.is_own && event.category == EventCategory::Message => {
+            event.event_id.clone()
+        }
         _ => None,
-    })
+    })?;
+    let users = event_readers(items, &event_id)
+        .into_iter()
+        .filter(|user| Some(user.id.as_str()) != own_id)
+        .collect();
+    Some(Readers { event_id, users })
 }
 
 /// Everyone who has read up to the event `event_id`: whose read receipt sits
@@ -61,7 +63,7 @@ pub fn event_readers(items: &[TimelineItem], event_id: &str) -> Vec<UserRef> {
 /// Which readers the "Seen by" dialog lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadersDialog {
-    /// Those of the newest event, kept current: the row under the composer.
+    /// Those of our last message, kept current: the row under the composer.
     Latest,
     /// Those of one message, from its menu's "Read Receipts".
     Of(Vec<UserRef>),
@@ -156,7 +158,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The dialog listing everyone who read up to the newest event, or up to
+    /// The dialog listing everyone who read up to our last message, or up to
     /// the message whose "Read Receipts" was picked. We are left out.
     pub(super) fn render_readers_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let own = self.state.read(cx).own_user_id().map(str::to_owned);
@@ -285,6 +287,14 @@ mod tests {
     }
 
     fn event(id: Option<&str>, readers: Vec<UserRef>) -> TimelineItem {
+        message(id, false, readers)
+    }
+
+    fn own(id: Option<&str>, readers: Vec<UserRef>) -> TimelineItem {
+        message(id, true, readers)
+    }
+
+    fn message(id: Option<&str>, is_own: bool, readers: Vec<UserRef>) -> TimelineItem {
         TimelineItem {
             id: id.unwrap_or("local").into(),
             kind: ItemKind::Event(EventItem {
@@ -292,7 +302,7 @@ mod tests {
                 transaction_id: None,
                 sender: user("@s:x", "S"),
                 timestamp_ms: 0,
-                is_own: false,
+                is_own,
                 send_state: diddy_core::SendState::Sent,
                 read_receipts: readers,
                 content: EventContent::Message {
@@ -311,15 +321,45 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_event_decides_and_we_are_left_out() {
+    fn our_newest_message_decides_and_we_are_left_out() {
+        let items = vec![
+            own(Some("$1"), vec![user("@a:x", "Ava")]),
+            own(Some("$2"), vec![user("@me:x", "Me"), user("@b:x", "Ben")]),
+        ];
+        let readers = latest_readers(&items, Some("@me:x")).expect("our message");
+        assert_eq!(readers.event_id, "$2");
+        assert_eq!(readers.users, vec![user("@b:x", "Ben")]);
+        assert_eq!(latest_readers(&[], Some("@me:x")), None);
+    }
+
+    #[test]
+    fn nothing_in_a_room_where_we_have_not_written() {
         let items = vec![
             event(Some("$1"), vec![user("@a:x", "Ava")]),
             event(Some("$2"), vec![user("@me:x", "Me"), user("@b:x", "Ben")]),
         ];
-        let readers = latest_readers(&items, Some("@me:x")).expect("an event");
+        assert_eq!(latest_readers(&items, Some("@me:x")), None);
+        // Our join is no message of ours.
+        let mut join = own(Some("$0"), Vec::new());
+        if let ItemKind::Event(event) = &mut join.kind {
+            event.category = EventCategory::Membership;
+        }
+        let items = [vec![join], items].concat();
+        assert_eq!(latest_readers(&items, Some("@me:x")), None);
+    }
+
+    #[test]
+    fn readers_past_our_message_have_seen_it() {
+        let items = vec![
+            event(Some("$1"), vec![user("@a:x", "Ava")]),
+            own(Some("$2"), vec![user("@b:x", "Ben")]),
+            event(Some("$3"), vec![user("@c:x", "Cy"), user("@me:x", "Me")]),
+            // Still being sent: the last message with an ID decides.
+            own(None, Vec::new()),
+        ];
+        let readers = latest_readers(&items, Some("@me:x")).expect("our message");
         assert_eq!(readers.event_id, "$2");
-        assert_eq!(readers.users, vec![user("@b:x", "Ben")]);
-        assert_eq!(latest_readers(&[], Some("@me:x")), None);
+        assert_eq!(readers.users, vec![user("@c:x", "Cy"), user("@b:x", "Ben")]);
     }
 
     #[test]
