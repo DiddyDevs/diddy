@@ -6,6 +6,7 @@
 mod addresses;
 mod general;
 mod pages;
+mod permissions;
 
 use diddy_core::{CoreEvent, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch};
 use gpui::prelude::*;
@@ -36,6 +37,7 @@ pub struct RoomSettingsDialog {
     /// Why the last change failed.
     error: Option<SharedString>,
     general: general::GeneralState,
+    permissions: permissions::PermissionsState,
     /// Stops the updates when the sheet goes.
     _watch: RoomSettingsWatch,
 }
@@ -57,6 +59,7 @@ impl RoomSettingsDialog {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
 
         let general = general::GeneralState::new(window, cx);
+        let permissions = permissions::PermissionsState::new(window, cx);
         // The sheet takes the keyboard, so Escape closes it.
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -71,6 +74,7 @@ impl RoomSettingsDialog {
             busy: None,
             error: None,
             general,
+            permissions,
             _watch: watch,
         };
         this.load_directory_listing(cx);
@@ -171,8 +175,9 @@ impl RoomSettingsDialog {
     ) -> Vec<AnyElement> {
         match self.page {
             Page::General => self.general_page(settings, is_space, window, cx),
+            Page::Permissions => self.permissions_page(settings, window, cx),
             // Not in the navigation until they are built.
-            Page::Members | Page::MediaFiles | Page::Permissions => Vec::new(),
+            Page::Members | Page::MediaFiles => Vec::new(),
         }
     }
 

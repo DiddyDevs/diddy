@@ -54,6 +54,7 @@ pub mod room_access;
 pub mod room_address;
 pub mod room_intro;
 pub mod room_notifications;
+pub mod room_permissions;
 pub mod room_settings;
 mod room_state;
 pub mod saved_messages;
@@ -144,6 +145,7 @@ pub use room_intro::RoomIntroInfo;
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
 };
+pub use room_permissions::{NewRole, Permission, ROLE_COLORS, Role, RoomRoles, check_new_role};
 pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
