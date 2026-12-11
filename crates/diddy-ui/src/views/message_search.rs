@@ -15,7 +15,7 @@ use gpui::{
 
 use super::page_kit::{
     Tone, card, chip, field_label, hero, note, page_body, page_column, page_header, pill,
-    section_title,
+    room_avatar, section_title,
 };
 use crate::components::{
     Avatar, Button, ContextMenu, InputEvent, Spinner, TextInput, h_flex, icon, v_flex,
@@ -765,40 +765,6 @@ impl MessageSearchView {
             .with_priority(1)
             .into_any_element(),
         )
-    }
-}
-
-/// The room's picture, or the icon of its kind.
-fn room_avatar(room: Option<&RoomSummary>, name: &str, room_id: &str, theme: &Theme) -> AnyElement {
-    match room {
-        Some(room) if room.is_direct || room.avatar_url.is_some() => Avatar::new(name.to_owned())
-            .seed(
-                room.dm_user_id
-                    .clone()
-                    .unwrap_or_else(|| room_id.to_owned()),
-            )
-            .image(room.avatar_url.clone())
-            .tinted()
-            .radius(radius::CONTROL)
-            .size(px(24.))
-            .into_any_element(),
-        _ => div()
-            .size(px(24.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(radius::CONTROL)
-            .bg(theme.foreground.opacity(0.07))
-            .child(icon(
-                match room.map(|room| (room.is_encrypted, room.is_public)) {
-                    Some((_, true)) => Icon::HashGlobe,
-                    Some((true, false)) => Icon::HashLock,
-                    _ => Icon::Hash,
-                },
-                px(14.),
-            ))
-            .into_any_element(),
     }
 }
 

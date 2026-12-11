@@ -58,6 +58,8 @@ pub enum MessageAction {
     CopyLink,
     /// Show who reacted with what, starting at this reaction if given.
     ViewReactions(Option<String>),
+    /// Save the message, or remove it from the saved ones.
+    ToggleSaved,
 }
 
 pub type ActionHandler = Rc<dyn Fn(MessageAction, &mut Window, &mut App)>;
@@ -87,6 +89,11 @@ pub enum MessageIntent {
     },
     /// Report a message; the reason is asked for in the dialog.
     Report {
+        event_id: String,
+    },
+    /// "Save message" or "Remove from saved".
+    ToggleSaved {
+        room_id: String,
         event_id: String,
     },
     /// The room's pinned messages changed from the message menu.

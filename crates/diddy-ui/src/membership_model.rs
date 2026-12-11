@@ -1,78 +1,11 @@
-//! Pure view-model for invites and the member list: grouping, ordering,
+//! Pure view-model for the member list: grouping, ordering,
 //! filtering and wording, kept free of GPUI so it can be tested.
 
 use std::collections::BTreeMap;
 
 use diddy_core::membership::CREATOR_POWER;
 use diddy_core::senders::{creator_tag, power_tag};
-use diddy_core::{
-    InviteKind, InviteSummary, MemberSort, MemberSummary, Membership, PowerTag, Presence,
-};
-
-/// One row of the invite list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InviteRow<'a> {
-    Header(&'static str),
-    Invite(&'a InviteSummary),
-}
-
-/// Invites grouped into direct messages, rooms and spaces. Empty groups have
-/// no header; within a group the given order (most recent first) is kept.
-pub fn invite_rows(invites: &[InviteSummary]) -> Vec<InviteRow<'_>> {
-    let groups = [
-        (InviteKind::DirectMessage, "Direct messages"),
-        (InviteKind::Room, "Rooms"),
-        (InviteKind::Space, "Spaces"),
-    ];
-    let mut rows = Vec::new();
-    for (kind, header) in groups {
-        let mut group = invites.iter().filter(|i| i.kind == kind).peekable();
-        if group.peek().is_some() {
-            rows.push(InviteRow::Header(header));
-            rows.extend(group.map(InviteRow::Invite));
-        }
-    }
-    rows
-}
-
-/// `rows` without the invites of folded groups; their headers stay.
-pub fn unfolded_invite_rows<'a>(
-    rows: Vec<InviteRow<'a>>,
-    folded: impl Fn(&str) -> bool,
-) -> Vec<InviteRow<'a>> {
-    let mut hidden = false;
-    rows.into_iter()
-        .filter(|row| match row {
-            InviteRow::Header(header) => {
-                hidden = folded(header);
-                true
-            }
-            InviteRow::Invite(_) => !hidden,
-        })
-        .collect()
-}
-
-/// Who sent an invite: the profile name, else the Matrix ID.
-pub fn inviter(invite: &InviteSummary) -> Option<&str> {
-    invite
-        .inviter_name
-        .as_deref()
-        .filter(|name| !name.trim().is_empty())
-        .or(invite.inviter_id.as_deref())
-}
-
-/// The line under an invite's name.
-pub fn invite_description(invite: &InviteSummary) -> String {
-    let kind = match invite.kind {
-        InviteKind::DirectMessage => "Direct message",
-        InviteKind::Room => "Room",
-        InviteKind::Space => "Space",
-    };
-    match inviter(invite) {
-        Some(inviter) => format!("{kind} · from {inviter}"),
-        None => kind.to_owned(),
-    }
-}
+use diddy_core::{MemberSort, MemberSummary, Membership, PowerTag, Presence};
 
 /// Tooltip of the filter button.
 pub fn filter_title(filter: Membership) -> String {
@@ -274,68 +207,6 @@ pub fn compact_count(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn invite(id: &str, kind: InviteKind, from: Option<&str>) -> InviteSummary {
-        InviteSummary {
-            room_id: id.into(),
-            name: id.into(),
-            avatar_url: None,
-            kind,
-            inviter_id: from.map(|name| format!("@{name}:example.org")),
-            inviter_name: None,
-        }
-    }
-
-    #[test]
-    fn invites_are_grouped_by_kind_keeping_their_order() {
-        let invites = [
-            invite("!r1", InviteKind::Room, None),
-            invite("!d1", InviteKind::DirectMessage, None),
-            invite("!r2", InviteKind::Room, None),
-        ];
-        let rows: Vec<&str> = invite_rows(&invites)
-            .iter()
-            .map(|row| match row {
-                InviteRow::Header(header) => *header,
-                InviteRow::Invite(invite) => &invite.room_id,
-            })
-            .collect();
-        assert_eq!(rows, ["Direct messages", "!d1", "Rooms", "!r1", "!r2"]);
-        assert!(invite_rows(&[]).is_empty());
-    }
-
-    #[test]
-    fn a_folded_invite_group_keeps_only_its_header() {
-        let invites = [
-            invite("!r1", InviteKind::Room, None),
-            invite("!d1", InviteKind::DirectMessage, None),
-            invite("!s1", InviteKind::Space, None),
-        ];
-        let rows: Vec<&str> =
-            unfolded_invite_rows(invite_rows(&invites), |group| group == "Direct messages")
-                .iter()
-                .map(|row| match row {
-                    InviteRow::Header(header) => *header,
-                    InviteRow::Invite(invite) => &invite.room_id,
-                })
-                .collect();
-        assert_eq!(rows, ["Direct messages", "Rooms", "!r1", "Spaces", "!s1"]);
-    }
-
-    #[test]
-    fn invite_wording_names_the_inviter() {
-        let mut dm = invite("!d", InviteKind::DirectMessage, Some("alice"));
-        assert_eq!(
-            invite_description(&dm),
-            "Direct message · from @alice:example.org"
-        );
-        dm.inviter_name = Some("Alice".into());
-        assert_eq!(invite_description(&dm), "Direct message · from Alice");
-        assert_eq!(
-            invite_description(&invite("!s", InviteKind::Space, None)),
-            "Space"
-        );
-    }
 
     fn member(name: &str, power: i64, membership: Membership) -> MemberSummary {
         MemberSummary {

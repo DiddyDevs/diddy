@@ -8,6 +8,7 @@ use super::Workspace;
 use crate::state::Page;
 use crate::views::create_chat::CreateChatView;
 use crate::views::explore::ExploreView;
+use crate::views::inbox::{InvitesView, NotificationsView, SavedView};
 use crate::views::lobby::LobbyView;
 use crate::views::message_search::MessageSearchView;
 
@@ -22,6 +23,11 @@ pub(super) struct Pages {
     message_search: Option<Entity<MessageSearchView>>,
     /// Kept while hidden, so a half-typed user ID survives a look elsewhere.
     create_chat: Option<Entity<CreateChatView>>,
+    /// The Inbox's pages live while they are shown, so each opening loads
+    /// them afresh, as the previous client does.
+    notifications: Option<Entity<NotificationsView>>,
+    saved: Option<Entity<SavedView>>,
+    invites: Option<Entity<InvitesView>>,
 }
 
 impl Workspace {
@@ -58,6 +64,40 @@ impl Workspace {
             }
         }
         self.sync_message_search(page.as_ref(), window, cx);
+        self.sync_inbox(page.as_ref(), cx);
+    }
+
+    /// Creates the Inbox page that is shown and drops the others.
+    fn sync_inbox(&mut self, page: Option<&Page>, cx: &mut Context<Self>) {
+        let pages = &mut self.pages;
+        let mut changed = false;
+        match page {
+            Some(Page::Notifications) if pages.notifications.is_none() => {
+                pages.notifications = Some(cx.new(NotificationsView::new));
+                changed = true;
+            }
+            Some(Page::Saved) if pages.saved.is_none() => {
+                pages.saved = Some(cx.new(SavedView::new));
+                changed = true;
+            }
+            Some(Page::Invites) if pages.invites.is_none() => {
+                pages.invites = Some(cx.new(InvitesView::new));
+                changed = true;
+            }
+            _ => {}
+        }
+        if page != Some(&Page::Notifications) {
+            changed |= pages.notifications.take().is_some();
+        }
+        if page != Some(&Page::Saved) {
+            changed |= pages.saved.take().is_some();
+        }
+        if page != Some(&Page::Invites) {
+            changed |= pages.invites.take().is_some();
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Message search for `scope`, kept if it is already open for it.
@@ -115,9 +155,17 @@ impl Workspace {
                 .clone()
                 .map(IntoElement::into_any_element),
             Page::Lobby(_) => self.pages.lobby.clone().map(IntoElement::into_any_element),
-            page @ (Page::Notifications | Page::Invites | Page::Saved) => {
-                crate::views::inbox::placeholder_page(page, cx)
-            }
+            Page::Notifications => self
+                .pages
+                .notifications
+                .clone()
+                .map(IntoElement::into_any_element),
+            Page::Saved => self.pages.saved.clone().map(IntoElement::into_any_element),
+            Page::Invites => self
+                .pages
+                .invites
+                .clone()
+                .map(IntoElement::into_any_element),
             Page::MessageSearch(_) => self
                 .pages
                 .message_search

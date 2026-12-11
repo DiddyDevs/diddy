@@ -9,9 +9,9 @@ use crate::message_model::Available;
 /// How many recent emojis the menu offers as quick reactions.
 pub const QUICK_REACTIONS: usize = 4;
 
-/// The rows of the menu. The previous client also has Read Receipts and
-/// Save; they are added here when their features exist, at the place the
-/// previous client puts them.
+/// The rows of the menu. The previous client also has Read Receipts; it is
+/// added here when its feature exists, at the place the previous client puts
+/// it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuItem {
     AddReaction,
@@ -23,6 +23,8 @@ pub enum MenuItem {
     ViewSource,
     CopyText,
     CopyLink,
+    Save,
+    Unsave,
     Pin,
     Unpin,
     Delete,
@@ -41,6 +43,8 @@ impl MenuItem {
             Self::ViewSource => "View Source",
             Self::CopyText => "Copy Text",
             Self::CopyLink => "Copy Link",
+            Self::Save => "Save message",
+            Self::Unsave => "Remove from saved",
             Self::Pin => "Pin Message",
             Self::Unpin => "Unpin Message",
             Self::Delete => "Delete",
@@ -60,6 +64,7 @@ impl MenuItem {
             Self::ViewSource => Icon::BlockCode,
             Self::CopyText => Icon::Alphabet,
             Self::CopyLink => Icon::Link,
+            Self::Save | Self::Unsave => Icon::Bookmark,
             Self::Pin | Self::Unpin => Icon::Pin,
             Self::Delete => Icon::Delete,
             Self::Report => Icon::Warning,
@@ -85,6 +90,8 @@ pub fn menu_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIte
         (available.source, MenuItem::ViewSource),
         (available.copy, MenuItem::CopyText),
         (available.link, MenuItem::CopyLink),
+        (available.save == Some(false), MenuItem::Save),
+        (available.save == Some(true), MenuItem::Unsave),
         (available.pin && !available.pinned, MenuItem::Pin),
         (available.pin && available.pinned, MenuItem::Unpin),
     ]
@@ -142,6 +149,7 @@ mod tests {
             pin: true,
             pinned: false,
             link: true,
+            save: Some(false),
         }
     }
 
@@ -165,6 +173,7 @@ mod tests {
                     "View Source",
                     "Copy Text",
                     "Copy Link",
+                    "Save message",
                     "Pin Message"
                 ],
                 vec!["Delete", "Report"]
@@ -197,6 +206,11 @@ mod tests {
         };
         assert_eq!(menu_groups(pinned, false), [[MenuItem::Unpin]]);
         assert_eq!(MenuItem::Unpin.label(), "Unpin Message");
+        let saved = Available {
+            save: Some(true),
+            ..Available::default()
+        };
+        assert_eq!(menu_groups(saved, false), [[MenuItem::Unsave]]);
         // Report alone still sits below the hairline, in red.
         let report = Available {
             report: true,

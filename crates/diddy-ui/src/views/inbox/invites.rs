@@ -1,0 +1,609 @@
+//! Inbox → Invites: the pending invites as cards, split into Primary (from
+//! someone the user shares a room with), Public and Spam, with "Decline All"
+//! for Public and "Decline All" / "Report All" / "Block All" for Spam
+//! (`app/pages/client/inbox/Invites.tsx`). The split and the wording are in
+//! [`crate::inbox_model`].
+
+use std::collections::{HashMap, HashSet};
+
+use diddy_core::{InviteDetails, InviteSummary};
+use gpui::prelude::*;
+use gpui::{AnyElement, ElementId, Entity, FontWeight, Hsla, SharedString, Window, div, px};
+
+use crate::components::{Avatar, Button, h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::inbox_model::{
+    InviteGroup, SPAM_REPORT_REASON, SPAM_WARNING, invite_badges, invite_from, invite_reason,
+    invites_in, senders, senders_to_block, spam_count_title,
+};
+use crate::state::AppState;
+use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::timeline_model::local_message_time_label;
+use crate::views::page_kit::{
+    Tone, card, chip, field_label, hero, note, page_body, page_column, page_header, section_title,
+};
+
+/// A bulk action of the Public or Spam tab, while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bulk {
+    Decline,
+    Report,
+    Block,
+}
+
+pub struct InvitesView {
+    state: Entity<AppState>,
+    filter: InviteGroup,
+    details: Vec<InviteDetails>,
+    /// The invites the details were asked for, to ask again when they change.
+    details_for: Vec<String>,
+    /// The account's ignore list, once known; "Block All" skips those.
+    ignored: Option<Vec<String>>,
+    /// Invites being accepted or declined.
+    busy: HashSet<String>,
+    /// Why accepting or declining an invite failed.
+    errors: HashMap<String, String>,
+    bulk: Option<Bulk>,
+    bulk_error: Option<String>,
+    /// "Report All" went through; the button goes away, as in the previous
+    /// client.
+    reported: bool,
+    /// The spam invites are listed below their warning card.
+    show_spam: bool,
+}
+
+impl InvitesView {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let state = AppState::global(cx);
+        cx.observe(&state, |this, _, cx| {
+            this.load_details(cx);
+            cx.notify();
+        })
+        .detach();
+        let mut view = Self {
+            state,
+            filter: InviteGroup::Primary,
+            details: Vec::new(),
+            details_for: Vec::new(),
+            ignored: None,
+            busy: HashSet::new(),
+            errors: HashMap::new(),
+            bulk: None,
+            bulk_error: None,
+            reported: false,
+            show_spam: false,
+        };
+        view.load_details(cx);
+        view.load_ignored(cx);
+        view
+    }
+
+    /// Asks for the details again when the invites changed.
+    fn load_details(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .state
+            .read(cx)
+            .invites
+            .iter()
+            .map(|invite| invite.room_id.clone())
+            .collect();
+        if ids == self.details_for {
+            return;
+        }
+        self.details_for = ids.clone();
+        let request = self.state.read(cx).core().invite_details();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                // An answer for invites that changed meanwhile is dropped;
+                // the newer request brings its own.
+                if this.details_for != ids {
+                    return;
+                }
+                match result {
+                    Ok(details) => this.details = details,
+                    Err(err) => tracing::warn!("loading the invite details failed: {err:#}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_ignored(&mut self, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().ignored_users();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(list) => this.ignored = Some(list),
+                    Err(err) => tracing::warn!("loading the ignore list failed: {err:#}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_filter(&mut self, filter: InviteGroup, cx: &mut Context<Self>) {
+        self.filter = filter;
+        self.bulk_error = None;
+        cx.notify();
+    }
+
+    fn accept(&mut self, room_id: String, cx: &mut Context<Self>) {
+        if !self.busy.insert(room_id.clone()) {
+            return;
+        }
+        self.errors.remove(&room_id);
+        let request = self.state.read(cx).core().accept_invite(room_id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.busy.remove(&room_id);
+                match result {
+                    Ok(()) => this
+                        .state
+                        .update(cx, |state, cx| state.reveal_room(room_id, cx)),
+                    Err(err) => {
+                        this.errors.insert(room_id, format!("{err:#}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn decline(&mut self, room_id: String, cx: &mut Context<Self>) {
+        if !self.busy.insert(room_id.clone()) {
+            return;
+        }
+        self.errors.remove(&room_id);
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .decline_invite(room_id.clone(), false);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.busy.remove(&room_id);
+                if let Err(err) = result {
+                    this.errors.insert(room_id, format!("{err:#}"));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Runs `bulk` for every invite of the open tab, one after the other as
+    /// the previous client does, and keeps the first failure to show.
+    fn run_bulk(&mut self, bulk: Bulk, cx: &mut Context<Self>) {
+        if self.bulk.is_some() {
+            return;
+        }
+        let (rooms, blocked) = {
+            let state = self.state.read(cx);
+            let invites = invites_in(self.filter, &state.invites, &self.details);
+            let rooms: Vec<String> = invites
+                .iter()
+                .map(|invite| invite.room_id.clone())
+                .collect();
+            let ignored = self.ignored.clone().unwrap_or_default();
+            let blocked: Vec<String> = senders_to_block(&invites, &ignored)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            (rooms, blocked)
+        };
+        self.bulk = Some(bulk);
+        self.bulk_error = None;
+        let core = self.state.read(cx).core().clone();
+        cx.spawn(async move |this, cx| {
+            let mut first_error = None;
+            let targets = if bulk == Bulk::Block { blocked } else { rooms };
+            for target in targets {
+                let result = match bulk {
+                    Bulk::Decline => core.decline_invite(target, false).await,
+                    Bulk::Report => {
+                        core.report_room(target, SPAM_REPORT_REASON.to_owned())
+                            .await
+                    }
+                    Bulk::Block => core.ignore_user(target).await,
+                };
+                if let Err(err) = result {
+                    first_error.get_or_insert_with(|| format!("{err:#}"));
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.bulk = None;
+                match (&first_error, bulk) {
+                    (None, Bulk::Report) => this.reported = true,
+                    (_, Bulk::Block) => this.load_ignored(cx),
+                    _ => {}
+                }
+                this.bulk_error = first_error;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_filters(
+        &self,
+        invites: &[InviteSummary],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chips = InviteGroup::ALL.map(|group| {
+            let selected = self.filter == group;
+            let count = invites_in(group, invites, &self.details).len();
+            let tone = if group == InviteGroup::Spam {
+                Tone::Critical
+            } else {
+                Tone::Success
+            };
+            let badge = (count > 0).then(|| {
+                let (fill, text) = if selected {
+                    let (_, text) = tone.colors(theme);
+                    (text, tone.colors(theme).0)
+                } else {
+                    (theme.secondary, theme.foreground)
+                };
+                count_badge(count, fill, text)
+            });
+            chip(
+                ElementId::Name(format!("invites-filter-{}", group.label()).into()),
+                group.label(),
+                selected,
+                tone,
+                theme,
+            )
+            .children(badge)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_filter(group, cx)))
+        });
+        v_flex()
+            .gap(px(4.))
+            .child(field_label("Filter", theme))
+            .child(h_flex().gap(px(8.)).children(chips))
+            .into_any_element()
+    }
+
+    fn render_card(
+        &self,
+        invite: &InviteSummary,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let details = self.details.iter().find(|d| d.room_id == invite.room_id);
+        let busy = self.busy.contains(&invite.room_id) || self.bulk.is_some();
+        let id = |what: &str| ElementId::Name(format!("{what}-{}", invite.room_id).into());
+        let badges: Vec<AnyElement> = invite_badges(invite, details)
+            .into_iter()
+            .map(|label| {
+                let (fill, text) = match label {
+                    "Encrypted" => (theme.success, theme.primary_foreground),
+                    "Direct Message" => (theme.primary, theme.primary_foreground),
+                    _ => (theme.secondary, theme.foreground),
+                };
+                div()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(radius::CONTROL)
+                    .bg(fill)
+                    .text_color(text)
+                    .text_size(px(font_size::CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label)
+                    .into_any_element()
+            })
+            .collect();
+        let avatar = Avatar::new(invite.name.clone())
+            .seed(invite.room_id.clone())
+            .tinted()
+            .radius(radius::CONTROL)
+            .size(px(32.));
+        let avatar = if self.filter.shows_avatars() {
+            avatar.image(invite.avatar_url.clone())
+        } else {
+            avatar
+        };
+        let topic = details
+            .map(|details| details.topic.clone())
+            .filter(|topic| !topic.is_empty());
+        let error = self.errors.get(&invite.room_id).cloned();
+        let (accept_id, decline_id) = (invite.room_id.clone(), invite.room_id.clone());
+        let time = details
+            .and_then(|details| details.invited_at_ms)
+            .filter(|ms| *ms != 0)
+            .map(local_message_time_label);
+        let reason = details
+            .and_then(|details| details.reason.as_deref())
+            .map(invite_reason);
+        let muted = theme.muted_foreground;
+        card(theme)
+            .gap(px(12.))
+            .when(!badges.is_empty(), |el| {
+                el.child(h_flex().gap(px(8.)).children(badges))
+            })
+            .child(
+                h_flex()
+                    .gap(px(12.))
+                    .items_start()
+                    .child(avatar)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(invite.name.clone()),
+                            )
+                            .children(topic.map(|topic| {
+                                div()
+                                    .truncate()
+                                    .text_size(px(font_size::CAPTION))
+                                    .child(topic)
+                            }))
+                            .children(error.map(|error| {
+                                div()
+                                    .text_size(px(font_size::CAPTION))
+                                    .text_color(theme.danger)
+                                    .child(error)
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(8.))
+                            .child(
+                                Button::new(id("invite-decline"), "Decline")
+                                    .secondary()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.decline(decline_id.clone(), cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(id("invite-accept"), "Accept")
+                                    .primary()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.accept(accept_id.clone(), cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(muted)
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(invite_from(invite)),
+                            )
+                            .children(time.map(|time| div().flex_none().child(time))),
+                    )
+                    .children(reason.map(|reason| div().child(reason))),
+            )
+            .into_any_element()
+    }
+
+    fn render_bulk_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        bulk: Bulk,
+        danger: bool,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let button = Button::new(id, label)
+            .loading(self.bulk == Some(bulk))
+            .disabled(self.bulk.is_some())
+            .on_click(cx.listener(move |this, _, _, cx| this.run_bulk(bulk, cx)));
+        if danger {
+            button.danger()
+        } else {
+            button.secondary()
+        }
+    }
+
+    fn render_group(
+        &self,
+        invites: &[&InviteSummary],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group = self.filter;
+        let decline_all = (group == InviteGroup::Public && !invites.is_empty()).then(|| {
+            self.render_bulk_button(
+                "invites-decline-all",
+                "Decline All",
+                Bulk::Decline,
+                false,
+                cx,
+            )
+        });
+        let heading = h_flex()
+            .gap(px(8.))
+            .justify_between()
+            .child(section_title(group.label()))
+            .children(decline_all);
+        let bulk_error = self
+            .bulk_error
+            .clone()
+            .map(|error| note(Tone::Critical, theme).child(error));
+        let body: AnyElement = if invites.is_empty() {
+            let (title, text) = group.empty_text();
+            let glyph = match group {
+                InviteGroup::Primary => Icon::Mail,
+                InviteGroup::Public => Icon::Info,
+                InviteGroup::Spam => Icon::Warning,
+            };
+            hero(glyph, title, text, theme)
+        } else if group == InviteGroup::Spam {
+            self.render_spam(invites, theme, cx)
+        } else {
+            v_flex()
+                .gap(px(4.))
+                .children(
+                    invites
+                        .iter()
+                        .map(|invite| self.render_card(invite, theme, cx)),
+                )
+                .into_any_element()
+        };
+        v_flex()
+            .gap(px(8.))
+            .child(heading)
+            .children(bulk_error)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_spam(
+        &self,
+        invites: &[&InviteSummary],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let can_block = match &self.ignored {
+            Some(ignored) => !senders_to_block(invites, ignored).is_empty(),
+            None => !senders(invites).is_empty(),
+        };
+        let mut buttons =
+            h_flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(8.))
+                .child(self.render_bulk_button(
+                    "invites-spam-decline",
+                    "Decline All",
+                    Bulk::Decline,
+                    true,
+                    cx,
+                ));
+        if !self.reported {
+            buttons = buttons.child(self.render_bulk_button(
+                "invites-spam-report",
+                "Report All",
+                Bulk::Report,
+                false,
+                cx,
+            ));
+        }
+        if can_block {
+            buttons = buttons.child(self.render_bulk_button(
+                "invites-spam-block",
+                "Block All",
+                Bulk::Block,
+                false,
+                cx,
+            ));
+        }
+        let show = self.show_spam;
+        let toggle = Button::new(
+            "invites-spam-toggle",
+            if show { "Hide All" } else { "View All" },
+        )
+        .secondary()
+        .before(icon(
+            if show {
+                Icon::ChevronTop
+            } else {
+                Icon::ChevronBottom
+            },
+            px(14.),
+        ))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.show_spam = !this.show_spam;
+            cx.notify();
+        }));
+        let warning = card(theme)
+            .items_center()
+            .gap(px(8.))
+            .child(icon(Icon::Warning, px(48.)).color(theme.foreground.opacity(0.7)))
+            .child(
+                div()
+                    .text_size(px(font_size::TITLE2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(spam_count_title(invites.len())),
+            )
+            .child(
+                div()
+                    .max_w(px(420.))
+                    .text_center()
+                    .text_size(px(font_size::BODY))
+                    .text_color(theme.muted_foreground)
+                    .child(SPAM_WARNING),
+            )
+            .child(buttons)
+            .child(toggle);
+        v_flex()
+            .gap(px(4.))
+            .child(warning)
+            .when(show, |el| {
+                el.children(
+                    invites
+                        .iter()
+                        .map(|invite| self.render_card(invite, theme, cx)),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+/// The count after a filter chip's label.
+fn count_badge(count: usize, fill: Hsla, text: Hsla) -> AnyElement {
+    div()
+        .min_w(px(18.))
+        .h(px(18.))
+        .px(px(5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(fill)
+        .text_color(text)
+        .text_size(px(font_size::CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(SharedString::from(count.to_string()))
+        .into_any_element()
+}
+
+impl Render for InvitesView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let invites = self.state.read(cx).invites.clone();
+        let shown = invites_in(self.filter, &invites, &self.details);
+        let column = page_column()
+            .gap(px(24.))
+            .child(self.render_filters(&invites, &theme, cx))
+            .child(self.render_group(&shown, &theme, cx));
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(page_header(Icon::Mail, "Invites", cx))
+            .child(page_body("invites-body").child(column))
+    }
+}

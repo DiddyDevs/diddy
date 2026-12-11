@@ -146,6 +146,24 @@ impl Workspace {
                 thread_root,
             } => self.open_source(event_id.clone(), thread_root.clone(), window, cx),
             MessageIntent::Report { event_id } => self.ask_report(event_id.clone(), window, cx),
+            MessageIntent::ToggleSaved { room_id, event_id } => {
+                let workspace = cx.weak_entity();
+                crate::saved_store::store(cx).update(cx, |store, cx| {
+                    store.toggle(
+                        room_id.clone(),
+                        event_id.clone(),
+                        move |text, cx| {
+                            workspace
+                                .update(cx, |this, cx| {
+                                    this.notice = Some(text.into());
+                                    cx.notify();
+                                })
+                                .ok();
+                        },
+                        cx,
+                    )
+                });
+            }
             MessageIntent::PinsChanged => self.load_pins(cx),
         }
     }

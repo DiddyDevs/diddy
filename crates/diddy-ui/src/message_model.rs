@@ -82,6 +82,9 @@ pub struct Available {
     pub pinned: bool,
     /// Copy Link: any message the server knows.
     pub link: bool,
+    /// "Save message" or, with `Some(true)`, "Remove from saved". The owner
+    /// fills in whether it is saved; [`Available::for_event`] says `false`.
+    pub save: Option<bool>,
 }
 
 impl Available {
@@ -118,6 +121,7 @@ impl Available {
             pinned: false,
             // State rows have Copy Link too, as in the previous client.
             link: settled,
+            save: present.then_some(false),
         }
     }
 
@@ -133,6 +137,7 @@ impl Available {
             || self.end_poll
             || self.pin
             || self.link
+            || self.save.is_some()
     }
 }
 

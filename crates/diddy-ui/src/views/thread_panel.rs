@@ -198,6 +198,7 @@ impl ThreadPanel {
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.core.data_dir());
         self.menu = Some((position, Box::new(event.clone())));
+        crate::saved_store::prepare(cx);
         cx.notify();
     }
 
@@ -520,6 +521,12 @@ impl ThreadPanel {
                     cx.emit(MessageIntent::Report { event_id });
                 }
             }
+            MessageAction::ToggleSaved => {
+                cx.emit(MessageIntent::ToggleSaved {
+                    room_id: self.room_id.clone(),
+                    event_id,
+                });
+            }
             MessageAction::ScrollTo(target) => {
                 if let Some(ix) = index_of_event(&self.items, &target) {
                     self.list.scroll_to_reveal_item(ix);
@@ -831,6 +838,12 @@ impl Render for ThreadPanel {
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = Available::for_event(&event, self.permissions, true);
             available.source = crate::settings::current(cx).developer_tools;
+            crate::saved_store::fill_in(
+                &mut available,
+                &self.room_id,
+                event.event_id.as_deref(),
+                cx,
+            );
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
             message_menu(

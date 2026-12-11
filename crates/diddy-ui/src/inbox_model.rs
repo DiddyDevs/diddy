@@ -1,0 +1,565 @@
+//! The rules of the inbox pages (Notifications, Invites, Saved) as plain data
+//! and functions, so they can be tested without GPUI.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use diddy_core::{InboxNotification, InviteDetails, InviteKind, InviteSummary, NotificationFeed};
+
+// --- Notifications ----------------------------------------------------------
+
+/// Where a paged list stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FeedStatus {
+    #[default]
+    Loading,
+    /// There is another page to ask for.
+    More,
+    End,
+    Failed(String),
+}
+
+/// A page to ask for, and the number to hand its answer back with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedRequest {
+    pub generation: u64,
+    pub from: Option<String>,
+    pub only_highlight: bool,
+}
+
+/// Notifications of one room in a row, under one header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationGroup {
+    pub room_id: String,
+    pub room_name: String,
+    /// Indices into [`NotificationList::items`].
+    pub items: Range<usize>,
+    /// One of them is not read yet: "Mark as Read" is offered.
+    pub unread: bool,
+}
+
+/// A server that keeps answering with nothing new is not asked forever.
+const MAX_EMPTY_PAGES: u32 = 5;
+
+/// The notifications loaded so far, with the "Highlighted" filter.
+#[derive(Debug, Default)]
+pub struct NotificationList {
+    items: Vec<InboxNotification>,
+    seen: HashSet<String>,
+    only_highlight: bool,
+    next: Option<String>,
+    status: FeedStatus,
+    empty_pages: u32,
+    generation: u64,
+}
+
+impl NotificationList {
+    pub fn items(&self) -> &[InboxNotification] {
+        &self.items
+    }
+
+    pub fn status(&self) -> &FeedStatus {
+        &self.status
+    }
+
+    pub fn only_highlight(&self) -> bool {
+        self.only_highlight
+    }
+
+    /// Starts over, with the filter: all notifications or the highlighted
+    /// (mentions and keywords) only.
+    pub fn reload(&mut self, only_highlight: bool) -> FeedRequest {
+        self.items.clear();
+        self.seen.clear();
+        self.next = None;
+        self.empty_pages = 0;
+        self.only_highlight = only_highlight;
+        self.generation += 1;
+        self.request()
+    }
+
+    pub fn load_more(&mut self) -> Option<FeedRequest> {
+        (self.status == FeedStatus::More).then(|| self.request())
+    }
+
+    pub fn retry(&mut self) -> Option<FeedRequest> {
+        matches!(self.status, FeedStatus::Failed(_)).then(|| self.request())
+    }
+
+    fn request(&mut self) -> FeedRequest {
+        self.status = FeedStatus::Loading;
+        FeedRequest {
+            generation: self.generation,
+            from: self.next.clone(),
+            only_highlight: self.only_highlight,
+        }
+    }
+
+    /// Takes the answer to a request. Returns whether it was still wanted.
+    pub fn apply(&mut self, generation: u64, result: Result<NotificationFeed, String>) -> bool {
+        if generation != self.generation || self.status != FeedStatus::Loading {
+            return false;
+        }
+        let feed = match result {
+            Ok(feed) => feed,
+            Err(error) => {
+                self.status = FeedStatus::Failed(error);
+                return true;
+            }
+        };
+        let before = self.items.len();
+        for item in feed.notifications {
+            if self.seen.insert(item.event_id.clone()) {
+                self.items.push(item);
+            }
+        }
+        self.empty_pages = if self.items.len() == before {
+            self.empty_pages + 1
+        } else {
+            0
+        };
+        let stuck = feed.next_token == self.next || self.empty_pages >= MAX_EMPTY_PAGES;
+        self.status = match feed.next_token {
+            Some(next) if !stuck => {
+                self.next = Some(next);
+                FeedStatus::More
+            }
+            _ => FeedStatus::End,
+        };
+        true
+    }
+
+    /// Whether to ask for the next page by itself: a page with nothing new
+    /// leaves nothing to scroll to.
+    pub fn wants_more_now(&self) -> bool {
+        self.status == FeedStatus::More && (self.empty_pages > 0 || self.items.is_empty())
+    }
+
+    /// After "Mark as Read": the room's notifications count as read.
+    pub fn mark_room_read(&mut self, room_id: &str) {
+        for item in self.items.iter_mut().filter(|item| item.room_id == room_id) {
+            item.is_read = true;
+        }
+    }
+
+    /// The notifications in runs of the same room, newest first, as the
+    /// previous client groups them.
+    pub fn groups(&self) -> Vec<NotificationGroup> {
+        let mut groups: Vec<NotificationGroup> = Vec::new();
+        for (index, item) in self.items.iter().enumerate() {
+            match groups.last_mut() {
+                Some(group) if group.room_id == item.room_id => {
+                    group.items.end = index + 1;
+                    group.unread |= !item.is_read;
+                }
+                _ => groups.push(NotificationGroup {
+                    room_id: item.room_id.clone(),
+                    room_name: item.room_name.clone(),
+                    items: index..index + 1,
+                    unread: !item.is_read,
+                }),
+            }
+        }
+        groups
+    }
+}
+
+pub const NO_NOTIFICATIONS: &str = "No Notifications";
+pub const NO_NOTIFICATIONS_TEXT: &str = "You don't have any new notifications to display yet.";
+
+// --- Saved ------------------------------------------------------------------
+
+/// Longest preview of a saved message before it is cut, in characters.
+const SAVED_PREVIEW_CHARS: usize = 300;
+
+/// A saved message's text, cut like the previous client: 300 characters and
+/// "...".
+pub fn saved_preview(text: &str) -> String {
+    if text.chars().count() > SAVED_PREVIEW_CHARS {
+        let cut: String = text.chars().take(SAVED_PREVIEW_CHARS).collect();
+        format!("{cut}...")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// The line above a saved message: "Alice in Rust" once its sender is known,
+/// else the room.
+pub fn saved_heading(sender: Option<&str>, room: &str) -> String {
+    match sender {
+        Some(sender) => format!("{sender} in {room}"),
+        None => room.to_owned(),
+    }
+}
+
+pub const SAVED_LOADING: &str = "Loading...";
+pub const SAVED_GONE: &str = "This message is gone (deleted, or no longer available to you).";
+pub const SAVED_NOT_JOINED: &str =
+    "This message is in a room you are not in any more, so it cannot be shown.";
+pub const SAVED_EMPTY_TITLE: &str = "No saved messages";
+pub const SAVED_EMPTY_TEXT: &str =
+    "Right-click a message and choose Save message. Your list is the same on all your devices.";
+pub const SAVED_REMOVE_FAILED: &str = "Could not remove this bookmark. Please try again.";
+
+// --- Invites ----------------------------------------------------------------
+
+/// The three tabs of the Invites page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InviteGroup {
+    /// From someone the user shares a room with.
+    #[default]
+    Primary,
+    /// From someone outside the user's rooms.
+    Public,
+    /// Bad words, or a sender banned from one of the user's rooms.
+    Spam,
+}
+
+impl InviteGroup {
+    pub const ALL: [InviteGroup; 3] = [Self::Primary, Self::Public, Self::Spam];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Primary => "Primary",
+            Self::Public => "Public",
+            Self::Spam => "Spam",
+        }
+    }
+
+    /// Title and line of an empty tab.
+    pub fn empty_text(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Primary => (
+                "No Invites",
+                "When someone you share a room with sends you an invite, it’ll show up here.",
+            ),
+            Self::Public => (
+                "No Invites",
+                "Invites from people outside your rooms will appear here.",
+            ),
+            Self::Spam => ("No Spam Invites", "Invites detected as spam appear here."),
+        }
+    }
+
+    /// Only invites from people the user knows show the room's picture; the
+    /// others show its initials, as in the previous client.
+    pub fn shows_avatars(self) -> bool {
+        self == Self::Primary
+    }
+}
+
+/// The previous client's word list (`badwords-list` 2.0.1 by Maurice Butler,
+/// MIT, plus "torture"); see `packaging/licenses/bundled.md`.
+static BAD_WORDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    include_str!("bad_words.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+});
+
+/// Whether `text` has a word of the list on its own, as the previous client
+/// tests it: a regular expression `(\b|_)word(\b|_)` over the lowercased
+/// text, where `\b` is a boundary between ASCII word characters and others.
+pub fn has_bad_words(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    BAD_WORDS.iter().any(|word| {
+        lower.match_indices(word).any(|(start, _)| {
+            let before = lower[..start].chars().next_back();
+            let after = lower[start + word.len()..].chars().next();
+            let first = word.chars().next();
+            let last = word.chars().next_back();
+            at_edge(before, first) && at_edge(after, last)
+        })
+    })
+}
+
+/// Whether a match may end between `outside` (the text next to it, if any)
+/// and `inside` (its own character there).
+fn at_edge(outside: Option<char>, inside: Option<char>) -> bool {
+    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    outside == Some('_') || is_word(outside) != is_word(inside)
+}
+
+/// Which tab an invite goes to, as the previous client decides it.
+pub fn invite_group(invite: &InviteSummary, details: Option<&InviteDetails>) -> InviteGroup {
+    let texts = [
+        Some(invite.name.as_str()),
+        details.map(|details| details.topic.as_str()),
+        invite.inviter_name.as_deref(),
+        invite.inviter_id.as_deref(),
+        details.and_then(|details| details.reason.as_deref()),
+    ];
+    let bad = texts.into_iter().flatten().any(has_bad_words);
+    if bad || details.is_some_and(|details| details.sender_banned) {
+        return InviteGroup::Spam;
+    }
+    // Until the details arrive an invite counts as one from a stranger.
+    if !details.is_some_and(|details| details.shares_room) {
+        return InviteGroup::Public;
+    }
+    InviteGroup::Primary
+}
+
+/// The invites of `group`, in the order given.
+pub fn invites_in<'a>(
+    group: InviteGroup,
+    invites: &'a [InviteSummary],
+    details: &[InviteDetails],
+) -> Vec<&'a InviteSummary> {
+    invites
+        .iter()
+        .filter(|invite| {
+            let found = details.iter().find(|d| d.room_id == invite.room_id);
+            invite_group(invite, found) == group
+        })
+        .collect()
+}
+
+/// The badges above an invite card, in the previous client's order.
+pub fn invite_badges(invite: &InviteSummary, details: Option<&InviteDetails>) -> Vec<&'static str> {
+    let mut badges = Vec::new();
+    if details.is_some_and(|details| details.is_encrypted) {
+        badges.push("Encrypted");
+    }
+    match invite.kind {
+        InviteKind::DirectMessage => badges.push("Direct Message"),
+        InviteKind::Space => badges.push("Space"),
+        InviteKind::Room => {}
+    }
+    badges
+}
+
+/// The sender line: "From: @alice:example.org".
+pub fn invite_from(invite: &InviteSummary) -> String {
+    format!(
+        "From: {}",
+        invite.inviter_id.as_deref().unwrap_or("Unknown")
+    )
+}
+
+pub fn invite_reason(reason: &str) -> String {
+    format!("Reason: {reason}")
+}
+
+/// "3 Spam Invites".
+pub fn spam_count_title(count: usize) -> String {
+    format!("{count} Spam Invites")
+}
+
+/// The senders of `invites`, once each, in order.
+pub fn senders<'a>(invites: &[&'a InviteSummary]) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    invites
+        .iter()
+        .filter_map(|invite| invite.inviter_id.as_deref())
+        .filter(|sender| seen.insert(*sender))
+        .collect()
+}
+
+/// The senders "Block All" still has to block: those of `invites` that are
+/// not on the ignore list yet, once each.
+pub fn senders_to_block<'a>(invites: &[&'a InviteSummary], ignored: &[String]) -> Vec<&'a str> {
+    senders(invites)
+        .into_iter()
+        .filter(|sender| !ignored.iter().any(|user| user == sender))
+        .collect()
+}
+
+pub const SPAM_WARNING: &str =
+    "Some of the following invites may contain harmful content or have been sent by banned users.";
+/// The reason sent with "Report All".
+pub const SPAM_REPORT_REASON: &str = "Spam Invite";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notification(room: &str, event: &str, read: bool) -> InboxNotification {
+        InboxNotification {
+            room_id: room.into(),
+            room_name: format!("Room {room}"),
+            event_id: event.into(),
+            sender_id: "@a:x".into(),
+            sender_name: "a".into(),
+            timestamp_ms: 0,
+            body: "hi".into(),
+            is_read: read,
+            is_highlight: false,
+        }
+    }
+
+    fn feed(items: &[(&str, &str, bool)], next: Option<&str>) -> Result<NotificationFeed, String> {
+        Ok(NotificationFeed {
+            notifications: items
+                .iter()
+                .map(|(room, event, read)| notification(room, event, *read))
+                .collect(),
+            next_token: next.map(str::to_owned),
+        })
+    }
+
+    #[test]
+    fn notifications_page_on_and_group_by_room() {
+        let mut list = NotificationList::default();
+        let first = list.reload(true);
+        assert!(first.only_highlight);
+        assert_eq!(first.from, None);
+        assert!(list.apply(
+            first.generation,
+            feed(&[("!a", "$1", true), ("!a", "$2", false)], Some("t1"))
+        ));
+        let second = list.load_more().unwrap();
+        assert_eq!(second.from.as_deref(), Some("t1"));
+        assert!(list.apply(
+            second.generation,
+            feed(
+                &[("!a", "$2", false), ("!b", "$3", true), ("!a", "$4", true)],
+                None
+            )
+        ));
+        assert_eq!(*list.status(), FeedStatus::End);
+        let groups = list.groups();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].items, 0..2);
+        assert!(groups[0].unread);
+        assert_eq!(groups[0].room_name, "Room !a");
+        assert!(!groups[1].unread);
+        assert_eq!(groups[2].items, 3..4);
+
+        list.mark_room_read("!a");
+        assert!(list.groups().iter().all(|group| !group.unread));
+    }
+
+    #[test]
+    fn a_new_filter_drops_late_answers() {
+        let mut list = NotificationList::default();
+        let all = list.reload(false);
+        let highlighted = list.reload(true);
+        assert!(!list.apply(all.generation, feed(&[("!a", "$1", true)], None)));
+        assert!(list.items().is_empty());
+        assert!(list.apply(highlighted.generation, Err("offline".into())));
+        assert_eq!(*list.status(), FeedStatus::Failed("offline".into()));
+        let again = list.retry().unwrap();
+        assert!(again.only_highlight);
+        assert!(list.apply(again.generation, feed(&[], None)));
+        assert!(list.groups().is_empty());
+        assert_eq!(list.retry(), None);
+    }
+
+    #[test]
+    fn empty_pages_load_on_until_the_server_goes_in_circles() {
+        let mut list = NotificationList::default();
+        let mut request = list.reload(false);
+        let mut asked = 0;
+        loop {
+            asked += 1;
+            list.apply(request.generation, feed(&[], Some(&format!("t{asked}"))));
+            if !list.wants_more_now() {
+                break;
+            }
+            request = list.load_more().unwrap();
+        }
+        assert_eq!(asked, MAX_EMPTY_PAGES);
+        assert_eq!(*list.status(), FeedStatus::End);
+    }
+
+    #[test]
+    fn saved_texts() {
+        assert_eq!(saved_preview("short"), "short");
+        let long = "x".repeat(301);
+        assert_eq!(saved_preview(&long), format!("{}...", "x".repeat(300)));
+        assert_eq!(saved_heading(Some("Alice"), "Rust"), "Alice in Rust");
+        assert_eq!(saved_heading(None, "Rust"), "Rust");
+    }
+
+    fn invite(name: &str, kind: InviteKind, sender: Option<&str>) -> InviteSummary {
+        InviteSummary {
+            room_id: format!("!{name}"),
+            name: name.into(),
+            avatar_url: None,
+            kind,
+            inviter_id: sender.map(str::to_owned),
+            inviter_name: None,
+        }
+    }
+
+    fn details(room: &str, shares: bool, banned: bool) -> InviteDetails {
+        InviteDetails {
+            room_id: room.into(),
+            shares_room: shares,
+            sender_banned: banned,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn bad_words_are_whole_words() {
+        assert!(has_bad_words("Free SHIT here"));
+        assert!(has_bad_words("my_shit_room"));
+        assert!(has_bad_words("torture."));
+        assert!(has_bad_words("free-shit"));
+        assert!(!has_bad_words("Shitake mushrooms"));
+        assert!(!has_bad_words("Classic assignment"));
+        assert!(!has_bad_words(""));
+    }
+
+    #[test]
+    fn invites_are_grouped_like_the_previous_client() {
+        let friend = invite("Friends", InviteKind::Room, Some("@f:x"));
+        assert_eq!(
+            invite_group(&friend, Some(&details("!Friends", true, false))),
+            InviteGroup::Primary
+        );
+        assert_eq!(
+            invite_group(&friend, Some(&details("!Friends", false, false))),
+            InviteGroup::Public
+        );
+        // Not known yet: a stranger.
+        assert_eq!(invite_group(&friend, None), InviteGroup::Public);
+        assert_eq!(
+            invite_group(&friend, Some(&details("!Friends", true, true))),
+            InviteGroup::Spam
+        );
+        let rude = invite("shit posting", InviteKind::Room, Some("@f:x"));
+        assert_eq!(
+            invite_group(&rude, Some(&details("!shit posting", true, false))),
+            InviteGroup::Spam
+        );
+        let mut with_reason = details("!Friends", true, false);
+        with_reason.reason = Some("you ass".into());
+        assert_eq!(invite_group(&friend, Some(&with_reason)), InviteGroup::Spam);
+
+        let invites = [friend.clone(), rude.clone()];
+        let all = [details("!Friends", true, false)];
+        assert_eq!(invites_in(InviteGroup::Primary, &invites, &all).len(), 1);
+        assert_eq!(invites_in(InviteGroup::Spam, &invites, &all).len(), 1);
+        assert!(invites_in(InviteGroup::Public, &invites, &all).is_empty());
+    }
+
+    #[test]
+    fn invite_wording() {
+        let dm = invite("Alice", InviteKind::DirectMessage, Some("@alice:x"));
+        let mut encrypted = details("!Alice", true, false);
+        encrypted.is_encrypted = true;
+        assert_eq!(
+            invite_badges(&dm, Some(&encrypted)),
+            ["Encrypted", "Direct Message"]
+        );
+        let space = invite("S", InviteKind::Space, None);
+        assert_eq!(invite_badges(&space, None), ["Space"]);
+        assert_eq!(invite_from(&dm), "From: @alice:x");
+        assert_eq!(invite_from(&space), "From: Unknown");
+        assert_eq!(invite_reason("hi"), "Reason: hi");
+        assert_eq!(spam_count_title(3), "3 Spam Invites");
+        assert_eq!(InviteGroup::Public.label(), "Public");
+        assert_eq!(InviteGroup::Spam.empty_text().0, "No Spam Invites");
+        let invites = [dm.clone(), dm.clone(), space];
+        let refs: Vec<&InviteSummary> = invites.iter().collect();
+        assert_eq!(senders(&refs), ["@alice:x"]);
+        assert_eq!(senders_to_block(&refs, &[]), ["@alice:x"]);
+        assert!(senders_to_block(&refs, &["@alice:x".to_owned()]).is_empty());
+        assert!(InviteGroup::Primary.shows_avatars() && !InviteGroup::Spam.shows_avatars());
+    }
+}

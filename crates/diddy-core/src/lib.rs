@@ -19,6 +19,7 @@ pub mod ignored_users;
 pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
+mod invite_details;
 pub mod key_export;
 mod keychain;
 pub mod link_preview;
@@ -50,6 +51,7 @@ pub mod room_intro;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
+pub mod saved_messages;
 pub mod scheduled;
 pub mod search;
 pub mod senders;
@@ -89,6 +91,7 @@ pub use encryption_service::SetupRecovery;
 pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
 pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
+pub use invite_details::InviteDetails;
 pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
 pub use media_message::{
@@ -129,6 +132,7 @@ pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
 };
+pub use saved_messages::SavedMessage;
 pub use scheduled::{
     Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledMention, ScheduledReply, ScheduledRow,
 };

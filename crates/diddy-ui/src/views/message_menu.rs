@@ -26,6 +26,7 @@ impl MenuItem {
             Self::ViewSource => MessageAction::ViewSource,
             Self::CopyText => MessageAction::Copy,
             Self::CopyLink => MessageAction::CopyLink,
+            Self::Save | Self::Unsave => MessageAction::ToggleSaved,
             Self::Pin => MessageAction::Pin(true),
             Self::Unpin => MessageAction::Pin(false),
             Self::Delete => MessageAction::Delete,

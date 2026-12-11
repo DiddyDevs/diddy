@@ -540,6 +540,11 @@ impl TimelineView {
                 }
             }
             MessageAction::Pin(pin) => self.set_pinned(event_id, pin, cx),
+            MessageAction::ToggleSaved => {
+                if let Some(room_id) = self.room_id.clone() {
+                    cx.emit(MessageIntent::ToggleSaved { room_id, event_id });
+                }
+            }
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
             MessageAction::ViewSource => {
                 if let Some(event_id) = event.event_id.clone() {
@@ -842,6 +847,7 @@ impl TimelineView {
         if self.permissions.can_pin {
             self.load_pinned(cx);
         }
+        crate::saved_store::prepare(cx);
         cx.notify();
     }
 
@@ -1597,6 +1603,9 @@ impl Render for TimelineView {
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = self.available(&event);
             available.source = crate::settings::current(cx).developer_tools;
+            if let Some(room_id) = self.room_id.as_deref() {
+                crate::saved_store::fill_in(&mut available, room_id, event.event_id.as_deref(), cx);
+            }
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
             message_menu(

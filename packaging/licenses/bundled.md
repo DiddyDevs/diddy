@@ -260,6 +260,35 @@ The icons in `assets/icons/folds/` are the icons of [folds](https://github.com/c
 `docs/reference/tools/gen-icons.mjs`. folds is licensed under the Apache License 2.0, whose text
 is under "Text input: GPUI Kit and GPUI" above.
 
+### Spam word list: badwords-list
+
+`crates/diddy-ui/src/bad_words.txt` is the word list of
+[badwords-list](https://www.npmjs.com/package/badwords-list) 2.0.1, which the previous client
+uses to sort invites into Spam, plus two words that client adds. License:
+
+````text
+The MIT License (MIT)
+
+Copyright (c) 2013 Maurice Butler
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+````
+
 ### AppImage runtime (AppImage package only)
 
 The `.AppImage` starts with the
