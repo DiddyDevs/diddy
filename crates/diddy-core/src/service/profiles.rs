@@ -65,6 +65,9 @@ pub(crate) struct Profiles {
     loads: Semaphore,
     /// Held while the own profile is read, changed and written back.
     writing: AsyncMutex<()>,
+    /// Rooms used as options rooms without the marker ("message mode"),
+    /// from the account data (`app.diddy.options_rooms`).
+    light_rooms: std::sync::Mutex<Vec<String>>,
 }
 
 impl Default for Profiles {
@@ -75,6 +78,7 @@ impl Default for Profiles {
             badge_scan: Default::default(),
             loads: Semaphore::new(PARALLEL_LOADS),
             writing: Default::default(),
+            light_rooms: Default::default(),
         }
     }
 }
@@ -87,6 +91,20 @@ impl Profiles {
         if let Ok(mut badges) = self.badges.lock() {
             badges.clear();
         }
+        self.set_light_rooms(Vec::new());
+    }
+
+    pub(super) fn set_light_rooms(&self, rooms: Vec<String>) {
+        if let Ok(mut light) = self.light_rooms.lock() {
+            *light = rooms;
+        }
+    }
+
+    pub(super) fn light_rooms(&self) -> Vec<String> {
+        self.light_rooms
+            .lock()
+            .map(|light| light.clone())
+            .unwrap_or_default()
     }
 
     fn fresh(&self, user_id: &str) -> Option<UserProfile> {
@@ -272,7 +290,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            Ok(options_rooms(&client)
+            Ok(options_rooms(&client, &core.inner.profiles.light_rooms())
                 .first()
                 .map(|room| room.name().unwrap_or_else(|| room.room_id().to_string())))
         })
@@ -287,7 +305,7 @@ impl Core {
             let client = core.client().await?;
             let own = client.user_id().context("not logged in")?.to_string();
             let _writing = core.inner.profiles.writing.lock().await;
-            if let Some(room) = options_rooms(&client).first() {
+            if let Some(room) = options_rooms(&client, &core.inner.profiles.light_rooms()).first() {
                 return Ok(room.room_id().to_string());
             }
             // Read before the room exists: it holds nothing to read yet.
@@ -387,7 +405,7 @@ impl Core {
             Err(err) => debug!("no Matrix profile for {user_id}: {err:#}"),
         }
 
-        let rooms = options_rooms(&client);
+        let rooms = options_rooms(&client, &self.inner.profiles.light_rooms());
         let mut stored = Vec::new();
         for room in &rooms {
             match scan_profile(room, &user).await {
@@ -424,7 +442,7 @@ impl Core {
     async fn read_own_diddy(&self, client: &Client, own: &str) -> Result<Option<DiddyProfile>> {
         let user = UserId::parse(own)?;
         let mut stored = Vec::new();
-        for room in options_rooms(client) {
+        for room in options_rooms(client, &self.inner.profiles.light_rooms()) {
             stored.push(scan_profile(&room, &user).await?);
         }
         stored.push(read_backup(client).await?);
@@ -533,7 +551,7 @@ impl Core {
             .map_err(|err| warn!("saving the profile to the account data failed: {err}"))
             .is_ok();
 
-        let rooms = options_rooms(client);
+        let rooms = options_rooms(client, &self.inner.profiles.light_rooms());
         let mut shared_rooms = 0;
         let mut last_error = None;
         for room in &rooms {
@@ -577,7 +595,7 @@ async fn matrix_profile(client: &Client, user: &UserId) -> Result<OwnProfile> {
 }
 
 /// The request for a new options room (`optionsRoom.ts:createOptionsRoom`).
-fn options_room_request(name: &str) -> Result<create_room::v3::Request> {
+pub(super) fn options_room_request(name: &str) -> Result<create_room::v3::Request> {
     let name = name.trim();
     let marker = Raw::<AnyInitialStateEvent>::from_json_string(
         json!({ "type": OPTIONS_MARKER_EVENT, "state_key": "", "content": { "v": 1 } }).to_string(),
@@ -625,12 +643,16 @@ fn parse_mime(mime: &str) -> Result<mime::Mime> {
     mime.parse().context("invalid image type")
 }
 
-/// Joined rooms that are Diddy options rooms, in a stable order.
-fn options_rooms(client: &Client) -> Vec<Room> {
+/// Joined rooms that are Diddy options rooms, in a stable order: named or
+/// tagged like one, or used as one in message mode (`light`).
+fn options_rooms(client: &Client, light: &[String]) -> Vec<Room> {
     let mut rooms: Vec<Room> = client
         .joined_rooms()
         .into_iter()
-        .filter(|room| profile::is_options_room(room.name().as_deref(), room.topic().as_deref()))
+        .filter(|room| {
+            profile::is_options_room(room.name().as_deref(), room.topic().as_deref())
+                || light.iter().any(|id| id == room.room_id().as_str())
+        })
         .collect();
     rooms.sort_by(|a, b| a.room_id().cmp(b.room_id()));
     rooms
