@@ -3,6 +3,7 @@
 mod live;
 mod lobby;
 mod membership;
+mod rail_folders;
 mod space_rail;
 
 pub use self::live::SidebarEvent;

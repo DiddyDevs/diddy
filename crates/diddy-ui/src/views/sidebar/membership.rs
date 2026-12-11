@@ -20,6 +20,7 @@ use crate::rail::{self, RailSelection};
 use crate::rail_tiles;
 use crate::settings as prefs;
 use crate::space_auto_join::SpaceAutoJoin;
+use crate::space_order;
 use crate::theme::{ActiveTheme as _, radius};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
@@ -357,6 +358,9 @@ impl Sidebar {
                             }
                             SpaceEntry::Settings => room_menu
                                 .update(cx, |menu, cx| menu.open_settings(id.clone(), window, cx)),
+                            SpaceEntry::Unpin => {
+                                view.update(cx, |this, cx| this.unpin_space(&id, cx)).ok();
+                            }
                             SpaceEntry::EventTimeline => state
                                 .update(cx, |state, cx| state.open_space_timeline(id.clone(), cx)),
                             SpaceEntry::Leave => dialogs.update(cx, |dialogs, cx| {
@@ -526,7 +530,9 @@ impl Sidebar {
                     .align_end()
             }
             Menu::RailSpace(space_id) => {
-                self.render_space_menu(context, space_id, rail_tiles::space_tile_menu(), cx)
+                let pinned = space_order::offers_unpin(&space_id, &self.state.read(cx).spaces);
+                let groups = rail_tiles::space_tile_menu(pinned);
+                self.render_space_menu(context, space_id, groups, cx)
             }
             Menu::Room { room_id, name } => {
                 let toggle = {
