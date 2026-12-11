@@ -337,11 +337,11 @@ async fn call_power_levels(
     Ok(Raw::new(&levels)?)
 }
 
-/// A new direct chat with `user_id`: what [`Client::create_dm`] sends, plus
+/// A new direct chat with `users`: what [`Client::create_dm`] sends, plus
 /// the power levels for calls, encrypted unless the user chose otherwise.
 pub(super) async fn create_dm(
     client: &Client,
-    user_id: OwnedUserId,
+    users: Vec<OwnedUserId>,
     encrypted: bool,
 ) -> Result<Room> {
     let encryption = InitialStateEvent::with_empty_state_key(
@@ -349,7 +349,7 @@ pub(super) async fn create_dm(
     )
     .to_raw_any();
     let request = assign!(create_room::v3::Request::new(), {
-        invite: vec![user_id],
+        invite: users,
         is_direct: true,
         preset: Some(create_room::v3::RoomPreset::TrustedPrivateChat),
         initial_state: if encrypted { vec![encryption] } else { Vec::new() },
