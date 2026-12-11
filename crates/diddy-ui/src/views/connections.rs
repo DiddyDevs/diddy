@@ -313,6 +313,11 @@ impl Render for ConnectionsView {
             );
         Modal::new("connections", "Your connections")
             .width(px(520.))
+            .on_close(cx.listener(|this, _, _, cx| {
+                if !this.busy {
+                    cx.emit(ConnectionsEvent::Close);
+                }
+            }))
             .child(div().text_color(theme.muted_foreground).child(
                 "Every account keeps its own login, messages and encryption keys; \
                      switching signs nothing out. Another homeserver needs an account of its \

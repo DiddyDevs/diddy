@@ -226,6 +226,10 @@ impl Workspace {
         let theme = cx.theme().clone();
         Some(
             Modal::new("room-topic", room.title().to_owned())
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.header.topic_open = None;
+                    cx.notify();
+                }))
                 .child(
                     v_flex()
                         .id("room-topic-text")
