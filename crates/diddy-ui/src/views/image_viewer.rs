@@ -5,12 +5,13 @@
 
 use std::sync::Arc;
 
+use crate::theme::img;
 use diddy_core::{FetchFormat, MediaContent};
 use gpui::prelude::*;
 use gpui::{
     Context, CursorStyle, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, Image,
     ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    Stateful, Window, div, hsla, img, px,
+    Stateful, Window, div, hsla, px,
 };
 
 use crate::components::{Spinner, h_flex, icon, v_flex};

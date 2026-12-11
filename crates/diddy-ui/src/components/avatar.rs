@@ -1,8 +1,9 @@
+use crate::theme::img;
 use diddy_core::Presence;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, FontWeight, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
-    Window, div, img, px, rgb, svg,
+    Window, div, px, rgb, svg,
 };
 
 use crate::assets;

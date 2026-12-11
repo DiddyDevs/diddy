@@ -227,6 +227,29 @@ pub fn home_direct_messages<'a>(
     category_rooms(direct, folded, kept, |_| {})
 }
 
+/// A space's "Direct Messages" category ("Direct Messages in Spaces"),
+/// named like the previous client's (`makeNavCategoryId(space,
+/// 'diddy.directs')`).
+pub fn space_direct_category(space: &str) -> String {
+    space_category(space, "diddy.directs")
+}
+
+/// "Direct Messages in Spaces": below a space's rooms, every direct chat,
+/// most recent first, folded like Home's (see [`home_direct_messages`]), as in
+/// the previous client. `None` outside a space, with the setting off, or
+/// without direct chats.
+pub fn space_direct_messages<'a>(
+    selection: &RailSelection,
+    rooms: &'a [RoomSummary],
+    enabled: bool,
+    folded: bool,
+    kept: Kept<'_>,
+) -> Option<Vec<&'a RoomSummary>> {
+    let in_space = matches!(selection, RailSelection::Space(_));
+    (enabled && in_space && shows_home_direct(rooms))
+        .then(|| home_direct_messages(rooms, folded, kept))
+}
+
 /// Whether Home shows its "Direct Messages" category: when it has any.
 pub fn shows_home_direct(rooms: &[RoomSummary]) -> bool {
     rooms.iter().any(|room| room.is_direct)
@@ -1171,6 +1194,59 @@ mod tests {
         assert_eq!(direct(&rooms, true, open), ["!dm", "!dm-in-space"]);
         assert_eq!(direct(&rooms, true, call), ["!dm-in-space"]);
         assert!(!shows_home_direct(&rooms[2..4]));
+    }
+
+    #[test]
+    fn spaces_list_direct_chats_only_with_the_setting() {
+        let (rooms, _) = fixture();
+        let ids = |list: Option<Vec<&RoomSummary>>| {
+            list.map(|rooms| rooms.iter().map(|room| room.id.clone()).collect::<Vec<_>>())
+        };
+        let space = RailSelection::Space("!top".into());
+        assert_eq!(
+            ids(space_direct_messages(
+                &space,
+                &rooms,
+                true,
+                false,
+                Kept::default()
+            )),
+            Some(vec!["!dm".to_owned(), "!dm-in-space".to_owned()])
+        );
+        assert_eq!(
+            ids(space_direct_messages(
+                &space,
+                &rooms,
+                false,
+                false,
+                Kept::default()
+            )),
+            None
+        );
+        for elsewhere in [RailSelection::Home, RailSelection::Inbox] {
+            assert_eq!(
+                ids(space_direct_messages(
+                    &elsewhere,
+                    &rooms,
+                    true,
+                    false,
+                    Kept::default()
+                )),
+                None
+            );
+        }
+        let no_direct: Vec<_> = rooms.iter().filter(|r| !r.is_direct).cloned().collect();
+        assert_eq!(
+            ids(space_direct_messages(
+                &space,
+                &no_direct,
+                true,
+                false,
+                Kept::default()
+            )),
+            None
+        );
+        assert_eq!(space_direct_category("!top"), "!top|diddy.directs");
     }
 
     #[test]

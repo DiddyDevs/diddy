@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use crate::theme::img;
 use diddy_core::profile_decor::{
     EffectLayer, EffectParticle, EffectPreset, FrameAnchor, FrameLayer, FrameOrder, FramePixels,
     FramePreset, NameplateBackground, NameplateFit, NameplateLayers, ProfileEffect, ProfileFrame,
@@ -14,7 +15,7 @@ use diddy_core::{FetchFormat, MediaSourceRef, UserProfile};
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, Hsla, ImageSource,
-    ObjectFit, Pixels, SharedString, div, ease_in_out, img, linear_color_stop, linear_gradient, px,
+    ObjectFit, Pixels, SharedString, div, ease_in_out, linear_color_stop, linear_gradient, px,
     relative, rgb, rgba,
 };
 

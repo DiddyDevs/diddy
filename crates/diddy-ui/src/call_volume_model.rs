@@ -1,6 +1,31 @@
 //! How loud a person in a call plays for us (#88), as the previous client's
 //! call menu sets it: a slider from 0 to 100 % and a "Mute for me" button
-//! that remembers the level, so unmuting brings it back.
+//! that remembers the level, so unmuting brings it back. A screen share's
+//! sound has a volume of its own, set from the stream's tile.
+
+/// Which sound of a call member a volume is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Sound {
+    /// Their microphone.
+    Voice,
+    /// The sound of their screen share.
+    Stream,
+}
+
+impl Sound {
+    /// The heading above the slider, in the previous client's words.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Voice => "Volume",
+            Self::Stream => "Stream Volume",
+        }
+    }
+
+    /// What `set_call_participant_volume` calls `screen_share`.
+    pub fn is_stream(self) -> bool {
+        self == Self::Stream
+    }
+}
 
 /// The volume of one call member, for us only. Nothing is sent to anyone.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,11 +101,12 @@ impl MemberVolume {
     }
 
     /// The tooltip and name of the mute button.
-    pub fn mute_button_label(self) -> &'static str {
-        if self.is_silent() {
-            "Unmute for me"
-        } else {
-            "Mute for me"
+    pub fn mute_button_label(self, sound: Sound) -> &'static str {
+        match (sound, self.is_silent()) {
+            (Sound::Voice, true) => "Unmute for me",
+            (Sound::Voice, false) => "Mute for me",
+            (Sound::Stream, true) => "Unmute stream for me",
+            (Sound::Stream, false) => "Mute stream for me",
         }
     }
 }
@@ -94,7 +120,7 @@ mod tests {
         let volume = MemberVolume::default();
         assert_eq!(volume.effective(), 1.);
         assert_eq!(volume.label(), "100%");
-        assert_eq!(volume.mute_button_label(), "Mute for me");
+        assert_eq!(volume.mute_button_label(Sound::Voice), "Mute for me");
     }
 
     #[test]
@@ -102,7 +128,7 @@ mod tests {
         let muted = MemberVolume::default().with_level(0.42).toggled();
         assert_eq!(muted.effective(), 0.);
         assert_eq!(muted.label(), "Muted");
-        assert_eq!(muted.mute_button_label(), "Unmute for me");
+        assert_eq!(muted.mute_button_label(Sound::Voice), "Unmute for me");
         let back = muted.toggled();
         assert_eq!(back.effective(), 0.42);
         assert_eq!(back.label(), "42%");
@@ -129,5 +155,21 @@ mod tests {
         assert_eq!(MemberVolume::default().with_level(-1.).effective(), 0.);
         let kept = MemberVolume::default().with_level(0.3).with_level(f32::NAN);
         assert_eq!(kept.effective(), 0.3);
+    }
+
+    #[test]
+    fn a_stream_has_its_own_wording() {
+        assert_eq!(Sound::Voice.title(), "Volume");
+        assert_eq!(Sound::Stream.title(), "Stream Volume");
+        assert!(Sound::Stream.is_stream() && !Sound::Voice.is_stream());
+        let volume = MemberVolume::default();
+        assert_eq!(
+            volume.mute_button_label(Sound::Stream),
+            "Mute stream for me"
+        );
+        assert_eq!(
+            volume.toggled().mute_button_label(Sound::Stream),
+            "Unmute stream for me"
+        );
     }
 }

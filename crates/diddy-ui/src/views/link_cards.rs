@@ -5,13 +5,14 @@
 //! The previous client's `UrlPreviewCard` and `XPostPreview`; the rules live
 //! in `diddy_core::link_preview` and [`crate::link_card_model`].
 
+use crate::theme::img;
 use diddy_core::{
     EventItem, LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia, link_preview,
 };
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, ElementId, FontWeight, ImageSource, MouseButton, ObjectFit,
-    SharedString, div, img, px,
+    SharedString, div, px,
 };
 
 use crate::components::{Spinner, h_flex, v_flex};

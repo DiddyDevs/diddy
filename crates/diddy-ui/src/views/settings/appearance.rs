@@ -191,13 +191,7 @@ impl SettingsView {
                 ),
             ],
         );
-        sections.push(section(
-            "Display",
-            vec![
-                display,
-                kit::not_applied(cx, "Monochrome Mode and Direct Messages in Spaces are"),
-            ],
-        ));
+        sections.push(section("Display", vec![display]));
 
         // Animated profile pictures.
         let chips = h_flex()

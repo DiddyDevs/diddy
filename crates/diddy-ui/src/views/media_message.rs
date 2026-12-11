@@ -3,13 +3,15 @@
 //! Pictures load through [`crate::media_cache`]; the row already has its final
 //! height from the sender's dimensions (or a fixed fallback), so a loading
 //! picture never makes the list jump. Videos and audio are shown as cards you
-//! can save: playback is not part of Diddy yet.
+//! can save; a video's Play opens it in the system's player, since Diddy
+//! cannot play videos itself yet (#211).
 
+use crate::theme::img;
 use diddy_core::{Caption, EventItem, MediaContent, MediaKind};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, ElementId, EventEmitter, FontWeight, ImageSource, MouseButton, ObjectFit,
-    SharedString, div, img, px,
+    SharedString, div, px,
 };
 
 use super::audio_player;
@@ -17,7 +19,7 @@ use super::file_card::{self, download_label};
 use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
 use crate::components::{Button, Spinner, Tooltip, h_flex, v_flex};
-use crate::media_cache::{self, SaveState};
+use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
     detail_line, file_badge, fit_within, inline_box, upload_fraction, upload_label, view_key,
     waits_for_view,
@@ -273,8 +275,8 @@ fn spoiler_cover(
         .into_any_element()
 }
 
-/// A video with a poster frame: the picture, a play glyph and the save button
-/// underneath. Playing is not supported yet.
+/// A video with a poster frame: the picture, a play glyph that opens the video
+/// in the system's player, and the save button underneath.
 fn render_poster<V: 'static>(
     key: &str,
     media: &MediaContent,
@@ -299,6 +301,9 @@ fn render_poster<V: 'static>(
         })
         .flatten();
     let reveal_key = key.to_owned();
+    let play = media_cache::play_state(&media.source, cx);
+    let opening = matches!(play, Some(PlayState::Opening));
+    let owned = media.clone();
     v_flex()
         .gap_1()
         .child(
@@ -313,6 +318,11 @@ fn render_poster<V: 'static>(
                         };
                         media_cache::reveal(&key, cx)
                     })
+                })
+                .when(!hidden && !held && media.upload.is_none(), |el| {
+                    el.cursor_pointer()
+                        .tooltip(|_, cx| Tooltip::text("Play in your video player", cx))
+                        .on_click(move |_, _, cx| media_cache::play_externally(&owned, cx))
                 })
                 .when_some(blur, |el, blur| {
                     el.child(
@@ -358,11 +368,20 @@ fn render_poster<V: 'static>(
                                     .bg(gpui::hsla(0., 0., 0., 0.55))
                                     .text_color(gpui::white())
                                     .text_lg()
-                                    .child("▶"),
+                                    .map(|el| {
+                                        if opening {
+                                            el.child(
+                                                Spinner::new().size(px(20.)).color(gpui::white()),
+                                            )
+                                        } else {
+                                            el.child("▶")
+                                        }
+                                    }),
                             ),
                     )
                 }),
         )
+        .children(play_failure(play.as_ref(), &theme))
         .child(file_row(key, media, cx))
         .into_any_element()
 }
@@ -387,15 +406,42 @@ fn render_card<V: 'static>(
                 .bg(theme.list_hover)
                 .child(file_card_content(key, media, cx)),
         )
-        .when(matches!(media.kind, MediaKind::Video), |el| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Playback is not supported yet. Save the file to open it."),
-            )
-        })
+        .when(
+            matches!(media.kind, MediaKind::Video) && media.upload.is_none(),
+            |el| {
+                let play = media_cache::play_state(&media.source, cx);
+                let opening = matches!(play, Some(PlayState::Opening));
+                let owned = media.clone();
+                el.child(
+                    Button::new(
+                        ElementId::Name(SharedString::from(format!("play-{key}"))),
+                        if opening {
+                            "Opening\u{2026}"
+                        } else {
+                            "Play in your video player"
+                        },
+                    )
+                    .disabled(opening)
+                    .on_click(move |_, _, cx| media_cache::play_externally(&owned, cx)),
+                )
+                .children(play_failure(play.as_ref(), &theme))
+            },
+        )
         .into_any_element()
+}
+
+/// Why the last Play of a video did not open it.
+fn play_failure(play: Option<&PlayState>, theme: &crate::theme::Theme) -> Option<AnyElement> {
+    let Some(PlayState::Failed(error)) = play else {
+        return None;
+    };
+    Some(
+        div()
+            .text_xs()
+            .text_color(theme.danger)
+            .child(format!("Could not open the video: {error}"))
+            .into_any_element(),
+    )
 }
 
 /// Header with the badge and name (and, for video and audio, a round

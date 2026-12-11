@@ -1,5 +1,7 @@
 //! Colors for light and dark mode, following the system appearance.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use diddy_core::settings::{Accent, Settings, ThemeMode};
 use gpui::{App, Global, Hsla, Window, WindowAppearance, rgb};
 
@@ -208,6 +210,9 @@ pub struct Theme {
     pub success_line: Hsla,
     pub warning_line: Hsla,
     pub critical_line: Hsla,
+    /// Monochrome Mode: every colour above is grey, and so are pictures
+    /// (see [`img`]).
+    pub monochrome: bool,
 }
 
 impl Global for Theme {}
@@ -338,6 +343,7 @@ impl Theme {
             success_line: t(SUCCESS + 8),
             warning_line: t(WARNING + 8),
             critical_line: t(CRITICAL + 8),
+            monochrome: false,
         }
     }
 
@@ -353,13 +359,82 @@ impl Theme {
         layered_shadow(alphas, [(0., 0., 0.5), (4., 12., 0.), (12., 32., 0.)])
     }
 
+    /// The same palette in grey, like the previous client's Monochrome Mode
+    /// (`filter: grayscale(1)` on the whole page): hue and saturation go,
+    /// lightness and transparency stay.
+    pub fn into_monochrome(mut self) -> Self {
+        for color in [
+            &mut self.window,
+            &mut self.window_bg,
+            &mut self.window_dot,
+            &mut self.background,
+            &mut self.foreground,
+            &mut self.muted_foreground,
+            &mut self.border,
+            &mut self.popover,
+            &mut self.sidebar,
+            &mut self.sidebar_foreground,
+            &mut self.sidebar_border,
+            &mut self.list_hover,
+            &mut self.list_active,
+            &mut self.surface_variant,
+            &mut self.surface_variant_line,
+            &mut self.surface_variant_active,
+            &mut self.surface_variant_on,
+            &mut self.secondary,
+            &mut self.secondary_hover,
+            &mut self.secondary_active,
+            &mut self.secondary_line,
+            &mut self.card_line,
+            &mut self.link,
+            &mut self.primary,
+            &mut self.primary_hover,
+            &mut self.primary_active,
+            &mut self.primary_foreground,
+            &mut self.primary_container,
+            &mut self.primary_on_container,
+            &mut self.ghost_hover,
+            &mut self.ghost_active,
+            &mut self.input_background,
+            &mut self.input_border,
+            &mut self.ring,
+            &mut self.selection,
+            &mut self.danger,
+            &mut self.danger_foreground,
+            &mut self.success,
+            &mut self.warning,
+            &mut self.critical_container,
+            &mut self.critical_on_container,
+            &mut self.success_container,
+            &mut self.success_on_container,
+            &mut self.material,
+            &mut self.shadow,
+            &mut self.rim,
+            &mut self.menu,
+            &mut self.warning_container,
+            &mut self.warning_on_container,
+            &mut self.success_line,
+            &mut self.warning_line,
+            &mut self.critical_line,
+        ] {
+            *color = color.grayscale();
+        }
+        self.monochrome = true;
+        self
+    }
+
     /// The palette for the user's settings. `appearance` is the OS setting,
     /// used only when the mode is [`ThemeMode::System`].
     pub fn resolve(settings: &Settings, appearance: WindowAppearance) -> Self {
-        Self::from_def(
+        let theme = Self::from_def(
             theme_for(settings, appearance),
             accent_color(settings.accent),
-        )
+        );
+        if settings.monochrome_mode {
+            theme.into_monochrome()
+        } else {
+            theme
+        }
     }
 
     /// The sender / avatar colour of a Matrix ID or room ID: one of eight
@@ -387,7 +462,12 @@ impl Theme {
             (94., 100., 80.),
         ];
         let (h, s, l) = if self.dark { DARK } else { LIGHT }[color_index(seed)];
-        gpui::hsla(h / 360., s / 100., l / 100., 1.)
+        let color = gpui::hsla(h / 360., s / 100., l / 100., 1.);
+        if self.monochrome {
+            color.grayscale()
+        } else {
+            color
+        }
     }
 
     /// Placeholder text and other de-emphasised text inside inputs.
@@ -467,7 +547,19 @@ pub fn is_dark(mode: ThemeMode, appearance: WindowAppearance) -> bool {
 
 /// Rebuilds the global palette. Windows must be redrawn afterwards.
 pub fn apply(appearance: WindowAppearance, settings: &Settings, cx: &mut App) {
-    cx.set_global(Theme::resolve(settings, appearance));
+    let theme = Theme::resolve(settings, appearance);
+    MONOCHROME_PICTURES.store(theme.monochrome, Ordering::Relaxed);
+    cx.set_global(theme);
+}
+
+/// Whether [`img`] draws in grey; follows the global [`Theme`].
+static MONOCHROME_PICTURES: AtomicBool = AtomicBool::new(false);
+
+/// GPUI's `img`, in grey while Monochrome Mode is on. Every picture of the
+/// app goes through it, as the previous client greyed the whole page.
+pub fn img(source: impl Into<gpui::ImageSource>) -> gpui::Img {
+    use gpui::StyledImage as _;
+    gpui::img(source).grayscale(MONOCHROME_PICTURES.load(Ordering::Relaxed))
 }
 
 pub fn init(cx: &mut App) {
@@ -537,6 +629,19 @@ mod tests {
             hash = ((hash << 5) - hash + i64::from(unit)) as i32 as i64;
         }
         assert_eq!(color_index("@ava:localhost"), (hash.abs() % 8) as usize);
+    }
+
+    #[test]
+    fn monochrome_mode_greys_the_palette_and_user_colours() {
+        let colourful = Theme::dark(None);
+        let grey = Theme::dark(None).into_monochrome();
+        assert!(grey.monochrome && !colourful.monochrome);
+        assert!(colourful.primary.s > 0.);
+        assert_eq!(grey.primary.s, 0.);
+        assert_eq!(grey.primary.l, colourful.primary.l);
+        assert_eq!(grey.danger.s, 0.);
+        assert_eq!(grey.user_color("@ava:x").s, 0.);
+        assert!(colourful.user_color("@ava:x").s > 0.);
     }
 
     #[test]
