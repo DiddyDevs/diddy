@@ -103,7 +103,7 @@ impl Available {
             thread: replyable && !in_thread,
             edit: present && event.relations.can_edit,
             delete: present && can_delete_message(event.is_own, permissions),
-            copy: is_message,
+            copy: is_message || matches!(event.content, EventContent::State(_)),
             report: settled && !event.is_own,
             source: false,
             end_poll: present
@@ -137,6 +137,7 @@ impl Available {
 pub fn message_text(event: &EventItem) -> Option<String> {
     match &event.content {
         EventContent::Message { body, .. } => Some(strip_reply_fallback(body).to_owned()),
+        EventContent::State(content) => Some(content.to_plain()),
         _ => None,
     }
 }

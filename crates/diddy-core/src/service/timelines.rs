@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::timeline::{NameCache, TimelineUpdate, is_call_plumbing_event, is_unknown_message_type};
+use crate::timeline::{NameCache, TimelineUpdate, is_unknown_message_type, shows_in_timeline};
 
 /// Built timelines kept alive after the UI leaves a room, so coming back is
 /// instant and keeps the loaded history. Others are dropped.
@@ -458,8 +458,7 @@ impl Core {
                         },
                     })
                     .event_filter(|event, rules| {
-                        default_event_filter(event, rules)
-                            && !is_call_plumbing_event(&event.event_type().to_string())
+                        default_event_filter(event, rules) && shows_in_timeline(event)
                     })
                     .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
                     .build()
@@ -558,11 +557,12 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
             hide_threaded_events: true,
         })
         // Keeps the SDK's default filter and drops call slot and membership
-        // events, which would otherwise show as "updated the room settings".
-        // Messages of unknown types stay, to show as unsupported.
+        // events, which would otherwise show as "updated the room settings";
+        // a membership that joins or leaves a call stays. Messages of unknown
+        // types stay, to show as unsupported.
         .event_filter(|event, rules| {
             (default_event_filter(event, rules) || is_unknown_message_type(event))
-                && !is_call_plumbing_event(&event.event_type().to_string())
+                && shows_in_timeline(event)
         })
         .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
         .build()

@@ -632,7 +632,7 @@ impl ThreadPanel {
                 .py_0p5()
                 .text_xs()
                 .text_color(muted)
-                .child(text.clone())
+                .child(SharedString::from(text.to_plain()))
                 .into_any_element();
         }
 
@@ -699,7 +699,9 @@ impl ThreadPanel {
             | EventContent::Unsupported) => {
                 fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
             }
-            EventContent::State(text) => div().child(text.clone()).into_any_element(),
+            EventContent::State(text) => div()
+                .child(SharedString::from(text.to_plain()))
+                .into_any_element(),
         };
 
         let quote = event
