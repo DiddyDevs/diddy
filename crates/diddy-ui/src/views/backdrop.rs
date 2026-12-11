@@ -11,6 +11,10 @@
 //! and confetti fall, hearts rise, Halloween's stars stand still. The layer
 //! only moves while the window is active, so an idle Diddy in the background
 //! does not redraw.
+//!
+//! A background the user chose (Settings → Appearance → Background) takes
+//! the place of the theme's: the gradient, a picture or GIF over it, or both
+//! ([`crate::background_model`]).
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -18,9 +22,14 @@ use std::time::Duration;
 
 use crate::theme::img;
 use gpui::prelude::*;
-use gpui::{Context, Image, ImageFormat, ObjectFit, Pixels, Size, Task, Window, div, px};
+use gpui::{
+    AnyElement, App, Context, Hsla, Image, ImageFormat, ObjectFit, Pixels, Size, Task, Window, div,
+    linear_color_stop, linear_gradient, px, rgb,
+};
 
-use crate::theme::ActiveTheme as _;
+use crate::background_model::{AppBackground, GRADIENT_ANGLE, GRADIENT_FROM, GRADIENT_TO};
+use crate::settings;
+use crate::theme::{ActiveTheme as _, app_background};
 use crate::theme_data::{Backdrop, Glow, Motion, Shape, ShapeLayer, backdrop};
 
 /// Edge of the square every shape layer repeats in.
@@ -224,8 +233,43 @@ impl BackdropView {
     }
 }
 
+/// The user's background: the gradient, then the picture or GIF stretched
+/// to cover the window, as the previous client's `object-fit: cover`.
+fn user_background(background: AppBackground, cx: &App) -> AnyElement {
+    let monochrome = cx.theme().monochrome;
+    let color = |hex: u32| {
+        let color = Hsla::from(rgb(hex));
+        if monochrome { color.grayscale() } else { color }
+    };
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .when(background.gradient, |el| {
+            el.bg(linear_gradient(
+                GRADIENT_ANGLE,
+                linear_color_stop(color(GRADIENT_FROM), 0.),
+                linear_color_stop(color(GRADIENT_TO), 1.),
+            ))
+        })
+        .children(background.image.map(|path| {
+            img(std::path::PathBuf::from(path))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+        }))
+        .into_any_element()
+}
+
 impl Render for BackdropView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chosen = app_background(&settings::current(cx));
+        if chosen.is_shown() {
+            self.pictures = None;
+            self.ticker = None;
+            return user_background(chosen, cx);
+        }
         let theme_id = cx.theme().id;
         let Some(backdrop) = backdrop(theme_id) else {
             self.pictures = None;

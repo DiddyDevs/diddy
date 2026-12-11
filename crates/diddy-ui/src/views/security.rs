@@ -2,7 +2,7 @@
 //! session" banner, the Security panel and every dialog they lead to.
 
 use diddy_core::{
-    BackupStatus, DeviceVerification, EncryptionStatus, RecoveryStatus, SetupRecovery,
+    BackupStatus, DeviceVerification, EncryptionStatus, LogoutCheck, RecoveryStatus, SetupRecovery,
     VerificationFlow, VerificationStage, is_password_required,
 };
 use gpui::prelude::*;
@@ -15,7 +15,7 @@ use crate::components::{
     Alert, Button, InputEvent, Modal, Spinner, TextInput, h_flex, qr_code, v_flex,
 };
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, radius};
 
 #[cfg(target_os = "macos")]
 const MONO_FONT: &str = "Menlo";
@@ -43,8 +43,8 @@ enum Dialog {
     ChangeKey,
     DisableRecovery,
     ResetIdentity,
-    /// Signing out would lose the only copy of the keys.
-    LogoutWarning,
+    /// "Logout", with whatever signing out would cost.
+    Logout,
 }
 
 pub struct SecurityCenter {
@@ -64,6 +64,8 @@ pub struct SecurityCenter {
     from_panel: bool,
     /// The issuer's account page; only OAuth sessions have one.
     account_url: Option<String>,
+    /// Whether signing out would lose the only copy of the keys, once known.
+    logout_check: Option<LogoutCheck>,
 }
 
 impl SecurityCenter {
@@ -105,6 +107,7 @@ impl SecurityCenter {
             flow_error: None,
             from_panel: false,
             account_url: None,
+            logout_check: None,
         }
     }
 
@@ -130,27 +133,22 @@ impl SecurityCenter {
         self.open(Dialog::VerifyChoice, window, cx);
     }
 
-    /// Signs out, after warning if that would lose the encrypted history.
+    /// Asks whether to sign out, warning in the same dialog if that would
+    /// lose encrypted messages.
     pub fn request_logout(&mut self, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let check = state.core().logout_check();
-        let logout = state.core().clone();
-        self.busy = true;
+        self.dialog = Some(Dialog::Logout);
+        self.busy = false;
+        self.logout_check = None;
+        self.reset_form_state();
         cx.notify();
+        let check = self.state.read(cx).core().logout_check();
         cx.spawn(async move |this, cx| {
             // A failed check must not trap the user in the app.
-            let warn = check
-                .await
-                .map(|check| check.should_warn())
-                .unwrap_or(false);
+            let Ok(check) = check.await else {
+                return;
+            };
             this.update(cx, |this, cx| {
-                this.busy = false;
-                if warn {
-                    this.dialog = Some(Dialog::LogoutWarning);
-                    this.reset_form_state();
-                } else {
-                    Self::sign_out(&logout, cx);
-                }
+                this.logout_check = Some(check);
                 cx.notify();
             })
             .ok();
@@ -158,12 +156,45 @@ impl SecurityCenter {
         .detach();
     }
 
-    fn sign_out(core: &diddy_core::Core, cx: &mut gpui::App) {
-        let logout = core.logout();
-        cx.background_spawn(async move {
-            if let Err(err) = logout.await {
-                tracing::warn!("logout failed: {err:#}");
-            }
+    /// Closes the logout dialog, unless it is signing out. Whether there was
+    /// one to close.
+    pub fn cancel_logout(&mut self, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.dialog, Some(Dialog::Logout)) {
+            return false;
+        }
+        if !self.busy {
+            self.close(cx);
+        }
+        true
+    }
+
+    /// Signs out; with `locally` without telling the server.
+    fn sign_out(&mut self, locally: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let core = self.state.read(cx).core().clone();
+        let request = if locally {
+            core.logout_locally()
+        } else {
+            core.logout()
+        };
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => this.close(cx),
+                    Err(err) => {
+                        this.error = Some(logout_failure(&format!("{err:#}")).into());
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -720,33 +751,70 @@ impl SecurityCenter {
             )
     }
 
-    fn render_logout_warning(&self, cx: &mut Context<Self>) -> Alert {
-        let core = self.state.read(cx).core().clone();
-        Alert::new("logout-warning", "Sign out without recovery?")
-            .text(
-                "This is your only session and recovery is not set up. If you sign out, you lose \
-                 access to your encrypted messages for good.",
-            )
-            .button(
-                Button::new("logout-setup", "Set up recovery first")
+    /// The previous client's `LogoutDialog`: one alert with the warnings,
+    /// and after a failure the choice to try again or remove the session
+    /// from this device alone.
+    fn render_logout(&self, cx: &mut Context<Self>) -> Alert {
+        let theme = cx.theme().clone();
+        let state = self.state.read(cx);
+        let encrypted = state.rooms.iter().any(|room| room.is_encrypted);
+        let notice = logout_notice(encrypted, &state.encryption, self.logout_check);
+        let failed = self.error.is_some();
+        let busy = self.busy;
+        let mut alert =
+            Alert::new("logout", "Logout").text("You\u{2019}re about to log out. Are you sure?");
+        if let Some(notice) = &notice {
+            alert = alert.child(
+                v_flex()
+                    .gap(px(2.))
+                    .p(px(12.))
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(theme.critical_line)
+                    .bg(theme.critical_container)
+                    .text_color(theme.critical_on_container)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(notice.title))
+                    .child(div().text_xs().child(notice.text)),
+            );
+        }
+        alert = alert.children(
+            self.error
+                .clone()
+                .map(|error| div().text_color(theme.danger).child(error)),
+        );
+        if notice.is_some_and(|notice| notice.offer_recovery) {
+            alert = alert.button(
+                Button::new("logout-setup", "Set Up Recovery First")
                     .primary()
+                    .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open(Dialog::SetupRecovery, window, cx)
                     })),
+            );
+        }
+        alert = alert.button(
+            Button::new(
+                "logout-confirm",
+                if failed { "Try Again" } else { "Logout" },
             )
-            .button(
-                Button::new("logout-anyway", "Sign out anyway")
-                    .danger()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close(cx);
-                        Self::sign_out(&core, cx);
-                    })),
-            )
-            .button(
-                Button::new("logout-cancel", "Cancel")
-                    .secondary()
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            )
+            .danger()
+            .loading(busy)
+            .on_click(cx.listener(|this, _, _, cx| this.sign_out(false, cx))),
+        );
+        if failed {
+            alert = alert.button(
+                Button::new("logout-local", "Remove from This Device Anyway")
+                    .danger_soft()
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.sign_out(true, cx))),
+            );
+        }
+        alert.button(
+            Button::new("logout-cancel", "Cancel")
+                .secondary()
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+        )
     }
 
     // ---- verification dialog --------------------------------------------------
@@ -1057,9 +1125,62 @@ impl Render for SecurityCenter {
             Some(Dialog::ChangeKey) => self.render_change_key(cx).into_any_element(),
             Some(Dialog::DisableRecovery) => self.render_disable(cx).into_any_element(),
             Some(Dialog::ResetIdentity) => self.render_reset(cx).into_any_element(),
-            Some(Dialog::LogoutWarning) => self.render_logout_warning(cx).into_any_element(),
+            Some(Dialog::Logout) => self.render_logout(cx).into_any_element(),
         }
     }
+}
+
+/// A card of the logout dialog about what signing out would cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LogoutNotice {
+    title: &'static str,
+    text: &'static str,
+    /// Setting up recovery would prevent the loss.
+    offer_recovery: bool,
+}
+
+/// What to warn about before signing out, worst first: the only copy of the
+/// keys going away, then, with encrypted rooms, a session that never was
+/// verified or an account that cannot verify one.
+fn logout_notice(
+    has_encrypted_rooms: bool,
+    status: &EncryptionStatus,
+    check: Option<LogoutCheck>,
+) -> Option<LogoutNotice> {
+    if check.is_some_and(|check| check.should_warn()) {
+        return Some(LogoutNotice {
+            title: "No Recovery",
+            text: "This is your only session and recovery is not set up. If you sign out, you \
+                   lose access to your encrypted messages for good.",
+            offer_recovery: true,
+        });
+    }
+    // Quiet until the first answer about the keys is there.
+    if !has_encrypted_rooms || status.device == DeviceVerification::Unknown {
+        return None;
+    }
+    if !status.has_identity {
+        return Some(LogoutNotice {
+            title: "Alert",
+            text: "Enable device verification or export your encrypted data from settings to \
+                   avoid losing access to your messages.",
+            offer_recovery: false,
+        });
+    }
+    (status.device == DeviceVerification::Unverified).then_some(LogoutNotice {
+        title: "Unverified Device",
+        text: "Verify your device before logging out to save your encrypted messages.",
+        offer_recovery: false,
+    })
+}
+
+/// What the dialog says when the server did not end the session.
+fn logout_failure(error: &str) -> String {
+    format!(
+        "The server could not end this session ({error}). If you remove it from this device \
+         anyway, it stays signed in on the server until you remove it under Devices on another \
+         device."
+    )
 }
 
 #[cfg(test)]
@@ -1122,5 +1243,53 @@ mod tests {
         let rows = status_rows(&status, &good, &bad, &neutral);
         assert_eq!(rows[1].1, "Keys missing on this session");
         assert_eq!(rows[2].1, "On, but this session needs the key");
+    }
+
+    #[test]
+    fn the_logout_dialog_warns_about_the_worst_thing_first() {
+        let status = |device, has_identity| EncryptionStatus {
+            device,
+            has_identity,
+            ..Default::default()
+        };
+        let last = Some(LogoutCheck {
+            last_session: true,
+            recovery_enabled: false,
+        });
+        let fine = Some(LogoutCheck {
+            last_session: false,
+            recovery_enabled: false,
+        });
+        let title = |encrypted, status: EncryptionStatus, check| {
+            logout_notice(encrypted, &status, check).map(|notice| notice.title)
+        };
+        let unverified = status(DeviceVerification::Unverified, true);
+        assert_eq!(title(false, unverified, last), Some("No Recovery"));
+        assert!(
+            logout_notice(true, &unverified, last)
+                .unwrap()
+                .offer_recovery
+        );
+        assert_eq!(title(true, unverified, fine), Some("Unverified Device"));
+        assert_eq!(title(false, unverified, fine), None);
+        assert_eq!(
+            title(true, status(DeviceVerification::Unverified, false), None),
+            Some("Alert")
+        );
+        assert_eq!(
+            title(true, status(DeviceVerification::Verified, true), fine),
+            None
+        );
+        assert_eq!(
+            title(true, status(DeviceVerification::Unknown, false), None),
+            None
+        );
+    }
+
+    #[test]
+    fn a_failed_logout_says_what_removing_anyway_leaves_behind() {
+        let text = logout_failure("offline");
+        assert!(text.starts_with("The server could not end this session (offline)."));
+        assert!(text.contains("stays signed in on the server"));
     }
 }
