@@ -2,7 +2,7 @@
 //! settings, and the dialogs those entries open. The room list builds its
 //! menu with [`room_items`], the previous client's room menu
 //! (`features/room-nav/RoomNavItem.tsx`); the room header with
-//! [`notification_items`] and [`settings_item`].
+//! [`header_items`] (`features/room/RoomViewHeader.tsx`).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -19,10 +19,11 @@ use super::room_settings::{RoomSettingsDialog, RoomSettingsEvent};
 use crate::components::{Button, ContextMenu, Modal, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::rail::Unread;
-use crate::state::AppState;
+use crate::search_model::SearchScope;
+use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
-/// Closes the room menu.
+/// Closes the room menu, or another action of it with the same shape.
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Rendered by the workspace as one of its last children, so its dialogs lie
@@ -190,47 +191,11 @@ pub fn favourite_label(is_favourite: bool) -> &'static str {
     }
 }
 
-/// Appends a "Notifications" heading and the four levels, the room's current
-/// one checked.
-pub fn notification_items(
-    menu: ContextMenu,
-    view: &Entity<RoomMenu>,
-    room_id: &str,
-    cx: &App,
-) -> ContextMenu {
-    let current = AppState::global(cx)
-        .read(cx)
-        .rooms
-        .iter()
-        .find(|room| room.id == room_id)
-        .map(|room| room.notification_level);
-    let mut menu = menu.item("Notifications", None, true, |_, _, _| {});
-    for level in NotificationLevel::ALL {
-        let view = view.clone();
-        let room_id = room_id.to_owned();
-        menu = menu
-            .item(level.label(), None, false, move |_, _, cx| {
-                view.update(cx, |view, cx| view.set_level(room_id.clone(), level, cx));
-            })
-            .checked(current == Some(level));
-    }
-    menu
-}
-
-/// Appends the entry that opens the room settings dialog.
-pub fn settings_item(menu: ContextMenu, view: &Entity<RoomMenu>, room_id: &str) -> ContextMenu {
-    let view = view.clone();
-    let room_id = room_id.to_owned();
-    menu.item_with_icon("Room settings…", Icon::Setting, move |_, window, cx| {
-        view.update(cx, |view, cx| {
-            view.open_settings(room_id.clone(), window, cx)
-        });
-    })
-}
-
-/// An entry of the room list's room menu.
+/// An entry of a room's menu, in the room list or the room header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomEntry {
+    /// Message search limited to the room; the room header's menu only.
+    SearchMessages,
     Favourite,
     MarkAsRead,
     Notifications,
@@ -244,6 +209,9 @@ pub enum RoomEntry {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoomFacts {
     pub is_favourite: bool,
+    /// The server cannot search an encrypted room, so the header's menu
+    /// offers no "Search Messages" there.
+    pub is_encrypted: bool,
     pub has_unread: bool,
     pub can_invite: bool,
     pub level: NotificationLevel,
@@ -257,9 +225,19 @@ impl RoomEntry {
         &[Self::Leave],
     ];
 
+    /// The previous client's groups of the room header's menu, in order.
+    /// "Media & Files" (#259) and "Jump to Time" (#208) join the middle
+    /// group once their features land.
+    pub const HEADER_GROUPS: [&'static [Self]; 3] = [
+        &[Self::SearchMessages, Self::MarkAsRead, Self::Notifications],
+        &[Self::Invite, Self::CopyLink, Self::Settings],
+        &[Self::Leave],
+    ];
+
     /// Its wording in the previous client (`nav.navItem` in `locales/en.json`).
     pub fn label(self, facts: &RoomFacts) -> &'static str {
         match self {
+            Self::SearchMessages => "Search Messages",
             Self::Favourite => favourite_label(facts.is_favourite),
             Self::MarkAsRead => "Mark as Read",
             Self::Notifications => "Notifications",
@@ -274,6 +252,7 @@ impl RoomEntry {
     /// room's current mode.
     pub fn icon(self, facts: &RoomFacts) -> Icon {
         match self {
+            Self::SearchMessages => Icon::Search,
             Self::Favourite => Icon::Star,
             Self::MarkAsRead => Icon::CheckTwice,
             Self::Notifications => mode_icon(facts.level),
@@ -285,6 +264,11 @@ impl RoomEntry {
     }
 
     /// Greyed out: nothing to mark as read, or no permission to invite.
+    /// Left out of the menu: search in an encrypted room.
+    pub fn hidden(self, facts: &RoomFacts) -> bool {
+        self == Self::SearchMessages && facts.is_encrypted
+    }
+
     pub fn disabled(self, facts: &RoomFacts) -> bool {
         match self {
             Self::MarkAsRead => !facts.has_unread,
@@ -333,6 +317,7 @@ pub fn room_facts(view: &Entity<RoomMenu>, room_id: &str, cx: &App) -> RoomFacts
         .find(|room| room.id == room_id);
     RoomFacts {
         is_favourite: room.is_some_and(|room| room.is_favourite),
+        is_encrypted: room.is_some_and(|room| room.is_encrypted),
         has_unread: room.is_some_and(|room| Unread::of(room).notifications > 0),
         can_invite: view.read(cx).can_invite.get(room_id) == Some(&true),
         level: room.map(|room| room.notification_level).unwrap_or_default(),
@@ -346,7 +331,7 @@ pub fn room_facts(view: &Entity<RoomMenu>, room_id: &str, cx: &App) -> RoomFacts
 /// the whole menu.
 #[allow(clippy::too_many_arguments)]
 pub fn room_items(
-    mut menu: ContextMenu,
+    menu: ContextMenu,
     view: &Entity<RoomMenu>,
     dialogs: &Entity<RoomDialogs>,
     room_id: &str,
@@ -356,14 +341,87 @@ pub fn room_items(
     dismiss: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> ContextMenu {
+    let target = MenuTarget {
+        view,
+        dialogs,
+        room_id,
+        name,
+    };
+    group_items(
+        menu,
+        &RoomEntry::GROUPS,
+        target,
+        switcher_open,
+        Rc::new(toggle_switcher),
+        Rc::new(dismiss),
+        cx,
+    )
+}
+
+/// The previous client's menu of the room header's "⋮" button: "Search
+/// Messages" (unencrypted rooms only), "Mark as Read" and "Notifications";
+/// "Invite", "Copy Link" and "Room Settings"; "Leave Room". The switcher
+/// works as in [`room_items`].
+#[allow(clippy::too_many_arguments)]
+pub fn header_items(
+    menu: ContextMenu,
+    view: &Entity<RoomMenu>,
+    dialogs: &Entity<RoomDialogs>,
+    room_id: &str,
+    name: &str,
+    switcher_open: bool,
+    toggle_switcher: impl Fn(&mut Window, &mut App) + 'static,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> ContextMenu {
+    let target = MenuTarget {
+        view,
+        dialogs,
+        room_id,
+        name,
+    };
+    group_items(
+        menu,
+        &RoomEntry::HEADER_GROUPS,
+        target,
+        switcher_open,
+        Rc::new(toggle_switcher),
+        Rc::new(dismiss),
+        cx,
+    )
+}
+
+/// The room a menu is about, and the views its entries act through.
+#[derive(Clone, Copy)]
+struct MenuTarget<'a> {
+    view: &'a Entity<RoomMenu>,
+    dialogs: &'a Entity<RoomDialogs>,
+    room_id: &'a str,
+    name: &'a str,
+}
+
+/// `groups` of entries, split by separators, as a room's menus show them.
+fn group_items(
+    mut menu: ContextMenu,
+    groups: &[&[RoomEntry]],
+    target: MenuTarget<'_>,
+    switcher_open: bool,
+    toggle_switcher: Dismiss,
+    dismiss: Dismiss,
+    cx: &App,
+) -> ContextMenu {
+    let MenuTarget {
+        view,
+        dialogs,
+        room_id,
+        name,
+    } = target;
     let facts = room_facts(view, room_id, cx);
-    let toggle_switcher = Rc::new(toggle_switcher);
-    let dismiss: Dismiss = Rc::new(dismiss);
-    for (ix, group) in RoomEntry::GROUPS.iter().enumerate() {
+    for (ix, group) in groups.iter().enumerate() {
         if ix > 0 {
             menu = menu.separator();
         }
-        for &entry in *group {
+        for &entry in group.iter().filter(|entry| !entry.hidden(&facts)) {
             let handler_view = view.clone();
             let dialogs = dialogs.clone();
             let handler_room = room_id.to_owned();
@@ -375,6 +433,11 @@ pub fn room_items(
                     entry.label(&facts),
                     entry.icon(&facts),
                     move |_, window, cx| match entry {
+                        RoomEntry::SearchMessages => {
+                            let scope = SearchScope::Room(handler_room.clone());
+                            let page = Page::MessageSearch(scope);
+                            AppState::global(cx).update(cx, |state, cx| state.open_page(page, cx));
+                        }
                         RoomEntry::Favourite => handler_view.update(cx, |view, cx| {
                             view.set_favourite(handler_room.clone(), !is_favourite, cx)
                         }),
@@ -495,6 +558,43 @@ mod tests {
                 vec!["Invite", "Copy Link", "Room Settings"],
                 vec!["Leave Room"],
             ]
+        );
+    }
+
+    #[test]
+    fn header_menu_has_the_old_entries_in_the_old_order() {
+        let labels = |facts: &RoomFacts| -> Vec<Vec<&str>> {
+            RoomEntry::HEADER_GROUPS
+                .iter()
+                .map(|group| {
+                    group
+                        .iter()
+                        .filter(|entry| !entry.hidden(facts))
+                        .map(|entry| entry.label(facts))
+                        .collect()
+                })
+                .collect()
+        };
+        assert_eq!(
+            labels(&RoomFacts::default()),
+            [
+                vec!["Search Messages", "Mark as Read", "Notifications"],
+                vec!["Invite", "Copy Link", "Room Settings"],
+                vec!["Leave Room"],
+            ]
+        );
+        // The server cannot search encrypted rooms.
+        let encrypted = RoomFacts {
+            is_encrypted: true,
+            ..RoomFacts::default()
+        };
+        assert_eq!(labels(&encrypted)[0], ["Mark as Read", "Notifications"]);
+        assert_eq!(RoomEntry::SearchMessages.icon(&encrypted), Icon::Search);
+        // The room list's menu never searches.
+        assert!(
+            RoomEntry::GROUPS
+                .iter()
+                .all(|group| !group.contains(&RoomEntry::SearchMessages))
         );
     }
 

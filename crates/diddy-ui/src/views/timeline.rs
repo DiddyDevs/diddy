@@ -322,7 +322,12 @@ impl TimelineView {
             if let Err(err) = request.await {
                 tracing::warn!("changing the pinned messages failed: {err:#}");
             }
-            this.update(cx, |this, cx| this.load_pinned(cx)).ok();
+            this.update(cx, |this, cx| {
+                this.load_pinned(cx);
+                // The header counts the pins.
+                cx.emit(MessageIntent::PinsChanged);
+            })
+            .ok();
         })
         .detach();
     }
@@ -964,7 +969,7 @@ impl TimelineView {
                 self.apply_update(update, cx);
                 self.mark_read(window.is_window_active(), cx);
             }
-            CoreEvent::Typing { room_id, users } if self.is_current(room_id) => {
+            CoreEvent::Typing { room_id, users, .. } if self.is_current(room_id) => {
                 self.typing = users.clone();
                 if self.typing_dismissed.as_deref() != Some(users.as_slice()) {
                     self.typing_dismissed = None;

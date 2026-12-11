@@ -90,6 +90,7 @@ impl Available {
     pub fn for_event(event: &EventItem, permissions: RoomPermissions, in_thread: bool) -> Self {
         let settled = event.event_id.is_some() && event.send_state == SendState::Sent;
         let is_message = matches!(event.content, EventContent::Message { .. });
+        let is_state = matches!(event.content, EventContent::State(_));
         // A deleted message leaves nothing to answer, change or delete, and
         // state changes are not messages. The SDK would still allow a reply.
         let present = settled
@@ -104,8 +105,9 @@ impl Available {
             thread: replyable && !in_thread,
             edit: present && event.relations.can_edit,
             delete: present && can_delete_message(event.is_own, permissions),
-            copy: is_message || matches!(event.content, EventContent::State(_)),
-            report: settled && !event.is_own,
+            copy: is_message || is_state,
+            // The previous client offers no Report on a state row.
+            report: settled && !event.is_own && !is_state,
             source: false,
             end_poll: present
                 && !in_thread
@@ -114,7 +116,8 @@ impl Available {
             // The thread panel does not track the room's pins.
             pin: present && permissions.can_pin && !in_thread,
             pinned: false,
-            link: settled && !matches!(event.content, EventContent::State(_)),
+            // State rows have Copy Link too, as in the previous client.
+            link: settled,
         }
     }
 
@@ -701,6 +704,36 @@ mod tests {
                 ..Available::default()
             }
         );
+    }
+
+    #[test]
+    fn state_rows_offer_copy_text_and_copy_link_only() {
+        let ItemKind::Event(mut state) = event("s", false, false).kind else {
+            unreachable!()
+        };
+        state.relations.can_reply = true;
+        state.content = EventContent::State(diddy_core::state_text::StateContent {
+            kind: diddy_core::state_text::StateKind::Join,
+            spans: vec![diddy_core::state_text::StateSpan::Name("Ava".into())],
+        });
+        let all = RoomPermissions {
+            can_redact_own: true,
+            can_redact_other: true,
+            can_send_message: true,
+            can_notify_room: true,
+            can_pin: true,
+        };
+        assert_eq!(
+            Available::for_event(&state, all, false),
+            Available {
+                copy: true,
+                link: true,
+                ..Available::default()
+            }
+        );
+        // Not before the server has the event: there is nothing to link to yet.
+        state.send_state = SendState::Sending;
+        assert!(!Available::for_event(&state, all, false).link);
     }
 
     #[test]

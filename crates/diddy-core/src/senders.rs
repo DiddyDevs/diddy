@@ -116,6 +116,17 @@ pub fn parse_tags(content: &Value) -> BTreeMap<i64, PowerTag> {
         .collect()
 }
 
+/// The tag of a power level: the room's own, else the default one, else
+/// one named after the next lower default ("Moderator 75"). Room creators
+/// get [`creator_tag`] instead.
+pub fn power_tag(power: i64, room_tags: &BTreeMap<i64, PowerTag>) -> PowerTag {
+    room_tags
+        .get(&power)
+        .cloned()
+        .or_else(|| default_tag(power))
+        .unwrap_or_else(|| fallback_tag(power))
+}
+
 /// Every number in the power levels, at any depth: these are the levels that
 /// can come up as somebody's level.
 fn used_powers(levels: &Value) -> BTreeSet<i64> {
@@ -244,6 +255,16 @@ impl RoomSenders {
             .unwrap_or_else(|| fallback_tag(power))
     }
 
+    /// The levels the room names or uses, highest first, with their tags:
+    /// what the power picker of the profile card offers.
+    pub fn levels(&self) -> Vec<(i64, PowerTag)> {
+        self.tags
+            .iter()
+            .rev()
+            .map(|(power, tag)| (*power, tag.clone()))
+            .collect()
+    }
+
     pub fn is_bot(&self, user_id: &str) -> bool {
         self.bots.contains(user_id)
     }
@@ -309,6 +330,28 @@ mod tests {
     }
 
     #[test]
+    fn levels_list_named_and_used_levels_highest_first() {
+        let room = senders(
+            json!({"users": {"@a:x.org": 75}, "users_default": 0, "ban": 50}),
+            json!({"100": {"name": "Boss"}}),
+        );
+        let names: Vec<(i64, String)> = room
+            .levels()
+            .into_iter()
+            .map(|(power, tag)| (power, tag.name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (100, "Boss".to_owned()),
+                (75, "Moderator 75".to_owned()),
+                (50, "Moderator".to_owned()),
+                (0, "Member".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn default_tags_name_the_usual_levels() {
         let room = senders(
             json!({"users": {"@a:x.org": 100, "@m:x.org": 50}, "users_default": 0}),
@@ -349,6 +392,15 @@ mod tests {
         let helper = parse_tags(&json!({"50": {"name": "Helper", "color": "red"}}));
         assert_eq!(helper[&50].color, None);
         assert_eq!(parse_tags(&json!({"7": {"name": "  "}})).len(), 0);
+    }
+
+    #[test]
+    fn power_tags_by_level() {
+        let tags = parse_tags(&json!({"100": {"name": "Boss"}}));
+        assert_eq!(power_tag(100, &tags).name, "Boss");
+        assert_eq!(power_tag(50, &tags).name, "Moderator");
+        assert_eq!(power_tag(75, &tags).name, "Moderator 75");
+        assert_eq!(power_tag(-5, &tags).name, "Team -5");
     }
 
     #[test]

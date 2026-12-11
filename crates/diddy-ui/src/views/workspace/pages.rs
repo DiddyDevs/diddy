@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Window};
 
 use super::Workspace;
+use crate::explore_model::ExploreTarget;
 use crate::state::Page;
 use crate::views::create_chat::CreateChatView;
 use crate::views::explore::ExploreView;
@@ -81,6 +82,13 @@ impl Workspace {
                 Some(cx.new(|cx| MessageSearchView::new(scope, window, cx)));
             cx.notify();
         }
+    }
+
+    /// Opens Explore on the public rooms of `server`.
+    pub(super) fn explore_server(&mut self, server: String, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.open_explore(ExploreTarget::Server(server), cx)
+        });
     }
 
     /// What to show instead of the selected room, if anything.
