@@ -3,6 +3,7 @@
 //! The UI talks to [`Core`] through commands (futures) and receives
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
+pub mod account_data;
 pub mod accounts;
 pub mod bot_card;
 pub mod bot_commands;

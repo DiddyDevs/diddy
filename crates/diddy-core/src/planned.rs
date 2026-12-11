@@ -26,7 +26,6 @@ pub mod issue {
     pub const PLUGINS: u32 = 107;
     pub const DEVICES: u32 = 75;
     pub const CONTACT_INFO: u32 = 77;
-    pub const ACCOUNT_DATA: u32 = 78;
     pub const EMOJI_PACKS: u32 = 80;
     pub const TRANSLATIONS: u32 = 82;
     pub const AGENT_WATCH: u32 = 83;
@@ -85,29 +84,6 @@ impl Core {
 
     pub fn set_email_notifications(&self, _enabled: bool) -> CoreFuture<()> {
         planned("Email notification", issue::CONTACT_INFO)
-    }
-
-    /// Types of the account data events of the account or of one room (#78).
-    pub fn account_data_types(&self, _room_id: Option<String>) -> CoreFuture<Vec<String>> {
-        planned("The account data editor", issue::ACCOUNT_DATA)
-    }
-
-    /// The content of one account data event as JSON text (#78).
-    pub fn account_data(
-        &self,
-        _room_id: Option<String>,
-        _event_type: String,
-    ) -> CoreFuture<Option<String>> {
-        planned("The account data editor", issue::ACCOUNT_DATA)
-    }
-
-    pub fn set_account_data(
-        &self,
-        _room_id: Option<String>,
-        _event_type: String,
-        _content: String,
-    ) -> CoreFuture<()> {
-        planned("The account data editor", issue::ACCOUNT_DATA)
     }
 
     /// Adds an image to the user's own emoji pack (#80).
