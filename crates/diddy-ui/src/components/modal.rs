@@ -2,7 +2,7 @@
 //! and alerts (`components/sheet/Sheet.css.ts`).
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, IntoElement, ParentElement, Pixels,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement, ParentElement, Pixels,
     RenderOnce, SharedString, Stateful, Styled, Window, div, hsla, prelude::*, px, rems,
 };
 
@@ -14,6 +14,24 @@ use crate::theme::{ActiveTheme, Theme, font_size, radius};
 const ALERT_WIDTH: Pixels = px(320.);
 
 type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// A button of a [`Modal`]'s footer, which makes it a pill: a [`Button`] or
+/// one of the settings kit.
+pub trait FooterButton {
+    fn into_pill(self) -> AnyElement;
+}
+
+impl FooterButton for Button {
+    fn into_pill(self) -> AnyElement {
+        self.in_sheet().into_any_element()
+    }
+}
+
+impl FooterButton for Stateful<Div> {
+    fn into_pill(self) -> AnyElement {
+        self.rounded_full().into_any_element()
+    }
+}
 
 /// A sheet: a header with the title and a round close button, the body and a
 /// row of pill buttons.
@@ -28,7 +46,7 @@ pub struct Modal {
     title: SharedString,
     width: Pixels,
     body: Vec<AnyElement>,
-    footer: Vec<Button>,
+    footer: Vec<AnyElement>,
     on_close: Option<CloseHandler>,
 }
 
@@ -50,8 +68,8 @@ impl Modal {
     }
 
     /// Buttons, right-aligned below the body.
-    pub fn footer(mut self, button: Button) -> Self {
-        self.footer.push(button);
+    pub fn footer(mut self, button: impl FooterButton) -> Self {
+        self.footer.push(button.into_pill());
         self
     }
 
@@ -100,7 +118,7 @@ impl RenderOnce for Modal {
                 .justify_end()
                 .gap(px(8.))
                 .pt(px(8.))
-                .children(self.footer.into_iter().map(Button::in_sheet))
+                .children(self.footer)
         });
         backdrop(self.id, &theme).child(
             surface(&theme).w(self.width).child(header).child(
@@ -221,7 +239,7 @@ fn rems_of(pixels_at_default: f32) -> gpui::Rems {
 
 /// The dimmed window behind a dialog. The previous client also blurs it,
 /// which GPUI cannot.
-fn backdrop(id: ElementId, theme: &Theme) -> Stateful<gpui::Div> {
+fn backdrop(id: ElementId, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
@@ -237,7 +255,7 @@ fn backdrop(id: ElementId, theme: &Theme) -> Stateful<gpui::Div> {
 
 /// The rounded card of a sheet or alert. Opaque like the menus: the previous
 /// client's translucent material needs a blur behind it.
-fn surface(theme: &Theme) -> gpui::Div {
+fn surface(theme: &Theme) -> Div {
     v_flex()
         .max_w_full()
         .max_h_full()
