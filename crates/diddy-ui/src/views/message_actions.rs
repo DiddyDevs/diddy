@@ -7,24 +7,26 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use diddy_core::{
-    EventItem, ReactionGroup, ReplyPreview, ReplyState, ThreadSummary, ThreadUnread, UserRef,
+    EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadSummary, ThreadUnread,
+    UserRef,
 };
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
-    FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Subscription, Window, anchored,
-    deferred, div, px,
+    FontWeight, Hsla, MouseButton, Pixels, Point, SharedString, Stateful, Subscription, Window,
+    anchored, deferred, div, img, px,
 };
 
-use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon, unread_badge};
+use super::timeline::sender;
+use crate::components::{Avatar, Tooltip, h_flex, icon, unread_badge};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
+use crate::images;
 use crate::message_model::{
-    Available, reaction_tooltip, thread_reply_label, thread_unread_count_label,
+    Available, is_custom_reaction, reaction_tooltip, thread_reply_label, thread_unread_count_label,
 };
-use crate::profile_model::name_color;
-use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::theme::{ActiveTheme, Theme, font_size};
+use crate::timeline_model::quote_geometry;
 
 /// What the user asked for on one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +54,10 @@ pub enum MessageAction {
     Vote(Vec<String>),
     /// End the poll.
     EndPoll,
+    /// Copy the `matrix.to` link of the message.
+    CopyLink,
+    /// Show who reacted with what, starting at this reaction if given.
+    ViewReactions(Option<String>),
 }
 
 pub type ActionHandler = Rc<dyn Fn(MessageAction, &mut Window, &mut App)>;
@@ -101,22 +107,12 @@ pub fn sender_link<V: EventEmitter<MessageIntent>>(
         }))
 }
 
-/// The sender's name above their messages, in the colour of their profile.
-pub fn sender_name<V: EventEmitter<MessageIntent>>(
-    id: ElementId,
-    sender: &UserRef,
-    cx: &mut Context<V>,
-) -> Stateful<Div> {
-    let state = AppState::global(cx);
-    state.update(cx, |state, cx| state.ensure_profile(&sender.id, cx));
-    let color = name_color(&sender.id, state.read(cx).profile(&sender.id), cx.theme());
-    sender_link(id, sender, cx)
-        .min_w_0()
-        .truncate()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(color)
-        .hover(|style| style.underline())
-        .child(sender.name.clone())
+/// The emojis used most for reactions and in the picker, best first.
+pub fn recent_emojis(data_dir: &std::path::Path) -> Vec<String> {
+    crate::emoji::EmojiRecents::new(data_dir.join("emoji-recents.json"))
+        .ranked()
+        .map(str::to_owned)
+        .collect()
 }
 
 pub fn copy_text(text: String, cx: &mut App) {
@@ -130,7 +126,7 @@ fn bar_button(
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let hover = theme.list_hover;
+    let hover = theme.foreground.opacity(0.10);
     div()
         .id(id)
         .size(px(28.))
@@ -145,7 +141,7 @@ fn bar_button(
             cx.stop_propagation();
             on_click(event, window, cx);
         })
-        .child(icon(glyph, px(18.)))
+        .child(icon(glyph, px(16.)))
         .into_any_element()
 }
 
@@ -154,18 +150,8 @@ fn bar_button(
 pub type MoreHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 /// The floating toolbar over a hovered message. `row` makes ids unique. Shows
-/// reaction, reply, thread and edit; the rest (copy, delete) sits behind the
-/// "more" button when the owner gives a handler for it, and next to the others
-/// otherwise.
-pub fn hover_bar(
-    row: usize,
-    available: Available,
-    handler: &ActionHandler,
-    theme: &Theme,
-) -> AnyElement {
-    hover_bar_with_more(row, available, handler, None, theme)
-}
-
+/// reaction, reply, thread and edit; the rest sits behind the "more" button
+/// when the owner gives a handler for it, and next to the others otherwise.
 pub fn hover_bar_with_more(
     row: usize,
     available: Available,
@@ -184,33 +170,28 @@ pub fn hover_bar_with_more(
                 move |_, window, cx| handler(action.clone(), window, cx),
             )
         };
+    // The previous client's `MessageOptionsBar`: a capsule of material with a
+    // 10 % hairline and the layered shadow, 3 px around round 28 px buttons.
     let mut bar = h_flex()
-        .gap_0p5()
-        .px(px(4.))
-        .h(px(36.))
+        .gap(px(4.))
+        .p(px(3.))
         .rounded_full()
         .border_1()
-        .border_color(theme.border)
-        .bg(theme.popover)
-        .shadow(vec![gpui::BoxShadow {
-            color: theme.shadow,
-            offset: gpui::point(px(0.), px(4.)),
-            blur_radius: px(12.),
-            spread_radius: px(0.),
-            inset: false,
-        }]);
+        .border_color(theme.foreground.opacity(0.10))
+        .bg(theme.menu)
+        .shadow(theme.shadow_2());
     if available.react {
         bar = bar.child(button(
             "more-reactions",
-            Icon::Smile,
-            "Add reaction",
+            Icon::SmilePlus,
+            "Add Reaction",
             MessageAction::OpenPicker,
         ));
     }
     if available.reply {
         bar = bar.child(button(
             "reply",
-            Icon::ArrowGoLeft,
+            Icon::ReplyArrow,
             "Reply",
             MessageAction::Reply,
         ));
@@ -218,16 +199,21 @@ pub fn hover_bar_with_more(
     if available.thread {
         bar = bar.child(button(
             "reply-in-thread",
-            Icon::Message,
-            "Reply in thread",
+            Icon::ThreadPlus,
+            "Reply in Thread",
             MessageAction::ReplyInThread,
         ));
     }
     if available.edit {
-        bar = bar.child(button("edit", Icon::Pencil, "Edit", MessageAction::Edit));
+        bar = bar.child(button(
+            "edit",
+            Icon::Pencil,
+            "Edit Message",
+            MessageAction::Edit,
+        ));
     }
     match more {
-        Some(more) if available.has_more() => {
+        Some(more) if available.any() => {
             bar = bar.child(bar_button(
                 ElementId::NamedInteger("more".into(), row as u64),
                 Icon::VerticalDots,
@@ -253,59 +239,21 @@ pub fn hover_bar_with_more(
     bar.into_any_element()
 }
 
-/// The right-click menu of a message at `position`.
-pub fn context_menu(
-    position: Point<Pixels>,
-    available: Available,
-    handler: &ActionHandler,
-    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
-) -> ContextMenu {
-    let mut menu = ContextMenu::new(position, on_dismiss);
-    let add = |menu: ContextMenu, label: &'static str, action: MessageAction| {
-        let handler = handler.clone();
-        menu.item(label, None, false, move |_, window, cx| {
-            handler(action.clone(), window, cx)
-        })
-    };
-    if available.react {
-        menu = add(menu, "Add reaction…", MessageAction::OpenPicker);
+/// A reaction key as the chip shows it: the emoji, or the picture of a custom
+/// emoji (an `mxc://` key) as tall as the text.
+pub fn reaction_key_element(key: &str, cx: &mut App) -> AnyElement {
+    if !is_custom_reaction(key) {
+        return div().child(key.to_owned()).into_any_element();
     }
-    if available.reply {
-        menu = add(menu, "Reply", MessageAction::Reply);
+    match images::thumbnail(key, 20, cx) {
+        Some(image) => img(image)
+            .h(px(font_size::BODY))
+            .max_w(px(150.))
+            .object_fit(gpui::ObjectFit::Contain)
+            .into_any_element(),
+        // Loading, or not an image: keep the room for it.
+        None => div().size(px(font_size::BODY)).into_any_element(),
     }
-    if available.thread {
-        menu = add(menu, "Reply in thread", MessageAction::ReplyInThread);
-    }
-    if available.edit {
-        menu = add(menu, "Edit", MessageAction::Edit);
-    }
-    if available.source {
-        menu = add(menu, "View Source", MessageAction::ViewSource);
-    }
-    if available.copy {
-        menu = add(menu, "Copy text", MessageAction::Copy);
-    }
-    if available.end_poll {
-        menu = add(menu, "End Poll", MessageAction::EndPoll);
-    }
-    if available.pin {
-        menu = if available.pinned {
-            add(menu, "Unpin Message", MessageAction::Pin(false))
-        } else {
-            add(menu, "Pin Message", MessageAction::Pin(true))
-        };
-    }
-    if available.delete {
-        menu = menu.separator();
-        menu = add(menu, "Delete", MessageAction::Delete);
-    }
-    if available.report {
-        if !available.delete {
-            menu = menu.separator();
-        }
-        menu = add(menu, "Report", MessageAction::Report);
-    }
-    menu
 }
 
 /// Reaction chips under a message: emoji and count, highlighted if ours,
@@ -316,6 +264,7 @@ pub fn reaction_chips(
     handler: &ActionHandler,
     interactive: bool,
     theme: &Theme,
+    cx: &mut App,
 ) -> Option<AnyElement> {
     if reactions.is_empty() {
         return None;
@@ -324,6 +273,8 @@ pub fn reaction_chips(
         let handler = handler.clone();
         let key = group.key.clone();
         let tip: SharedString = reaction_tooltip(group).into();
+        let viewer_key = group.key.clone();
+        let viewer = handler.clone();
         // Quiet grey chips; ours in the primary container (previous client).
         let (fill, fill_hover, fill_active, border, text) = if group.own {
             (
@@ -370,7 +321,16 @@ pub fn reaction_chips(
                     })
             })
             .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
-            .child(group.key.clone())
+            // Right-click opens the reaction viewer at this reaction.
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                cx.stop_propagation();
+                viewer(
+                    MessageAction::ViewReactions(Some(viewer_key.clone())),
+                    window,
+                    cx,
+                )
+            })
+            .child(reaction_key_element(&group.key, cx))
             .child(
                 div()
                     .text_size(px(font_size::BODY))
@@ -389,16 +349,21 @@ pub fn reaction_chips(
     )
 }
 
-/// The quoted message above a reply: a small avatar, the sender's name in
-/// their colour and the snippet, with the bend that joins it to the avatar of
-/// the reply below. Clicking it scrolls to the original if it is loaded.
+/// The quoted message above a reply, in the previous client's Modern layout
+/// (`ReplyModernWrap`): a 20 px row above the avatar row, indented by `indent`
+/// (the avatar column), with a bend that runs from the avatar up into it. It
+/// shows a small avatar, the sender's name in their colour and the snippet.
+/// Clicking it scrolls to the original if it is loaded.
 pub fn reply_quote(
     row: usize,
     reply: &ReplyPreview,
+    indent: Pixels,
+    avatar: Pixels,
+    senders: &RoomSenders,
     handler: &ActionHandler,
-    theme: &Theme,
     cx: &App,
 ) -> AnyElement {
+    let theme = cx.theme();
     let (who, who_id, text) = match &reply.state {
         ReplyState::Ready {
             sender,
@@ -414,37 +379,40 @@ pub fn reply_quote(
     };
     let event_id = reply.event_id.clone();
     let handler = handler.clone();
-    let profile = AppState::global(cx).read(cx).profile(&who_id);
-    let color = name_color(&who_id, profile, theme);
+    let color = sender::name_colour(&who_id, senders, cx, theme).unwrap_or(theme.foreground);
+    let geometry = quote_geometry(f32::from(indent), f32::from(avatar));
     h_flex()
         .id(ElementId::NamedInteger("reply-quote".into(), row as u64))
         .relative()
-        .gap(px(4.))
-        .mb(px(1.))
-        .min_h(px(16.))
+        .h(px(20.))
+        .min_w_0()
+        .pl(indent)
+        .gap(px(8.))
         .text_size(px(font_size::CAPTION))
         .cursor_pointer()
         // The bend: from the reply's avatar up and over to the quote.
         .child(
             div()
                 .absolute()
-                .left(px(-33.))
-                .top(px(8.))
-                .w(px(30.))
-                .h(px(12.))
-                .border_l_1()
-                .border_t_1()
-                .border_color(theme.foreground.opacity(0.25))
-                .rounded_tl(px(6.)),
+                .left(px(geometry.bend_left))
+                .top(px(geometry.bend_top))
+                .w(px(geometry.bend_width))
+                .h(px(geometry.bend_height))
+                .border_l(px(1.5))
+                .border_t(px(1.5))
+                .border_color(theme.foreground.opacity(0.18))
+                .rounded_tl(px(8.)),
         )
         .when(!who.is_empty(), |el| {
-            el.child(Avatar::new(who.clone()).seed(who_id).size(px(16.)))
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(color)
-                        .child(who),
-                )
+            el.child(
+                h_flex()
+                    .flex_none()
+                    .max_w(px(200.))
+                    .gap(px(4.))
+                    .text_color(color)
+                    .child(Avatar::new(who.clone()).seed(who_id).size(px(16.)))
+                    .child(div().truncate().font_weight(FontWeight::BOLD).child(who)),
+            )
         })
         .child(
             div()
@@ -490,10 +458,12 @@ pub fn thread_summary(
         .hover(move |style| style.bg(hover))
         .on_click(move |_, window, cx| handler(MessageAction::OpenThread, window, cx))
         .child(
-            div()
+            h_flex()
+                .gap(px(4.))
                 .text_color(primary)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(format!("🧵 {}", thread_reply_label(summary))),
+                .child(icon(Icon::Thread, px(12.)))
+                .child(thread_reply_label(summary)),
         )
         .children(unread.map(|unread| thread_unread_badge(unread, theme)))
         .children(summary.latest.as_ref().map(|latest| {

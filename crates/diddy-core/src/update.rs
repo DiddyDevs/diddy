@@ -45,16 +45,20 @@ impl InstallStrategy {
         match (os, arch, appimage) {
             ("linux", "x86_64", Some(path)) if !path.as_os_str().is_empty() => Self::AppImage(path),
             ("windows", _, _) => Self::WindowsInstaller,
-            ("macos", "x86_64" | "aarch64", _) => Self::MacDiskImage,
+            // Releases build for Apple silicon only; Intel Macs get the release page.
+            ("macos", "aarch64", _) => Self::MacDiskImage,
             _ => Self::ReleasePage,
         }
     }
 
+    /// The file name the release pipeline gives the installer (packaging/linux/build-appimage.sh,
+    /// packaging/windows/diddy.iss, packaging/macos/build-app.sh). Windows on ARM runs the x64
+    /// installer under emulation.
     fn asset_name(&self, version: &Version) -> Option<String> {
         let suffix = match self {
             Self::AppImage(_) => "-x86_64.AppImage",
-            Self::WindowsInstaller => "-setup.exe",
-            Self::MacDiskImage => ".dmg",
+            Self::WindowsInstaller => "-windows-x64-setup.exe",
+            Self::MacDiskImage => "-macos-arm64.dmg",
             Self::ReleasePage => return None,
         };
         Some(format!("Diddy-{version}{suffix}"))
@@ -216,7 +220,7 @@ mod tests {
             ("linux", "x86_64", None, InstallStrategy::ReleasePage),
             ("windows", "x86_64", None, InstallStrategy::WindowsInstaller),
             ("macos", "aarch64", None, InstallStrategy::MacDiskImage),
-            ("macos", "x86_64", None, InstallStrategy::MacDiskImage),
+            ("macos", "x86_64", None, InstallStrategy::ReleasePage),
             (
                 "freebsd",
                 "x86_64",
@@ -234,8 +238,8 @@ mod tests {
             "Diddy-1.10.0-x86_64.AppImage",
             "Diddy-1.10.0-x86_64.deb",
             "Diddy-1.10.0-x86_64.rpm",
-            "Diddy-1.10.0.dmg",
-            "Diddy-1.10.0-setup.exe",
+            "Diddy-1.10.0-macos-arm64.dmg",
+            "Diddy-1.10.0-windows-x64-setup.exe",
             CHECKSUMS,
         ]);
         let version = Version::new(1, 10, 0);
@@ -246,9 +250,12 @@ mod tests {
             ),
             (
                 InstallStrategy::WindowsInstaller,
-                Some("Diddy-1.10.0-setup.exe"),
+                Some("Diddy-1.10.0-windows-x64-setup.exe"),
             ),
-            (InstallStrategy::MacDiskImage, Some("Diddy-1.10.0.dmg")),
+            (
+                InstallStrategy::MacDiskImage,
+                Some("Diddy-1.10.0-macos-arm64.dmg"),
+            ),
             (InstallStrategy::ReleasePage, None),
         ] {
             let asset = release.asset_for(&version, &strategy);

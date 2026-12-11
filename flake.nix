@@ -27,6 +27,14 @@
 {
   description = "Diddy, a Matrix client in pure Rust with a GPUI front end";
 
+  # Builds of main and of every nightly and stable release are in this Cachix cache (the Nix
+  # and Release workflows push them). Nix asks once whether to use it, or takes it without
+  # asking with `--accept-flake-config`; follow the `release` branch to get cache hits.
+  nixConfig = {
+    extra-substituters = [ "https://diddy.cachix.org" ];
+    extra-trusted-public-keys = [ "diddy.cachix.org-1:73iFGm9IC5DPpy7NDTOnfL81noA5mkkOmQeJ0qzqMCc=" ];
+  };
+
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
   inputs.rust-overlay = {
     url = "github:oxalica/rust-overlay";
