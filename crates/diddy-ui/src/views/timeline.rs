@@ -261,7 +261,7 @@ impl TimelineView {
         &self.senders
     }
 
-    /// Who has read the newest event, for the "Seen by" row under the composer.
+    /// Who has read our last message, for the "Seen by" row under the composer.
     pub fn readers(&self, own_id: Option<&str>) -> Option<super::workspace::Readers> {
         super::workspace::latest_readers(&self.items, own_id)
     }
@@ -1098,17 +1098,27 @@ impl TimelineView {
         self.at_bottom = !self.focused && (!event.is_scrolled || event.is_following_tail);
         self.first_visible = event.visible_range.start;
         self.pagination_failed = false;
-        if event.visible_range.start <= PAGINATE_WITHIN_ROWS {
-            self.paginate(cx);
-        }
-        if self.focused
+        let older = event.visible_range.start <= PAGINATE_WITHIN_ROWS;
+        let newer = self.focused
             && wants_newer_page(
                 event.visible_range.end,
                 self.items.len(),
                 PAGINATE_WITHIN_ROWS,
-            )
-        {
-            self.paginate_forwards(cx);
+            );
+        if older || newer {
+            // Pagination remeasures `self.list`, so it waits until the list is done with us.
+            let view = cx.weak_entity();
+            cx.defer(move |cx| {
+                view.update(cx, |this, cx| {
+                    if older {
+                        this.paginate(cx);
+                    }
+                    if newer {
+                        this.paginate_forwards(cx);
+                    }
+                })
+                .ok();
+            });
         }
         self.mark_read(window_active, cx);
     }
