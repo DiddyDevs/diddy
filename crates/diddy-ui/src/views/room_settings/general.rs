@@ -1,0 +1,719 @@
+//! The "General" page: the room's picture, name and topic under "Profile",
+//! joining, history, encryption and calls under "Options", then the address
+//! and the room ID. Controls the user may not use stay visible, disabled,
+//! with the reason below.
+
+use diddy_core::{HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, PathPromptOptions, SharedString,
+    Window, div, px,
+};
+
+use super::RoomSettingsDialog;
+use crate::components::{InputEvent, Modal, TextInput, h_flex, v_flex};
+use crate::theme::ActiveTheme as _;
+use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
+
+/// What the page keeps between renders.
+pub(super) struct GeneralState {
+    name: Entity<TextInput>,
+    topic: Entity<TextInput>,
+    address: Entity<TextInput>,
+    /// Text fields whose next server value replaces what was typed, because
+    /// the server may write it differently (`lounge` → `#lounge:server`).
+    saving: Vec<RoomSetting>,
+    /// Encryption cannot be undone, so it takes a second click, in a dialog.
+    pub(super) confirm_encryption: bool,
+    copied: bool,
+}
+
+impl GeneralState {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
+        Self {
+            name: input(RoomSetting::Name, "Room name", window, cx),
+            topic: input(RoomSetting::Topic, "What is this room about?", window, cx),
+            address: input(RoomSetting::CanonicalAlias, "#name:example.org", window, cx),
+            saving: Vec::new(),
+            confirm_encryption: false,
+            copied: false,
+        }
+    }
+
+    /// Takes new values from the server without overwriting unsaved typing.
+    pub(super) fn apply(
+        &mut self,
+        old: Option<&RoomSettings>,
+        new: &RoomSettings,
+        window: &mut Window,
+        cx: &mut Context<RoomSettingsDialog>,
+    ) {
+        for setting in [
+            RoomSetting::Name,
+            RoomSetting::Topic,
+            RoomSetting::CanonicalAlias,
+        ] {
+            let Some(input) = self.text_input(setting).cloned() else {
+                continue;
+            };
+            let previous = old.map(|old| field_value(old, setting));
+            let next = field_value(new, setting);
+            let saved = self.saving.contains(&setting) && previous.as_ref() != Some(&next);
+            if saved || is_untouched(input.read(cx).value(), previous.as_deref()) {
+                input.update(cx, |input, cx| input.set_value(next, window, cx));
+            }
+            if saved {
+                self.saving.retain(|saving| *saving != setting);
+            }
+        }
+    }
+
+    /// The server refused the change, so what was typed stays.
+    pub(super) fn change_failed(&mut self, setting: RoomSetting) {
+        self.saving.retain(|saving| *saving != setting);
+    }
+
+    fn text_input(&self, setting: RoomSetting) -> Option<&Entity<TextInput>> {
+        match setting {
+            RoomSetting::Name => Some(&self.name),
+            RoomSetting::Topic => Some(&self.topic),
+            RoomSetting::CanonicalAlias => Some(&self.address),
+            _ => None,
+        }
+    }
+}
+
+fn input(
+    setting: RoomSetting,
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut Context<RoomSettingsDialog>,
+) -> Entity<TextInput> {
+    let input = cx.new(|cx| {
+        TextInput::new(window, cx)
+            .placeholder(placeholder)
+            .bare(true)
+            .text_size(13.)
+    });
+    cx.subscribe(&input, move |this, _, event: &InputEvent, cx| match event {
+        InputEvent::PressEnter { .. } => this.save_text(setting, cx),
+        // The Save button depends on the text.
+        InputEvent::Change => cx.notify(),
+        _ => {}
+    })
+    .detach();
+    input
+}
+
+impl RoomSettingsDialog {
+    pub(super) fn general_page(
+        &mut self,
+        settings: &RoomSettings,
+        is_space: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let profile = vec![
+            self.picture_row(settings, cx),
+            self.text_row(settings, RoomSetting::Name, "Name", None, cx),
+            self.text_row(settings, RoomSetting::Topic, "Topic", None, cx),
+        ];
+        let options = vec![
+            self.join_rule_row(settings, is_space, window, cx),
+            self.history_row(settings, window, cx),
+            self.encryption_row(settings, cx),
+            self.calls_row(settings, cx),
+        ];
+        let address = self.text_row(
+            settings,
+            RoomSetting::CanonicalAlias,
+            "Main address",
+            Some("People can find the room by this address. Leave it empty for none."),
+            cx,
+        );
+        let id = self.id_row(settings, cx);
+        vec![
+            kit::section("Profile", vec![kit::card(cx, profile)]),
+            kit::section("Options", vec![kit::card(cx, options)]),
+            kit::section("Addresses", vec![kit::card(cx, vec![address])]),
+            kit::section("Advanced Options", vec![kit::card(cx, vec![id])]),
+        ]
+    }
+
+    /// A handler for `kit::select` that runs `change` on this view.
+    fn index_handler(
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+    ) -> impl Fn(usize, &mut Window, &mut App) + 'static {
+        let view = cx.weak_entity();
+        move |index, _, cx| {
+            view.update(cx, |this, cx| change(this, index, cx)).ok();
+        }
+    }
+
+    /// Saves a text field, if it differs and may be changed.
+    fn save_text(&mut self, setting: RoomSetting, cx: &mut Context<Self>) {
+        let (Some(settings), Some(input)) = (&self.settings, self.general.text_input(setting))
+        else {
+            return;
+        };
+        let value = input.read(cx).value().trim().to_owned();
+        if settings.access.denial(setting).is_some()
+            || value == field_value(settings, setting).trim()
+            || self.busy.is_some()
+        {
+            return;
+        }
+        let change = match setting {
+            RoomSetting::Name => RoomChange::Name(value),
+            RoomSetting::Topic => RoomChange::Topic(value),
+            _ => RoomChange::CanonicalAlias(value),
+        };
+        self.general.saving.push(setting);
+        self.change(change, cx);
+    }
+
+    fn pick_avatar(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose picture".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picked.await;
+            this.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.change(RoomChange::Avatar(path), cx);
+                    }
+                }
+                Ok(Err(err)) => {
+                    this.error = Some(format!("Could not open the file dialog: {err:#}").into());
+                    cx.notify();
+                }
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn picture_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
+        let denial = settings.access.denial(RoomSetting::Avatar);
+        let locked = denial.is_some() || self.busy.is_some();
+        let upload_label = if self.busy == Some(RoomSetting::Avatar) {
+            "Uploading…"
+        } else {
+            "Upload"
+        };
+        let upload = if locked {
+            disabled_button(cx, "room-avatar-change", upload_label, Tone::Secondary)
+        } else {
+            button(
+                cx,
+                "room-avatar-change",
+                upload_label,
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| this.pick_avatar(cx)),
+            )
+        };
+        let remove = settings.avatar_url.is_some().then(|| {
+            if locked {
+                disabled_button(cx, "room-avatar-remove", "Remove", Tone::Quiet)
+            } else {
+                button(
+                    cx,
+                    "room-avatar-remove",
+                    "Remove",
+                    Tone::Quiet,
+                    cx.listener(|this, _, _, cx| this.change(RoomChange::RemoveAvatar, cx)),
+                )
+                .text_color(cx.theme().danger)
+            }
+        });
+        let avatar = crate::components::Avatar::new(settings.display_name.clone())
+            .seed(settings.room_id.clone())
+            .image(settings.avatar_url.clone())
+            .tinted()
+            .radius(px(12.))
+            .size(px(56.));
+        kit::row_between(
+            cx,
+            Some(avatar.into_any_element()),
+            "Picture",
+            denial.map(|reason| reason.to_owned().into()),
+            Some(
+                h_flex()
+                    .gap(px(8.))
+                    .children(remove)
+                    .child(upload)
+                    .into_any_element(),
+            ),
+        )
+    }
+
+    /// A text field with its Save button, or plain text and the reason if the
+    /// user may not change it.
+    fn text_row(
+        &self,
+        settings: &RoomSettings,
+        setting: RoomSetting,
+        title: &'static str,
+        description: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = field_value(settings, setting);
+        let denial = settings.access.denial(setting);
+        let control = match (denial, self.general.text_input(setting)) {
+            (None, Some(input)) => {
+                let changed = input.read(cx).value().trim() != current.trim();
+                let id = ("room-save", setting as usize);
+                let label = if self.busy == Some(setting) {
+                    "Saving…"
+                } else {
+                    "Save"
+                };
+                let save = if changed && self.busy.is_none() {
+                    button(
+                        cx,
+                        id,
+                        label,
+                        Tone::Primary,
+                        cx.listener(move |this, _, _, cx| this.save_text(setting, cx)),
+                    )
+                } else {
+                    disabled_button(cx, id, label, Tone::Secondary)
+                };
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(kit::field(cx, input.clone())),
+                    )
+                    .child(save)
+                    .into_any_element()
+            }
+            _ => div()
+                .text_size(fs(13.))
+                .text_color(cx.theme().muted_foreground)
+                .child(if current.is_empty() {
+                    "Not set".to_owned()
+                } else {
+                    current
+                })
+                .into_any_element(),
+        };
+        kit::row_with(cx, title, describe(description, denial), None, control)
+    }
+
+    fn join_rule_row(
+        &self,
+        settings: &RoomSettings,
+        is_space: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = settings.join_rule;
+        let options = join_options(settings.knock_supported, current);
+        let selected = options
+            .iter()
+            .position(|option| *option == current)
+            .unwrap_or(0);
+        let labels: Vec<SharedString> = options
+            .iter()
+            .map(|rule| join_label(*rule).into())
+            .collect();
+        let denial = settings.access.denial(RoomSetting::JoinRule);
+        let control = if denial.is_some() || self.busy.is_some() {
+            disabled_button(cx, "room-join-rule", join_label(current), Tone::Secondary)
+                .into_any_element()
+        } else {
+            let handler = Self::index_handler(cx, move |this, index, cx| {
+                let rule = options[index];
+                if rule != current {
+                    this.change(RoomChange::JoinRule(rule), cx);
+                }
+            });
+            kit::select(cx, window, "room-join-rule", &labels, selected, handler)
+        };
+        let (title, description) = join_wording(is_space);
+        let note = join_note(current);
+        kit::row(
+            cx,
+            title,
+            describe(Some(description), note.into_iter().chain(denial)),
+            Some(control),
+        )
+    }
+
+    fn history_row(
+        &self,
+        settings: &RoomSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = settings.history;
+        let options = history_options(current);
+        let selected = options
+            .iter()
+            .position(|option| *option == current)
+            .unwrap_or(0);
+        let labels: Vec<SharedString> = options
+            .iter()
+            .map(|option| history_label(*option).into())
+            .collect();
+        let denial = settings.access.denial(RoomSetting::HistoryVisibility);
+        let control = if denial.is_some() || self.busy.is_some() {
+            disabled_button(cx, "room-history", history_label(current), Tone::Secondary)
+                .into_any_element()
+        } else {
+            let handler = Self::index_handler(cx, move |this, index, cx| {
+                let history = options[index];
+                if history != current {
+                    this.change(RoomChange::History(history), cx);
+                }
+            });
+            kit::select(cx, window, "room-history", &labels, selected, handler)
+        };
+        kit::row(
+            cx,
+            "Message History Visibility",
+            describe(
+                Some("Changes to history visibility apply only to future messages."),
+                denial,
+            ),
+            Some(control),
+        )
+    }
+
+    fn encryption_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
+        let denial = settings.access.denial(RoomSetting::Encryption);
+        let control = match settings.encrypted {
+            Some(true) => Some(
+                div()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(cx.theme().success.opacity(0.18))
+                    .text_color(cx.theme().success)
+                    .text_size(fs(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Enabled")
+                    .into_any_element(),
+            ),
+            Some(false) => {
+                let busy = self.busy == Some(RoomSetting::Encryption);
+                let label = if busy { "Enabling…" } else { "Enable" };
+                Some(if denial.is_some() || self.busy.is_some() {
+                    disabled_button(cx, "room-encrypt", label, Tone::Primary).into_any_element()
+                } else {
+                    button(
+                        cx,
+                        "room-encrypt",
+                        label,
+                        Tone::Primary,
+                        cx.listener(|this, _, _, cx| {
+                            this.general.confirm_encryption = true;
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element()
+                })
+            }
+            None => None,
+        };
+        // Why it cannot be turned on only matters while it is off.
+        let denial = denial.filter(|_| settings.encrypted == Some(false));
+        kit::row(
+            cx,
+            "Room Encryption",
+            describe(Some(encryption_description(settings.encrypted)), denial),
+            control,
+        )
+    }
+
+    /// Asks again before turning encryption on, which cannot be undone.
+    pub(super) fn encryption_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let off = self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.encrypted == Some(false));
+        if !self.general.confirm_encryption || !off {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let cancel = button(
+            cx,
+            "room-encrypt-cancel",
+            "Cancel",
+            Tone::Quiet,
+            cx.listener(|this, _, _, cx| {
+                this.general.confirm_encryption = false;
+                cx.notify();
+            }),
+        );
+        let confirm = button(
+            cx,
+            "room-encrypt-confirm",
+            "Enable E2E Encryption",
+            Tone::Primary,
+            cx.listener(|this, _, _, cx| {
+                this.general.confirm_encryption = false;
+                this.change(RoomChange::EnableEncryption, cx);
+                cx.notify();
+            }),
+        );
+        Some(
+            Modal::new("room-encrypt-dialog", "Enable Encryption")
+                .width(px(400.))
+                .child(
+                    v_flex()
+                        .gap(px(8.))
+                        .child("Are you sure? Once enabled, encryption cannot be disabled!")
+                        .child(div().text_color(theme.muted_foreground).child(
+                            "New members may not be able to read older messages, and some \
+                             bots and bridges stop working.",
+                        )),
+                )
+                .footer(cancel)
+                .footer(confirm)
+                .into_any_element(),
+        )
+    }
+
+    fn calls_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
+        let denial = settings.access.denial(RoomSetting::Calls);
+        let on = settings.everybody_may_call;
+        let control = if denial.is_some() || self.busy.is_some() {
+            div()
+                .opacity(0.45)
+                .child(kit::switch(cx, "room-calls", on, |_, _, _| {}))
+                .into_any_element()
+        } else {
+            let view = cx.weak_entity();
+            kit::switch(cx, "room-calls", on, move |allow, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.change(RoomChange::EverybodyMayCall(allow), cx)
+                })
+                .ok();
+            })
+        };
+        kit::row(
+            cx,
+            "Allow everybody to call",
+            describe(Some(calls_description(on)), denial),
+            Some(control),
+        )
+    }
+
+    fn id_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
+        let room_id = settings.room_id.clone();
+        let copy = button(
+            cx,
+            "room-id-copy",
+            if self.general.copied {
+                "Copied"
+            } else {
+                "Copy"
+            },
+            Tone::Secondary,
+            cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(room_id.clone()));
+                this.general.copied = true;
+                cx.notify();
+            }),
+        );
+        kit::row(
+            cx,
+            "Room ID",
+            Some(settings.room_id.clone().into()),
+            Some(copy.into_any_element()),
+        )
+    }
+}
+
+/// The text under a row's title: what the setting does, then anything else
+/// worth knowing, such as why it cannot be changed.
+fn describe<'a>(
+    base: Option<&'a str>,
+    notes: impl IntoIterator<Item = &'a str>,
+) -> Option<SharedString> {
+    let text = base.into_iter().chain(notes).collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then(|| text.into())
+}
+
+/// What a text field shows for the server's value. The fields are one line,
+/// so a longer topic is joined up.
+fn field_value(settings: &RoomSettings, setting: RoomSetting) -> String {
+    match setting {
+        RoomSetting::Name => settings.name.clone(),
+        RoomSetting::Topic => settings.topic.lines().collect::<Vec<_>>().join(" "),
+        RoomSetting::CanonicalAlias => settings.canonical_alias.clone().unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Whether a field still shows what the server last said (or nothing was
+/// loaded yet), so a newer value may replace it.
+fn is_untouched(typed: &str, previous: Option<&str>) -> bool {
+    previous.is_none_or(|previous| typed.trim() == previous.trim())
+}
+
+/// The join rules to choose from. "Knock & Invite" needs a room version that
+/// knows it, unless it is already set. A rule set elsewhere that cannot be
+/// chosen here is listed while it is the current one, so the select shows it.
+fn join_options(knock_supported: bool, current: JoinRuleSetting) -> Vec<JoinRuleSetting> {
+    let mut options = vec![JoinRuleSetting::Invite];
+    if knock_supported || current == JoinRuleSetting::Knock {
+        options.push(JoinRuleSetting::Knock);
+    }
+    options.push(JoinRuleSetting::Public);
+    if !options.contains(&current) {
+        options.push(current);
+    }
+    options
+}
+
+/// Title and description of the join rule row.
+fn join_wording(is_space: bool) -> (&'static str, &'static str) {
+    if is_space {
+        ("Space Access", "Change how people can join the space.")
+    } else {
+        ("Room Access", "Change how people can join the room.")
+    }
+}
+
+fn join_label(rule: JoinRuleSetting) -> &'static str {
+    match rule {
+        JoinRuleSetting::Invite => "Invite Only",
+        JoinRuleSetting::Knock => "Knock & Invite",
+        JoinRuleSetting::Public => "Public",
+        JoinRuleSetting::Restricted => "Space Members",
+        JoinRuleSetting::Other => "Unsupported",
+    }
+}
+
+fn join_note(rule: JoinRuleSetting) -> Option<&'static str> {
+    match rule {
+        JoinRuleSetting::Restricted => Some(
+            "Currently members of certain spaces can join. Choosing another option replaces that.",
+        ),
+        JoinRuleSetting::Other => Some("The current rule is one Diddy does not know."),
+        _ => None,
+    }
+}
+
+/// The history settings to choose from, in the previous client's order. An
+/// unknown one is listed while it is the current one.
+fn history_options(current: HistorySetting) -> Vec<HistorySetting> {
+    let mut options = vec![
+        HistorySetting::Shared,
+        HistorySetting::Invited,
+        HistorySetting::Joined,
+        HistorySetting::WorldReadable,
+    ];
+    if !options.contains(&current) {
+        options.push(current);
+    }
+    options
+}
+
+fn history_label(history: HistorySetting) -> &'static str {
+    match history {
+        HistorySetting::Shared => "All Messages",
+        HistorySetting::Invited => "After Invite",
+        HistorySetting::Joined => "After Join",
+        HistorySetting::WorldReadable => "All Messages (Guests)",
+        HistorySetting::Other => "Unsupported",
+    }
+}
+
+fn encryption_description(encrypted: Option<bool>) -> &'static str {
+    match encrypted {
+        Some(true) => "Messages in this room are protected by end-to-end encryption.",
+        Some(false) => "Once enabled, encryption cannot be disabled!",
+        None => "The server has not said whether encryption is on.",
+    }
+}
+
+fn calls_description(everybody: bool) -> &'static str {
+    if everybody {
+        "Everybody in the room can start and join calls."
+    } else {
+        "Only people with the power level for it can start calls."
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_is_not_overwritten_by_updates() {
+        assert!(is_untouched("", None));
+        assert!(is_untouched("Lounge", Some("Lounge")));
+        assert!(is_untouched("Lounge ", Some("Lounge")));
+        assert!(!is_untouched("Lounge 2", Some("Lounge")));
+    }
+
+    #[test]
+    fn asking_to_join_is_offered_only_where_it_works() {
+        use JoinRuleSetting::{Invite, Knock, Public};
+        assert_eq!(join_options(true, Invite), [Invite, Knock, Public]);
+        assert_eq!(join_options(false, Public), [Invite, Public]);
+        assert_eq!(join_options(false, Knock), [Invite, Knock, Public]);
+    }
+
+    #[test]
+    fn a_rule_from_elsewhere_is_listed_only_while_it_is_set() {
+        use JoinRuleSetting::{Invite, Other, Public, Restricted};
+        assert_eq!(
+            join_options(false, Restricted),
+            [Invite, Public, Restricted]
+        );
+        assert_eq!(join_options(false, Other), [Invite, Public, Other]);
+        assert_eq!(history_options(HistorySetting::Joined).len(), 4);
+        assert_eq!(
+            history_options(HistorySetting::Other).last(),
+            Some(&HistorySetting::Other)
+        );
+    }
+
+    #[test]
+    fn choices_use_the_old_names() {
+        let join: Vec<&str> = join_options(true, JoinRuleSetting::Invite)
+            .into_iter()
+            .map(join_label)
+            .collect();
+        assert_eq!(join, ["Invite Only", "Knock & Invite", "Public"]);
+        let history: Vec<&str> = history_options(HistorySetting::Shared)
+            .into_iter()
+            .map(history_label)
+            .collect();
+        assert_eq!(
+            history,
+            [
+                "All Messages",
+                "After Invite",
+                "After Join",
+                "All Messages (Guests)"
+            ]
+        );
+        assert_eq!(join_wording(false).0, "Room Access");
+        assert_eq!(join_wording(true).0, "Space Access");
+    }
+
+    #[test]
+    fn the_reason_follows_the_description() {
+        assert_eq!(describe(None, None), None);
+        assert_eq!(describe(Some("Does it."), None), Some("Does it.".into()));
+        assert_eq!(describe(None, Some("No.")), Some("No.".into()));
+        assert_eq!(
+            describe(Some("Does it."), ["Note.", "No."]),
+            Some("Does it. Note. No.".into())
+        );
+    }
+}

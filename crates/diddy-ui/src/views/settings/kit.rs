@@ -624,6 +624,54 @@ pub fn icon_square(cx: &App, id: impl Into<ElementId>, glyph: Icon) -> gpui::Sta
         .child(icon(glyph, px(16.)))
 }
 
+/// The 52 px header of a settings sheet: "sheet / page", the page's own
+/// actions and the round close button.
+pub fn sheet_header(
+    cx: &App,
+    sheet: &'static str,
+    page: &'static str,
+    actions: Vec<AnyElement>,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .h(px(52.))
+        .pl(px(20.))
+        .pr(px(12.))
+        .gap(px(8.))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.))
+                .text_size(fs(13.))
+                .line_height(fs(18.))
+                .child(div().text_color(theme.muted_foreground).child(sheet))
+                .child(div().text_color(theme.muted_foreground).child("/"))
+                .child(div().font_weight(FontWeight::MEDIUM).child(page)),
+        )
+        .children(actions)
+        .child(
+            div()
+                .id("sheet-close")
+                .flex_none()
+                .size(px(36.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.surface_variant)
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.secondary))
+                .child(icon(Icon::Cross, px(20.)))
+                .on_click(on_close),
+        )
+        .into_any_element()
+}
+
 /// An error line in the critical colour.
 pub fn error_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {
     div()
