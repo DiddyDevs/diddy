@@ -113,6 +113,31 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Like [`Self::notification_change`], and the switch follows once the
+    /// server has the change.
+    fn set_email_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.notifications.busy {
+            return;
+        }
+        self.notifications.busy = true;
+        self.notifications.error = None;
+        let request = self.state.read(cx).core().set_email_notifications(on);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.notifications.busy = false;
+                match result {
+                    Ok(()) => this.notifications.email = Email::On(on),
+                    Err(err) => this.notifications.error = Some(format!("{err:#}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn add_keyword(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.notifications.keyword.read(cx).value().to_owned();
         if self.notifications.busy || typed.trim().is_empty() {
@@ -203,10 +228,8 @@ impl SettingsView {
                     Some("Send notification to your email."),
                     *on,
                     move |value, _, cx| {
-                        view.update(cx, |this, cx| {
-                            this.notification_change(|core| core.set_email_notifications(value), cx)
-                        })
-                        .ok();
+                        view.update(cx, |this, cx| this.set_email_notifications(value, cx))
+                            .ok();
                     },
                 )
             }
