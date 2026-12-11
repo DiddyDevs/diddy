@@ -84,11 +84,37 @@ pub fn parse_hotkey(text: &str) -> Option<Hotkey> {
 }
 
 /// Keys that type text into a field, as GPUI names them.
-fn types_text(key: &str) -> bool {
+pub(crate) fn types_text(key: &str) -> bool {
     key == "space" || key.chars().count() == 1
 }
 
 impl Hotkey {
+    /// The key as the settings store it: `ctrl+alt+shift+super+key`, which
+    /// [`parse_hotkey`] reads back.
+    pub fn to_setting(&self) -> String {
+        let mut text = String::new();
+        for (on, name) in [
+            (self.ctrl, "ctrl"),
+            (self.alt, "alt"),
+            (self.shift, "shift"),
+            (
+                self.platform,
+                if cfg!(target_os = "macos") {
+                    "cmd"
+                } else {
+                    "super"
+                },
+            ),
+        ] {
+            if on {
+                text.push_str(name);
+                text.push('+');
+            }
+        }
+        text.push_str(&self.key);
+        text
+    }
+
     /// A key press in the window with these modifiers is this key. Function
     /// and Caps Lock do not count.
     pub fn is_pressed_by(&self, key: &str, modifiers: &Modifiers) -> bool {
@@ -213,6 +239,9 @@ pub fn system_code(key: &str) -> Option<Code> {
         "down" => Code::ArrowDown,
         "left" => Code::ArrowLeft,
         "right" => Code::ArrowRight,
+        "pause" => Code::Pause,
+        "scrolllock" => Code::ScrollLock,
+        "printscreen" => Code::PrintScreen,
         "f1" => Code::F1,
         "f2" => Code::F2,
         "f3" => Code::F3,
@@ -442,6 +471,19 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_stored_in_one_spelling() {
+        for stored in ["a", "ctrl+alt+1", "shift+f13", "ctrl+shift+space", "ctrl++"] {
+            let key = parse_hotkey(stored).expect("valid");
+            assert_eq!(parse_hotkey(&key.to_setting()), Some(key));
+        }
+        // Modifiers in a fixed order, whatever order they were typed in.
+        assert_eq!(
+            parse_hotkey("shift+alt+ctrl+x").map(|key| key.to_setting()),
+            Some("ctrl+alt+shift+x".into())
+        );
+    }
+
+    #[test]
     fn keys_map_to_system_codes() {
         assert_eq!(system_code("space"), Some(Code::Space));
         assert_eq!(system_code("a"), Some(Code::KeyA));
@@ -450,6 +492,7 @@ mod tests {
         assert_eq!(system_code("pagedown"), Some(Code::PageDown));
         assert_eq!(system_code("`"), Some(Code::Backquote));
         assert_eq!(system_code("+"), None);
+        assert_eq!(system_code("pause"), Some(Code::Pause));
         let key = parse_hotkey("ctrl+shift+space").expect("valid");
         let system = key.system_hotkey().expect("nameable");
         assert_eq!(

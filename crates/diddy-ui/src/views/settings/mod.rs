@@ -244,7 +244,7 @@ impl SettingsView {
     /// the data of the pages up to date.
     pub fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::Appearance;
-        self.recording = None;
+        self.set_recording(None, cx);
         self.about = about::AboutState::default();
         self.appearance.error = None;
         self.plugins.error = None;

@@ -53,6 +53,8 @@ pub mod send_later_model;
 mod sender_model;
 pub mod settings;
 mod settings_sync;
+mod soundboard_hotkeys;
+mod soundboard_hotkeys_model;
 mod soundboard_sync;
 mod space_auto_join;
 pub mod space_model;
@@ -61,6 +63,7 @@ mod spelling;
 pub mod startup_stats;
 pub mod state;
 pub mod state_rows_model;
+mod system_hotkeys;
 pub mod theme;
 mod theme_data;
 pub mod timeline_model;
@@ -143,10 +146,18 @@ pub fn init(
     cx.set_global(state::GlobalAppState(state));
     desktop::init(cx);
     idle::init(cx);
+    system_hotkeys::init(system_key, cx);
     push_to_talk::init(cx);
+    soundboard_hotkeys::init(cx);
     soundboard_sync::init(cx);
     settings_sync::init(cx);
     leave_call_on_quit(cx);
+}
+
+/// A key the system reports while Diddy is in the background.
+fn system_key(event: global_hotkey::GlobalHotKeyEvent, cx: &mut gpui::App) {
+    push_to_talk::system_key(&event, cx);
+    soundboard_hotkeys::system_key(&event, cx);
 }
 
 /// The app's own shortcuts. GPUI's `secondary-` modifier only parses with an

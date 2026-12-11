@@ -17,6 +17,7 @@ use crate::audio::Audio;
 use crate::components::{h_flex, icon};
 use crate::icons::Icon;
 use crate::settings as prefs;
+use crate::soundboard_hotkeys_model::hotkey_from_press;
 use crate::theme::ActiveTheme as _;
 
 /// A sound of the settings list with its title and description.
@@ -153,6 +154,8 @@ const DELAYS: [u16; 5] = [0, 100, 200, 300, 500];
 pub enum HotkeyTarget {
     PushToTalk,
     AgentVoice,
+    /// The key of a soundboard clip.
+    Clip(crate::audio::ClipId),
 }
 
 impl SettingsView {
@@ -505,7 +508,7 @@ impl SettingsView {
             return false;
         };
         if key == "escape" {
-            self.recording = None;
+            self.set_recording(None, cx);
             cx.notify();
             return true;
         }
@@ -514,6 +517,15 @@ impl SettingsView {
             key,
             "shift" | "control" | "alt" | "platform" | "function" | ""
         ) {
+            return true;
+        }
+        if let HotkeyTarget::Clip(id) = target {
+            // Keys the app needs stay unset; the press is swallowed all the same.
+            if let Some(hotkey) = hotkey_from_press(key, modifiers) {
+                self.set_clip_hotkey(id, Some(hotkey.to_setting()), cx);
+                self.set_recording(None, cx);
+            }
+            cx.notify();
             return true;
         }
         let mut parts = Vec::new();
@@ -538,10 +550,23 @@ impl SettingsView {
         prefs::edit(cx, |s| match target {
             HotkeyTarget::PushToTalk => s.push_to_talk_key = hotkey,
             HotkeyTarget::AgentVoice => s.agent_voice_hotkey = hotkey,
+            HotkeyTarget::Clip(_) => {}
         });
-        self.recording = None;
+        self.set_recording(None, cx);
         cx.notify();
         true
+    }
+
+    /// Starts or ends the recording of a key. While one is recorded, no
+    /// soundboard key plays.
+    pub(super) fn set_recording(&mut self, target: Option<HotkeyTarget>, cx: &mut Context<Self>) {
+        self.recording = target;
+        crate::soundboard_hotkeys::set_recording(target.is_some(), cx);
+    }
+
+    /// Ends a recording when the window closes.
+    pub fn stop_recording(&mut self, cx: &mut Context<Self>) {
+        self.set_recording(None, cx);
     }
 }
 
@@ -572,11 +597,12 @@ fn hotkey_button(
         },
         move |_, _, cx| {
             view.update(cx, |this, cx| {
-                this.recording = if this.recording == Some(target) {
+                let next = if this.recording == Some(target) {
                     None
                 } else {
                     Some(target)
                 };
+                this.set_recording(next, cx);
                 cx.notify();
             })
             .ok();
