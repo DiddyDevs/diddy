@@ -2,9 +2,10 @@
 //! the icon of the member's power tag (the previous client's `Message.tsx`
 //! header, `BotTag` and `PowerIcon`).
 
+use crate::theme::img;
 use diddy_core::{RoomSenders, UserRef};
 use gpui::prelude::*;
-use gpui::{AnyElement, ElementId, EventEmitter, FontWeight, div, img, px};
+use gpui::{AnyElement, ElementId, EventEmitter, FontWeight, div, px};
 
 use crate::components::{Tooltip, h_flex};
 use crate::sender_model::{TagIcon, hashed_names, sender_color, tag_icon};

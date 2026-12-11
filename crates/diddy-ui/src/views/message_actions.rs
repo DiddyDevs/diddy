@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::theme::img;
 use diddy_core::{
     EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadSummary, ThreadUnread,
     UserRef,
@@ -14,7 +15,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
     FontWeight, Hsla, MouseButton, Pixels, Point, SharedString, Stateful, Subscription, Window,
-    anchored, deferred, div, img, px,
+    anchored, deferred, div, px,
 };
 
 use super::timeline::sender;

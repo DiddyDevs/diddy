@@ -5,12 +5,13 @@
 
 use std::sync::Arc;
 
+use crate::theme::img;
 use diddy_core::profile::{MAX_BIO_CHARS, MAX_LINKS, OPTIONS_ROOM_NAME, TOPIC_TAG};
 use diddy_core::{ImageUpload, UserProfile};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, FontWeight, Image, ImageSource, ObjectFit,
-    PathPromptOptions, SharedString, Window, div, img, px,
+    PathPromptOptions, SharedString, Window, div, px,
 };
 
 use super::SettingsView;

@@ -16,12 +16,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::theme::img;
 use diddy_core::{Badge, MemberModeration, Presence, UserProfile, UserRef};
 use gpui::prelude::*;
 use gpui::{
     Anchor, AnyElement, App, ClipboardItem, ElementId, Entity, EventEmitter, FocusHandle,
     FontWeight, Hsla, Image, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point, SharedString,
-    Task, Window, anchored, deferred, div, img, linear_color_stop, linear_gradient, point, px,
+    Task, Window, anchored, deferred, div, linear_color_stop, linear_gradient, point, px,
 };
 
 use self::dialogs::CardDialog;
@@ -93,10 +94,15 @@ pub struct CardParts {
 /// The colours of a card: the owner can pin it to light or dark.
 pub fn card_theme(profile: Option<&UserProfile>, cx: &App) -> Theme {
     let settings = card_layout(profile.and_then(|p| p.diddy.as_ref()));
-    match settings.theme {
-        CardTheme::Auto => cx.theme().clone(),
+    let pinned = match settings.theme {
+        CardTheme::Auto => return cx.theme().clone(),
         CardTheme::Light => Theme::light(None),
         CardTheme::Dark => Theme::dark(None),
+    };
+    if cx.theme().monochrome {
+        pinned.into_monochrome()
+    } else {
+        pinned
     }
 }
 

@@ -16,8 +16,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::theme::img;
 use gpui::prelude::*;
-use gpui::{Context, Image, ImageFormat, ObjectFit, Pixels, Size, Task, Window, div, img, px};
+use gpui::{Context, Image, ImageFormat, ObjectFit, Pixels, Size, Task, Window, div, px};
 
 use crate::theme::ActiveTheme as _;
 use crate::theme_data::{Backdrop, Glow, Motion, Shape, ShapeLayer, backdrop};

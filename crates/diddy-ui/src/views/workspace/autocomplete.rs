@@ -522,83 +522,83 @@ impl Workspace {
     pub(super) fn render_autocomplete(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.autocomplete.as_ref()?;
         let theme = cx.theme().clone();
-        let rows =
-            menu.items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    let selected = index == menu.selected;
-                    let hover = theme.list_hover;
-                    let visual = match &item.visual {
-                        Visual::Person { name, id, avatar } => Avatar::new(name.clone())
-                            .seed(id.clone())
-                            .image(avatar.clone())
-                            .person()
-                            .size(px(24.))
-                            .into_any_element(),
-                        Visual::Room { name, id, avatar } => Avatar::new(name.clone())
-                            .seed(id.clone())
-                            .image(avatar.clone())
-                            .tinted()
-                            .radius(px(6.))
-                            .size(px(24.))
-                            .into_any_element(),
-                        Visual::Image(mxc) => div()
-                            .size(px(24.))
-                            .flex_none()
-                            .children(crate::images::thumbnail(mxc, 24, cx).map(|image| {
-                                gpui::img(gpui::ImageSource::from(image)).size(px(24.))
-                            }))
-                            .into_any_element(),
-                        Visual::Glyph(glyph) => div()
-                            .w(px(24.))
-                            .flex()
-                            .justify_center()
-                            .text_size(px(16.))
-                            .child(glyph.clone())
-                            .into_any_element(),
-                    };
-                    h_flex()
-                        .id(("autocomplete", index))
-                        .h(px(36.))
-                        .px(px(8.))
-                        .gap(px(8.))
+        let rows = menu
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let selected = index == menu.selected;
+                let hover = theme.list_hover;
+                let visual = match &item.visual {
+                    Visual::Person { name, id, avatar } => Avatar::new(name.clone())
+                        .seed(id.clone())
+                        .image(avatar.clone())
+                        .person()
+                        .size(px(24.))
+                        .into_any_element(),
+                    Visual::Room { name, id, avatar } => Avatar::new(name.clone())
+                        .seed(id.clone())
+                        .image(avatar.clone())
+                        .tinted()
+                        .radius(px(6.))
+                        .size(px(24.))
+                        .into_any_element(),
+                    Visual::Image(mxc) => div()
+                        .size(px(24.))
                         .flex_none()
-                        .rounded(radius::CONTROL)
-                        .cursor_pointer()
-                        .when(selected, |el| el.bg(hover))
-                        .hover(move |el| el.bg(hover))
-                        .child(visual)
-                        .child(
-                            div()
-                                .flex_none()
-                                .max_w(px(260.))
-                                .truncate()
-                                .text_size(px(font_size::BODY))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(item.label.clone()),
-                        )
-                        .when_some(item.detail.clone(), |el, detail| {
-                            el.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_right()
-                                    .text_size(px(font_size::CAPTION))
-                                    .text_color(theme.foreground.opacity(0.65))
-                                    .child(detail),
-                            )
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(menu) = &mut this.autocomplete {
-                                menu.selected = index;
-                            }
-                            this.accept_autocomplete(window, cx);
-                            this.composer.focus_handle(cx).focus(window, cx);
+                        .children(crate::images::thumbnail(mxc, 24, cx).map(|image| {
+                            crate::theme::img(gpui::ImageSource::from(image)).size(px(24.))
                         }))
-                })
-                .collect::<Vec<_>>();
+                        .into_any_element(),
+                    Visual::Glyph(glyph) => div()
+                        .w(px(24.))
+                        .flex()
+                        .justify_center()
+                        .text_size(px(16.))
+                        .child(glyph.clone())
+                        .into_any_element(),
+                };
+                h_flex()
+                    .id(("autocomplete", index))
+                    .h(px(36.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .flex_none()
+                    .rounded(radius::CONTROL)
+                    .cursor_pointer()
+                    .when(selected, |el| el.bg(hover))
+                    .hover(move |el| el.bg(hover))
+                    .child(visual)
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(260.))
+                            .truncate()
+                            .text_size(px(font_size::BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(item.label.clone()),
+                    )
+                    .when_some(item.detail.clone(), |el, detail| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_right()
+                                .text_size(px(font_size::CAPTION))
+                                .text_color(theme.foreground.opacity(0.65))
+                                .child(detail),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(menu) = &mut this.autocomplete {
+                            menu.selected = index;
+                        }
+                        this.accept_autocomplete(window, cx);
+                        this.composer.focus_handle(cx).focus(window, cx);
+                    }))
+            })
+            .collect::<Vec<_>>();
         Some(
             v_flex()
                 // Clicks and scrolling stay off the timeline underneath.
