@@ -3,6 +3,7 @@
 //! page on the right under a breadcrumb header. Each page lives in its own
 //! module; [`pages`] decides which ones the navigation offers.
 
+mod addresses;
 mod general;
 mod pages;
 

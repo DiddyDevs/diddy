@@ -1,6 +1,7 @@
 //! The "General" page: the room's picture, name and topic under "Profile",
 //! how it notifies under "Notifications", joining, history, encryption, the
-//! directory and calls under "Options", then the address and the room ID.
+//! directory and calls under "Options", then the addresses (see
+//! [`super::addresses`]) and the room ID.
 //! Controls the user may not use stay visible, disabled, with the reason
 //! below.
 
@@ -14,6 +15,7 @@ use gpui::{
 };
 
 use super::RoomSettingsDialog;
+use super::addresses::AddressesState;
 use crate::components::{InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
 use crate::theme::ActiveTheme as _;
 use crate::views::room_menu::mode_label;
@@ -23,10 +25,10 @@ use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
 pub(super) struct GeneralState {
     name: Entity<TextInput>,
     topic: Entity<TextInput>,
-    address: Entity<TextInput>,
     /// Text fields whose next server value replaces what was typed, because
-    /// the server may write it differently (`lounge` → `#lounge:server`).
+    /// the server may write it differently.
     saving: Vec<RoomSetting>,
+    pub(super) addresses: AddressesState,
     /// Encryption cannot be undone, so it takes a second click, in a dialog.
     pub(super) confirm_encryption: bool,
     copied: bool,
@@ -49,8 +51,8 @@ impl GeneralState {
         Self {
             name: input(RoomSetting::Name, "Room name", window, cx),
             topic: input(RoomSetting::Topic, "What is this room about?", window, cx),
-            address: input(RoomSetting::CanonicalAlias, "#name:example.org", window, cx),
             saving: Vec::new(),
+            addresses: AddressesState::new(window, cx),
             confirm_encryption: false,
             copied: false,
             directory: DirectoryListing::Loading,
@@ -66,11 +68,7 @@ impl GeneralState {
         window: &mut Window,
         cx: &mut Context<RoomSettingsDialog>,
     ) {
-        for setting in [
-            RoomSetting::Name,
-            RoomSetting::Topic,
-            RoomSetting::CanonicalAlias,
-        ] {
+        for setting in [RoomSetting::Name, RoomSetting::Topic] {
             let Some(input) = self.text_input(setting).cloned() else {
                 continue;
             };
@@ -95,7 +93,6 @@ impl GeneralState {
         match setting {
             RoomSetting::Name => Some(&self.name),
             RoomSetting::Topic => Some(&self.topic),
-            RoomSetting::CanonicalAlias => Some(&self.address),
             _ => None,
         }
     }
@@ -133,8 +130,8 @@ impl RoomSettingsDialog {
     ) -> Vec<AnyElement> {
         let profile = vec![
             self.picture_row(settings, cx),
-            self.text_row(settings, RoomSetting::Name, "Name", None, cx),
-            self.text_row(settings, RoomSetting::Topic, "Topic", None, cx),
+            self.text_row(settings, RoomSetting::Name, "Name", cx),
+            self.text_row(settings, RoomSetting::Topic, "Topic", cx),
         ];
         // A space has no messages of its own to be notified about.
         let notifications = (!is_space).then(|| {
@@ -148,19 +145,12 @@ impl RoomSettingsDialog {
             self.directory_row(settings, is_space, cx),
             self.calls_row(settings, cx),
         ];
-        let address = self.text_row(
-            settings,
-            RoomSetting::CanonicalAlias,
-            "Main address",
-            Some("People can find the room by this address. Leave it empty for none."),
-            cx,
-        );
         let id = self.id_row(settings, cx);
         let mut sections = vec![kit::section("Profile", vec![kit::card(cx, profile)])];
         sections.extend(notifications);
         sections.extend([
             kit::section("Options", vec![kit::card(cx, options)]),
-            kit::section("Addresses", vec![kit::card(cx, vec![address])]),
+            self.addresses_section(settings, cx),
             kit::section("Advanced Options", vec![kit::card(cx, vec![id])]),
         ]);
         sections
@@ -336,8 +326,7 @@ impl RoomSettingsDialog {
         }
         let change = match setting {
             RoomSetting::Name => RoomChange::Name(value),
-            RoomSetting::Topic => RoomChange::Topic(value),
-            _ => RoomChange::CanonicalAlias(value),
+            _ => RoomChange::Topic(value),
         };
         self.general.saving.push(setting);
         self.change(change, cx);
@@ -430,7 +419,6 @@ impl RoomSettingsDialog {
         settings: &RoomSettings,
         setting: RoomSetting,
         title: &'static str,
-        description: Option<&'static str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = field_value(settings, setting);
@@ -476,7 +464,7 @@ impl RoomSettingsDialog {
                 })
                 .into_any_element(),
         };
-        kit::row_with(cx, title, describe(description, denial), None, control)
+        kit::row_with(cx, title, describe(None, denial), None, control)
     }
 
     fn join_rule_row(
@@ -721,7 +709,6 @@ fn field_value(settings: &RoomSettings, setting: RoomSetting) -> String {
     match setting {
         RoomSetting::Name => settings.name.clone(),
         RoomSetting::Topic => settings.topic.lines().collect::<Vec<_>>().join(" "),
-        RoomSetting::CanonicalAlias => settings.canonical_alias.clone().unwrap_or_default(),
         _ => String::new(),
     }
 }
