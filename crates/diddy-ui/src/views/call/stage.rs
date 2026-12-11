@@ -8,11 +8,12 @@ use crate::theme::img;
 use diddy_core::{CallSessionView, CallStatus, UserRef, VideoSource};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, BoxShadow, DispatchPhase, FontWeight, ImageSource, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, Pixels, RenderImage, Window, canvas, div, point, px, relative, rgb,
-    rgba,
+    AnyElement, BoxShadow, ClickEvent, CursorStyle, DispatchPhase, FontWeight, ImageSource,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, RenderImage, Window, canvas,
+    div, point, px, relative, rgb, rgba,
 };
 
+use super::stream_view::over_the_window;
 use super::widgets::shadow;
 use super::{CallView, CallViewEvent, run_command};
 use crate::audio_model::seek_fraction;
@@ -396,7 +397,9 @@ impl CallView {
             .into_any_element()
     }
 
-    fn tile(&self, tile: Tile, small: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// `large` is the watched stream in front or on the whole screen, which
+    /// can be zoomed.
+    fn tile(&self, tile: Tile, small: bool, large: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let key = tile.key.clone();
         // People have a menu, and so do their streams, for the stream's
@@ -457,10 +460,23 @@ impl CallView {
             .offer
             .clone()
             .map(|text| share_card(text, small, &theme));
+        // The large stream has this button in its toolbar.
         let stop_watching = share_of
-            .filter(|_| !unwatched)
+            .filter(|_| !unwatched && !large)
             .map(|member_id| self.stop_watching_button(member_id.to_owned(), small, cx));
         let watch_on_click = share_of.filter(|_| unwatched).map(str::to_owned);
+        let full_screen = large && self.stream.full_screen_key() == Some(key.as_str());
+        let controls_hidden = large && self.stream.controls_hidden();
+        let toolbar = share_of
+            .filter(|_| large && !controls_hidden)
+            .map(|member_id| self.stream_toolbar(&key, member_id, cx));
+        let pointer = large.then(|| self.stream_pointer(cx));
+        let zoom = if large {
+            self.stream.zoom
+        } else {
+            Default::default()
+        };
+        let share = tile.share;
         div()
             .id(gpui::SharedString::from(key.clone()))
             .relative()
@@ -479,12 +495,30 @@ impl CallView {
             .when(small, |el| el.w(px(200.)).h_full().flex_none())
             .when(!small, |el| el.size_full())
             .when(tile.speaking, |el| el.shadow(ring(&theme)))
+            .when(full_screen, |el| {
+                el.rounded(px(0.)).border_0().bg(gpui::black())
+            })
+            .when(large, |el| {
+                el.track_focus(&self.stream.focus)
+                    .on_key_down(cx.listener(Self::stream_key_down))
+            })
+            .when(zoom.is_zoomed(), |el| {
+                el.cursor(if self.stream.is_dragging() {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                })
+            })
             .when_some(tile.image.clone(), |el, image| {
+                // Zoomed, the picture is larger than the tile, which cuts it
+                // off.
                 el.child(
                     img(ImageSource::Render(image))
                         .absolute()
-                        .inset_0()
-                        .size_full()
+                        .left(relative(zoom.x))
+                        .top(relative(zoom.y))
+                        .w(relative(zoom.scale))
+                        .h(relative(zoom.scale))
                         .object_fit(if tile.share {
                             ObjectFit::Contain
                         } else {
@@ -492,6 +526,7 @@ impl CallView {
                         }),
                 )
             })
+            .children(pointer)
             .when(tile.image.is_none() && !tile.share, |el| {
                 el.child(
                     Avatar::new(tile.name.clone())
@@ -509,7 +544,7 @@ impl CallView {
                         .child("Waiting for the stream\u{2026}"),
                 )
             })
-            .when(tile.share, |el| {
+            .when(tile.share && !controls_hidden, |el| {
                 el.child(
                     div()
                         .absolute()
@@ -527,55 +562,62 @@ impl CallView {
                         .child("LIVE"),
                 )
             })
-            .child(
-                h_flex()
-                    .absolute()
-                    .left(px(if small { 8. } else { 10. }))
-                    .bottom(px(if small { 8. } else { 10. }))
-                    .max_w_full()
-                    .h(px(if small { 24. } else { 28. }))
-                    .pl(px(8.))
-                    .pr(px(10.))
-                    .gap(px(6.))
-                    .rounded_full()
-                    .bg(tag_bg)
-                    .text_color(tag_text)
-                    .text_size(px(if small {
-                        font_size::CAPTION
-                    } else {
-                        font_size::BODY
-                    }))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(
-                        icon(
-                            if tile.share && tile.muted {
-                                Icon::VolumeMute
-                            } else if tile.share {
-                                Icon::ScreenShare
-                            } else if tile.muted {
-                                Icon::MicMute
-                            } else {
-                                Icon::Mic
-                            },
-                            px(15.),
-                        )
-                        .color(if tile.muted {
-                            rgb(0xff8a8f).into()
+            .when(!controls_hidden, |el| {
+                el.child(
+                    h_flex()
+                        .absolute()
+                        .left(px(if small { 8. } else { 10. }))
+                        .bottom(px(if small { 8. } else { 10. }))
+                        .max_w_full()
+                        .h(px(if small { 24. } else { 28. }))
+                        .pl(px(8.))
+                        .pr(px(10.))
+                        .gap(px(6.))
+                        .rounded_full()
+                        .bg(tag_bg)
+                        .text_color(tag_text)
+                        .text_size(px(if small {
+                            font_size::CAPTION
                         } else {
-                            tag_text
-                        }),
-                    )
-                    .child(div().min_w_0().truncate().child(if tile.waiting {
-                        format!("{} \u{b7} Calling\u{2026}", tile.name)
-                    } else {
-                        tile.name.clone()
-                    })),
-            )
+                            font_size::BODY
+                        }))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(
+                            icon(
+                                if tile.share && tile.muted {
+                                    Icon::VolumeMute
+                                } else if tile.share {
+                                    Icon::ScreenShare
+                                } else if tile.muted {
+                                    Icon::MicMute
+                                } else {
+                                    Icon::Mic
+                                },
+                                px(15.),
+                            )
+                            .color(if tile.muted {
+                                rgb(0xff8a8f).into()
+                            } else {
+                                tag_text
+                            }),
+                        )
+                        .child(div().min_w_0().truncate().child(if tile.waiting {
+                            format!("{} \u{b7} Calling\u{2026}", tile.name)
+                        } else {
+                            tile.name.clone()
+                        })),
+                )
+            })
             .children(offer)
             .children(stop_watching)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .children(toolbar)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if let Some(member_id) = watch_on_click.clone() {
                     this.watch_share(member_id, true, cx);
+                    return;
+                }
+                if large {
+                    this.stream_clicked(event, window, cx);
                     return;
                 }
                 this.focus = if this.focus.as_deref() == Some(key.as_str()) {
@@ -583,6 +625,10 @@ impl CallView {
                 } else {
                     Some(key.clone())
                 };
+                // A stream put in front takes the zoom keys right away.
+                if share && this.focus.is_some() {
+                    window.focus(&this.stream.focus, cx);
+                }
                 cx.notify();
             }))
             .when_some(menu_user, |el, (user, member_id, sound)| {
@@ -599,7 +645,7 @@ impl CallView {
             .into_any_element()
     }
 
-    fn watch_share(&mut self, member_id: String, watch: bool, cx: &mut Context<Self>) {
+    pub(super) fn watch_share(&mut self, member_id: String, watch: bool, cx: &mut Context<Self>) {
         // A share we stop watching has nothing to show large.
         if !watch && self.focus.as_deref() == Some(format!("s:{member_id}").as_str()) {
             self.focus = None;
@@ -711,7 +757,7 @@ impl CallView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let width = f32::from(window.viewport_size().width);
-        let tiles = self.tiles(room_id, &session, window, cx);
+        let mut tiles = self.tiles(room_id, &session, window, cx);
         if self
             .focus
             .as_deref()
@@ -719,6 +765,25 @@ impl CallView {
         {
             self.focus = None;
         }
+        let watched_stream = |key: &str| {
+            tiles
+                .iter()
+                .any(|tile| tile.key == key && tile.share && tile.offer.is_none())
+        };
+        self.sync_stream_full_screen(watched_stream, window);
+        let large = self
+            .stream
+            .full_screen_key()
+            .map(str::to_owned)
+            .or_else(|| self.focus.clone().filter(|key| watched_stream(key)));
+        self.stream.show(large.as_deref());
+        // The stream on the whole screen is drawn over the window instead.
+        let full_screen = self
+            .stream
+            .full_screen_key()
+            .and_then(|key| tiles.iter().position(|tile| tile.key == key))
+            .map(|index| tiles.remove(index))
+            .map(|tile| over_the_window(self.tile(tile, false, true, cx), window));
         let count = tiles.len();
         let stage = if let Some(focus) = self.focus.clone() {
             let (focused, others): (Vec<_>, Vec<_>) =
@@ -726,11 +791,13 @@ impl CallView {
             v_flex()
                 .size_full()
                 .gap(px(12.))
-                .children(
-                    focused
-                        .into_iter()
-                        .map(|tile| div().flex_1().min_h_0().child(self.tile(tile, false, cx))),
-                )
+                .children(focused.into_iter().map(|tile| {
+                    let large = large.as_deref() == Some(tile.key.as_str());
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.tile(tile, false, large, cx))
+                }))
                 .when(!others.is_empty(), |el| {
                     el.child(
                         h_flex()
@@ -740,7 +807,11 @@ impl CallView {
                             .justify_center()
                             .gap(px(10.))
                             .overflow_x_scroll()
-                            .children(others.into_iter().map(|tile| self.tile(tile, true, cx))),
+                            .children(
+                                others
+                                    .into_iter()
+                                    .map(|tile| self.tile(tile, true, false, cx)),
+                            ),
                     )
                 })
                 .into_any_element()
@@ -754,7 +825,11 @@ impl CallView {
                 .grid_rows(rows)
                 .gap(px(10.))
                 .when(columns == 1, |el| el.max_w(px(1100.)).mx_auto())
-                .children(tiles.into_iter().map(|tile| self.tile(tile, false, cx)))
+                .children(
+                    tiles
+                        .into_iter()
+                        .map(|tile| self.tile(tile, false, false, cx)),
+                )
                 .into_any_element()
         };
         v_flex()
@@ -772,6 +847,7 @@ impl CallView {
                     .child(stage),
             )
             .child(self.controls(&session, width, cx))
+            .children(full_screen)
             .into_any_element()
     }
 }

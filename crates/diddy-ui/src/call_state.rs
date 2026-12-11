@@ -3,6 +3,7 @@
 //! the incoming-call events.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use diddy_core::{
     CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallSessionView, CallStatus,
@@ -452,6 +453,146 @@ pub fn share_offer(name: &str) -> String {
     format!("{name} is sharing their screen")
 }
 
+/// How far the stream shown large is zoomed in, and where its picture's top
+/// left corner is, in fractions of the tile. Fractions keep the view right when
+/// the tile changes size, as on going full screen (`streamZoom.ts` of the
+/// previous client).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StreamZoom {
+    pub scale: f32,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for StreamZoom {
+    /// The whole picture.
+    fn default() -> Self {
+        Self {
+            scale: 1.,
+            x: 0.,
+            y: 0.,
+        }
+    }
+}
+
+const ZOOM_MAX: f32 = 8.;
+/// One step of the zoom buttons and keys.
+const ZOOM_STEP: f32 = 1.25;
+/// Closer to 1 than this is not zoomed: wheel steps do not land on 1 exactly.
+const ZOOM_SNAP: f32 = 1.01;
+
+impl StreamZoom {
+    /// Within 100 % to 800 %, with the picture covering the whole tile.
+    fn clamped(scale: f32, x: f32, y: f32) -> Self {
+        if !(scale.is_finite() && x.is_finite() && y.is_finite()) || scale < ZOOM_SNAP {
+            return Self::default();
+        }
+        let scale = scale.min(ZOOM_MAX);
+        Self {
+            scale,
+            x: x.clamp(1. - scale, 0.),
+            y: y.clamp(1. - scale, 0.),
+        }
+    }
+
+    pub fn is_zoomed(self) -> bool {
+        self.scale > 1.
+    }
+
+    pub fn is_at_max(self) -> bool {
+        self.scale >= ZOOM_MAX
+    }
+
+    /// Zoomed by `factor` so that what is at (`px`, `py`), from 0 to 1 across
+    /// the tile, stays there.
+    pub fn zoomed_at(self, factor: f32, px: f32, py: f32) -> Self {
+        if !factor.is_finite() || factor <= 0. {
+            return self;
+        }
+        let scale = (self.scale * factor).clamp(1., ZOOM_MAX);
+        // The point under the pointer, in the picture's own coordinates.
+        let (cx, cy) = ((px - self.x) / self.scale, (py - self.y) / self.scale);
+        Self::clamped(scale, px - cx * scale, py - cy * scale)
+    }
+
+    pub fn stepped_in(self) -> Self {
+        self.zoomed_at(ZOOM_STEP, 0.5, 0.5)
+    }
+
+    pub fn stepped_out(self) -> Self {
+        self.zoomed_at(1. / ZOOM_STEP, 0.5, 0.5)
+    }
+
+    /// Moved by (`dx`, `dy`), fractions of the tile.
+    pub fn panned(self, dx: f32, dy: f32) -> Self {
+        Self::clamped(self.scale, self.x + dx, self.y + dy)
+    }
+
+    pub fn percent(self) -> u32 {
+        (self.scale * 100.).round() as u32
+    }
+
+    /// The tooltip of the percentage, which resets the zoom.
+    pub fn reset_hint(self) -> &'static str {
+        if self.is_zoomed() {
+            "Reset zoom"
+        } else {
+            "Scroll or pinch to zoom"
+        }
+    }
+}
+
+/// The zoom factor of a turn of the wheel by `pixels`; up zooms in. With Ctrl
+/// held it is a trackpad pinch, whose steps are small and count for more.
+pub fn wheel_zoom_factor(pixels: f32, pinch: bool) -> f32 {
+    if !pixels.is_finite() {
+        return 1.;
+    }
+    let per_pixel = if pinch { 0.01 } else { 0.002 };
+    (pixels.clamp(-200., 200.) * per_pixel).exp()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamKey {
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+    ToggleFullScreen,
+    /// Back one step: out of full screen, else out of the large view.
+    Back,
+}
+
+/// What a key does while a stream is shown large. `key` is the key's name or
+/// the character it types; `shortcut` says Ctrl, Alt or the platform key is
+/// held, which leaves it to the app's shortcuts.
+pub fn stream_key(key: &str, shortcut: bool) -> Option<StreamKey> {
+    if shortcut {
+        return None;
+    }
+    match key {
+        "+" | "=" => Some(StreamKey::ZoomIn),
+        "-" => Some(StreamKey::ZoomOut),
+        "0" => Some(StreamKey::ResetZoom),
+        "f" | "F" => Some(StreamKey::ToggleFullScreen),
+        "escape" => Some(StreamKey::Back),
+        _ => None,
+    }
+}
+
+/// How long the pointer rests before the controls over a full screen stream
+/// hide.
+const CONTROLS_HIDE_AFTER: Duration = Duration::from_millis(2500);
+
+pub fn stream_controls_hidden(full_screen: bool, resting: Duration) -> bool {
+    full_screen && resting >= CONTROLS_HIDE_AFTER
+}
+
+/// Whether a click on the large stream goes back to the grid. Not at the end
+/// of a drag, and not while zoomed in or full screen: leave that first.
+pub fn click_closes_stream(dragged: bool, full_screen: bool, zoom: StreamZoom) -> bool {
+    !dragged && !full_screen && !zoom.is_zoomed()
+}
+
 /// Title and subtitle of the incoming call banner. In a one-to-one chat the
 /// caller is the title and the subtitle only names the kind; in a group the
 /// room is the title and the subtitle names who is calling.
@@ -852,6 +993,102 @@ mod tests {
     fn a_share_is_named_after_its_owner() {
         assert_eq!(share_label("Amy"), "Amy\u{2019}s Stream");
         assert_eq!(share_offer("Amy"), "Amy is sharing their screen");
+    }
+
+    /// Where the point of the picture at (`cx`, `cy`) is on the tile.
+    fn on_tile(zoom: StreamZoom, cx: f32, cy: f32) -> (f32, f32) {
+        (zoom.x + cx * zoom.scale, zoom.y + cy * zoom.scale)
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer() {
+        let zoom = StreamZoom::default().zoomed_at(2., 0.25, 0.75);
+        assert_eq!(zoom.percent(), 200);
+        let (x, y) = on_tile(zoom, 0.25, 0.75);
+        assert!(close(x, 0.25) && close(y, 0.75));
+        // Zooming back out lands on the whole picture again.
+        assert_eq!(zoom.zoomed_at(0.5, 0.9, 0.1), StreamZoom::default());
+    }
+
+    #[test]
+    fn the_zoom_stops_at_100_and_800_percent() {
+        let mut zoom = StreamZoom::default();
+        assert_eq!(zoom.stepped_out(), zoom);
+        for _ in 0..30 {
+            zoom = zoom.stepped_in();
+        }
+        assert_eq!(zoom.percent(), 800);
+        assert!(zoom.is_at_max());
+        // A hair above 100 % is not zoomed.
+        assert!(!StreamZoom::default().zoomed_at(1.005, 0.5, 0.5).is_zoomed());
+        for broken in [f32::NAN, f32::INFINITY, 0., -1.] {
+            assert_eq!(zoom.zoomed_at(broken, 0.5, 0.5), zoom);
+        }
+    }
+
+    #[test]
+    fn dragging_never_shows_beyond_the_pictures_edges() {
+        let zoom = StreamZoom::default().zoomed_at(2., 0.5, 0.5);
+        let far = zoom.panned(5., 5.);
+        assert_eq!((far.x, far.y), (0., 0.));
+        let other = zoom.panned(-5., -5.);
+        assert_eq!((other.x, other.y), (-1., -1.));
+        let a_bit = zoom.panned(0.1, 0.);
+        assert!(close(a_bit.x, -0.4) && close(a_bit.y, -0.5));
+        // Not zoomed, there is nothing to move.
+        assert_eq!(
+            StreamZoom::default().panned(0.3, 0.3),
+            StreamZoom::default()
+        );
+    }
+
+    #[test]
+    fn the_wheel_zooms_in_upwards_and_a_pinch_counts_for_more() {
+        assert!(wheel_zoom_factor(100., false) > 1.);
+        assert!(wheel_zoom_factor(-100., false) < 1.);
+        assert_eq!(wheel_zoom_factor(0., false), 1.);
+        assert!(wheel_zoom_factor(10., true) > wheel_zoom_factor(10., false));
+        assert_eq!(
+            wheel_zoom_factor(10_000., false),
+            wheel_zoom_factor(200., false),
+            "one event cannot jump to the limit"
+        );
+        assert_eq!(wheel_zoom_factor(f32::NAN, false), 1.);
+    }
+
+    #[test]
+    fn the_stream_keys_are_plus_minus_zero_f_and_escape() {
+        assert_eq!(stream_key("+", false), Some(StreamKey::ZoomIn));
+        assert_eq!(stream_key("=", false), Some(StreamKey::ZoomIn));
+        assert_eq!(stream_key("-", false), Some(StreamKey::ZoomOut));
+        assert_eq!(stream_key("0", false), Some(StreamKey::ResetZoom));
+        assert_eq!(stream_key("f", false), Some(StreamKey::ToggleFullScreen));
+        assert_eq!(stream_key("escape", false), Some(StreamKey::Back));
+        assert_eq!(stream_key("a", false), None);
+        assert_eq!(stream_key("f", true), None, "Ctrl+F stays the app's");
+    }
+
+    #[test]
+    fn controls_hide_only_in_full_screen_after_a_rest() {
+        let long = Duration::from_secs(3);
+        assert!(stream_controls_hidden(true, long));
+        assert!(!stream_controls_hidden(true, Duration::from_secs(1)));
+        assert!(!stream_controls_hidden(false, long));
+    }
+
+    #[test]
+    fn a_click_closes_the_large_stream_only_when_nothing_else_is_going_on() {
+        let whole = StreamZoom::default();
+        assert!(click_closes_stream(false, false, whole));
+        assert!(!click_closes_stream(true, false, whole));
+        assert!(!click_closes_stream(false, true, whole));
+        assert!(!click_closes_stream(false, false, whole.stepped_in()));
+        assert_eq!(whole.reset_hint(), "Scroll or pinch to zoom");
+        assert_eq!(whole.stepped_in().reset_hint(), "Reset zoom");
     }
 
     #[test]
