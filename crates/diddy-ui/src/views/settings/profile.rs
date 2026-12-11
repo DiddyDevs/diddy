@@ -7,6 +7,10 @@ use std::sync::Arc;
 
 use crate::theme::img;
 use diddy_core::profile::{MAX_BIO_CHARS, MAX_LINKS, OPTIONS_ROOM_NAME, TOPIC_TAG};
+use diddy_core::profile_layout::{
+    BigBanner, CardLayout, CardLayoutSettings, CardModule, CardTheme, move_module, ordered_modules,
+    set_module_shown,
+};
 use diddy_core::{ImageUpload, UserProfile};
 use gpui::prelude::*;
 use gpui::{
@@ -28,7 +32,7 @@ use crate::theme::{ActiveTheme as _, Theme};
 use crate::views::profile_card::{CardData, CardParts, card_body};
 
 /// The tabs of the editor.
-const TABS: [&str; 4] = ["Identity", "Card", "Avatar", "About"];
+const TABS: [&str; 5] = ["Identity", "Card", "Avatar", "About", "Layout"];
 
 /// A picture the user chose, not uploaded yet.
 struct Picked {
@@ -78,6 +82,7 @@ pub struct ProfileState {
     /// One per link, and an empty one to add another.
     links: Vec<Entity<TextInput>>,
     shown_badges: Vec<String>,
+    layout: CardLayoutSettings,
     avatar: Picture,
     banner: Picture,
     room_name: Entity<TextInput>,
@@ -135,6 +140,7 @@ impl ProfileState {
             pronouns: input("Pronouns", window, cx),
             links: Vec::new(),
             shown_badges: Vec::new(),
+            layout: CardLayoutSettings::default(),
             avatar: Picture::Keep,
             banner: Picture::Keep,
             room_name,
@@ -165,6 +171,7 @@ impl ProfileState {
             pronouns: value(&self.pronouns),
             links: self.links.iter().map(value).collect(),
             shown_badges: self.shown_badges.clone(),
+            layout: self.layout.clone(),
             avatar: self.avatar.edit(),
             banner: self.banner.edit(),
         }
@@ -739,8 +746,274 @@ impl SettingsView {
             0 => self.identity_tab(stored, cx),
             1 => self.card_tab(stored, cx),
             2 => self.avatar_tab(stored, cx),
-            _ => self.about_tab(stored, cx),
+            3 => self.about_tab(stored, cx),
+            _ => self.layout_tab(cx),
         }
+    }
+
+    /// Changes the card layout settings of the editor.
+    fn edit_layout(
+        &mut self,
+        change: impl FnOnce(&CardLayoutSettings) -> CardLayoutSettings,
+        cx: &mut Context<Self>,
+    ) {
+        self.profile.layout = change(&self.profile.layout);
+        self.profile.error = None;
+        self.profile.notice = None;
+        cx.notify();
+    }
+
+    /// The Layout tab, as the previous client's `LayoutEditor`: the four
+    /// layouts, the card's look, the big profile and the modules.
+    fn layout_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let settings = self.profile.layout.clone();
+        let view = cx.weak_entity();
+        // Calls `change` on the editor's settings when something is picked.
+        let pick =
+            |view: &gpui::WeakEntity<SettingsView>,
+             change: fn(&CardLayoutSettings, usize) -> CardLayoutSettings| {
+                let view = view.clone();
+                move |index: usize, _: &mut Window, cx: &mut App| {
+                    view.update(cx, |this, cx| {
+                        this.edit_layout(|settings| change(settings, index), cx)
+                    })
+                    .ok();
+                }
+            };
+
+        let tiles =
+            h_flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(CardLayout::ALL.iter().enumerate().map(|(index, layout)| {
+                    let (label, text) = layout_info(*layout);
+                    let selected = settings.layout == *layout;
+                    div()
+                        .id(ElementId::named_usize("card-layout", index))
+                        .w(px(160.))
+                        .p(px(12.))
+                        .gap(px(4.))
+                        .flex()
+                        .flex_col()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(if selected {
+                            theme.primary
+                        } else {
+                            theme.border
+                        })
+                        .when(selected, |el| el.bg(theme.primary_container))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme.ghost_hover))
+                        .child(
+                            div()
+                                .text_size(fs(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .text_size(fs(12.))
+                                .text_color(theme.muted_foreground)
+                                .child(text),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_layout(
+                                |settings| CardLayoutSettings {
+                                    layout: CardLayout::ALL[index],
+                                    ..settings.clone()
+                                },
+                                cx,
+                            )
+                        }))
+                }));
+
+        let theme_ix = match settings.theme {
+            CardTheme::Auto => 0,
+            CardTheme::Light => 1,
+            CardTheme::Dark => 2,
+        };
+        let card_theme = kit::segmented(
+            cx,
+            "card-theme",
+            &["Match app", "Light", "Dark"],
+            theme_ix,
+            pick(&view, |settings, index| CardLayoutSettings {
+                theme: [CardTheme::Auto, CardTheme::Light, CardTheme::Dark][index],
+                ..settings.clone()
+            }),
+        );
+        let glass = kit::switch_row(
+            cx,
+            "card-glass",
+            "Glass effect",
+            Some("Translucent card with blur"),
+            settings.glass,
+            {
+                let view = view.clone();
+                move |on, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.edit_layout(
+                            |settings| CardLayoutSettings {
+                                glass: on,
+                                ..settings.clone()
+                            },
+                            cx,
+                        )
+                    })
+                    .ok();
+                }
+            },
+        );
+        let calm = kit::switch_row(
+            cx,
+            "card-calm",
+            "Calm card",
+            Some("No hover animations"),
+            settings.calm,
+            {
+                let view = view.clone();
+                move |on, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.edit_layout(
+                            |settings| CardLayoutSettings {
+                                calm: on,
+                                ..settings.clone()
+                            },
+                            cx,
+                        )
+                    })
+                    .ok();
+                }
+            },
+        );
+
+        let big_layout = kit::segmented(
+            cx,
+            "big-layout",
+            &["Expanded", "Tabs"],
+            usize::from(settings.big.layout == CardLayout::Tabs),
+            pick(&view, |settings, index| {
+                let mut next = settings.clone();
+                next.big.layout = [CardLayout::Expanded, CardLayout::Tabs][index];
+                next
+            }),
+        );
+        let banner_ix = match settings.big.banner {
+            BigBanner::Normal => 0,
+            BigBanner::Tall => 1,
+            BigBanner::Hero => 2,
+        };
+        let big_banner = kit::segmented(
+            cx,
+            "big-banner",
+            &["Normal", "Tall", "Extra tall"],
+            banner_ix,
+            pick(&view, |settings, index| {
+                let mut next = settings.clone();
+                next.big.banner = [BigBanner::Normal, BigBanner::Tall, BigBanner::Hero][index];
+                next
+            }),
+        );
+        let big_avatar = kit::segmented(
+            cx,
+            "big-avatar",
+            &["Normal", "Large"],
+            usize::from(settings.big.large_avatar),
+            pick(&view, |settings, index| {
+                let mut next = settings.clone();
+                next.big.large_avatar = index == 1;
+                next
+            }),
+        );
+
+        let modules = ordered_modules(&settings, settings.layout);
+        let count = modules.len();
+        let rows: Vec<AnyElement> = modules
+            .into_iter()
+            .enumerate()
+            .map(|(index, module)| {
+                let shown = !settings.hidden.contains(&module);
+                let arrow = |id: &'static str, glyph: Icon, by: isize, enabled: bool| {
+                    let button = kit::icon_square(cx, ElementId::named_usize(id, index), glyph);
+                    if enabled {
+                        button
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.edit_layout(|settings| move_module(settings, index, by), cx)
+                            }))
+                            .into_any_element()
+                    } else {
+                        button.opacity(0.4).cursor_default().into_any_element()
+                    }
+                };
+                let toggle = {
+                    let view = view.clone();
+                    kit::switch(
+                        cx,
+                        ElementId::named_usize("module-shown", index),
+                        shown,
+                        move |on, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.edit_layout(
+                                    |settings| set_module_shown(settings, module, on),
+                                    cx,
+                                )
+                            })
+                            .ok();
+                        },
+                    )
+                };
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .py(px(4.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(fs(13.))
+                            .when(!shown, |el| el.opacity(0.55))
+                            .child(module_label(module)),
+                    )
+                    .child(arrow("module-up", Icon::ArrowTop, -1, index > 0))
+                    .child(arrow(
+                        "module-down",
+                        Icon::ArrowBottom,
+                        1,
+                        index + 1 < count,
+                    ))
+                    .child(toggle)
+                    .into_any_element()
+            })
+            .collect();
+        let module_hint = match settings.layout {
+            CardLayout::Compact => {
+                Some("The compact layout only shows the bio. Pick another layout for more modules.")
+            }
+            CardLayout::Tabs => Some(
+                "In the tab layout the modules are grouped into tabs; the order applies inside a tab.",
+            ),
+            _ => None,
+        };
+
+        v_flex()
+            .gap(px(16.))
+            .child(tiles)
+            .child(labelled(cx, "Card theme", card_theme))
+            .child(glass)
+            .child(calm)
+            .child(labelled(cx, "Big profile layout", big_layout))
+            .child(labelled(cx, "Big profile banner", big_banner))
+            .child(labelled(cx, "Big profile picture", big_avatar))
+            .child(labelled(
+                cx,
+                "Modules",
+                v_flex().children(rows).into_any_element(),
+            ))
+            .children(module_hint.map(|hint| kit::hint(cx, hint)))
+            .into_any_element()
     }
 
     fn identity_tab(&self, stored: &UserProfile, cx: &mut Context<Self>) -> AnyElement {
@@ -1153,7 +1426,11 @@ impl SettingsView {
             0 => ("Display name", "How your name looks to others."),
             1 => ("Card", "The banner of your profile card."),
             2 => ("Avatar", "The picture others see."),
-            _ => ("About", "What you want to say about yourself."),
+            3 => ("About", "What you want to say about yourself."),
+            _ => (
+                "Layout variants",
+                "How your profile card is shown to others. The preview shows it right away.",
+            ),
         };
         let body = self.tab_body(&stored, cx);
         let editor = panel(cx)
@@ -1211,6 +1488,27 @@ fn read_profile_file(path: &std::path::Path) -> Result<diddy_core::DiddyProfile,
     let text = String::from_utf8(bytes)
         .map_err(|_| "This is not a Diddy profile file (not valid JSON).".to_owned())?;
     import_profile(&text)
+}
+
+/// The name and the line under it of a layout tile, in the previous client's words.
+fn layout_info(layout: CardLayout) -> (&'static str, &'static str) {
+    match layout {
+        CardLayout::Compact => ("Compact", "Minimal, space-saving."),
+        CardLayout::Standard => ("Standard", "Balanced and familiar."),
+        CardLayout::Expanded => ("Expanded", "More space for details."),
+        CardLayout::Tabs => ("Tabs", "Organized in tabs."),
+    }
+}
+
+fn module_label(module: CardModule) -> &'static str {
+    match module {
+        CardModule::About => "Facts",
+        CardModule::Bio => "Bio",
+        CardModule::Activity => "Activity",
+        CardModule::Interests => "Interests",
+        CardModule::Links => "Links",
+        CardModule::SharedRooms => "Shared rooms",
+    }
 }
 
 #[cfg(test)]
