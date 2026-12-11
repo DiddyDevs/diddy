@@ -20,6 +20,7 @@ use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
 use super::message_body::{Bodies, mention_context, message_body};
+use super::message_fallback::{fallback_line, location_content};
 use super::poll_card::PollCard;
 use super::thread_list::drawer_header;
 use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
@@ -469,6 +470,19 @@ impl ThreadPanel {
                     actions::copy_text(text, cx);
                 }
             }
+            MessageAction::ViewSource => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::ViewSource {
+                        event_id,
+                        thread_root: Some(self.root_event_id.clone()),
+                    });
+                }
+            }
+            MessageAction::Report => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::Report { event_id });
+                }
+            }
             MessageAction::ScrollTo(target) => {
                 if let Some(ix) = index_of_event(&self.items, &target) {
                     self.list.scroll_to_reveal_item(ix);
@@ -553,7 +567,7 @@ impl ThreadPanel {
                 .py_0p5()
                 .text_xs()
                 .text_color(muted)
-                .child(text.clone())
+                .child(SharedString::from(text.to_plain()))
                 .into_any_element();
         }
 
@@ -584,17 +598,15 @@ impl ThreadPanel {
                 .text_color(muted)
                 .child(text.clone())
                 .into_any_element(),
-            EventContent::Redacted => div()
-                .italic()
-                .text_color(muted)
-                .child("Message deleted")
+            EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
+            content @ (EventContent::Redacted { .. }
+            | EventContent::UnableToDecrypt { .. }
+            | EventContent::Unsupported) => {
+                fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
+            }
+            EventContent::State(text) => div()
+                .child(SharedString::from(text.to_plain()))
                 .into_any_element(),
-            EventContent::UnableToDecrypt => div()
-                .italic()
-                .text_color(theme.warning)
-                .child("Unable to decrypt this message. Waiting for the key…")
-                .into_any_element(),
-            EventContent::State(text) => div().child(text.clone()).into_any_element(),
         };
 
         let quote = event
@@ -744,7 +756,8 @@ impl Render for ThreadPanel {
         let busy = self.paginating || !self.loaded;
 
         let menu = self.menu.clone().map(|(position, event)| {
-            let available = Available::for_event(&event, self.permissions, true);
+            let mut available = Available::for_event(&event, self.permissions, true);
+            available.source = crate::settings::current(cx).developer_tools;
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
             actions::context_menu(position, available, &handler, move |_, cx| {

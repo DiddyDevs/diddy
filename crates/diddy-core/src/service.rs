@@ -46,12 +46,15 @@ mod accounts;
 mod cache;
 mod create_space;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
+mod devices;
+pub use devices::{DeviceAccountAction, device_account_url};
 
 mod ignored_users;
 mod members;
 mod membership;
 mod message_actions;
 mod oauth;
+mod room_intro;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
 

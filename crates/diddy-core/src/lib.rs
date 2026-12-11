@@ -35,6 +35,7 @@ pub mod presence;
 pub mod profile;
 pub mod room_access;
 pub mod room_address;
+pub mod room_intro;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
@@ -46,6 +47,7 @@ pub mod settings;
 pub mod space_hierarchy;
 pub mod space_join;
 mod spaces;
+pub mod state_text;
 pub mod stickers;
 mod sync_state;
 pub mod threads;
@@ -101,6 +103,7 @@ pub use profile::{
 };
 pub use room_access::{ComposerAccess, ComposerSlot, Tombstone, composer_slot};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
+pub use room_intro::RoomIntroInfo;
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
 };
@@ -119,6 +122,7 @@ pub use service::{
     RoutePreview, ScheduleOutcome, ScheduleRequest, SwitchedAccount,
     normalize_registration_username,
 };
+pub use service::{DeviceAccountAction, device_account_url};
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use space_join::{JoinAll, JoinOutcome};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};

@@ -407,7 +407,10 @@ mod tests {
     fn state(id: &str, sender: &str, ts: u64) -> TimelineItem {
         let mut item = text(id, sender, ts);
         if let ItemKind::Event(event) = &mut item.kind {
-            event.content = EventContent::State("joined".into());
+            event.content = EventContent::State(diddy_core::state_text::StateContent {
+                kind: diddy_core::state_text::StateKind::Join,
+                spans: vec![diddy_core::state_text::StateSpan::Text("joined".into())],
+            });
         }
         item
     }

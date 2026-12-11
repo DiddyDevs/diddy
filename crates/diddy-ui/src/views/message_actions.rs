@@ -44,6 +44,10 @@ pub enum MessageAction {
     ScrollTo(String),
     /// Open the thread that this message started.
     OpenThread,
+    /// Show the event's JSON (Developer Tools).
+    ViewSource,
+    /// Report the message to the server.
+    Report,
     /// Vote for these answers of the poll; an empty list withdraws the vote.
     Vote(Vec<String>),
     /// End the poll.
@@ -68,6 +72,17 @@ pub enum MessageIntent {
     OpenProfile(UserRef),
     /// A mention of a room (its id or address) was clicked.
     OpenRoom(String),
+    /// "Invite Member" in the room intro.
+    InviteToRoom(String),
+    /// The JSON of an event; `thread_root` if it is in the thread panel.
+    ViewSource {
+        event_id: String,
+        thread_root: Option<String>,
+    },
+    /// Report a message; the reason is asked for in the dialog.
+    Report {
+        event_id: String,
+    },
 }
 
 /// Something that stands for a sender (their avatar or name): clicking it
@@ -264,6 +279,9 @@ pub fn context_menu(
     if available.edit {
         menu = add(menu, "Edit", MessageAction::Edit);
     }
+    if available.source {
+        menu = add(menu, "View Source", MessageAction::ViewSource);
+    }
     if available.copy {
         menu = add(menu, "Copy text", MessageAction::Copy);
     }
@@ -280,6 +298,12 @@ pub fn context_menu(
     if available.delete {
         menu = menu.separator();
         menu = add(menu, "Delete", MessageAction::Delete);
+    }
+    if available.report {
+        if !available.delete {
+            menu = menu.separator();
+        }
+        menu = add(menu, "Report", MessageAction::Report);
     }
     menu
 }
@@ -301,10 +325,11 @@ pub fn reaction_chips(
         let key = group.key.clone();
         let tip: SharedString = reaction_tooltip(group).into();
         // Quiet grey chips; ours in the primary container (previous client).
-        let (fill, fill_hover, border, text) = if group.own {
+        let (fill, fill_hover, fill_active, border, text) = if group.own {
             (
                 theme.primary_container,
                 theme.primary_container.opacity(0.85),
+                theme.primary_container.opacity(0.75),
                 theme.primary.opacity(0.45),
                 theme.primary_on_container,
             )
@@ -312,6 +337,7 @@ pub fn reaction_chips(
             (
                 theme.foreground.opacity(0.06),
                 theme.foreground.opacity(0.11),
+                theme.foreground.opacity(0.15),
                 theme.foreground.opacity(0.10),
                 theme.foreground,
             )
@@ -321,7 +347,8 @@ pub fn reaction_chips(
                 "reaction".into(),
                 (row * 100 + ix) as u64,
             ))
-            .gap(px(4.))
+            // 8 px between the emoji and its count, the count one size smaller.
+            .gap(px(8.))
             .min_h(px(26.))
             .pl(px(8.))
             .pr(px(10.))
@@ -331,24 +358,32 @@ pub fn reaction_chips(
             .border_color(border)
             .bg(fill)
             .text_color(text)
-            .text_size(px(font_size::BODY))
+            .text_size(px(font_size::CALLOUT))
             .when(interactive, |el| {
                 el.cursor_pointer()
                     .hover(move |style| style.bg(fill_hover))
+                    // The previous client also shrinks the chip to 96 % while
+                    // pressed; GPUI elements have no scale transform.
+                    .active(move |style| style.bg(fill_active))
                     .on_click(move |_, window, cx| {
                         handler(MessageAction::React(key.clone()), window, cx)
                     })
             })
             .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
             .child(group.key.clone())
-            .child(group.count.to_string())
+            .child(
+                div()
+                    .text_size(px(font_size::BODY))
+                    .child(group.count.to_string()),
+            )
             .into_any_element()
     });
+    // 8 px between chips and 8 px above the row, as the previous client.
     Some(
         h_flex()
             .flex_wrap()
-            .gap_1()
-            .pt_1()
+            .gap_2()
+            .pt_2()
             .children(chips)
             .into_any_element(),
     )

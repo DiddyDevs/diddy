@@ -2,6 +2,7 @@
 //! visible rows, sticks to the bottom, loads history when scrolled to the top
 //! and keeps the room's read receipt up to date.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::message_fallback::{fallback_line, location_content};
 use super::poll_card::PollCard;
 use crate::media_model::IMAGE_MAX;
 use crate::message_model::{
@@ -39,6 +41,8 @@ use crate::timeline_model::{
     self as model, MAX_RECEIPT_AVATARS, RowChange, apply_diff, is_group_start, jump_offset,
     neighbours, summarise_receipts, typing_text, wants_newer_page,
 };
+
+mod state_rows;
 
 /// Back-pagination starts when this many rows or fewer are above the viewport.
 const PAGINATE_WITHIN_ROWS: usize = 6;
@@ -115,6 +119,12 @@ pub struct TimelineView {
     editing: Option<InlineEdit>,
     /// Whether a page hides the room.
     covered: bool,
+    /// Runs of room updates folded into one row, and the ones shown open.
+    runs: Vec<crate::state_rows_model::UpdateRun>,
+    open_runs: HashSet<String>,
+    /// Creator, predecessor and invite permission, for the room intro.
+    intro: Option<diddy_core::RoomIntroInfo>,
+    joining_old_room: bool,
     /// Which events the timeline settings hide.
     filter: TimelineFilter,
 }
@@ -148,6 +158,7 @@ impl TimelineView {
             let filter = TimelineFilter::from_settings(&crate::settings::current(cx));
             if std::mem::replace(&mut this.filter, filter) != filter {
                 this.list.reset(this.items.len());
+                this.refresh_runs();
                 cx.notify();
             }
         })
@@ -188,6 +199,10 @@ impl TimelineView {
             failed_votes: Default::default(),
             editing: None,
             covered: false,
+            runs: Vec::new(),
+            open_runs: HashSet::new(),
+            intro: None,
+            joining_old_room: false,
             filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
         }
     }
@@ -313,6 +328,7 @@ impl TimelineView {
     /// the messages around it instead of the live timeline.
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
         if let Some(ix) = index_of_event(&self.items, event_id) {
+            self.open_run_at(ix);
             self.list.scroll_to_reveal_item(ix);
             self.at_bottom = false;
             self.highlight(event_id.to_owned(), cx);
@@ -462,6 +478,19 @@ impl TimelineView {
             }
             MessageAction::Pin(pin) => self.set_pinned(event_id, pin, cx),
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
+            MessageAction::ViewSource => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::ViewSource {
+                        event_id,
+                        thread_root: None,
+                    });
+                }
+            }
+            MessageAction::Report => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::Report { event_id });
+                }
+            }
             MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
             MessageAction::EndPoll => self.end_poll(event_id, cx),
         }
@@ -780,9 +809,14 @@ impl TimelineView {
         self.picker = None;
         self.editing = None;
         self.permissions = RoomPermissions::default();
+        self.runs.clear();
+        self.open_runs.clear();
+        self.intro = None;
+        self.joining_old_room = false;
         self.pinned.clear();
         self.room_id = selected.clone();
         if let Some(new) = selected {
+            self.load_intro(new.clone(), cx);
             // Opened to show an event (a search result, a notification…):
             // start at that event rather than at the newest messages.
             let target = self
@@ -834,6 +868,7 @@ impl TimelineView {
                     if let Some(target) = self.jump_target.take()
                         && let Some(ix) = index_of_event(&self.items, &target)
                     {
+                        self.open_run_at(ix);
                         self.list.scroll_to(ListOffset {
                             item_ix: jump_offset(ix),
                             offset_in_item: px(0.),
@@ -853,6 +888,7 @@ impl TimelineView {
                 }
             }
         }
+        self.refresh_runs();
         if matches!(
             self.items.first().map(|item| &item.kind),
             Some(ItemKind::TimelineStart)
@@ -913,6 +949,7 @@ impl TimelineView {
             return;
         };
         self.paginating = true;
+        self.list.remeasure_items(0..1);
         cx.notify();
         let request = self
             .state
@@ -974,8 +1011,14 @@ impl TimelineView {
             return;
         }
         self.paginating = false;
+        self.list.remeasure_items(0..1);
         match result {
-            Ok(reached_start) => self.reached_start |= reached_start,
+            Ok(reached_start) => {
+                if reached_start && !self.reached_start {
+                    self.load_intro(room_id.to_owned(), cx);
+                }
+                self.reached_start |= reached_start
+            }
             Err(err) => {
                 tracing::warn!("loading older messages failed: {err:#}");
                 self.pagination_failed = true;
@@ -1031,7 +1074,7 @@ impl TimelineView {
         }
     }
 
-    fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix) else {
             return div().into_any_element();
         };
@@ -1078,14 +1121,7 @@ impl TimelineView {
                 .child("New messages")
                 .child(div().flex_1().h(px(1.)).bg(theme.primary))
                 .into_any_element(),
-            ItemKind::TimelineStart => div()
-                .w_full()
-                .py_4()
-                .text_center()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("This is the start of the room.")
-                .into_any_element(),
+            ItemKind::TimelineStart => self.render_intro(cx),
         }
     }
 
@@ -1102,17 +1138,8 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        if let EventContent::State(text) = &event.content {
-            return h_flex()
-                .px_4()
-                .py_0p5()
-                .gap_2()
-                .pl(GUTTER + px(16.))
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text.clone())
-                .child(model::local_message_time_label(event.timestamp_ms))
-                .into_any_element();
+        if let EventContent::State(content) = &event.content {
+            return self.render_state_event(ix, event, content, cx);
         }
 
         let sending = event.send_state == SendState::Sending;
@@ -1356,12 +1383,13 @@ fn render_content(
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         // Drawn by the row, which knows who may vote.
         EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
-        EventContent::Redacted => italic_line("Message deleted".into(), muted),
-        EventContent::UnableToDecrypt => italic_line(
-            "Unable to decrypt this message. Waiting for the key…".into(),
-            theme.warning,
-        ),
-        EventContent::State(text) => italic_line(text.clone(), muted),
+        EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
+        content @ (EventContent::Redacted { .. }
+        | EventContent::UnableToDecrypt { .. }
+        | EventContent::Unsupported) => {
+            fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
+        }
+        EventContent::State(content) => italic_line(content.to_plain(), muted),
     }
 }
 
@@ -1423,7 +1451,8 @@ impl Render for TimelineView {
         let busy = self.paginating || (!self.loaded && self.room_id.is_some());
         let typing = typing_text(&self.typing);
         let menu = self.menu.clone().map(|(position, event)| {
-            let available = self.available(&event);
+            let mut available = self.available(&event);
+            available.source = crate::settings::current(cx).developer_tools;
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
             actions::context_menu(position, available, &handler, move |_, cx| {
