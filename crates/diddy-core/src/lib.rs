@@ -86,7 +86,7 @@ pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent,
     CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, ShareSource,
-    VideoFrame, VideoSource, VideoStream,
+    VideoFrame, VideoSource, VideoStream, VoiceSettings,
 };
 pub use diddy_rooms::DiddyRoom;
 pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
