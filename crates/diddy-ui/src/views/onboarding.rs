@@ -2,7 +2,15 @@
 //! previous client's `DiddyOnboarding`: four steps with Skip, Back,
 //! Next/Finish and step dots. Finishing, skipping or Escape remember it per
 //! account in `onboarding.json`, so it shows once.
+//!
+//! Later, when a joined space has a Diddy room the user is not in, the same
+//! overlay asks "This server uses Diddy" with a button that joins it, until
+//! "Not now" puts that space off. It looks again every ten minutes and when
+//! the joined spaces change.
 
+use std::time::Duration;
+
+use diddy_core::diddy_rooms::{self, DiddyRoom, SCAN_INTERVAL_SECS};
 use diddy_core::{Onboarding, SessionState};
 use gpui::prelude::*;
 use gpui::{
@@ -11,7 +19,7 @@ use gpui::{
 };
 
 use super::settings::OpenProfileSettings;
-use crate::components::{Button, h_flex, v_flex};
+use crate::components::{Button, Spinner, h_flex, v_flex};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, radius};
 
@@ -118,6 +126,67 @@ pub(crate) fn shows_guide(state: Option<&Onboarding>) -> bool {
     state.is_some_and(|state| !state.done)
 }
 
+/// What the overlay shows.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Shows {
+    Nothing,
+    Guide,
+    /// The "This server uses Diddy" prompt for these rooms.
+    Server(Vec<DiddyRoom>),
+}
+
+/// The guide until it is done, then the prompt while a Diddy room in a
+/// joined space is not joined and its space was not put off.
+pub(crate) fn what_shows(state: Option<&Onboarding>, found: &[DiddyRoom]) -> Shows {
+    let Some(state) = state else {
+        return Shows::Nothing;
+    };
+    if shows_guide(Some(state)) {
+        return Shows::Guide;
+    }
+    let rooms = diddy_rooms::prompt_rooms(found, &state.dismissed_spaces);
+    if rooms.is_empty() {
+        Shows::Nothing
+    } else {
+        Shows::Server(rooms)
+    }
+}
+
+/// The title of the room list: the prompt's, or the guide's second step.
+pub(crate) fn join_title(prompt: bool) -> &'static str {
+    if prompt {
+        "This server uses Diddy"
+    } else {
+        "Join a Diddy server"
+    }
+}
+
+pub(crate) const JOIN_TEXT: &str = "This server uses Diddy features. Join its Diddy room to see \
+     profiles, name styles and badges of other Diddy users.";
+
+/// The word at the end of a room's row. Diddy uses a Diddy room as soon as
+/// it is joined, so joined is connected.
+pub(crate) fn room_status(room: &DiddyRoom) -> &'static str {
+    if room.joined {
+        "Connected"
+    } else {
+        "Not joined"
+    }
+}
+
+/// The rooms "Join the Diddy room" joins, in the list's order.
+pub(crate) fn to_join(rooms: &[DiddyRoom]) -> Vec<DiddyRoom> {
+    rooms.iter().filter(|room| !room.joined).cloned().collect()
+}
+
+/// The error under the list when joining failed, as the previous client
+/// words it.
+pub(crate) fn join_error(reason: &str) -> String {
+    format!("Could not join the room. {}", reason.trim())
+        .trim()
+        .to_owned()
+}
+
 pub struct OnboardingGuide {
     state: Entity<AppState>,
     /// The account the guide was read for, so that switching accounts reads
@@ -127,6 +196,13 @@ pub struct OnboardingGuide {
     onboarding: Option<Onboarding>,
     step: usize,
     focus: FocusHandle,
+    /// The Diddy rooms of the last look.
+    found: Vec<DiddyRoom>,
+    /// The joined spaces at the last look; a change looks again.
+    space_ids: Vec<String>,
+    scanning: bool,
+    joining: bool,
+    error: Option<String>,
 }
 
 impl OnboardingGuide {
@@ -136,32 +212,158 @@ impl OnboardingGuide {
             this.sync_account(window, cx)
         })
         .detach();
+        // The previous client looks again every ten minutes.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(SCAN_INTERVAL_SECS))
+                    .await;
+                let Ok(()) = this.update(cx, |this, cx| this.scan(cx)) else {
+                    break;
+                };
+            }
+        })
+        .detach();
         let mut guide = Self {
             state,
             user_id: None,
             onboarding: None,
             step: 0,
             focus: cx.focus_handle(),
+            found: Vec::new(),
+            space_ids: Vec::new(),
+            scanning: false,
+            joining: false,
+            error: None,
         };
         guide.sync_account(window, cx);
         guide
     }
 
+    /// Looks for Diddy rooms in the joined spaces.
+    fn scan(&mut self, cx: &mut Context<Self>) {
+        if self.user_id.is_none() || self.scanning {
+            return;
+        }
+        self.scanning = true;
+        let user_id = self.user_id.clone();
+        let find = self.state.read(cx).core().find_diddy_rooms();
+        cx.spawn(async move |this, cx| {
+            let found = find.await;
+            this.update(cx, |this, cx| {
+                this.scanning = false;
+                if this.user_id != user_id {
+                    return;
+                }
+                match found {
+                    Ok(found) => {
+                        this.found = found;
+                        cx.notify();
+                    }
+                    Err(err) => tracing::warn!("looking for Diddy rooms failed: {err:#}"),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Joins the Diddy rooms of the list one after another; the first that
+    /// fails stops the rest and shows why.
+    fn join(&mut self, rooms: Vec<DiddyRoom>, cx: &mut Context<Self>) {
+        let rooms = to_join(&rooms);
+        if self.joining || rooms.is_empty() {
+            return;
+        }
+        self.joining = true;
+        self.error = None;
+        cx.notify();
+        let core = self.state.read(cx).core().clone();
+        cx.spawn(async move |this, cx| {
+            for room in rooms {
+                let result = core.join_room_at(room.address()).await;
+                let Ok(()) = this.update(cx, |this, cx| {
+                    match &result {
+                        Ok(_) => {
+                            for known in &mut this.found {
+                                if known.room_id == room.room_id {
+                                    known.joined = true;
+                                }
+                            }
+                        }
+                        Err(err) => this.error = Some(join_error(&format!("{err:#}"))),
+                    }
+                    cx.notify();
+                }) else {
+                    return;
+                };
+                if result.is_err() {
+                    break;
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.joining = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Not now": the prompt does not come back for these spaces.
+    fn dismiss(&mut self, rooms: &[DiddyRoom], cx: &mut Context<Self>) {
+        let Some(onboarding) = self.onboarding.as_mut() else {
+            return;
+        };
+        onboarding.dismiss(rooms.iter().map(|room| room.dismiss_key().to_owned()));
+        self.error = None;
+        self.save(cx);
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(onboarding) = self.onboarding.clone() else {
+            return;
+        };
+        let save = self.state.read(cx).core().save_onboarding(onboarding);
+        cx.background_spawn(async move {
+            if let Err(err) = save.await {
+                tracing::warn!("saving the onboarding state failed: {err:#}");
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn sync_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let user_id = match &self.state.read(cx).session {
-            SessionState::LoggedIn { user_id, .. } => Some(user_id.clone()),
-            _ => None,
+        let (user_id, space_ids) = {
+            let state = self.state.read(cx);
+            let user_id = match &state.session {
+                SessionState::LoggedIn { user_id, .. } => Some(user_id.clone()),
+                _ => None,
+            };
+            let space_ids: Vec<String> =
+                state.spaces.iter().map(|space| space.id.clone()).collect();
+            (user_id, space_ids)
         };
         if user_id == self.user_id {
+            // The first sync brings the spaces; joining or leaving one changes them.
+            if space_ids != self.space_ids {
+                self.space_ids = space_ids;
+                self.scan(cx);
+            }
             return;
         }
         self.user_id = user_id.clone();
         self.onboarding = None;
         self.step = 0;
+        self.found.clear();
+        self.space_ids = space_ids;
+        self.error = None;
         cx.notify();
         if user_id.is_none() {
             return;
         }
+        self.scan(cx);
         let read = self.state.read(cx).core().onboarding();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(onboarding) = read.await else { return };
@@ -182,24 +384,16 @@ impl OnboardingGuide {
         .detach();
     }
 
-    /// Skip, Finish and Escape: the guide does not come back by itself.
+    /// Skip, Finish and Escape: the guide does not come back by itself, and
+    /// the prompt does not pop up right after it for the rooms it listed.
     fn finish(&mut self, cx: &mut Context<Self>) {
         let Some(onboarding) = self.onboarding.as_mut() else {
             return;
         };
         onboarding.finish();
-        let save = self
-            .state
-            .read(cx)
-            .core()
-            .save_onboarding(onboarding.clone());
-        cx.background_spawn(async move {
-            if let Err(err) = save.await {
-                tracing::warn!("saving the onboarding state failed: {err:#}");
-            }
-        })
-        .detach();
-        cx.notify();
+        onboarding.dismiss(self.found.iter().map(|room| room.dismiss_key().to_owned()));
+        self.error = None;
+        self.save(cx);
     }
 
     fn go(&mut self, step: usize, cx: &mut Context<Self>) {
@@ -210,12 +404,28 @@ impl OnboardingGuide {
 
 impl Render for OnboardingGuide {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !shows_guide(self.onboarding.as_ref()) {
-            return div().into_any_element();
-        }
+        let prompt_rooms = match what_shows(self.onboarding.as_ref(), &self.found) {
+            Shows::Nothing => return div().into_any_element(),
+            Shows::Guide => None,
+            Shows::Server(rooms) => Some(rooms),
+        };
         let theme = cx.theme().clone();
+        if let Some(rooms) = prompt_rooms {
+            let content = self.join_panel(&rooms, true, &theme, cx);
+            let not_now = Button::new("onboarding-not-now", "Not now")
+                .ghost()
+                .on_click(cx.listener(move |this, _, _, cx| this.dismiss(&rooms, cx)));
+            let footer = footer_row(&theme).child(div()).child(not_now);
+            return self.frame(content, footer, &theme, cx);
+        }
         let step = self.step;
-        let content = step_body(&STEPS[step], &theme);
+        // Step 2 lists the Diddy rooms that were found, like the previous client.
+        let content = if step == 1 && !self.found.is_empty() {
+            let rooms = self.found.clone();
+            self.join_panel(&rooms, false, &theme, cx)
+        } else {
+            step_body(&STEPS[step], &theme)
+        };
 
         let dots = h_flex().gap(px(6.)).children((0..STEPS.len()).map(|index| {
             let active = index == step;
@@ -231,15 +441,7 @@ impl Render for OnboardingGuide {
         }));
 
         let footer =
-            h_flex()
-                .justify_between()
-                .items_center()
-                .gap(px(12.))
-                .pt(px(12.))
-                .px(px(24.))
-                .pb(px(16.))
-                .border_t_1()
-                .border_color(theme.border)
+            footer_row(&theme)
                 .child(
                     Button::new("onboarding-skip", "Skip")
                         .ghost()
@@ -264,13 +466,35 @@ impl Render for OnboardingGuide {
                         ),
                 );
 
+        self.frame(content, footer, &theme, cx)
+    }
+}
+
+impl OnboardingGuide {
+    /// Escape: finishes the guide, or puts the prompt off like "Not now".
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        match what_shows(self.onboarding.as_ref(), &self.found) {
+            Shows::Guide => self.finish(cx),
+            Shows::Server(rooms) => self.dismiss(&rooms, cx),
+            Shows::Nothing => {}
+        }
+    }
+
+    /// The sheet over the app, with the body above the footer.
+    fn frame(
+        &self,
+        content: AnyElement,
+        footer: gpui::Div,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id("onboarding")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-                    this.finish(cx);
+                    this.escape(cx);
                 }
             }))
             .absolute()
@@ -308,6 +532,130 @@ impl Render for OnboardingGuide {
             )
             .into_any_element()
     }
+
+    /// The previous client's `JoinPanel`: the Diddy rooms with their state,
+    /// and "Join the Diddy room" while one is not joined.
+    fn join_panel(
+        &self,
+        rooms: &[DiddyRoom],
+        prompt: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let soft = theme.foreground.opacity(0.75);
+        let all_joined = to_join(rooms).is_empty();
+        let list = v_flex()
+            .overflow_hidden()
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_variant.opacity(0.7))
+            .children(rooms.iter().enumerate().map(|(index, room)| {
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(12.))
+                    .min_h(px(44.))
+                    .py(px(8.))
+                    .px(px(16.))
+                    .when(index > 0, |el| el.border_t_1().border_color(theme.border))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .child(SharedString::from(room.name.clone())),
+                            )
+                            .when(!room.space_name.is_empty(), |el| {
+                                el.child(
+                                    div().truncate().text_size(px(12.)).text_color(soft).child(
+                                        SharedString::from(format!("in {}", room.space_name)),
+                                    ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(soft)
+                            .child(room_status(room)),
+                    )
+            }));
+        let join_rooms = rooms.to_vec();
+        v_flex()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .line_height(px(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(join_title(prompt)),
+            )
+            .child(small_text(JOIN_TEXT, soft))
+            .child(list)
+            .when(self.joining, |el| {
+                el.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(Spinner::new().size(px(16.)))
+                        .child(small_text("Joining and connecting, one moment...", soft)),
+                )
+            })
+            .children(self.error.clone().map(|error| {
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .text_color(theme.danger)
+                    .child(SharedString::from(error))
+            }))
+            .when(all_joined, |el| {
+                el.child(
+                    div()
+                        .py(px(12.))
+                        .px(px(16.))
+                        .rounded(radius::ROW)
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.surface_variant.opacity(0.7))
+                        .text_size(px(13.))
+                        .child("Connected: profiles of other Diddy users will show up"),
+                )
+            })
+            .when(!all_joined, |el| {
+                el.child(
+                    h_flex().child(
+                        Button::new("onboarding-join", "Join the Diddy room")
+                            .primary()
+                            .disabled(self.joining)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.join(join_rooms.clone(), cx)
+                                }),
+                            ),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+/// The bar under the sheet's body.
+fn footer_row(theme: &Theme) -> gpui::Div {
+    h_flex()
+        .justify_between()
+        .items_center()
+        .gap(px(12.))
+        .pt(px(12.))
+        .px(px(24.))
+        .pb(px(16.))
+        .border_t_1()
+        .border_color(theme.border)
 }
 
 fn step_body(step: &Step, theme: &Theme) -> AnyElement {
@@ -418,6 +766,61 @@ mod tests {
             ..Onboarding::default()
         };
         assert!(!shows_guide(Some(&done)));
+    }
+
+    fn diddy_room(room_id: &str, space_id: &str, joined: bool) -> DiddyRoom {
+        DiddyRoom {
+            room_id: room_id.into(),
+            name: "Diddy Options".into(),
+            space_id: space_id.into(),
+            space_name: "Friends".into(),
+            joined,
+            via: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_prompt_comes_after_the_guide_for_rooms_not_joined() {
+        let found = vec![
+            diddy_room("!a:x.org", "!s:x.org", false),
+            diddy_room("!b:x.org", "!t:x.org", true),
+        ];
+        assert_eq!(what_shows(None, &found), Shows::Nothing);
+        assert_eq!(
+            what_shows(Some(&Onboarding::default()), &found),
+            Shows::Guide
+        );
+        let mut done = Onboarding {
+            done: true,
+            ..Onboarding::default()
+        };
+        assert_eq!(
+            what_shows(Some(&done), &found),
+            Shows::Server(vec![found[0].clone()])
+        );
+        assert_eq!(what_shows(Some(&done), &[]), Shows::Nothing);
+        // "Not now" puts the space off.
+        done.dismiss(["!s:x.org".to_owned()]);
+        assert_eq!(what_shows(Some(&done), &found), Shows::Nothing);
+    }
+
+    #[test]
+    fn the_room_list_words_it_like_the_previous_client() {
+        assert_eq!(join_title(true), "This server uses Diddy");
+        assert_eq!(join_title(false), "Join a Diddy server");
+        assert!(JOIN_TEXT.starts_with("This server uses Diddy features."));
+        let rooms = [
+            diddy_room("!a:x.org", "!s:x.org", true),
+            diddy_room("!b:x.org", "!s:x.org", false),
+        ];
+        assert_eq!(room_status(&rooms[0]), "Connected");
+        assert_eq!(room_status(&rooms[1]), "Not joined");
+        assert_eq!(to_join(&rooms), [rooms[1].clone()]);
+        assert_eq!(
+            join_error("Forbidden. "),
+            "Could not join the room. Forbidden."
+        );
+        assert_eq!(join_error(""), "Could not join the room.");
     }
 
     #[test]
