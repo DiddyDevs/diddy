@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use diddy_core::settings::MessageSpacing;
 use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef};
 
 /// Messages of one sender closer together than this share a header.
@@ -155,6 +156,14 @@ pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> b
         Some(_) => true,
         None => false,
     }
+}
+
+/// Space above a message that starts a group. `default_gap` is the view's
+/// gap at the default "Message Spacing"; the other choices move it by the
+/// difference of their steps, as the previous client adds them to the
+/// message's own padding. Never negative.
+pub fn group_gap(default_gap: f32, spacing: MessageSpacing) -> f32 {
+    (default_gap + spacing.pixels() - MessageSpacing::default().pixels()).max(0.)
 }
 
 /// Whether the event at `ix` starts a group, i.e. shows avatar and name.
@@ -510,6 +519,15 @@ impl TypingNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_spacing_moves_the_gap_above_a_group() {
+        assert_eq!(group_gap(12., MessageSpacing::default()), 12.);
+        let gaps = MessageSpacing::ALL.map(|spacing| group_gap(12., spacing));
+        assert_eq!(gaps, [8., 9., 10., 12., 14., 16.]);
+        assert!(gaps.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(group_gap(2., MessageSpacing::None), 0.);
+    }
 
     #[test]
     fn jump_keeps_two_rows_above_the_target() {

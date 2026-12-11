@@ -220,7 +220,7 @@ impl SettingsView {
         );
         let messages = section(
             "Messages",
-            vec![messages, kit::not_applied(cx, "These options are")],
+            vec![messages, kit::not_applied(cx, "Message Layout is")],
         );
         let timeline = card(
             cx,
