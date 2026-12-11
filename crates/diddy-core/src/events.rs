@@ -1,5 +1,6 @@
 use crate::membership::{InviteSummary, LeftRoomSummary, RoomMembers};
 use crate::room_notifications::{NotificationDefaults, NotificationLevel};
+use crate::threads::RoomThreads;
 use crate::timeline::TimelineUpdate;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +47,11 @@ pub struct RoomSummary {
     pub is_encrypted: bool,
     /// Anyone can join (shown as a globe on the room icon).
     pub is_public: bool,
+    /// A room made for calls (`org.matrix.msc3417.call`), shown with a
+    /// speaker instead of a hash.
+    pub is_call_room: bool,
+    /// Tagged `m.favourite`, so it shows under "Favourites" in Home.
+    pub is_favourite: bool,
 }
 
 impl RoomSummary {
@@ -127,6 +133,14 @@ pub enum CoreEvent {
     Typing {
         room_id: String,
         users: Vec<String>,
+        /// Their IDs, in the same order.
+        user_ids: Vec<String>,
+    },
+    /// Whether someone other than us is typing in a joined room, open or
+    /// not (the room list's typing badge). Sent on every typing update.
+    RoomTyping {
+        room_id: String,
+        typing: bool,
     },
     /// Group-call state: who is in a room's call, and our own call.
     Call(diddy_call::CallEvent),
@@ -162,6 +176,20 @@ pub enum CoreEvent {
     NotificationDefaults(NotificationDefaults),
     /// The settings of a room watched with `Core::watch_room_settings`.
     RoomSettings(crate::room_settings::RoomSettings),
+    /// Sync brought an `m.space.child` event: a room was added to the space
+    /// `space_id`, removed from it or moved. Drives "Auto-Join Rooms".
+    SpaceChildChanged {
+        space_id: String,
+    },
+    /// The threads of an open room: which are unread, and the thread list.
+    /// Sent after `Core::open_room` and whenever it changes.
+    RoomThreads {
+        room_id: String,
+        threads: RoomThreads,
+    },
+    /// The order of the space rail and its folders (`in.cinny.spaces`), as
+    /// stored; sent after signing in and whenever it changes.
+    SpaceOrder(Vec<crate::space_order::RailItem>),
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
     /// badges). Sent in answer to `Core::request_profile`.
     Profile {

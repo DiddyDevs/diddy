@@ -2,12 +2,14 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Duration;
 
 use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
 
 use crate::synthesis::{self, SOUNDS};
-use crate::{AppSound, AudioConfig, ClipId, Soundboard};
+use crate::track::TrackSource;
+use crate::{AppSound, AudioConfig, ClipId, CustomSounds, Soundboard, TrackHandle, TrackPcm};
 
 /// A cloneable handle. Sending commands does not wait on the device or filesystem.
 #[derive(Clone)]
@@ -45,6 +47,27 @@ impl AudioPlayer {
         let _ = self.0.send(Command::Audition(sound));
     }
 
+    /// Plays the own files of `custom` in place of the built-in sounds.
+    pub fn set_custom_sounds(&self, custom: CustomSounds) {
+        let _ = self.0.send(Command::CustomSounds(custom));
+    }
+
+    /// Reads the own file of `sound` again after it was replaced or reset.
+    pub fn reload(&self, sound: AppSound) {
+        let _ = self.0.send(Command::Reload(sound));
+    }
+
+    /// Plays a received audio file or voice message from `start`, replacing
+    /// the track that plays now. The handle is the way to pause, seek and ask
+    /// for the position.
+    pub fn play_track(&self, pcm: TrackPcm, start: Duration, speed: f32) -> TrackHandle {
+        let handle = TrackHandle::default();
+        let _ = self
+            .0
+            .send(Command::PlayTrack(handle.clone(), pcm, start, speed));
+        handle
+    }
+
     /// Play a clip locally, replacing the currently playing clip.
     pub fn play_clip(&self, soundboard: &Soundboard, id: ClipId) {
         let _ = self.0.send(Command::PlayClip(soundboard.clone(), id));
@@ -57,11 +80,13 @@ enum Command {
     Stop(AppSound),
     Audition(AppSound),
     PlayClip(Soundboard, ClipId),
+    CustomSounds(CustomSounds),
+    Reload(AppSound),
+    PlayTrack(TrackHandle, TrackPcm, Duration, f32),
 }
 
 struct Output {
     stream: OutputStream,
-    sounds: HashMap<AppSound, SamplesBuffer>,
 }
 
 impl Output {
@@ -76,13 +101,7 @@ impl Output {
             }
         };
         stream.log_on_drop(false);
-        Some(Self {
-            stream,
-            sounds: SOUNDS
-                .into_iter()
-                .map(|sound| (sound, synthesis::buffer(sound)))
-                .collect(),
-        })
+        Some(Self { stream })
     }
 
     fn sink(&self, volume: f32) -> Sink {
@@ -100,6 +119,14 @@ fn run(commands: Receiver<Command>) {
     let mut preview: Option<(Sink, u8)> = None;
     // Dropping it stops the previous one.
     let mut _audition: Option<Sink> = None;
+    let mut custom: Option<CustomSounds> = None;
+    let mut sounds: HashMap<AppSound, SamplesBuffer> = SOUNDS
+        .into_iter()
+        .map(|sound| (sound, synthesis::buffer(sound)))
+        .collect();
+    // The track of a message; its handle owns the sink, so the older one
+    // stops when this is replaced.
+    let mut _track: Option<TrackHandle> = None;
 
     for command in commands {
         app_sounds.retain(|_, sink| !sink.empty());
@@ -120,7 +147,7 @@ fn run(commands: Receiver<Command>) {
                     continue;
                 }
                 if let Some(output) = output.get_or_init(Output::open)
-                    && let Some(buffer) = output.sounds.get(&sound)
+                    && let Some(buffer) = sounds.get(&sound)
                 {
                     let sink = output.sink(gain(config.volume));
                     if sound.repeats() {
@@ -138,7 +165,7 @@ fn run(commands: Receiver<Command>) {
             Command::Audition(sound) => {
                 if config.volume > 0
                     && let Some(output) = output.get_or_init(Output::open)
-                    && let Some(buffer) = output.sounds.get(&sound)
+                    && let Some(buffer) = sounds.get(&sound)
                 {
                     let sink = output.sink(gain(config.volume));
                     sink.append(buffer.clone());
@@ -163,7 +190,38 @@ fn run(commands: Receiver<Command>) {
                 }
             }
             Command::PlayClip(_, _) => {}
+            Command::CustomSounds(new_custom) => {
+                for sound in SOUNDS {
+                    sounds.insert(sound, sound_buffer(Some(&new_custom), sound));
+                }
+                custom = Some(new_custom);
+            }
+            Command::Reload(sound) => {
+                sounds.insert(sound, sound_buffer(custom.as_ref(), sound));
+            }
+            Command::PlayTrack(handle, pcm, start, speed) => {
+                if let Some(old) = _track.take() {
+                    old.stop();
+                }
+                let Some(output) = output.get_or_init(Output::open) else {
+                    handle.fail();
+                    continue;
+                };
+                let sink = output.sink(1.0);
+                sink.set_speed(speed.clamp(0.25, 4.0));
+                sink.append(TrackSource::new(pcm, start));
+                handle.attach(sink);
+                _track = Some(handle);
+            }
         }
+    }
+}
+
+/// The own file of `sound` when there is a readable one, else the built-in sound.
+fn sound_buffer(custom: Option<&CustomSounds>, sound: AppSound) -> SamplesBuffer {
+    match custom.and_then(|custom| custom.load(sound)) {
+        Some(pcm) => SamplesBuffer::new(pcm.channels, pcm.sample_rate, pcm.samples),
+        None => synthesis::buffer(sound),
     }
 }
 

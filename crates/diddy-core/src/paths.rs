@@ -75,6 +75,11 @@ impl AppPaths {
         self.data.join("session.json")
     }
 
+    /// What the welcome guide remembers, see [`crate::onboarding`].
+    pub fn onboarding_file(&self) -> PathBuf {
+        self.data.join("onboarding.json")
+    }
+
     /// The user's selected presence and optional status message.
     pub fn presence_file(&self) -> PathBuf {
         self.data.join("presence.json")
@@ -84,6 +89,12 @@ impl AppPaths {
     /// every account.
     pub fn settings_file(&self) -> PathBuf {
         self.root.join("settings.json")
+    }
+
+    /// The main window's size, position and maximised state, see
+    /// [`crate::window_state`]. App-wide.
+    pub fn window_state_file(&self) -> PathBuf {
+        self.root.join("window-state.json")
     }
 
     /// OAuth client ids registered per issuer, see [`crate::oauth::ClientIds`].
@@ -121,6 +132,10 @@ mod tests {
         assert_eq!(account.stores_dir(), dir.join("stores"));
         // App-wide files stay in the root.
         assert_eq!(account.settings_file(), Path::new("/data/settings.json"));
+        assert_eq!(
+            account.window_state_file(),
+            Path::new("/data/window-state.json")
+        );
         assert_eq!(account.accounts_file(), Path::new("/data/accounts.json"));
         assert_eq!(account.root_dir(), Path::new("/data"));
     }

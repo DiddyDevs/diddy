@@ -13,9 +13,15 @@ pub enum ButtonVariant {
     Primary,
     /// Filled grey, for the alternative to the main action.
     Secondary,
+    /// The brand's container colour with brand text (folds `fill="Soft"`),
+    /// for a quieter companion of a primary button.
+    Soft,
     /// No background until hovered.
     #[default]
     Ghost,
+    /// Filled red, for an action that destroys data, as the previous client's
+    /// critical buttons.
+    Danger,
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -28,6 +34,7 @@ pub struct Button {
     loading: bool,
     disabled: bool,
     large: bool,
+    tall: bool,
     pill: bool,
     before: Option<Glyph>,
     on_click: Option<ClickHandler>,
@@ -42,6 +49,7 @@ impl Button {
             loading: false,
             disabled: false,
             large: false,
+            tall: false,
             pill: false,
             before: None,
             on_click: None,
@@ -55,6 +63,17 @@ impl Button {
 
     pub fn secondary(mut self) -> Self {
         self.variant = ButtonVariant::Secondary;
+        self
+    }
+
+    pub fn soft(mut self) -> Self {
+        self.variant = ButtonVariant::Soft;
+        self
+    }
+
+    /// 40 px high with the normal text size (folds' default button size).
+    pub fn tall(mut self) -> Self {
+        self.tall = true;
         self
     }
 
@@ -79,6 +98,12 @@ impl Button {
 
     pub fn ghost(mut self) -> Self {
         self.variant = ButtonVariant::Ghost;
+        self
+    }
+
+    /// Red, for destructive actions.
+    pub fn danger(mut self) -> Self {
+        self.variant = ButtonVariant::Danger;
         self
     }
 
@@ -119,17 +144,29 @@ impl RenderOnce for Button {
                 theme.secondary_active,
                 theme.foreground,
             ),
+            ButtonVariant::Soft => (
+                theme.primary_container,
+                theme.primary_container.opacity(0.85),
+                theme.primary_container.opacity(0.7),
+                theme.primary_on_container,
+            ),
             ButtonVariant::Ghost => (
                 gpui::transparent_black(),
                 theme.ghost_hover,
                 theme.ghost_active,
                 theme.foreground,
             ),
+            ButtonVariant::Danger => (
+                theme.danger,
+                theme.danger.opacity(0.85),
+                theme.danger.opacity(0.7),
+                theme.danger_foreground,
+            ),
         };
 
         h_flex()
             .id(self.id)
-            .h(if self.pill {
+            .h(if self.pill || self.tall {
                 px(40.)
             } else if self.large {
                 px(48.)

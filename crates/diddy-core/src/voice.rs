@@ -28,6 +28,39 @@ pub const VOICE_MIN_MS: u64 = 500;
 /// Recording stops at this length (15 minutes, like the previous client).
 pub const VOICE_MAX_MS: u64 = 15 * 60 * 1000;
 
+/// What a received voice message adds to an audio message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VoiceDetails {
+    /// Amplitudes (0..=1024), at most [`MAX_WAVEFORM_LENGTH`]; empty if the
+    /// sender gave none.
+    pub waveform: Vec<u16>,
+}
+
+/// The voice details of an audio message, or `None` for a plain audio file.
+/// The fields come from the network, so the waveform is cut and clamped.
+pub fn voice_details(
+    is_voice: bool,
+    audio: Option<&matrix_sdk::ruma::events::room::message::UnstableAudioDetailsContentBlock>,
+) -> Option<VoiceDetails> {
+    if !is_voice {
+        return None;
+    }
+    let waveform = audio
+        .map(|audio| {
+            audio
+                .waveform
+                .iter()
+                .take(MAX_WAVEFORM_LENGTH)
+                .map(|amplitude| {
+                    u16::try_from(u64::from(amplitude.get()))
+                        .map_or(WAVEFORM_MAX, |v| v.min(WAVEFORM_MAX))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(VoiceDetails { waveform })
+}
+
 /// A recorded voice message, ready to upload.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VoiceClip {
@@ -322,5 +355,23 @@ mod tests {
         assert_eq!(info.duration, Some(Duration::from_millis(2_500)));
         assert_eq!(info.size, UInt::new(3));
         assert_eq!(info.waveform, Some(vec![0.0, 0.5, 1.0]));
+    }
+
+    #[test]
+    fn received_voice_messages_keep_a_clamped_waveform() {
+        use matrix_sdk::ruma::events::room::message::{
+            UnstableAmplitude, UnstableAudioDetailsContentBlock,
+        };
+        let amplitudes = (0..300).map(|i| UnstableAmplitude::new(if i == 1 { 60_000 } else { 10 }));
+        let audio =
+            UnstableAudioDetailsContentBlock::new(Duration::from_secs(3), amplitudes.collect());
+        let voice = voice_details(true, Some(&audio)).expect("a voice message");
+        assert_eq!(voice.waveform.len(), MAX_WAVEFORM_LENGTH);
+        assert_eq!(voice.waveform[1], WAVEFORM_MAX);
+        assert_eq!(voice.waveform[0], 10);
+        // Without the flag it is a plain audio file, whatever else is there.
+        assert_eq!(voice_details(false, Some(&audio)), None);
+        // A voice message without details still plays.
+        assert_eq!(voice_details(true, None), Some(VoiceDetails::default()));
     }
 }

@@ -45,7 +45,7 @@ pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
 
 /// `color`, made lighter (dark theme) or darker (light theme) until text in it
 /// is readable on the timeline and on the profile card. Hue stays.
-fn readable(mut color: Hsla, theme: &Theme) -> Hsla {
+pub fn readable(mut color: Hsla, theme: &Theme) -> Hsla {
     let step = if theme.dark { 0.02 } else { -0.02 };
     let enough = |color: Hsla| {
         [theme.background, theme.popover]
@@ -59,7 +59,12 @@ fn readable(mut color: Hsla, theme: &Theme) -> Hsla {
         }
         color.l = next;
     }
-    color
+    // Monochrome Mode greys names too, as the previous client greyed the page.
+    if theme.monochrome {
+        color.grayscale()
+    } else {
+        color
+    }
 }
 
 /// The colour a user's name is written in: the one from their profile, else

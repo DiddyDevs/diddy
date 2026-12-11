@@ -6,7 +6,7 @@
 //! picture arrives. Like [`crate::images`], but keyed by media source and
 //! format instead of an avatar URI and size.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use gpui::{App, AppContext as _, Global, Image, RenderImage};
 use image::{Frame, RgbaImage};
 
 use crate::images::sniff_format;
-use crate::media_model::{blurhash_rgba, safe_file_name};
+use crate::media_model::{blurhash_rgba, playback_file_name, safe_file_name};
 use crate::state::AppState;
 
 /// Decoded pictures kept at once; older ones are reloaded from the core's
@@ -37,11 +37,21 @@ pub enum SaveState {
     Failed(String),
 }
 
+/// A video being fetched for the system's player, or why that failed.
+#[derive(Clone, Debug)]
+pub enum PlayState {
+    Opening,
+    Failed(String),
+}
+
 #[derive(Default)]
 struct MediaUi {
     images: HashMap<(MediaSourceRef, FetchFormat), Entry>,
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
     saves: HashMap<MediaSourceRef, SaveState>,
+    plays: HashMap<MediaSourceRef, PlayState>,
+    /// Spoilers clicked open this session, by message and source.
+    revealed: HashSet<String>,
 }
 
 impl Global for MediaUi {}
@@ -127,6 +137,19 @@ pub fn blurhash_image(hash: &str, size: (f32, f32), cx: &mut App) -> Option<Arc<
     image
 }
 
+/// Whether the spoiler picture under `key` was clicked open.
+pub fn is_revealed(key: &str, cx: &mut App) -> bool {
+    cx.default_global::<MediaUi>().revealed.contains(key)
+}
+
+/// Shows the spoiler picture under `key` from now on.
+pub fn reveal(key: &str, cx: &mut App) {
+    cx.default_global::<MediaUi>()
+        .revealed
+        .insert(key.to_owned());
+    cx.refresh_windows();
+}
+
 pub fn save_state(source: &MediaSourceRef, cx: &mut App) -> Option<SaveState> {
     cx.default_global::<MediaUi>().saves.get(source).cloned()
 }
@@ -194,6 +217,70 @@ pub fn save(media: &MediaContent, cx: &mut App) {
             }
         };
         cx.update(|cx| set_save_state(&source, state, cx));
+    })
+    .detach();
+}
+
+pub fn play_state(source: &MediaSourceRef, cx: &mut App) -> Option<PlayState> {
+    cx.default_global::<MediaUi>().plays.get(source).cloned()
+}
+
+/// Opens a video in the system's video player: downloads it (decrypting if
+/// needed) into a folder of the system's temporary directory, once per
+/// source, and hands it over. Diddy cannot play videos itself yet (#211).
+pub fn play_externally(media: &MediaContent, cx: &mut App) {
+    let source = media.source.clone();
+    let ui = cx.default_global::<MediaUi>();
+    if matches!(ui.plays.get(&source), Some(PlayState::Opening)) {
+        return;
+    }
+    ui.plays.insert(source.clone(), PlayState::Opening);
+    cx.refresh_windows();
+    let path = std::env::temp_dir()
+        .join("diddy-videos")
+        .join(playback_file_name(
+            source.uri(),
+            &media.filename,
+            media.mimetype.as_deref(),
+        ));
+    let core = AppState::global(cx).read(cx).core().clone();
+    cx.spawn(async move |cx| {
+        let result = async {
+            if !path.is_file() {
+                let bytes = core
+                    .fetch_media_source(source.clone(), FetchFormat::File)
+                    .await?;
+                let target = path.clone();
+                cx.background_spawn(async move {
+                    if let Some(dir) = target.parent() {
+                        std::fs::create_dir_all(dir)?;
+                    }
+                    // Written under another name first, so a half-written
+                    // file is never taken for a finished one.
+                    let partial = target.with_extension("part");
+                    std::fs::write(&partial, bytes.as_slice())?;
+                    std::fs::rename(&partial, &target)
+                })
+                .await?;
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        cx.update(|cx| {
+            let ui = cx.default_global::<MediaUi>();
+            match result {
+                Ok(()) => {
+                    ui.plays.remove(&source);
+                    cx.open_with_system(&path);
+                }
+                Err(err) => {
+                    tracing::warn!("opening a video failed: {err:#}");
+                    ui.plays
+                        .insert(source.clone(), PlayState::Failed(format!("{err:#}")));
+                }
+            }
+            cx.refresh_windows();
+        });
     })
     .detach();
 }

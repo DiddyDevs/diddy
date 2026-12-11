@@ -1,0 +1,514 @@
+//! What the card asks before it acts (kick or ban with a reason, power
+//! changes that cannot be undone, the room to invite to) and the notices at
+//! its bottom (blocked, banned, kicked, invited).
+
+use diddy_core::PowerChange;
+use diddy_core::member_moderation::{button_label, confirm_text, confirm_title, reason_of};
+use diddy_core::moderation::ModerationAction;
+use diddy_core::slash_commands::Targets;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Entity, Focusable, FontWeight, Pixels, SharedString, Size, Window, anchored,
+    deferred, div, point, px,
+};
+
+use super::ProfileCard;
+use crate::components::{Avatar, Button, InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
+use crate::profile_card_model::{RoomEntry, invite_candidates};
+use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::timeline_model::{local_clock_label, local_day_label};
+
+pub(super) enum CardDialog {
+    /// Kick or ban, with an optional reason.
+    Moderate {
+        action: ModerationAction,
+        reason: Entity<TextInput>,
+        busy: bool,
+        error: Option<SharedString>,
+    },
+    /// A power change that needs a yes first.
+    Power { power: i64, change: PowerChange },
+    /// "Invite to Room": the rooms the user can be invited to.
+    Invite {
+        rooms: Vec<RoomEntry>,
+        /// The room an invite is being sent to.
+        busy: Option<String>,
+        /// Rooms the invite went out for.
+        invited: Vec<String>,
+        error: Option<SharedString>,
+    },
+}
+
+impl ProfileCard {
+    pub(super) fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_moderation(
+        &mut self,
+        action: ModerationAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reason = cx.new(|cx| TextInput::new(window, cx).placeholder("Reason (optional)"));
+        cx.subscribe_in(
+            &reason,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.confirm_moderation(cx),
+                InputEvent::PressEscape => this.close_dialog(window, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        reason.focus_handle(cx).focus(window, cx);
+        self.dialog = Some(CardDialog::Moderate {
+            action,
+            reason,
+            busy: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn confirm_moderation(&mut self, cx: &mut Context<Self>) {
+        let Some(CardDialog::Moderate {
+            action,
+            reason,
+            busy,
+            error,
+        }) = &mut self.dialog
+        else {
+            return;
+        };
+        if *busy {
+            return;
+        }
+        *busy = true;
+        *error = None;
+        let action = *action;
+        let reason = reason_of(reason.read(cx).value());
+        let task = self.moderate(action, reason, cx);
+        cx.spawn(async move |this, cx| {
+            let result = match task {
+                Some(task) => task.await,
+                None => Ok(()),
+            };
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.dialog = None;
+                        this.load_moderation(cx);
+                    }
+                    Err(err) => {
+                        if let Some(CardDialog::Moderate { busy, error, .. }) = &mut this.dialog {
+                            *busy = false;
+                            *error = Some(format!("{err:#}").into());
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The core command for `action` in the card's room.
+    fn moderate(
+        &self,
+        action: ModerationAction,
+        reason: Option<String>,
+        cx: &Context<Self>,
+    ) -> Option<impl Future<Output = anyhow::Result<()>> + use<>> {
+        let room_id = self.room_id.clone()?;
+        let targets = Targets {
+            users: vec![self.user.id.clone()],
+            servers: Vec::new(),
+        };
+        let run = self
+            .state
+            .read(cx)
+            .core()
+            .moderate_users(room_id, action, targets, reason);
+        // The commands report per person; here there is one.
+        Some(async move {
+            let report = run.await?;
+            if report.failed.is_empty() {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!(report.summary(action)))
+            }
+        })
+    }
+
+    /// Unban or Cancel Invite on the notice: no question, as in the previous
+    /// client.
+    fn notice_action(&mut self, action: ModerationAction, cx: &mut Context<Self>) {
+        if self.notice_busy {
+            return;
+        }
+        let Some(task) = self.moderate(action, None, cx) else {
+            return;
+        };
+        self.notice_busy = true;
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.notice_busy = false;
+                match result {
+                    Ok(()) => this.load_moderation(cx),
+                    Err(err) => this.error = Some(format!("{err:#}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A level was picked in the power menu.
+    pub(super) fn pick_power(&mut self, power: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(moderation) = &self.moderation else {
+            return;
+        };
+        match moderation.power_change(power) {
+            PowerChange::Apply => self.set_power(power, cx),
+            change @ (PowerChange::ConfirmSelfDemotion | PowerChange::ConfirmSharedPower) => {
+                self.dialog = Some(CardDialog::Power { power, change });
+                self.focus.focus(window, cx);
+                cx.notify();
+            }
+            PowerChange::Unchanged | PowerChange::NotAllowed => {}
+        }
+    }
+
+    fn set_power(&mut self, power: i64, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        if self.power_busy {
+            return;
+        }
+        self.power_busy = true;
+        self.error = None;
+        let task =
+            self.state
+                .read(cx)
+                .core()
+                .set_member_power_level(room_id, self.user.id.clone(), power);
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.power_busy = false;
+                match result {
+                    Ok(()) => this.load_moderation(cx),
+                    Err(err) => this.error = Some(format!("{err:#}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn open_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let mutual: &[String] = match &self.mutual {
+            super::Mutual::Loaded(ids) => ids,
+            _ => &[],
+        };
+        let rooms = invite_candidates(&state.rooms, &state.spaces, mutual, self.room_id.as_deref());
+        self.dialog = Some(CardDialog::Invite {
+            rooms,
+            busy: None,
+            invited: Vec::new(),
+            error: None,
+        });
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn invite_to(&mut self, room_id: String, cx: &mut Context<Self>) {
+        let Some(CardDialog::Invite { busy, error, .. }) = &mut self.dialog else {
+            return;
+        };
+        if busy.is_some() {
+            return;
+        }
+        *busy = Some(room_id.clone());
+        *error = None;
+        let task = self
+            .state
+            .read(cx)
+            .core()
+            .invite_user(room_id.clone(), self.user.id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if let Some(CardDialog::Invite {
+                    busy,
+                    invited,
+                    error,
+                    ..
+                }) = &mut this.dialog
+                {
+                    *busy = None;
+                    match result {
+                        Ok(()) => invited.push(room_id),
+                        Err(err) => *error = Some(format!("{err:#}").into()),
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The notices at the bottom of the card: blocked, banned, kicked or
+    /// invited, and the last error.
+    pub(super) fn notices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let mut notices = Vec::new();
+        if self.ignored == Some(true) {
+            notices.push(
+                notice_box(false, &theme)
+                    .child(notice_title("Blocked User", None))
+                    .child(
+                        div()
+                            .text_size(px(font_size::CAPTION))
+                            .child("You do not receive any messages or invites from this user."),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(notice) = self.moderation.as_ref().and_then(|m| m.notice()) {
+            let when = notice
+                .at_ms
+                .map(|ms| format!("{} {}", local_day_label(ms), local_clock_label(ms)));
+            let line = |label: &'static str, value: String| {
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .text_size(px(font_size::CAPTION))
+                    .child(label)
+                    .child(div().font_weight(FontWeight::BOLD).child(value))
+            };
+            let action = notice.action.map(|action| {
+                let critical = !notice.positive;
+                Button::new("profile-notice-action", button_label(action))
+                    .loading(self.notice_busy)
+                    .map(|button| {
+                        if critical {
+                            button.primary()
+                        } else {
+                            button.secondary()
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.notice_action(action, cx)))
+            });
+            notices.push(
+                notice_box(notice.positive, &theme)
+                    .child(notice_title(notice.title, when))
+                    .children(notice.by.map(|(label, by)| line(label, by)))
+                    .child(match notice.reason {
+                        Some(reason) => line("Reason:", reason).into_any_element(),
+                        None => div()
+                            .text_size(px(font_size::CAPTION))
+                            .italic()
+                            .child("No Reason Provided.")
+                            .into_any_element(),
+                    })
+                    .children(action)
+                    .into_any_element(),
+            );
+        }
+        if let Some(error) = self.error.clone() {
+            notices.push(
+                div()
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(theme.danger)
+                    .child(error)
+                    .into_any_element(),
+            );
+        }
+        notices
+    }
+
+    /// The open dialog over the whole window.
+    pub(super) fn render_dialog(
+        &self,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let name = self.display_name(cx);
+        let space = self.moderation.as_ref().is_some_and(|m| m.is_space);
+        let cancel = |cx: &mut Context<Self>| {
+            Button::new("profile-dialog-cancel", "Cancel")
+                .secondary()
+                .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
+        };
+        let modal = match self.dialog.as_ref()? {
+            CardDialog::Moderate {
+                action,
+                reason,
+                busy,
+                error,
+            } => {
+                let action = *action;
+                let confirm = Button::new("profile-dialog-confirm", button_label(action))
+                    .primary()
+                    .loading(*busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm_moderation(cx)));
+                Modal::new("profile-moderation", confirm_title(action, &name))
+                    .width(px(400.))
+                    .child(div().child(confirm_text(action, &name, space)))
+                    .child(reason.clone())
+                    .children(
+                        error
+                            .clone()
+                            .map(|error| div().text_color(theme.danger).child(error)),
+                    )
+                    .footer(cancel(cx))
+                    .footer(confirm)
+            }
+            CardDialog::Power { power, change } => {
+                let power = *power;
+                let (title, text, button) = change.confirmation()?;
+                Modal::new("profile-power", title)
+                    .width(px(400.))
+                    .child(div().child(text))
+                    .footer(cancel(cx))
+                    .footer(
+                        Button::new("profile-dialog-confirm", button)
+                            .primary()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_dialog(window, cx);
+                                this.set_power(power, cx);
+                            })),
+                    )
+            }
+            CardDialog::Invite {
+                rooms,
+                busy,
+                invited,
+                error,
+            } => {
+                let rows = rooms.iter().map(|room| {
+                    let sent = invited.contains(&room.id);
+                    let sending = busy.as_deref() == Some(room.id.as_str());
+                    let room_id = room.id.clone();
+                    h_flex()
+                        .id(SharedString::from(format!("invite-{}", room.id)))
+                        .h(px(40.))
+                        .px_2()
+                        .gap_2()
+                        .rounded(radius::ROW)
+                        .child(
+                            Avatar::new(room.name.clone())
+                                .seed(room.id.clone())
+                                .image(room.avatar_url.clone())
+                                .radius(px(8.))
+                                .size(px(28.)),
+                        )
+                        .child(div().flex_1().truncate().child(room.name.clone()))
+                        .map(|el| {
+                            if sending {
+                                el.child(Spinner::new().size(px(14.)))
+                            } else if sent {
+                                el.child(
+                                    div()
+                                        .text_size(px(font_size::CAPTION))
+                                        .text_color(theme.success)
+                                        .child("Invited"),
+                                )
+                            } else {
+                                el.cursor_pointer()
+                                    .hover(|el| el.bg(theme.list_hover))
+                                    .child(
+                                        div()
+                                            .text_size(px(font_size::CAPTION))
+                                            .text_color(theme.muted_foreground)
+                                            .child("Invite"),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.invite_to(room_id.clone(), cx)
+                                    }))
+                            }
+                        })
+                });
+                Modal::new("profile-invite", format!("Invite {name}"))
+                    .width(px(400.))
+                    .child(
+                        v_flex()
+                            .id("profile-invite-rooms")
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+                    .children(
+                        error
+                            .clone()
+                            .map(|error| div().text_color(theme.danger).child(error)),
+                    )
+                    .footer(
+                        Button::new("profile-dialog-done", "Done")
+                            .secondary()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_dialog(window, cx)),
+                            ),
+                    )
+            }
+        };
+        Some(
+            deferred(
+                anchored().position(point(px(0.), px(0.))).child(
+                    div()
+                        .relative()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .child(modal),
+                ),
+            )
+            .with_priority(3)
+            .into_any_element(),
+        )
+    }
+}
+
+/// The tinted box of a notice: green for invites, red for the rest.
+fn notice_box(positive: bool, theme: &Theme) -> gpui::Div {
+    let (bg, fg) = if positive {
+        (theme.success_container, theme.success_on_container)
+    } else {
+        (theme.critical_container, theme.critical_on_container)
+    };
+    v_flex()
+        .gap_1()
+        .p_2()
+        .rounded(radius::CONTROL)
+        .bg(bg)
+        .text_color(fg)
+}
+
+fn notice_title(title: &'static str, when: Option<String>) -> gpui::Div {
+    h_flex()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(font_size::CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .children(when.map(|when| div().text_size(px(font_size::CAPTION2)).child(when)))
+}

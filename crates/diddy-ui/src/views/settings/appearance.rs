@@ -191,13 +191,7 @@ impl SettingsView {
                 ),
             ],
         );
-        sections.push(section(
-            "Display",
-            vec![
-                display,
-                kit::not_applied(cx, "Apart from Page Zoom, these options are"),
-            ],
-        ));
+        sections.push(section("Display", vec![display]));
 
         // Animated profile pictures.
         let chips = h_flex()

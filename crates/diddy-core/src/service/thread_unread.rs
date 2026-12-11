@@ -1,0 +1,736 @@
+//! Watches the threads of an open room and reports them as
+//! [`CoreEvent::RoomThreads`]: which have unread replies, and the list behind
+//! the "Threads" button.
+//!
+//! Threads are found in three places: roots in the room's timeline, replies
+//! arriving with sync and the server's thread list (`/threads`, through the
+//! SDK's `ThreadListService`). How far each one is read comes from the SDK's
+//! event cache and our receipts; the rules are in [`crate::threads`].
+//!
+//! The room's badge (see `room_state::select_counts`) is not made of these
+//! counts and they are not added to it. The SDK counts thread replies on the
+//! badge and does not drop them for the receipts threads are read with, so the
+//! watcher sends one more receipt once every thread is read, see
+//! [`Watch::clear_badge`]. The SDK's count starts at the newest read message of
+//! the main timeline, so there a reply older than that one no longer shows on
+//! the badge, only on its thread. In rooms in the clear the badge also takes
+//! the server's counts, which tuwunel does not send again after a thread's
+//! receipt; the watcher marks them as out of date then (see
+//! `room_state::stale_after_reading`).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use futures_util::stream::{BoxStream, SelectAll};
+use futures_util::{FutureExt as _, StreamExt as _};
+use matrix_sdk::Room;
+use matrix_sdk::deserialized_responses::TimelineEvent;
+use matrix_sdk::event_cache::{RoomEventCache, ThreadEventCache};
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as SendReceiptType;
+use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
+use matrix_sdk::ruma::events::relation::RelationType;
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
+use matrix_sdk::serde_helpers::extract_thread_root;
+use matrix_sdk::sync::RoomUpdate;
+use matrix_sdk_base::serde_helpers::extract_relation;
+use matrix_sdk_ui::eyeball_im::VectorDiff;
+use matrix_sdk_ui::timeline::thread_list_service::{
+    ThreadListItem, ThreadListItemEvent, ThreadListPaginationState, ThreadListService,
+};
+use matrix_sdk_ui::timeline::{Timeline, TimelineDetails, TimelineItem, TimelineItemContent};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tracing::warn;
+
+use super::{Core, CoreEvent, CoreFuture};
+use crate::message_actions::{ThreadReply, content_snippet};
+use crate::room_state;
+use crate::threads::{
+    BadgeEvent, ReplyCounts, ReplyInfo, RoomThreads, ThreadListEntry, ThreadListState,
+    ThreadReadState, ThreadUnread, catch_up_target, count_replies_after, sort_threads,
+    thread_unread,
+};
+use crate::timeline::NameCache;
+
+/// Changes are collected this long before the state is computed again; one
+/// sync touches several of the sources at once.
+const SETTLE: Duration = Duration::from_millis(150);
+
+/// The way to the watchers of the open rooms. One entry per room, so that a
+/// room that finishes opening late does not take another one's place.
+#[derive(Default)]
+pub(super) struct ThreadWatch {
+    senders: Mutex<HashMap<OwnedRoomId, mpsc::UnboundedSender<Command>>>,
+}
+
+enum Command {
+    LoadMore,
+    /// We just sent a receipt for this thread; do not wait for sync to echo
+    /// it before dropping the marker.
+    MarkedRead(OwnedEventId),
+}
+
+impl ThreadWatch {
+    fn lock(&self) -> MutexGuard<'_, HashMap<OwnedRoomId, mpsc::UnboundedSender<Command>>> {
+        self.senders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn start(&self, room_id: OwnedRoomId) -> mpsc::UnboundedReceiver<Command> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.lock().insert(room_id, sender);
+        receiver
+    }
+
+    /// Does nothing if the room is not watched.
+    fn send(&self, room_id: &RoomId, command: Command) {
+        if let Some(sender) = self.lock().get(room_id) {
+            // Fails only if the room was closed, and then nobody is looking.
+            let _ = sender.send(command);
+        }
+    }
+
+    /// Ends the watchers.
+    pub(super) fn clear(&self) {
+        self.lock().clear();
+    }
+}
+
+impl Core {
+    /// Loads the next page of the open room's thread list, or tries again
+    /// after it failed.
+    pub fn load_more_threads(&self, room_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            core.inner
+                .thread_watch
+                .send(&RoomId::parse(&room_id)?, Command::LoadMore);
+            Ok(())
+        })
+    }
+
+    /// Starts the watcher of a room that is being opened.
+    pub(super) fn watch_threads(&self, room: Room, timeline: Arc<Timeline>) -> JoinHandle<()> {
+        let commands = self.inner.thread_watch.start(room.room_id().to_owned());
+        self.spawn(self.clone().run_thread_watch(room, timeline, commands))
+    }
+
+    pub(super) fn thread_marked_read(&self, room_id: &str, root_event_id: &str) {
+        let (Ok(room_id), Ok(root)) = (RoomId::parse(room_id), EventId::parse(root_event_id))
+        else {
+            return;
+        };
+        self.inner
+            .thread_watch
+            .send(&room_id, Command::MarkedRead(root));
+    }
+
+    async fn run_thread_watch(
+        self,
+        room: Room,
+        timeline: Arc<Timeline>,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+    ) {
+        let client = room.client();
+        // Subscribed first, so nothing is missed while the rest is set up.
+        let mut sync = client.subscribe_to_room_updates(room.room_id());
+        // The SDK's counts change after the room update went out.
+        let mut infos = client.room_info_notable_update_receiver();
+        let Some(mut watch) = Watch::new(room).await else {
+            return;
+        };
+        let list = Arc::new(ThreadListService::new(watch.room.clone()));
+        let (_, list_changes) = list.subscribe_to_items_updates();
+        let mut list_changes = Box::pin(list_changes);
+        let mut page_changes = list.subscribe_to_pagination_state_updates();
+
+        let (items, timeline_changes) = timeline.subscribe().await;
+        let mut timeline_changes = Box::pin(timeline_changes);
+        for root in items.iter().filter_map(|item| thread_root_of(item)) {
+            watch.track(&root).await;
+        }
+
+        // The first page, so the "Threads" button knows about unread threads
+        // whose root is not loaded in the timeline.
+        let mut loading = Some(load_page(list.clone(), false));
+        let mut error = None;
+        // Threads that got a reply; the list may not have them yet.
+        let mut replied = BTreeSet::new();
+        let mut shown = RoomThreads::default();
+        let mut sent = false;
+        // A thread was read here, and the room's badge may still have to
+        // follow; see `room_state::stale_after_reading`.
+        let mut read_thread = false;
+        let mut update_at = Some(Instant::now() + SETTLE);
+
+        loop {
+            tokio::select! {
+                Some(_) = list_changes.next() => {}
+                Some(_) = page_changes.next() => {}
+                Some(diffs) = timeline_changes.next() => {
+                    for root in diffs.iter().flat_map(new_items).filter_map(|i| thread_root_of(i)) {
+                        watch.track(&root).await;
+                    }
+                }
+                update = sync.recv() => match update {
+                    Ok(RoomUpdate::Joined { updates, .. }) => {
+                        for event in &updates.timeline.events {
+                            let Some(root) = extract_thread_root(event.raw()) else {
+                                continue;
+                            };
+                            if let Some(reply) = watch.reply_info(event) {
+                                watch.saw_reply(&root, reply).await;
+                            }
+                            replied.insert(root);
+                        }
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                },
+                info = infos.recv() => match info {
+                    Ok(info)
+                        if &*info.room_id != watch.room.room_id()
+                            || !room_state::counts_may_have_changed(info.reasons) =>
+                    {
+                        continue;
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                },
+                Some(()) = watch.changes().next() => {}
+                command = commands.recv() => match command {
+                    Some(Command::LoadMore) => {
+                        if loading.is_none() {
+                            error = None;
+                            loading = Some(load_page(list.clone(), false));
+                        }
+                    }
+                    Some(Command::MarkedRead(root)) => {
+                        watch.mark_read(&root).await;
+                        read_thread = true;
+                    }
+                    None => break,
+                },
+                result = async {
+                    match loading.as_mut() {
+                        Some(load) => load.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    loading = None;
+                    error = result.err();
+                }
+                () = tokio::time::sleep_until(update_at.unwrap_or_else(Instant::now)),
+                    if update_at.is_some() =>
+                {
+                    update_at = None;
+                    if loading.is_none() && error.is_none() && !replied.is_empty() {
+                        for item in list.items() {
+                            replied.remove(&item.root_event.event_id);
+                        }
+                        // A thread is missing. Starting over puts it on the
+                        // first page.
+                        if !std::mem::take(&mut replied).is_empty() {
+                            loading = Some(load_page(list.clone(), true));
+                        }
+                    }
+                    let threads = watch
+                        .snapshot(&list, &shown, loading.is_some(), error.as_deref())
+                        .await;
+                    // While the list is loading, unread threads may be missing.
+                    if loading.is_none() && threads.unread.is_empty() {
+                        let kind = if self.inner.public_receipts.load(Ordering::Relaxed) {
+                            SendReceiptType::Read
+                        } else {
+                            SendReceiptType::ReadPrivate
+                        };
+                        watch.clear_badge(kind).await;
+                        if read_thread && watch.read_entirely() {
+                            read_thread = false;
+                            if watch.mark_stale_server_counts(&self.inner.stale_counts) {
+                                self.emit_room_state(&client).await;
+                            }
+                        }
+                    }
+                    if !sent || threads != shown {
+                        sent = true;
+                        shown = threads.clone();
+                        self.emit(CoreEvent::RoomThreads {
+                            room_id: watch.room.room_id().to_string(),
+                            threads,
+                        });
+                    }
+                    continue;
+                }
+            }
+            update_at.get_or_insert_with(|| Instant::now() + SETTLE);
+        }
+    }
+}
+
+fn load_page(
+    list: Arc<ThreadListService>,
+    from_start: bool,
+) -> BoxFuture<'static, Result<(), String>> {
+    async move {
+        if from_start {
+            list.reset().await;
+        }
+        list.paginate().await.map_err(|err| {
+            warn!("loading the thread list failed: {err:#}");
+            err.to_string()
+        })
+    }
+    .boxed()
+}
+
+/// The items a diff adds or replaces.
+fn new_items(diff: &VectorDiff<Arc<TimelineItem>>) -> Vec<&Arc<TimelineItem>> {
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().collect(),
+        VectorDiff::PushBack { value }
+        | VectorDiff::PushFront { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => vec![value],
+        VectorDiff::Clear
+        | VectorDiff::PopBack
+        | VectorDiff::PopFront
+        | VectorDiff::Remove { .. }
+        | VectorDiff::Truncate { .. } => Vec::new(),
+    }
+}
+
+/// The event id of an item that started a thread.
+fn thread_root_of(item: &TimelineItem) -> Option<OwnedEventId> {
+    let event = item.as_event()?;
+    match event.content() {
+        TimelineItemContent::MsgLike(msg) if msg.thread_summary.is_some() => {
+            event.event_id().map(ToOwned::to_owned)
+        }
+        _ => None,
+    }
+}
+
+/// A new message or a notification; edits and redacted messages are neither.
+fn counts_towards_badge(event: &TimelineEvent) -> bool {
+    let raw = event.raw();
+    let redacted = raw
+        .get_field::<serde_json::Value>("unsigned")
+        .ok()
+        .flatten()
+        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some());
+    if redacted || matches!(extract_relation(raw), Some((RelationType::Replacement, _))) {
+        return false;
+    }
+    let is_message = raw
+        .get_field::<String>("type")
+        .ok()
+        .flatten()
+        .is_some_and(|kind| {
+            matches!(
+                kind.as_str(),
+                "m.room.message"
+                    | "m.room.encrypted"
+                    | "m.sticker"
+                    | "m.poll.start"
+                    | "m.poll.end"
+                    | "org.matrix.msc3381.poll.start"
+                    | "org.matrix.msc3381.poll.end"
+            )
+        });
+    is_message
+        || event.push_actions().is_some_and(|actions| {
+            actions
+                .iter()
+                .any(|action| action.should_notify() || action.is_highlight())
+        })
+}
+
+fn newer(a: Option<ReplyInfo>, b: ReplyInfo) -> ReplyInfo {
+    match a {
+        Some(a) if a.timestamp_ms > b.timestamp_ms => a,
+        _ => b,
+    }
+}
+
+struct Tracked {
+    cache: ThreadEventCache,
+    /// The newest reply seen in sync or the thread list.
+    latest: Option<ReplyInfo>,
+    /// Read up to here by a receipt sync has not echoed yet.
+    marked_ms: Option<u64>,
+}
+
+struct Watch {
+    room: Room,
+    room_cache: RoomEventCache,
+    /// Keeps the event cache's tasks alive.
+    _drop_handles: Arc<matrix_sdk::event_cache::EventCacheDropHandles>,
+    threads: BTreeMap<OwnedEventId, Tracked>,
+    /// Fires whenever the SDK updates the counts of a tracked thread. In a
+    /// mutex only because the streams are not `Sync`; it is never locked.
+    changes: Mutex<SelectAll<BoxStream<'static, ()>>>,
+    names: NameCache,
+    /// The reply the last receipt of [`Watch::clear_badge`] went to, so it is
+    /// not sent again while sync has not echoed it.
+    caught_up: Option<OwnedEventId>,
+}
+
+impl Watch {
+    async fn new(room: Room) -> Option<Self> {
+        let client = room.client();
+        let (room_cache, drop_handles) = match client.event_cache()?.room(room.room_id()).await {
+            Ok(cache) => cache,
+            Err(err) => {
+                warn!("watching the threads failed: {err:#}");
+                return None;
+            }
+        };
+        Some(Self {
+            names: NameCache::new(room.clone()),
+            room,
+            room_cache,
+            _drop_handles: drop_handles,
+            threads: BTreeMap::new(),
+            changes: Mutex::default(),
+            caught_up: None,
+        })
+    }
+
+    fn changes(&mut self) -> &mut SelectAll<BoxStream<'static, ()>> {
+        self.changes
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn track(&mut self, root: &EventId) -> Option<&mut Tracked> {
+        if !self.threads.contains_key(root) {
+            let client = self.room.client();
+            let thread = client.event_cache()?.thread(self.room.room_id(), root);
+            let cache = match thread.await {
+                Ok((cache, _)) => cache,
+                Err(err) => {
+                    warn!(%root, "watching a thread failed: {err:#}");
+                    return None;
+                }
+            };
+            match cache.subscribe_to_thread_info().await {
+                Ok(info) => self.changes().push(info.map(|_| ()).boxed()),
+                Err(err) => warn!(%root, "watching a thread failed: {err:#}"),
+            }
+            self.threads.insert(
+                root.to_owned(),
+                Tracked {
+                    cache,
+                    latest: None,
+                    marked_ms: None,
+                },
+            );
+        }
+        self.threads.get_mut(root)
+    }
+
+    async fn saw_reply(&mut self, root: &EventId, reply: ReplyInfo) {
+        if let Some(thread) = self.track(root).await {
+            thread.latest = Some(newer(thread.latest, reply));
+        }
+    }
+
+    fn reply_info(&self, event: &TimelineEvent) -> Option<ReplyInfo> {
+        Some(ReplyInfo {
+            timestamp_ms: event.timestamp()?.0.into(),
+            is_own: event.sender()? == self.room.own_user_id(),
+            is_mention: event
+                .push_actions()
+                .is_some_and(|actions| actions.iter().any(|action| action.is_highlight())),
+        })
+    }
+
+    /// The replies of a thread that are in the local store.
+    async fn stored_replies(&self, root: &EventId) -> Vec<ReplyInfo> {
+        let relations = self
+            .room_cache
+            .find_event_relations(root, Some(vec![RelationType::Thread]))
+            .await;
+        match relations {
+            Ok(events) => events.iter().filter_map(|e| self.reply_info(e)).collect(),
+            Err(err) => {
+                warn!(%root, "reading a thread failed: {err:#}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Time of the newest event our receipts in `thread` cover.
+    async fn receipt_time(&self, thread: &ReceiptThread) -> Option<u64> {
+        let own = self.room.own_user_id();
+        let mut newest = None;
+        for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+            let Ok(Some((event_id, receipt))) =
+                self.room.load_user_receipt(kind, thread, own).await
+            else {
+                continue;
+            };
+            let event = self.room_cache.find_event(&event_id).await.ok().flatten();
+            // Without the event, the time the receipt was sent is the best
+            // guess: it covers nothing that came later.
+            let time = event.and_then(|e| e.timestamp()).or(receipt.ts);
+            newest = newest.max(time.map(|time| u64::from(time.0)));
+        }
+        newest
+    }
+
+    /// Events our unthreaded and main-timeline receipts point at.
+    async fn room_receipt_targets(&self) -> HashSet<OwnedEventId> {
+        let own = self.room.own_user_id();
+        let mut targets = HashSet::new();
+        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+            for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+                if let Ok(Some((event_id, _))) =
+                    self.room.load_user_receipt(kind, &thread, own).await
+                {
+                    targets.insert(event_id);
+                }
+            }
+        }
+        targets
+    }
+
+    /// The SDK's count, which makes the badge of an encrypted room and part
+    /// of the badge of a room in the clear, has thread replies too, and the
+    /// receipts threads are read with do not move it. Once the whole room is
+    /// read, an unthreaded receipt on the newest counted reply clears it.
+    ///
+    /// Only receipts that came back from sync count here: something that is
+    /// merely assumed to be read must not end up marked as read.
+    async fn clear_badge(&mut self, kind: SendReceiptType) {
+        if self.read_entirely() {
+            return;
+        }
+        let events = match self.room_cache.events().await {
+            Ok(events) => events,
+            Err(err) => {
+                warn!("reading the room's events failed: {err:#}");
+                return;
+            }
+        };
+        let targets = self.room_receipt_targets().await;
+        let mut read_up_to = HashMap::new();
+        let mut seen = Vec::new();
+        let mut ids = Vec::new();
+        for event in events.iter().rev() {
+            let reply_read = match extract_thread_root(event.raw()) {
+                Some(root) => {
+                    if !read_up_to.contains_key(&root) {
+                        let time = self
+                            .receipt_time(&ReceiptThread::Thread(root.clone()))
+                            .await;
+                        read_up_to.insert(root.clone(), time);
+                    }
+                    let time = event.timestamp().map(|time| u64::from(time.0));
+                    Some(time.is_some() && read_up_to[&root] >= time)
+                }
+                None => None,
+            };
+            let event_id = event.event_id();
+            let badge_event = BadgeEvent {
+                is_receipt_target: event_id.is_some_and(|id| targets.contains(id)),
+                is_own: event.sender().as_deref() == Some(self.room.own_user_id()),
+                counts: counts_towards_badge(event),
+                reply_read,
+            };
+            ids.push(event_id.map(ToOwned::to_owned));
+            seen.push(badge_event);
+            // Nothing older matters.
+            if badge_event.is_receipt_target || badge_event.is_own {
+                break;
+            }
+        }
+        let Some(target) = catch_up_target(seen).and_then(|position| ids[position].clone()) else {
+            return;
+        };
+        if self.caught_up.as_ref() == Some(&target) {
+            return;
+        }
+        let sent = self
+            .room
+            .send_single_receipt(kind, ReceiptThread::Unthreaded, target.clone())
+            .await;
+        match sent {
+            Ok(()) => self.caught_up = Some(target),
+            Err(err) => warn!("marking the room as read failed: {err:#}"),
+        }
+    }
+
+    /// The SDK counts nothing unread in the room.
+    fn read_entirely(&self) -> bool {
+        self.room.num_unread_notifications() == 0 && self.room.num_unread_mentions() == 0
+    }
+
+    /// In a room in the clear that has been read entirely, the server's
+    /// counts that still say otherwise are out of date. Returns whether it
+    /// marked any.
+    fn mark_stale_server_counts(&self, stale: &room_state::StaleServerCounts) -> bool {
+        if self.room.encryption_state().is_encrypted() {
+            return false;
+        }
+        let server = room_state::server_counts(&self.room);
+        let client = room_state::client_counts(&self.room);
+        let Some(counts) = room_state::stale_after_reading(server, client) else {
+            return false;
+        };
+        stale.mark(self.room.room_id(), counts);
+        true
+    }
+
+    async fn mark_read(&mut self, root: &EventId) {
+        let stored = self.stored_replies(root).await;
+        if let Some(thread) = self.track(root).await {
+            let newest = stored.into_iter().chain(thread.latest);
+            thread.marked_ms = thread
+                .marked_ms
+                .max(newest.map(|reply| reply.timestamp_ms).max());
+        }
+    }
+
+    async fn unread_of(
+        &self,
+        root: &EventId,
+        thread: &Tracked,
+        unthreaded_ms: Option<u64>,
+    ) -> Option<ThreadUnread> {
+        let receipts = thread.cache.read_receipts().await.ok()?;
+        let counted = ReplyCounts {
+            messages: receipts.num_unread,
+            mentions: receipts.num_mentions,
+        };
+        let own_thread = self
+            .receipt_time(&ReceiptThread::Thread(root.to_owned()))
+            .await;
+        let read_up_to_ms = own_thread.max(unthreaded_ms).max(thread.marked_ms);
+        let mut latest = thread.latest;
+        let mut after_read = None;
+        if counted.messages > 0 {
+            let replies = self.stored_replies(root).await;
+            for reply in &replies {
+                latest = Some(newer(latest, *reply));
+            }
+            // Without any receipt of ours everything is after the read
+            // position; the SDK also counts the root message then, which is
+            // not a reply.
+            if !replies.is_empty() {
+                after_read = Some(count_replies_after(replies, read_up_to_ms.unwrap_or(0)));
+            }
+        }
+        thread_unread(ThreadReadState {
+            counted,
+            latest,
+            read_up_to_ms,
+            after_read,
+        })
+    }
+
+    async fn snapshot(
+        &mut self,
+        list: &ThreadListService,
+        previous: &RoomThreads,
+        loading: bool,
+        error: Option<&str>,
+    ) -> RoomThreads {
+        let items = list.items();
+        for item in &items {
+            let root = &item.root_event.event_id;
+            match &item.latest_event {
+                Some(latest) => {
+                    let reply = ReplyInfo {
+                        timestamp_ms: latest.timestamp.0.into(),
+                        is_own: latest.is_own,
+                        is_mention: false,
+                    };
+                    self.saw_reply(root, reply).await;
+                }
+                None => {
+                    self.track(root).await;
+                }
+            }
+        }
+
+        let unthreaded_ms = self.receipt_time(&ReceiptThread::Unthreaded).await;
+        let mut unread = HashMap::new();
+        for (root, thread) in &self.threads {
+            if let Some(state) = self.unread_of(root, thread, unthreaded_ms).await {
+                unread.insert(root.to_string(), state);
+            }
+        }
+
+        let mut entries = Vec::with_capacity(items.len());
+        for item in &items {
+            let mut entry = self.entry(item).await;
+            entry.unread = unread.get(&entry.root_event_id).copied();
+            entries.push(entry);
+        }
+        // Starting over empties the SDK's list for a moment; keep showing the
+        // old one.
+        if loading && entries.is_empty() {
+            entries = previous.list.clone();
+            for entry in &mut entries {
+                entry.unread = unread.get(&entry.root_event_id).copied();
+            }
+        }
+        sort_threads(&mut entries);
+
+        let list_state = match (error, list.pagination_state()) {
+            (Some(error), _) => ThreadListState::Failed(error.to_owned()),
+            (None, ThreadListPaginationState::Idle { end_reached }) if !loading => {
+                ThreadListState::Ready {
+                    has_more: !end_reached,
+                }
+            }
+            _ => ThreadListState::Loading,
+        };
+        RoomThreads {
+            unread,
+            list: entries,
+            list_state,
+        }
+    }
+
+    async fn name_of(&mut self, event: &ThreadListItemEvent) -> String {
+        if let TimelineDetails::Ready(profile) = &event.sender_profile
+            && let Some(name) = &profile.display_name
+        {
+            return name.clone();
+        }
+        self.names.resolve(&event.sender).await
+    }
+
+    async fn entry(&mut self, item: &ThreadListItem) -> ThreadListEntry {
+        let snippet = |event: &ThreadListItemEvent| {
+            event
+                .content
+                .as_ref()
+                .map_or_else(|| "Unsupported message".to_owned(), content_snippet)
+        };
+        let latest = match &item.latest_event {
+            Some(latest) => Some(ThreadReply {
+                sender: self.name_of(latest).await,
+                snippet: snippet(latest),
+            }),
+            None => None,
+        };
+        let last = item.latest_event.as_ref().unwrap_or(&item.root_event);
+        ThreadListEntry {
+            root_event_id: item.root_event.event_id.to_string(),
+            root_sender: self.name_of(&item.root_event).await,
+            root_snippet: snippet(&item.root_event),
+            reply_count: item.num_replies,
+            latest,
+            last_activity_ms: last.timestamp.0.into(),
+            unread: None,
+        }
+    }
+}

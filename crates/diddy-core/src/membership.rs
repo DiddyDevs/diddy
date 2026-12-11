@@ -1,8 +1,14 @@
 //! Plain data and rules for invites, joining, leaving, creating rooms and
 //! member lists. The commands that use them are in `service/membership.rs`.
 
+use std::collections::BTreeMap;
+
 use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::room::{JoinRule, JoinRuleSummary};
+use serde::{Deserialize, Serialize};
+
+use crate::senders::PowerTag;
 
 /// Power level from which a member counts as an administrator.
 pub const ADMIN_POWER: i64 = 100;
@@ -69,6 +75,81 @@ impl MemberRole {
     }
 }
 
+/// Where somebody stands in a room, as the member list filters it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Membership {
+    Joined,
+    Invited,
+    /// Left on their own.
+    Left,
+    /// Removed by somebody else.
+    Kicked,
+    Banned,
+}
+
+impl Membership {
+    /// The member list's filter menu, in order.
+    pub const ALL: [Self; 5] = [
+        Self::Joined,
+        Self::Invited,
+        Self::Left,
+        Self::Kicked,
+        Self::Banned,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Joined => "Joined",
+            Self::Invited => "Invited",
+            Self::Left => "Left",
+            Self::Kicked => "Kicked",
+            Self::Banned => "Banned",
+        }
+    }
+
+    /// From a member event: a leave sent by somebody else than the member is
+    /// a kick. `None` for knocks, which the member list does not show.
+    pub fn from_event(state: &MembershipState, sender: &str, member: &str) -> Option<Self> {
+        match state {
+            MembershipState::Join => Some(Self::Joined),
+            MembershipState::Invite => Some(Self::Invited),
+            MembershipState::Leave if sender == member => Some(Self::Left),
+            MembershipState::Leave => Some(Self::Kicked),
+            MembershipState::Ban => Some(Self::Banned),
+            _ => None,
+        }
+    }
+}
+
+/// The order of the member list within a power level (previous client's
+/// sort menu). Kept in the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberSort {
+    ZToA,
+    /// Latest membership change first.
+    Newest,
+    Oldest,
+    /// Last, because `serde(other)` must be; unknown values map here.
+    #[default]
+    #[serde(other)]
+    AToZ,
+}
+
+impl MemberSort {
+    /// The sort menu, in order.
+    pub const ALL: [Self; 4] = [Self::AToZ, Self::ZToA, Self::Newest, Self::Oldest];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AToZ => "A to Z",
+            Self::ZToA => "Z to A",
+            Self::Newest => "Newest",
+            Self::Oldest => "Oldest",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberSummary {
     pub user_id: String,
@@ -76,8 +157,13 @@ pub struct MemberSummary {
     pub avatar_url: Option<String>,
     /// [`CREATOR_POWER`] for room creators with unlimited power.
     pub power_level: i64,
-    /// Invited but not joined yet.
-    pub invited: bool,
+    pub membership: Membership,
+    /// When the membership last changed, in milliseconds since the Unix
+    /// epoch; unknown for invites seen from outside the room.
+    pub since: Option<u64>,
+    /// Announced itself as a bot in this room
+    /// ([`crate::senders::BOT_EVENT`]).
+    pub bot: bool,
 }
 
 impl MemberSummary {
@@ -99,7 +185,8 @@ impl MemberSummary {
     }
 }
 
-/// The joined and invited members of a room, in no particular order.
+/// The members of a room, in no particular order: the joined and invited
+/// ones, and for the member panel also those who left or were banned.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomMembers {
     pub members: Vec<MemberSummary>,
@@ -108,6 +195,9 @@ pub struct RoomMembers {
     /// The server could not be asked, so only the locally known members are
     /// listed.
     pub incomplete: bool,
+    /// The room's own names for power levels
+    /// ([`crate::senders::POWER_LEVEL_TAGS_EVENT`]).
+    pub power_tags: BTreeMap<i64, PowerTag>,
 }
 
 /// How somebody who is not in a room can get in.
@@ -195,6 +285,11 @@ impl LeaveWarning {
             }
             Self::InviteOnly => "This room is invite-only. You need a new invite to come back.",
         }
+    }
+
+    /// [`message`](Self::message) for leaving a space.
+    pub fn space_message(self) -> String {
+        self.message().replace("room", "space")
     }
 
     /// Whether leaving is likely irreversible.
@@ -347,9 +442,50 @@ pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String>
     Ok(local.to_owned())
 }
 
+/// What the user reads when the server rate-limits creating a chat, as the
+/// old client words it: the wait in whole minutes, rounded up, at least one.
+pub fn rate_limited_message(wait: Option<std::time::Duration>) -> String {
+    let minutes = wait.map_or(1, |wait| wait.as_secs().div_ceil(60).max(1));
+    format!("Server rate-limited your request for {minutes} minutes!")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_warnings_speak_of_the_space() {
+        assert_eq!(
+            LeaveWarning::LastAdminInviteOnly.space_message(),
+            "You are the only admin of this invite-only space. Nobody will be able to manage it, \
+             and you need a new invite to come back."
+        );
+        assert_eq!(
+            LeaveWarning::InviteOnly.space_message(),
+            "This space is invite-only. You need a new invite to come back."
+        );
+    }
+
+    #[test]
+    fn rate_limit_message_rounds_up_to_whole_minutes() {
+        use std::time::Duration;
+        assert_eq!(
+            rate_limited_message(None),
+            "Server rate-limited your request for 1 minutes!"
+        );
+        assert_eq!(
+            rate_limited_message(Some(Duration::from_secs(5))),
+            "Server rate-limited your request for 1 minutes!"
+        );
+        assert_eq!(
+            rate_limited_message(Some(Duration::from_secs(61))),
+            "Server rate-limited your request for 2 minutes!"
+        );
+        assert_eq!(
+            rate_limited_message(Some(Duration::from_secs(120))),
+            "Server rate-limited your request for 2 minutes!"
+        );
+    }
 
     #[test]
     fn roles_and_labels() {
@@ -372,13 +508,43 @@ mod tests {
     }
 
     #[test]
+    fn memberships_from_member_events() {
+        let alice = "@alice:example.org";
+        let admin = "@admin:example.org";
+        let of = |state, sender| Membership::from_event(&state, sender, alice);
+        assert_eq!(of(MembershipState::Join, alice), Some(Membership::Joined));
+        assert_eq!(
+            of(MembershipState::Invite, admin),
+            Some(Membership::Invited)
+        );
+        assert_eq!(of(MembershipState::Leave, alice), Some(Membership::Left));
+        assert_eq!(of(MembershipState::Leave, admin), Some(Membership::Kicked));
+        assert_eq!(of(MembershipState::Ban, admin), Some(Membership::Banned));
+        assert_eq!(of(MembershipState::Knock, alice), None);
+    }
+
+    #[test]
+    fn member_sort_survives_unknown_values() {
+        let sort: MemberSort = serde_json::from_str("\"newest\"").unwrap();
+        assert_eq!(sort, MemberSort::Newest);
+        let sort: MemberSort = serde_json::from_str("\"by_mood\"").unwrap();
+        assert_eq!(sort, MemberSort::AToZ);
+        assert_eq!(
+            serde_json::to_string(&MemberSort::AToZ).unwrap(),
+            "\"a_to_z\""
+        );
+    }
+
+    #[test]
     fn member_name_falls_back_to_the_local_part() {
         let mut member = MemberSummary {
             user_id: "@alice:example.org".into(),
             display_name: Some("Alice A.".into()),
             avatar_url: None,
             power_level: 0,
-            invited: false,
+            membership: Membership::Joined,
+            since: None,
+            bot: false,
         };
         assert_eq!(member.name(), "Alice A.");
         member.display_name = Some("  ".into());

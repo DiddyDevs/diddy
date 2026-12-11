@@ -14,8 +14,9 @@ mod text_input;
 mod toggle;
 mod tooltip;
 mod undo;
+mod unread_badge;
 
-pub use avatar::Avatar;
+pub use avatar::{Avatar, presence_color, status_icon};
 pub use button::{Button, ButtonVariant};
 pub use context_menu::ContextMenu;
 pub use icon::{Glyph, icon, icon_20};
@@ -23,10 +24,14 @@ pub use modal::Modal;
 pub use qr_code::qr_code;
 pub use segmented::SegmentedControl;
 pub use spinner::Spinner;
-pub use status_menu::{IdleTracker, StatusMenu, StatusMenuEvent};
+pub use status_menu::{
+    Account, IdleTracker, STATUS_OPTIONS, StatusMenu, StatusMenuEvent, account_subtitle,
+    panel_status,
+};
 pub use text_input::{InputEvent, TextInput};
 pub use toggle::Toggle;
 pub use tooltip::Tooltip;
+pub use unread_badge::unread_badge;
 
 use gpui::{App, Div, Styled, div};
 

@@ -2,7 +2,7 @@
 //! editor.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, SharedString, Window, div, px};
+use gpui::{AnyElement, ClipboardItem, Context, Entity, SharedString, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{self, Tone, button, card, error_line, fs, row, row_with, section, switch_row};
@@ -13,6 +13,8 @@ pub struct DeveloperState {
     event_type: Entity<TextInput>,
     /// The text of the event being read.
     shown: Option<Result<Option<String>, SharedString>>,
+    /// Why "Copy" could not read the access token.
+    token_error: Option<SharedString>,
 }
 
 impl DeveloperState {
@@ -36,11 +38,32 @@ impl DeveloperState {
         Self {
             event_type,
             shown: None,
+            token_error: None,
         }
     }
 }
 
 impl SettingsView {
+    fn copy_access_token(&mut self, cx: &mut Context<Self>) {
+        self.developer.token_error = None;
+        let token = self.state.read(cx).core().access_token();
+        cx.spawn(async move |this, cx| {
+            let token = token.await;
+            this.update(cx, |this, cx| {
+                match token {
+                    Ok(token) => cx.write_to_clipboard(ClipboardItem::new_string(token)),
+                    Err(e) => {
+                        this.developer.token_error =
+                            Some(format!("The access token could not be read: {e:#}").into())
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn read_account_data(&mut self, cx: &mut Context<Self>) {
         let event_type = self.developer.event_type.read(cx).value().trim().to_owned();
         if event_type.is_empty() {
@@ -64,20 +87,36 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let s = prefs::current(cx);
-        let mut sections = vec![section(
-            "Options",
-            vec![card(
-                cx,
-                vec![switch_row(
-                    cx,
-                    "developer-tools",
-                    "Enable Developer Tools",
-                    None,
-                    s.developer_tools,
-                    |v, _, cx| prefs::edit(cx, |s| s.developer_tools = v),
-                )],
-            )],
+        let mut options = vec![switch_row(
+            cx,
+            "developer-tools",
+            "Enable Developer Tools",
+            None,
+            s.developer_tools,
+            |v, _, cx| prefs::edit(cx, |s| s.developer_tools = v),
         )];
+        if s.developer_tools {
+            let copy = kit::pill(
+                cx,
+                "copy-access-token",
+                "Copy",
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| this.copy_access_token(cx)),
+            )
+            .into_any_element();
+            let description = Some("Copy access token to clipboard.".into());
+            options.push(match &self.developer.token_error {
+                Some(error) => row_with(
+                    cx,
+                    "Access Token",
+                    description,
+                    Some(copy),
+                    error_line(cx, error.clone()),
+                ),
+                None => row(cx, "Access Token", description, Some(copy)),
+            });
+        }
+        let mut sections = vec![section("Options", vec![card(cx, options)])];
         if s.developer_tools {
             let read = button(
                 cx,

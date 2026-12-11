@@ -53,7 +53,7 @@ fn the_scan_asks_for_one_sender_and_takes_the_newest_profile() {
     ]);
 
     let found = run(&server, async |client| {
-        let room = options_rooms(&client).remove(0);
+        let room = options_rooms(&client, &[]).remove(0);
         scan_profile(&room, user_id!("@alice:mock")).await.unwrap()
     });
 
@@ -62,6 +62,21 @@ fn the_scan_asks_for_one_sender_and_takes_the_newest_profile() {
     let filter = server.filters().pop().expect("history was asked for");
     assert_eq!(filter["types"], json!([PROFILE_EVENT, "m.room.encrypted"]));
     assert_eq!(filter["senders"], json!([ALICE]));
+}
+
+#[test]
+fn rooms_in_message_mode_count_as_options_rooms() {
+    let server = MockServer::start(RoomKind {
+        unnamed: true,
+        ..RoomKind::default()
+    });
+    let (plain, light) = run(&server, async |client| {
+        (
+            options_rooms(&client, &[]).len(),
+            options_rooms(&client, &[ROOM.to_owned()]).len(),
+        )
+    });
+    assert_eq!((plain, light), (0, 1));
 }
 
 #[test]
@@ -75,7 +90,7 @@ fn a_profile_written_for_somebody_else_is_ignored() {
         json!({"v": 1, "bio": "forged", KEY_FIELD: ME}),
     )]);
     let found = run(&server, async |client| {
-        let room = options_rooms(&client).remove(0);
+        let room = options_rooms(&client, &[]).remove(0);
         scan_profile(&room, user_id!("@me:mock")).await.unwrap()
     });
     assert!(found.is_none());
@@ -181,7 +196,7 @@ fn a_new_options_room_is_private_marked_and_tagged() {
 /// Writes a small profile of `@me:mock` into the options room.
 fn write(server: &MockServer) {
     run(server, async |client| {
-        let room = options_rooms(&client).remove(0);
+        let room = options_rooms(&client, &[]).remove(0);
         write_to_room(&client, &room, ME, &json!({"v": 1, "bio": "hi"}))
             .await
             .unwrap();
@@ -248,6 +263,8 @@ struct RoomKind {
     encrypted: bool,
     unmarked: bool,
     forbid_state: bool,
+    /// Neither named nor tagged like an options room.
+    unnamed: bool,
 }
 
 #[derive(Default)]
@@ -448,14 +465,16 @@ fn sync_response(kind: RoomKind) -> Value {
         ),
         member(ME),
         member(ALICE),
-        event(
+    ];
+    if !kind.unnamed {
+        state.push(event(
             "m.room.name",
             ME,
             Some(""),
             2,
             json!({"name": OPTIONS_ROOM_NAME}),
-        ),
-    ];
+        ));
+    }
     if kind.encrypted {
         state.push(event(
             "m.room.encryption",

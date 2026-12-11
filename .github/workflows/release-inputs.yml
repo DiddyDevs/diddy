@@ -1,0 +1,110 @@
+name: Release inputs
+
+# Everything the platform builds of a release share, made once on Linux and kept as one workflow
+# artifact (`release-inputs`), which each build unpacks over its checkout:
+#
+#   Cargo.toml, Cargo.lock        with the version of the release (`cargo xtask set-version`)
+#   THIRD_PARTY_NOTICES.md        `cargo xtask notices` (crates/xtask/src/notices.rs)
+#   packaging/windows/diddy.ico   packaging/windows/make-icon.sh (librsvg is one apt install here)
+#
+# ci.yml runs it too, so that a dependency whose license cannot be written down fails the pull
+# request, not the release.
+#
+# The notices name the commit they were made from (AGPL: where to get the source). They are not
+# committed: they would go stale with every Cargo.lock change. Locally: `cargo install --locked
+# cargo-about@<version below>`, then `cargo xtask notices`.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build; empty means the one of the calling workflow
+        type: string
+        default: ''
+      version:
+        description: Version of the release, written into Cargo.toml and Cargo.lock; empty keeps it
+        type: string
+        default: ''
+      artifact:
+        description: Name of the artifact, unique within the run
+        type: string
+        default: release-inputs
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  inputs:
+    name: Version, notices and icon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # The xtask build that release.yml's plan job saves on main.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: xtask
+          save-if: false
+
+      # cargo-about from its GitHub release. The SHA-256 is the release's asset digest. Signed in
+      # (gh with the job's token) and retried on any error: anonymous release downloads from the
+      # runners sometimes get a 403, which curl's --retry does not retry.
+      - name: Install cargo-about and librsvg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_ABOUT_VERSION: 0.9.3
+          CARGO_ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+        run: |
+          set -euo pipefail
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends librsvg2-bin
+          dir="$RUNNER_TEMP/cargo-about"
+          name="cargo-about-$CARGO_ABOUT_VERSION-x86_64-unknown-linux-musl"
+          mkdir -p "$dir"
+          for attempt in 1 2 3 4 5; do
+            gh release download "$CARGO_ABOUT_VERSION" --repo EmbarkStudios/cargo-about \
+              --pattern "$name.tar.gz" --dir "$dir" --clobber && break
+            [ "$attempt" = 5 ] && exit 1
+            echo "::warning::Download of cargo-about failed (attempt $attempt)."
+            sleep $((attempt * 10))
+          done
+          echo "$CARGO_ABOUT_SHA256  $dir/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/$name.tar.gz" -C "$dir" "$name/cargo-about"
+          install -D -m 0755 "$dir/$name/cargo-about" "$RUNNER_TEMP/bin/cargo-about"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Set the version
+        if: inputs.version != ''
+        run: cargo run --quiet --profile ci --package xtask -- set-version "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+
+      # Downloads the license files of the prebuilt libwebrtc and, through `cargo metadata`,
+      # the sources of every dependency. Compiles nothing but xtask.
+      - name: Write the notices
+        run: cargo run --quiet --profile ci --package xtask -- notices THIRD_PARTY_NOTICES.md
+
+      - name: Make the Windows icon
+        run: packaging/windows/make-icon.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: |
+            Cargo.toml
+            Cargo.lock
+            THIRD_PARTY_NOTICES.md
+            packaging/windows/diddy.ico
+          if-no-files-found: error
+          retention-days: 7

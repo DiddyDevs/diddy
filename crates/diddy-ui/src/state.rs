@@ -1,21 +1,26 @@
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use diddy_core::accounts::keep_in_background;
 use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
     ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
     InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary,
-    SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, UserProfile,
+    RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, UserProfile,
     VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
-use gpui::{App, Entity, EventEmitter, Global};
+use gpui::{App, Entity, EventEmitter, Global, Task};
 
 use crate::audio::{AppSound, Audio};
 use crate::call_state::{self, CallUiState};
+use crate::components::IdleTracker;
 use crate::desktop;
-use crate::rail::{self, RailSelection};
+use crate::idle;
+use crate::rail::{self, RailSelection, RailView, Unread};
+use crate::search_model::SearchScope;
 use crate::views::update_banner::Updates;
 
 /// A page shown in place of the selected room.
@@ -23,13 +28,31 @@ use crate::views::update_banner::Updates;
 pub enum Page {
     /// The public room directory.
     Explore,
+    /// Starting a direct chat, behind "New Message".
+    CreateChat,
     /// Everything a space lists, joined or not (its ID).
     Lobby(String),
+    /// The Inbox's pages (see [`rail::INBOX_PAGES`]).
+    Notifications,
+    Invites,
+    Saved,
+    /// Message search, over the rooms the scope stands for.
+    MessageSearch(SearchScope),
 }
 
 pub struct GlobalAppState(pub Entity<AppState>);
 
 impl Global for GlobalAppState {}
+
+/// An event some view asked to show, see [`AppState::open_event`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventTarget {
+    pub room_id: String,
+    pub event_id: String,
+    /// Tells a new request apart from one already handled, also for the same
+    /// event.
+    pub seq: u64,
+}
 
 pub struct AppState {
     core: Core,
@@ -42,20 +65,33 @@ pub struct AppState {
     pub profiles: HashMap<String, Arc<UserProfile>>,
     /// When each profile was last asked for, so rendering does not ask again.
     profile_requests: HashMap<String, Instant>,
+    /// Direct-chat partners whose presence has been asked for this session.
+    presence_requests: HashSet<String>,
     /// MXC URI of the user's own avatar, fetched after signing in.
     pub own_avatar_url: Option<String>,
     pub selected_room: Option<String>,
+    /// The latest request to show an event (search results, notifications,
+    /// pins…); the timeline opens its room at it. See [`AppState::open_event`].
+    pub event_target: Option<EventTarget>,
+    /// A space opened as a room by its "Event Timeline" (developer tools).
+    /// Spaces are not in [`Self::rooms`], so it keeps its own summary.
+    space_room: Option<RoomSummary>,
     pub session_expired: bool,
     pub spaces: Vec<SpaceSummary>,
+    /// The rail's order and folders as stored (`in.cinny.spaces`); see
+    /// [`crate::space_order::rail_items`].
+    pub space_order: Vec<diddy_core::space_order::RailItem>,
     /// Entry of the space rail; kept for the whole session.
     pub rail: RailSelection,
-    /// Sub-spaces the user folded in the room list.
-    pub collapsed_spaces: HashSet<String>,
+    /// What each rail entry showed when the user last left it.
+    rail_views: HashMap<RailSelection, RailView>,
     /// A room we created and want to select as soon as it shows up in `rooms`.
     pending_room: Option<String>,
     /// Whether the rail should also move to where that room is listed.
     reveal_pending: bool,
     pub invites: Vec<InviteSummary>,
+    /// Rooms where someone else is typing right now.
+    pub typing_rooms: HashSet<String>,
     /// Whether the invitations of this session have arrived once; only later
     /// ones are news.
     invites_loaded: bool,
@@ -65,6 +101,10 @@ pub struct AppState {
     /// What covers the room, if anything. Selecting a room or a rail entry
     /// closes it.
     pub page: Option<Page>,
+    /// The Inbox page shown last, which the Inbox tile opens again.
+    last_inbox_page: Option<Page>,
+    /// What Explore shows: Featured or a server's directory.
+    pub explore: crate::explore_model::ExploreTarget,
     pub encryption: EncryptionStatus,
     /// Verification flows in the order they started, finished ones included
     /// until the user closes their dialog.
@@ -72,21 +112,120 @@ pub struct AppState {
     /// Closed flows; late events for them must not reopen the dialog.
     dismissed_verifications: HashSet<String>,
     window_focused: bool,
+    idle: IdleTracker,
     pub(crate) updates: Updates,
     pub calls: CallUiState,
     /// The account's notification rules; `None` until the core reports them.
     pub notification_defaults: Option<NotificationDefaults>,
-    /// Counts account switches; the event pump of a replaced core stops, and
-    /// views that keep per-account state start over when it changes.
+    /// Counts account switches; views that keep per-account state start
+    /// over when it changes.
     core_generation: u64,
+    /// Number of the core on screen. Every core's events carry the number
+    /// it was started with: they reach `apply` while that core is on screen,
+    /// [`Self::apply_background`] while it runs in the background, and the
+    /// pump of a core that is neither stops.
+    core_serial: u64,
+    /// The number the next core started gets.
+    next_serial: u64,
+    /// The other signed-in accounts, syncing in the background (#67).
+    background: Vec<BackgroundSession>,
     /// The account switched to last; `None` for the one opened on start.
     pub switched_account: Option<ConnectionProfile>,
+    /// The threads of the open room, with that room's id.
+    threads: Option<(String, Rc<RoomThreads>)>,
 }
 
-/// Whether `now` has an invitation that `before` did not.
-fn has_new_invite(before: &[InviteSummary], now: &[InviteSummary]) -> bool {
+/// How many invitations `now` has that `before` did not.
+/// A space as the room it also is, for its "Event Timeline".
+fn space_as_room(space: &SpaceSummary) -> RoomSummary {
+    RoomSummary {
+        id: space.id.clone(),
+        name: space.name.clone(),
+        avatar_url: space.avatar_url.clone(),
+        ..RoomSummary::default()
+    }
+}
+
+fn new_invite_count(before: &[InviteSummary], now: &[InviteSummary]) -> usize {
     now.iter()
-        .any(|invite| before.iter().all(|old| old.room_id != invite.room_id))
+        .filter(|invite| before.iter().all(|old| old.room_id != invite.room_id))
+        .count()
+}
+
+/// What the UI keeps of an account that syncs in the background (#67): what
+/// its badges, notifications and incoming calls need, and the state the
+/// screen shows at once when the account is switched to.
+pub struct BackgroundSession {
+    serial: u64,
+    core: Core,
+    /// The account's name in the connection list, for while it is not
+    /// signed in.
+    name: String,
+    session: SessionState,
+    sync: SyncState,
+    rooms: Vec<RoomSummary>,
+    spaces: Vec<SpaceSummary>,
+    invites: Vec<InviteSummary>,
+    invites_loaded: bool,
+    left_rooms: Vec<LeftRoomSummary>,
+    encryption: EncryptionStatus,
+    own_presence: PresenceSettings,
+    notification_defaults: Option<NotificationDefaults>,
+    session_expired: bool,
+    calls: CallUiState,
+}
+
+impl BackgroundSession {
+    fn new(serial: u64, core: Core, name: String) -> Self {
+        Self {
+            serial,
+            core,
+            name,
+            session: SessionState::Restoring,
+            sync: SyncState::Idle,
+            rooms: Vec::new(),
+            spaces: Vec::new(),
+            invites: Vec::new(),
+            invites_loaded: false,
+            left_rooms: Vec::new(),
+            encryption: EncryptionStatus::default(),
+            own_presence: PresenceSettings::default(),
+            notification_defaults: None,
+            session_expired: false,
+            calls: CallUiState::default(),
+        }
+    }
+
+    pub fn account_id(&self) -> String {
+        self.core.account_id()
+    }
+
+    /// How notifications name the account: its Matrix ID once signed in.
+    pub fn label(&self) -> &str {
+        match &self.session {
+            SessionState::LoggedIn { user_id, .. } => user_id,
+            _ => &self.name,
+        }
+    }
+
+    pub fn unread(&self) -> Unread {
+        Unread::of_rooms(&self.rooms)
+    }
+
+    /// Whether its alerts may sound: signed in and not under Do Not Disturb
+    /// or with notifications off.
+    fn alerts_allowed(&self) -> bool {
+        !self.session_expired && self.core.call_alerts_allowed()
+    }
+}
+
+/// Title and body of the system notification for `count` new invitations,
+/// worded like the previous client's.
+fn invite_notification(count: usize) -> (String, String) {
+    (
+        "Invitation".to_owned(),
+        format!("You have {count} new invitation request."),
+    )
 }
 
 /// Timeline and typing events are forwarded as they come, so the timeline view
@@ -102,6 +241,7 @@ impl AppState {
     ) -> Self {
         Self::pump_events(events, 0, cx);
         Self::restore(&core, cx);
+        Self::start_background_accounts(&core, cx);
 
         Self {
             core,
@@ -112,52 +252,235 @@ impl AppState {
             own_presence: PresenceSettings::default(),
             profiles: HashMap::new(),
             profile_requests: HashMap::new(),
+            presence_requests: HashSet::new(),
             own_avatar_url: None,
             selected_room: None,
+            space_room: None,
             session_expired: false,
             spaces: Vec::new(),
+            space_order: Vec::new(),
             rail: RailSelection::default(),
-            collapsed_spaces: HashSet::new(),
+            rail_views: HashMap::new(),
             pending_room: None,
             reveal_pending: false,
+            event_target: None,
             invites: Vec::new(),
+            typing_rooms: HashSet::new(),
             invites_loaded: false,
             left_rooms: Vec::new(),
             show_members: false,
             page: None,
+            last_inbox_page: None,
+            explore: Default::default(),
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
             window_focused: false,
+            idle: IdleTracker::new(idle::idle_after(), Instant::now()),
             updates: Updates::default(),
             calls: CallUiState::default(),
             notification_defaults: None,
             core_generation: 0,
+            core_serial: 0,
+            next_serial: 1,
+            background: Vec::new(),
             switched_account: None,
+            threads: None,
         }
     }
 
-    /// Applies the core's events until the core is replaced.
+    /// Applies the events of the core numbered `serial` as long as it is on
+    /// screen or in the background.
     fn pump_events(
         events: async_channel::Receiver<CoreEvent>,
-        generation: u64,
+        serial: u64,
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
-                let current = this.update(cx, |state, cx| {
-                    let current = state.core_generation == generation;
-                    if current {
-                        state.apply(event, cx);
-                    }
-                    current
-                });
-                if !matches!(current, Ok(true)) {
+                let alive = this.update(cx, |state, cx| state.route(serial, event, cx));
+                if !matches!(alive, Ok(true)) {
                     break;
                 }
             }
         })
         .detach();
+    }
+
+    /// Hands an event to the screen or to the background account whose core
+    /// sent it. `false` once that core is neither.
+    fn route(&mut self, serial: u64, event: CoreEvent, cx: &mut Context<Self>) -> bool {
+        if serial == self.core_serial {
+            self.apply(event, cx);
+            true
+        } else if let Some(index) = self.background.iter().position(|a| a.serial == serial) {
+            self.apply_background(index, event, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn take_serial(&mut self) -> u64 {
+        let serial = self.next_serial;
+        self.next_serial += 1;
+        serial
+    }
+
+    /// Starts the other signed-in accounts in the background (#67).
+    fn start_background_accounts(core: &Core, cx: &mut Context<Self>) {
+        let list = core.connection_profiles();
+        cx.spawn(async move |this, cx| {
+            let profiles = match list.await {
+                Ok(profiles) => profiles,
+                Err(err) => {
+                    tracing::warn!("listing the accounts failed: {err:#}");
+                    return;
+                }
+            };
+            for id in diddy_core::accounts::background_ids(&profiles) {
+                let name = profiles
+                    .iter()
+                    .find(|profile| profile.id == id)
+                    .map(|profile| profile.name.clone())
+                    .unwrap_or_default();
+                let Ok(open) = this.update(cx, |state, _| state.core.open_in_background(id)) else {
+                    return;
+                };
+                match open.await {
+                    Ok(opened) => {
+                        if this
+                            .update(cx, |state, cx| state.add_background(opened, name, cx))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!("starting an account in the background failed: {err:#}")
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Adopts a core started by [`Core::open_in_background`] and restores its
+    /// session, unless the account is on screen or running already by now.
+    fn add_background(
+        &mut self,
+        opened: diddy_core::BackgroundAccount,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let id = opened.core.account_id();
+        if id == self.core.account_id()
+            || self.background.iter().any(|a| a.account_id() == id)
+            || !keep_in_background(self.background.len())
+        {
+            return;
+        }
+        tracing::info!(account = id, "syncing an account in the background");
+        let serial = self.take_serial();
+        let core = opened.core;
+        crate::apply_settings_to_core(&core, &crate::settings::current(cx));
+        core.set_update_checks(false);
+        Self::pump_events(opened.events, serial, cx);
+        Self::restore(&core, cx);
+        self.background
+            .push(BackgroundSession::new(serial, core, name));
+        cx.notify();
+    }
+
+    /// The accounts syncing in the background.
+    pub fn background_accounts(&self) -> &[BackgroundSession] {
+        &self.background
+    }
+
+    /// What is unread in the account `id` while it is in the background.
+    pub fn account_unread(&self, id: &str) -> Option<Unread> {
+        self.background
+            .iter()
+            .find(|account| account.account_id() == id)
+            .map(BackgroundSession::unread)
+    }
+
+    /// Pushes the settings the cores enforce to every account's core; only
+    /// the one on screen checks for updates.
+    pub(crate) fn apply_settings_to_cores(&self, settings: &diddy_core::settings::Settings) {
+        crate::apply_settings_to_core(&self.core, settings);
+        for account in &self.background {
+            crate::apply_settings_to_core(&account.core, settings);
+            account.core.set_update_checks(false);
+        }
+    }
+
+    /// Opens the account `id` in place of the one on screen. The one on
+    /// screen goes on syncing in the background while there is room there;
+    /// an account already running there is shown at once.
+    pub fn open_account(&mut self, id: String, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
+        let running = self
+            .background
+            .iter()
+            .find(|account| account.account_id() == id)
+            .map(|account| account.core.clone());
+        let others = self.background.len() - usize::from(running.is_some());
+        let switch = self
+            .core
+            .switch_account(id, running, keep_in_background(others));
+        cx.spawn(async move |this, cx| {
+            let switched = switch.await?;
+            this.update(cx, |state, cx| state.switch_account(switched, cx))?;
+            Ok(())
+        })
+    }
+
+    /// Opens the account `id` and then, as a click on one of its
+    /// notifications asks, the room `room_id` or (`None`) its invitations.
+    pub fn open_account_at(&mut self, id: String, room_id: Option<String>, cx: &mut Context<Self>) {
+        let open = self.open_account(id, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = open.await {
+                tracing::warn!("opening the account of a notification failed: {err:#}");
+                return;
+            }
+            this.update(cx, |state, cx| match room_id {
+                Some(room_id) => state.select_room_when_available(room_id, cx),
+                None => {
+                    if !state.invites.is_empty() {
+                        state.open_inbox(Some(Page::Invites), cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Deletes the account `id` (see [`Core::remove_account`]), stopping
+    /// it first if it runs in the background.
+    pub fn remove_account(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<()>> {
+        let stopped = self
+            .background
+            .iter()
+            .position(|account| account.account_id() == id)
+            .map(|index| self.background.remove(index).core);
+        let core = self.core.clone();
+        cx.notify();
+        cx.background_spawn(async move {
+            if let Some(stopped) = stopped {
+                if let Err(err) = stopped.shut_down().await {
+                    tracing::warn!("stopping the account before deleting it failed: {err:#}");
+                }
+                // Its client must be gone before its stores are deleted.
+                drop(stopped);
+            }
+            core.remove_account(id).await
+        })
     }
 
     fn restore(core: &Core, cx: &mut Context<Self>) {
@@ -169,27 +492,222 @@ impl AppState {
         .detach();
     }
 
-    /// Replaces the core with the one of another account (see
-    /// [`Core::switch_account`], which already stopped the old one) and
-    /// restores that account's session. Everything of the old account is
-    /// cleared the way signing out clears it.
-    pub fn switch_account(&mut self, switched: SwitchedAccount, cx: &mut Context<Self>) {
+    /// Puts the core of another account on screen (see
+    /// [`Core::switch_account`]). The account left goes to the background
+    /// with its state if its core keeps running there. An account that ran
+    /// in the background shows the state kept for it; any other restores
+    /// its session. Everything of the old account is cleared from the screen
+    /// the way signing out clears it.
+    fn switch_account(&mut self, switched: SwitchedAccount, cx: &mut Context<Self>) {
         let SwitchedAccount {
             core,
             events,
             profile,
+            left_running,
         } = switched;
+        let promoted = self
+            .background
+            .iter()
+            .position(|account| account.account_id() == profile.id)
+            .map(|index| self.background.remove(index));
+        let old_core = std::mem::replace(&mut self.core, core);
+        if left_running {
+            let left = self.take_for_background(old_core);
+            self.background.push(left);
+        }
         self.core_generation += 1;
-        self.core = core;
         self.switched_account = Some(profile);
         self.rooms.clear();
         self.session_expired = false;
         self.apply(CoreEvent::Session(SessionState::Restoring), cx);
-        crate::apply_settings_to_core(&self.core, &crate::settings::current(cx));
+        self.apply_settings_to_cores(&crate::settings::current(cx));
         self.core
             .initialize_call_devices(crate::settings::current(cx).call_devices);
-        Self::pump_events(events, self.core_generation, cx);
-        Self::restore(&self.core, cx);
+        match (events, promoted) {
+            (None, Some(account)) => {
+                self.core_serial = account.serial;
+                self.show_background(account, cx);
+            }
+            (events, _) => {
+                // A fresh core; a stale background entry of the account, if
+                // any, is dropped with its core.
+                self.core_serial = self.take_serial();
+                match events {
+                    Some(events) => Self::pump_events(events, self.core_serial, cx),
+                    None => tracing::warn!("switched to a running core that was not known"),
+                }
+                Self::restore(&self.core, cx);
+            }
+        }
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    /// Moves what the screen shows of the account on screen into a
+    /// background entry for its core `core`, which goes on running.
+    fn take_for_background(&mut self, core: Core) -> BackgroundSession {
+        let name = self.own_user_id().unwrap_or_default().to_owned();
+        let mut account = BackgroundSession::new(self.core_serial, core, name);
+        account.session = std::mem::replace(&mut self.session, SessionState::Restoring);
+        account.sync = std::mem::replace(&mut self.sync, SyncState::Idle);
+        account.rooms = std::mem::take(&mut self.rooms);
+        account.spaces = std::mem::take(&mut self.spaces);
+        account.invites = std::mem::take(&mut self.invites);
+        account.invites_loaded = self.invites_loaded;
+        account.left_rooms = std::mem::take(&mut self.left_rooms);
+        account.encryption = std::mem::take(&mut self.encryption);
+        account.own_presence = std::mem::take(&mut self.own_presence);
+        account.notification_defaults = self.notification_defaults.take();
+        account.session_expired = self.session_expired;
+        account.calls = std::mem::take(&mut self.calls);
+        account
+    }
+
+    /// Shows the state kept for an account that ran in the background, as
+    /// if its core had just reported it.
+    fn show_background(&mut self, account: BackgroundSession, cx: &mut Context<Self>) {
+        let BackgroundSession {
+            session,
+            sync,
+            rooms,
+            spaces,
+            invites,
+            invites_loaded,
+            left_rooms,
+            encryption,
+            own_presence,
+            notification_defaults,
+            session_expired,
+            calls,
+            ..
+        } = account;
+        self.apply(CoreEvent::Session(session), cx);
+        self.apply(CoreEvent::Sync(sync), cx);
+        self.apply(CoreEvent::Encryption(encryption), cx);
+        self.apply(CoreEvent::OwnPresence(own_presence), cx);
+        if let Some(defaults) = notification_defaults {
+            self.apply(CoreEvent::NotificationDefaults(defaults), cx);
+        }
+        self.apply(CoreEvent::Spaces(spaces), cx);
+        // Not yet reported: the first report must not count as news.
+        if invites_loaded {
+            self.apply(CoreEvent::Invites(invites), cx);
+        }
+        self.apply(CoreEvent::LeftRooms(left_rooms), cx);
+        self.apply(CoreEvent::Rooms(rooms), cx);
+        if session_expired {
+            self.apply(CoreEvent::SessionExpired, cx);
+        }
+        self.calls = calls;
+        self.sync_ringing(cx);
+    }
+
+    /// Applies an event of the background account at `index`: it keeps the
+    /// state for the badges and for switching, and tells about messages,
+    /// invitations and calls with the account named.
+    fn apply_background(&mut self, index: usize, event: CoreEvent, cx: &mut Context<Self>) {
+        let account = &mut self.background[index];
+        match event {
+            CoreEvent::Session(session) => {
+                if matches!(session, SessionState::LoggedIn { .. }) {
+                    account.session_expired = false;
+                } else {
+                    account.sync = SyncState::Idle;
+                    account.rooms.clear();
+                    account.spaces.clear();
+                    account.invites.clear();
+                    account.invites_loaded = false;
+                    account.left_rooms.clear();
+                    account.encryption = EncryptionStatus::default();
+                    account.own_presence = PresenceSettings::default();
+                    account.notification_defaults = None;
+                    account.calls = CallUiState::default();
+                }
+                account.session = session;
+                self.sync_ringing(cx);
+            }
+            CoreEvent::Rooms(rooms) => account.rooms = rooms,
+            CoreEvent::Invites(invites) => {
+                let new = new_invite_count(&account.invites, &invites);
+                if account.invites_loaded && new > 0 && account.alerts_allowed() {
+                    let (title, body) = invite_notification(new);
+                    let title = desktop::naming_account(&title, account.label());
+                    desktop::show_invite_notification(&account.account_id(), title, body, cx);
+                    if let Some(audio) = cx.try_global::<Audio>() {
+                        audio.player.play(AppSound::Invitation);
+                    }
+                } else if invites.len() < account.invites.len() {
+                    desktop::dismiss_invite_notification(&account.account_id(), cx);
+                }
+                account.invites_loaded = true;
+                account.invites = invites;
+            }
+            CoreEvent::SessionExpired => {
+                account.session_expired = true;
+                self.sync_ringing(cx);
+            }
+            CoreEvent::Call(event) => {
+                // No call of its own runs in the background, so no sounds.
+                account.calls.apply(event);
+                self.sync_ringing(cx);
+                return;
+            }
+            CoreEvent::IncomingCall(call) => {
+                if !account.session_expired && account.core.notifications_allowed_in(&call.room_id)
+                {
+                    announce_incoming_call(&account.account_id(), Some(account.label()), &call, cx);
+                }
+                account.calls.add_incoming(call);
+                self.sync_ringing(cx);
+            }
+            CoreEvent::IncomingCallEnded { room_id } => {
+                account.calls.end_incoming(&room_id);
+                self.sync_ringing(cx);
+            }
+            CoreEvent::Notification {
+                room_id,
+                title,
+                body,
+                is_highlight,
+                ..
+            } => {
+                if !account.session_expired && account.core.notifications_allowed_in(&room_id) {
+                    let title = desktop::naming_account(&title, account.label());
+                    desktop::show_notification(&account.account_id(), room_id, title, body, cx);
+                    play_message_sound(is_highlight, cx);
+                }
+                return;
+            }
+            CoreEvent::Sync(sync) => {
+                account.sync = sync;
+                return;
+            }
+            CoreEvent::Spaces(spaces) => {
+                account.spaces = spaces;
+                return;
+            }
+            CoreEvent::LeftRooms(left_rooms) => {
+                account.left_rooms = left_rooms;
+                return;
+            }
+            CoreEvent::Encryption(status) => {
+                account.encryption = status;
+                return;
+            }
+            CoreEvent::OwnPresence(settings) => {
+                account.own_presence = settings;
+                // Do Not Disturb silences a call that is ringing.
+                self.sync_ringing(cx);
+                return;
+            }
+            CoreEvent::NotificationDefaults(defaults) => {
+                account.notification_defaults = Some(defaults);
+                return;
+            }
+            // Only the screen shows these; they are asked for again there.
+            _ => return,
+        }
+        cx.notify();
     }
 
     /// Changes with every account switch.
@@ -243,16 +761,78 @@ impl AppState {
         .detach();
     }
 
+    /// Asks once for the presence of every new direct-chat partner, for the
+    /// badge on their avatar in the room list. Updates arrive as presence
+    /// events afterwards.
+    fn request_dm_presence(&mut self, cx: &mut Context<Self>) {
+        let new: Vec<String> = rail::dm_presence_to_request(&self.rooms, &self.presence_requests)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for user_id in new {
+            self.presence_requests.insert(user_id.clone());
+            let request = self.core.request_presence(user_id);
+            cx.background_spawn(async move {
+                // Common: many servers do not share presence.
+                if let Err(err) = request.await {
+                    tracing::debug!("no presence: {err:#}");
+                }
+            })
+            .detach();
+        }
+    }
+
     pub fn selected_room(&self) -> Option<&RoomSummary> {
         let id = self.selected_room.as_ref()?;
-        self.rooms.iter().find(|room| &room.id == id)
+        self.rooms
+            .iter()
+            .find(|room| &room.id == id)
+            .or_else(|| self.space_room.as_ref().filter(|room| &room.id == id))
+    }
+
+    /// Shows the timeline of a space like a room's, for developer tools.
+    pub fn open_space_timeline(&mut self, space_id: String, cx: &mut Context<Self>) {
+        let Some(space) = self.spaces.iter().find(|space| space.id == space_id) else {
+            return;
+        };
+        self.space_room = Some(space_as_room(space));
+        self.select_room(space_id, cx);
+    }
+
+    /// Which threads of `room_id` are unread, and its thread list. `None`
+    /// until the core has reported them.
+    pub fn threads_of(&self, room_id: &str) -> Option<Rc<RoomThreads>> {
+        self.threads
+            .as_ref()
+            .filter(|(id, _)| id == room_id)
+            .map(|(_, threads)| threads.clone())
     }
 
     pub fn select_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+        // The Inbox lists no rooms: a room opened from there (a notification,
+        // a member's direct chat) shows the list that has it.
+        if self.rail == RailSelection::Inbox
+            && let Some(room) = self.rooms.iter().find(|room| room.id == room_id)
+        {
+            self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+        }
         self.selected_room = Some(room_id);
         self.page = None;
         self.update_focused_room();
         cx.notify();
+    }
+
+    /// Selects `room_id` and has the timeline scroll to `event_id` and
+    /// highlight it, loading the messages around it if they are not loaded.
+    pub fn open_event(&mut self, room_id: String, event_id: String, cx: &mut Context<Self>) {
+        let seq = self.event_target.as_ref().map_or(0, |target| target.seq) + 1;
+        self.event_target = Some(EventTarget {
+            room_id: room_id.clone(),
+            event_id,
+            seq,
+        });
+        // Moves the rail to where the room is listed, as for the switcher.
+        self.reveal_room(room_id, cx);
     }
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
@@ -262,10 +842,81 @@ impl AppState {
         cx.notify();
     }
 
+    /// Opens a rail entry the way its tile does: it shows again the room or
+    /// lobby it showed when the user left it (see [`rail::view_to_restore`]).
+    pub fn open_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
+        self.remember_rail_view();
+        let view = rail::view_to_restore(
+            &selection,
+            self.rail_views.get(&selection),
+            &self.rooms,
+            &self.spaces,
+        );
+        self.rail = selection;
+        match view {
+            RailView::Welcome => {
+                self.selected_room = None;
+                self.page = None;
+            }
+            RailView::Room(room_id) => {
+                self.selected_room = Some(room_id);
+                self.page = None;
+            }
+            RailView::Lobby(space) => {
+                self.selected_room = None;
+                self.page = Some(Page::Lobby(space));
+            }
+        }
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    /// Opens the Inbox the way its tile does, on `page` or else the one
+    /// [`rail::inbox_page_to_open`] picks.
+    pub fn open_inbox(&mut self, page: Option<Page>, cx: &mut Context<Self>) {
+        self.remember_rail_view();
+        let page = page.unwrap_or_else(|| {
+            rail::inbox_page_to_open(self.last_inbox_page.as_ref(), self.invites.len())
+        });
+        self.rail = RailSelection::Inbox;
+        self.selected_room = None;
+        self.open_page(page, cx);
+    }
+
+    /// Keeps what the current rail entry shows, for when the user comes back.
+    fn remember_rail_view(&mut self) {
+        let leaving = match &self.page {
+            None => Some(
+                self.selected_room
+                    .clone()
+                    .map_or(RailView::Welcome, RailView::Room),
+            ),
+            Some(Page::Lobby(space)) => Some(RailView::Lobby(space.clone())),
+            // Explore and the Inbox pages belong to no rail entry's view.
+            Some(_) => None,
+        };
+        if let Some(view) = leaving {
+            self.rail_views.insert(self.rail.clone(), view);
+        }
+    }
+
     pub fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if rail::is_inbox_page(&page) {
+            self.last_inbox_page = Some(page.clone());
+        }
         self.page = Some(page);
         self.update_focused_room();
         cx.notify();
+    }
+
+    /// Opens Explore on `target`.
+    pub fn open_explore(
+        &mut self,
+        target: crate::explore_model::ExploreTarget,
+        cx: &mut Context<Self>,
+    ) {
+        self.explore = target;
+        self.open_page(Page::Explore, cx);
     }
 
     pub fn close_page(&mut self, cx: &mut Context<Self>) {
@@ -280,10 +931,29 @@ impl AppState {
             || self.spaces.iter().any(|space| space.id == room_id)
     }
 
-    pub fn toggle_space_collapsed(&mut self, space_id: &str, cx: &mut Context<Self>) {
-        if !self.collapsed_spaces.remove(space_id) {
-            self.collapsed_spaces.insert(space_id.to_owned());
-        }
+    /// The room list categories the signed-in user folded (or, for those
+    /// that start folded, opened), kept in the settings across restarts.
+    /// See [`rail::is_folded`].
+    pub fn toggled_categories(&self, cx: &App) -> HashSet<String> {
+        self.own_user_id()
+            .map(|user_id| {
+                crate::settings::store(cx)
+                    .read(cx)
+                    .settings()
+                    .folded_categories(user_id)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Folds or opens a room list category and remembers it.
+    pub fn toggle_category(&mut self, category: &str, cx: &mut Context<Self>) {
+        let Some(user_id) = self.own_user_id().map(str::to_owned) else {
+            return;
+        };
+        let toggled = !self.toggled_categories(cx).contains(category);
+        crate::settings::edit(cx, |settings| {
+            settings.set_category_folded(&user_id, category, toggled)
+        });
         cx.notify();
     }
 
@@ -334,8 +1004,88 @@ impl AppState {
         cx.notify();
     }
 
+    /// The name of the room on screen, for the window title: none while a
+    /// page covers it. A room without a name goes by its ID.
+    pub fn shown_room_name(&self) -> Option<&str> {
+        if self.page.is_some() {
+            return None;
+        }
+        let room = self.selected_room()?;
+        Some(if room.name.trim().is_empty() {
+            room.id.as_str()
+        } else {
+            room.name.as_str()
+        })
+    }
+
+    /// The name of the space selected in the rail, for the window title.
+    pub fn selected_space_name(&self) -> Option<&str> {
+        let RailSelection::Space(id) = &self.rail else {
+            return None;
+        };
+        let space = self.spaces.iter().find(|space| &space.id == id)?;
+        Some(if space.name.trim().is_empty() {
+            space.id.as_str()
+        } else {
+            space.name.as_str()
+        })
+    }
+
+    /// Unread of every account, the ones in the background included, for
+    /// the window title, tray and dock badge.
     pub fn unread_total(&self) -> u64 {
-        desktop::unread_total(&self.rooms)
+        self.background
+            .iter()
+            .fold(desktop::unread_total(&self.rooms), |total, account| {
+                total.saturating_add(desktop::unread_total(&account.rooms))
+            })
+    }
+
+    /// The user did something in the app.
+    pub(crate) fn record_input(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.idle.record_input(now);
+        self.report_idle(now, cx);
+    }
+
+    /// Notices that the user went away; runs on a timer. `system_idle` is what
+    /// the operating system says about input anywhere on the computer, if it
+    /// can say.
+    pub(crate) fn poll_idle(&mut self, system_idle: Option<bool>, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        // Someone talking in a call is present without touching the app.
+        let in_call = self.calls.active_room().is_some();
+        tracing::debug!(?system_idle, in_call, "idle poll");
+        if in_call {
+            self.idle.record_input(now);
+        }
+        self.idle
+            .set_system_idle(system_idle.map(|idle| idle && !in_call));
+        self.report_idle(now, cx);
+    }
+
+    fn report_idle(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let signed_in =
+            matches!(self.session, SessionState::LoggedIn { .. }) && !self.session_expired;
+        if let Some(idle) = self.idle.report(now, signed_in) {
+            tracing::info!("automatic idle: {}", if idle { "away" } else { "back" });
+            // The user is away from every account at once.
+            let cores = std::iter::once(&self.core).chain(
+                self.background
+                    .iter()
+                    .filter(|account| matches!(account.session, SessionState::LoggedIn { .. }))
+                    .map(|account| &account.core),
+            );
+            for core in cores {
+                let request = core.set_idle(idle);
+                cx.background_spawn(async move {
+                    if let Err(err) = request.await {
+                        tracing::warn!("updating the idle presence failed: {err:#}");
+                    }
+                })
+                .detach();
+            }
+        }
     }
 
     pub(crate) fn set_window_focused(&mut self, focused: bool) {
@@ -351,7 +1101,13 @@ impl AppState {
             return;
         };
         let allowed = !self.session_expired && self.core.call_alerts_allowed();
-        if self.calls.should_ring(allowed) {
+        // A call in the background rings while no call of our own runs.
+        let background_rings = self.calls.active_room().is_none()
+            && self
+                .background
+                .iter()
+                .any(|account| account.calls.should_ring(account.alerts_allowed()));
+        if self.calls.should_ring(allowed) || background_rings {
             // Ignored while it is already ringing.
             audio.player.play(AppSound::CallRinging);
         } else {
@@ -368,14 +1124,7 @@ impl AppState {
         if self.session_expired || !self.core.notifications_allowed_in(&call.room_id) {
             return;
         }
-        let (title, body) = call_state::incoming_notification(call);
-        desktop::show_notification(call.room_id.clone(), title, body, cx);
-        // A ring has its own sound, played by `sync_ringing`.
-        if call.kind == IncomingCallKind::Notify
-            && let Some(audio) = cx.try_global::<Audio>()
-        {
-            audio.player.play(AppSound::Notification);
-        }
+        announce_incoming_call(&self.core.account_id(), None, call, cx);
     }
 
     fn update_focused_room(&self) {
@@ -397,13 +1146,16 @@ impl AppState {
                     self.sync = SyncState::Idle;
                     self.spaces.clear();
                     self.rail = RailSelection::default();
-                    self.collapsed_spaces.clear();
+                    self.rail_views.clear();
                     self.pending_room = None;
                     self.invites.clear();
                     self.invites_loaded = false;
+                    self.typing_rooms.clear();
                     self.left_rooms.clear();
                     self.show_members = false;
                     self.page = None;
+                    self.last_inbox_page = None;
+                    self.explore = Default::default();
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
@@ -411,25 +1163,43 @@ impl AppState {
                     self.own_presence = PresenceSettings::default();
                     self.profiles.clear();
                     self.profile_requests.clear();
+                    self.presence_requests.clear();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
                     self.notification_defaults = None;
+                    self.threads = None;
                     self.sync_ringing(cx);
                 }
+                // Another account's order must not show for a moment.
+                self.space_order.clear();
                 if let SessionState::LoggedIn { user_id, .. } = &session {
                     self.session_expired = false;
+                    self.load_space_order(cx);
                     // Name, picture and name colour; the answer is applied
                     // below like any other profile.
                     self.request_profile(user_id.clone(), false, cx);
                 }
                 self.session = session;
+                self.report_idle(Instant::now(), cx);
             }
             CoreEvent::Sync(sync) => self.sync = sync,
+            CoreEvent::SpaceOrder(items) => self.space_order = items,
             CoreEvent::Spaces(spaces) => {
                 if !rail::is_valid(&self.rail, &spaces) {
                     self.rail = RailSelection::default();
                 }
                 self.spaces = spaces;
+                if let Some(room) = self.space_room.take() {
+                    match self.spaces.iter().find(|space| space.id == room.id) {
+                        Some(space) => self.space_room = Some(space_as_room(space)),
+                        // The space shown as a room was left.
+                        None if self.selected_room.as_ref() == Some(&room.id) => {
+                            self.selected_room = None;
+                            self.update_focused_room();
+                        }
+                        None => {}
+                    }
+                }
                 if self.reveal_pending
                     && let Some(id) = self
                         .pending_room
@@ -439,20 +1209,34 @@ impl AppState {
                 }
             }
             CoreEvent::Invites(invites) => {
-                // The entry disappears with the last invite.
-                if invites.is_empty() && self.rail == RailSelection::Invites {
-                    self.rail = RailSelection::default();
-                }
+                let new = new_invite_count(&self.invites, &invites);
                 if self.invites_loaded
-                    && has_new_invite(&self.invites, &invites)
+                    && new > 0
                     && !self.session_expired
                     && self.core.call_alerts_allowed()
-                    && let Some(audio) = cx.try_global::<Audio>()
                 {
-                    audio.player.play(AppSound::Invitation);
+                    let (title, body) = invite_notification(new);
+                    desktop::show_invite_notification(&self.core.account_id(), title, body, cx);
+                    if let Some(audio) = cx.try_global::<Audio>() {
+                        audio.player.play(AppSound::Invitation);
+                    }
+                } else if invites.len() < self.invites.len() {
+                    // Accepted or declined, here or elsewhere: the notice is stale.
+                    desktop::dismiss_invite_notification(&self.core.account_id(), cx);
                 }
                 self.invites_loaded = true;
                 self.invites = invites;
+            }
+            CoreEvent::RoomTyping { room_id, typing } => {
+                let changed = if typing {
+                    self.typing_rooms.insert(room_id)
+                } else {
+                    self.typing_rooms.remove(&room_id)
+                };
+                // Every keystroke elsewhere repeats the update; only a change redraws.
+                if !changed {
+                    return;
+                }
             }
             CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
             CoreEvent::Rooms(rooms) => {
@@ -460,7 +1244,7 @@ impl AppState {
                     .pending_room
                     .take_if(|id| rooms.iter().any(|r| &r.id == id))
                 {
-                    if self.reveal_pending
+                    if (self.reveal_pending || self.rail == RailSelection::Inbox)
                         && let Some(room) = rooms.iter().find(|room| room.id == id)
                     {
                         self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
@@ -471,11 +1255,13 @@ impl AppState {
                 }
                 if let Some(id) = &self.selected_room
                     && !rooms.iter().any(|room| &room.id == id)
+                    && self.space_room.as_ref().is_none_or(|room| &room.id != id)
                 {
                     self.selected_room = None;
                     self.update_focused_room();
                 }
                 self.rooms = rooms;
+                self.request_dm_presence(cx);
             }
             CoreEvent::SessionExpired => {
                 self.session_expired = true;
@@ -526,14 +1312,8 @@ impl AppState {
                 ..
             } => {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
-                    desktop::show_notification(room_id, title, body, cx);
-                    if let Some(audio) = cx.try_global::<Audio>() {
-                        audio.player.play(if is_highlight {
-                            AppSound::Mention
-                        } else {
-                            AppSound::Message
-                        });
-                    }
+                    desktop::show_notification(&self.core.account_id(), room_id, title, body, cx);
+                    play_message_sound(is_highlight, cx);
                 }
                 return;
             }
@@ -555,6 +1335,14 @@ impl AppState {
             CoreEvent::Presence(presence) => {
                 self.presences.insert(presence.user_id.clone(), presence);
             }
+            CoreEvent::RoomThreads { room_id, threads } => {
+                // A late report for a room we left must not replace the
+                // current one.
+                if self.selected_room.as_ref() != Some(&room_id) {
+                    return;
+                }
+                self.threads = Some((room_id, Rc::new(threads)));
+            }
             CoreEvent::Profile { user_id, profile } => {
                 // No avatar can also mean the server did not answer, then the
                 // known one stays.
@@ -567,7 +1355,8 @@ impl AppState {
             | CoreEvent::Typing { .. }
             | CoreEvent::Thread { .. }
             | CoreEvent::Members { .. }
-            | CoreEvent::RoomSettings(_) => {
+            | CoreEvent::RoomSettings(_)
+            | CoreEvent::SpaceChildChanged { .. } => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;
@@ -577,11 +1366,54 @@ impl AppState {
     }
 }
 
+/// Tells about an incoming call; `account` names an account in the
+/// background.
+fn announce_incoming_call(account_id: &str, account: Option<&str>, call: &IncomingCall, cx: &App) {
+    let (title, body) = call_state::incoming_notification(call);
+    let title = match account {
+        Some(account) => desktop::naming_account(&title, account),
+        None => title,
+    };
+    desktop::show_notification(account_id, call.room_id.clone(), title, body, cx);
+    // A ring has its own sound, played by `sync_ringing`.
+    if call.kind == IncomingCallKind::Notify
+        && let Some(audio) = cx.try_global::<Audio>()
+    {
+        audio.player.play(AppSound::Notification);
+    }
+}
+
+fn play_message_sound(is_highlight: bool, cx: &App) {
+    if let Some(audio) = cx.try_global::<Audio>() {
+        audio.player.play(if is_highlight {
+            AppSound::Mention
+        } else {
+            AppSound::Message
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use diddy_core::InviteKind;
 
     use super::*;
+
+    #[test]
+    fn a_space_timeline_is_titled_like_the_space() {
+        let space = SpaceSummary {
+            id: "!space:example.org".to_owned(),
+            name: "Guild".to_owned(),
+            avatar_url: Some("mxc://example.org/a".to_owned()),
+            parent_ids: Vec::new(),
+            children: vec!["!room:example.org".to_owned()],
+        };
+        let room = space_as_room(&space);
+        assert_eq!(room.id, space.id);
+        assert_eq!(room.title(), "Guild");
+        assert_eq!(room.avatar_url, space.avatar_url);
+        assert!(!room.is_direct);
+    }
 
     fn invite(room_id: &str) -> InviteSummary {
         InviteSummary {
@@ -596,16 +1428,31 @@ mod tests {
 
     #[test]
     fn only_an_invitation_not_seen_before_is_news() {
-        let (a, b) = (invite("!a:x"), invite("!b:x"));
-        assert!(has_new_invite(&[], std::slice::from_ref(&a)));
-        assert!(has_new_invite(
-            std::slice::from_ref(&a),
-            &[a.clone(), b.clone()]
-        ));
-        assert!(!has_new_invite(
-            &[a.clone(), b.clone()],
-            std::slice::from_ref(&a)
-        ));
-        assert!(!has_new_invite(&[a], &[]));
+        let (a, b, c) = (invite("!a:x"), invite("!b:x"), invite("!c:x"));
+        assert_eq!(new_invite_count(&[], std::slice::from_ref(&a)), 1);
+        assert_eq!(
+            new_invite_count(std::slice::from_ref(&a), &[a.clone(), b.clone(), c]),
+            2
+        );
+        assert_eq!(
+            new_invite_count(&[a.clone(), b.clone()], std::slice::from_ref(&a)),
+            0
+        );
+        assert_eq!(new_invite_count(&[a], &[]), 0);
+    }
+
+    #[test]
+    fn invite_notification_is_worded_like_the_previous_client() {
+        assert_eq!(
+            invite_notification(1),
+            (
+                "Invitation".to_owned(),
+                "You have 1 new invitation request.".to_owned()
+            )
+        );
+        assert_eq!(
+            invite_notification(3).1,
+            "You have 3 new invitation request."
+        );
     }
 }

@@ -2,10 +2,11 @@
 //! stickers, click sends. Sizes follow the previous client's board (112 px
 //! cells with a 96 px picture).
 
+use crate::theme::img;
 use diddy_core::{StickerPack, StickerRef};
 use gpui::prelude::*;
 use gpui::{
-    Context, EventEmitter, ImageSource, MouseButton, Render, ScrollHandle, Window, div, img, px,
+    Context, EventEmitter, ImageSource, MouseButton, Render, ScrollHandle, Window, div, px,
 };
 
 use crate::components::{Tooltip, h_flex, icon, v_flex};

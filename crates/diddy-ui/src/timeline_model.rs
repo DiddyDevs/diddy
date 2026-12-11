@@ -4,14 +4,31 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, NaiveDate, TimeZone};
-use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineItem, UserRef};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use diddy_core::settings::{MessageLayout, MessageSpacing};
+use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef};
 
 /// Messages of one sender closer together than this share a header.
 pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
 
 /// Other users' avatars shown on one event before collapsing into "+n".
 pub const MAX_RECEIPT_AVATARS: usize = 3;
+
+/// Rows kept above a message that was jumped to, so it does not stick to the
+/// top edge.
+pub const ROWS_ABOVE_JUMP: usize = 2;
+
+/// The row to scroll to the top when jumping to row `target_ix`.
+pub fn jump_offset(target_ix: usize) -> usize {
+    target_ix.saturating_sub(ROWS_ABOVE_JUMP)
+}
+
+/// Whether newer messages should load into a timeline opened at an event:
+/// when `within` rows or fewer of the `len` loaded are below the viewport,
+/// whose rows end at `visible_end`.
+pub fn wants_newer_page(visible_end: usize, len: usize, within: usize) -> bool {
+    visible_end.saturating_add(within) >= len
+}
 
 /// How the list's row bookkeeping must change after a diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,23 +144,154 @@ pub fn neighbours(change: &RowChange, new_len: usize) -> Range<usize> {
     start.saturating_sub(1)..(end + 1).min(new_len)
 }
 
+/// Whether the row at `ix` is drawn. Events the settings hide take no space,
+/// and a date divider only shows above a drawn event of its day.
+pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> bool {
+    match items.get(ix).map(|item| &item.kind) {
+        Some(ItemKind::Event(event)) => filter.shows(event),
+        Some(ItemKind::DateDivider { .. }) => items[ix + 1..]
+            .iter()
+            .take_while(|item| !matches!(item.kind, ItemKind::DateDivider { .. }))
+            .any(|item| matches!(&item.kind, ItemKind::Event(event) if filter.shows(event))),
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// Space above a message that starts a group. `default_gap` is the view's
+/// gap at the default "Message Spacing"; the other choices move it by the
+/// difference of their steps, as the previous client adds them to the
+/// message's own padding. Never negative.
+pub fn group_gap(default_gap: f32, spacing: MessageSpacing) -> f32 {
+    (default_gap + spacing.pixels() - MessageSpacing::default().pixels()).max(0.)
+}
+
+/// Width of the Compact layout's column with the time and the name, which
+/// takes the avatar's place (the previous client's 170 px).
+pub const COMPACT_COLUMN: f32 = 170.;
+
+/// How a message row is put together for the "Message Layout" setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLayout {
+    /// The avatar column (Modern and Bubble). Compact has the time-and-name
+    /// column instead.
+    pub avatar_column: bool,
+    /// The name and time above the body, on a group's first message.
+    pub header_above: bool,
+    /// The name at the start of the header and the time at its end (Bubble);
+    /// otherwise the time follows the name.
+    pub header_spread: bool,
+    /// The body in a bubble.
+    pub bubble: bool,
+    /// The bubble's top-left corner squared off, pointing at the avatar
+    /// beside the group's first message.
+    pub bubble_points: bool,
+}
+
+/// The parts of a message row: Modern has the avatar and the name above the
+/// text, Compact the time and name in a column before it, Bubble the avatar
+/// and the text in a bubble, as in the previous client.
+pub fn row_layout(layout: MessageLayout, group_start: bool) -> RowLayout {
+    match layout {
+        MessageLayout::Modern => RowLayout {
+            avatar_column: true,
+            header_above: group_start,
+            header_spread: false,
+            bubble: false,
+            bubble_points: false,
+        },
+        MessageLayout::Compact => RowLayout {
+            avatar_column: false,
+            header_above: false,
+            header_spread: false,
+            bubble: false,
+            bubble_points: false,
+        },
+        MessageLayout::Bubble => RowLayout {
+            avatar_column: true,
+            header_above: group_start,
+            header_spread: true,
+            bubble: true,
+            bubble_points: group_start,
+        },
+    }
+}
+
+/// Where a message's text starts, from the row's left padding: after the
+/// avatar column, or after Compact's column and the 8 px beside it.
+pub fn body_indent(layout: MessageLayout, avatar_gutter: f32) -> f32 {
+    match layout {
+        MessageLayout::Compact => COMPACT_COLUMN + 8.,
+        MessageLayout::Modern | MessageLayout::Bubble => avatar_gutter,
+    }
+}
+
 /// Whether the event at `ix` starts a group, i.e. shows avatar and name.
 /// Only plain messages are grouped; state lines and virtual items stand alone.
-pub fn is_group_start(items: &[TimelineItem], ix: usize) -> bool {
+/// Hidden events in between do not count.
+pub fn is_group_start(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> bool {
     let Some(ItemKind::Event(event)) = items.get(ix).map(|item| &item.kind) else {
         return true;
     };
-    let Some(ix) = ix.checked_sub(1) else {
-        return true;
-    };
-    let Some(ItemKind::Event(previous)) = items.get(ix).map(|item| &item.kind) else {
+    let previous = items[..ix]
+        .iter()
+        .rev()
+        .find(|item| !matches!(&item.kind, ItemKind::Event(e) if !filter.shows(e)));
+    let Some(ItemKind::Event(previous)) = previous.map(|item| &item.kind) else {
         return true;
     };
     let groupable = |content: &EventContent| !matches!(content, EventContent::State(_));
-    !(groupable(&event.content)
+    // A reply starts its own group: the bend of its quote needs the sender's avatar.
+    !(event.relations.in_reply_to.is_none()
+        && groupable(&event.content)
         && groupable(&previous.content)
         && previous.sender.id == event.sender.id
         && event.timestamp_ms.abs_diff(previous.timestamp_ms) <= GROUP_WINDOW_MS)
+}
+
+/// Whether a diff adds or changes a state event (permissions, membership,
+/// bot announcements), after which the room's power tags may have changed.
+pub fn diff_touches_state(diff: &TimelineDiff) -> bool {
+    let is_state = |item: &TimelineItem| matches!(&item.kind, ItemKind::Event(event) if matches!(event.content, EventContent::State(_)));
+    match diff {
+        TimelineDiff::Append(items) | TimelineDiff::Reset(items) => items.iter().any(is_state),
+        TimelineDiff::PushFront(item) | TimelineDiff::PushBack(item) => is_state(item),
+        TimelineDiff::Insert { item, .. } | TimelineDiff::Set { item, .. } => is_state(item),
+        _ => false,
+    }
+}
+
+/// Where the bend that joins a reply's quote to the sender's avatar sits in
+/// the quote row, in pixels (the previous client's `ReplyModernWrap`): it
+/// starts at the avatar's centre, 10 px down, and ends 4 px before the quote.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QuoteGeometry {
+    pub bend_left: f32,
+    pub bend_top: f32,
+    pub bend_width: f32,
+    pub bend_height: f32,
+}
+
+/// The bend for a quote indented by `indent` px (the avatar column) above an
+/// avatar of `avatar` px.
+pub fn quote_geometry(indent: f32, avatar: f32) -> QuoteGeometry {
+    let left = avatar / 2. + 2.;
+    QuoteGeometry {
+        bend_left: left,
+        bend_top: 10.,
+        bend_width: (indent - 4. - left).max(4.),
+        bend_height: 12.,
+    }
+}
+
+/// Whether the "New Messages" marker at `ix` shows: not above one's own
+/// message, since the user has surely read what they wrote themselves.
+pub fn read_marker_visible(items: &[TimelineItem], ix: usize) -> bool {
+    let next_event = items.iter().skip(ix + 1).find_map(|item| match &item.kind {
+        ItemKind::Event(event) => Some(event),
+        _ => None,
+    });
+    next_event.is_some_and(|event| !event.is_own)
 }
 
 /// Receipts to show as avatars plus how many more there are.
@@ -152,19 +300,105 @@ pub fn summarise_receipts(users: &[UserRef], max: usize) -> (&[UserRef], usize) 
     (&users[..shown], users.len() - shown)
 }
 
-/// "X is typing…" line, or `None` if nobody is typing.
+/// One piece of the typing sentence: names are bold, the glue between them not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypingPart {
+    Name(String),
+    Glue(String),
+}
+
+/// How many names the typing sentence spells out before "N others".
+const TYPING_NAMES: usize = 3;
+
+/// The typing sentence as parts ("**Ava** and **Leo** are typing..."), or
+/// `None` if nobody is typing. From the fourth person on it counts the rest.
+pub fn typing_parts(names: &[String]) -> Option<Vec<TypingPart>> {
+    use TypingPart::{Glue, Name};
+    let name = |ix: usize| Name(names[ix].clone());
+    let glue = |text: &str| Glue(text.to_owned());
+    Some(match names.len() {
+        0 => return None,
+        1 => vec![name(0), glue(" is typing...")],
+        2 => vec![name(0), glue(" and "), name(1), glue(" are typing...")],
+        3 => vec![
+            name(0),
+            glue(", "),
+            name(1),
+            glue(" and "),
+            name(2),
+            glue(" are typing..."),
+        ],
+        count => vec![
+            name(0),
+            glue(", "),
+            name(1),
+            glue(", "),
+            name(2),
+            glue(" and "),
+            Name(format!("{} others", count - TYPING_NAMES)),
+            glue(" are typing..."),
+        ],
+    })
+}
+
+/// The typing sentence as plain text.
 pub fn typing_text(names: &[String]) -> Option<String> {
-    match names {
-        [] => None,
-        [one] => Some(format!("{one} is typing…")),
-        [a, b] => Some(format!("{a} and {b} are typing…")),
-        _ => Some("Several people are typing…".to_owned()),
-    }
+    typing_parts(names).map(|parts| {
+        parts
+            .into_iter()
+            .map(|part| match part {
+                TypingPart::Name(text) | TypingPart::Glue(text) => text,
+            })
+            .collect()
+    })
+}
+
+/// Opacity of typing dot `index` (0 to 2) at `phase` (0 to 1) of the animation:
+/// each dot fades to 40 % and back, 0.2 s after the one before.
+pub fn typing_dot_opacity(phase: f32, index: usize) -> f32 {
+    // 1.2 s per cycle (0.6 s there, 0.6 s back), 0.2 s of that between dots.
+    let shifted = (phase - index as f32 * (0.2 / 1.2)).rem_euclid(1.);
+    let t = if shifted < 0.5 {
+        shifted * 2.
+    } else {
+        2. - shifted * 2.
+    };
+    1. - 0.6 * t
+}
+
+/// Whether "Jump to Unread" and "Mark as Read" float over the list: the room
+/// has unread messages and the "New Messages" marker is not on screen, either
+/// not loaded or above the first visible row.
+pub fn unread_chips_visible(unread: bool, marker: Option<usize>, first_visible: usize) -> bool {
+    unread && marker.is_none_or(|marker| marker < first_visible)
+}
+
+/// Whether the typing pill shows: somebody types and the pill was not
+/// dismissed for exactly these people. Dismissing hides it until the set of
+/// typing users changes.
+pub fn typing_visible(typing: &[String], dismissed: Option<&[String]>) -> bool {
+    !typing.is_empty() && dismissed != Some(typing)
 }
 
 /// Whether times are shown on a 24-hour clock (the setting; the previous
 /// client defaults to 12 hours). Set from the settings by [`set_24_hour_clock`].
 static HOUR24: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The user's date format (day.js tokens), set from the settings.
+static DATE_FORMAT: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn set_date_format(pattern: &str) {
+    if let Ok(mut format) = DATE_FORMAT.write() {
+        pattern.clone_into(&mut format);
+    }
+}
+
+fn date_format() -> String {
+    match DATE_FORMAT.read() {
+        Ok(format) if !format.is_empty() => format.clone(),
+        _ => diddy_core::settings::DATE_FORMAT_DEFAULT.to_owned(),
+    }
+}
 
 pub fn set_24_hour_clock(on: bool) {
     HOUR24.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -189,13 +423,58 @@ where
     }
 }
 
-/// Label of a date divider relative to `today`.
+/// Label of a date divider relative to `today`: "Today", "Yesterday" or
+/// "9 December 2026" (the previous client's `D MMMM YYYY`).
 pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
     match today.signed_duration_since(date).num_days() {
         0 => "Today".to_owned(),
         1 => "Yesterday".to_owned(),
-        _ => date.format("%A, %-d %B %Y").to_string(),
+        _ => date.format("%-d %B %Y").to_string(),
     }
+}
+
+/// The date as the user's date format writes it (default `D MMM YYYY`).
+pub fn short_date_label(date: NaiveDate, pattern: &str) -> String {
+    diddy_core::settings::format_date(
+        pattern,
+        date.year(),
+        date.month(),
+        date.day(),
+        date.weekday().num_days_from_sunday(),
+    )
+}
+
+/// The time next to a sender's name: just the clock for today, "Yesterday
+/// 9:43 AM" for yesterday and "5 Dec 2026 9:43 AM" for older messages.
+pub fn header_time_label<Tz: TimeZone>(
+    time: &DateTime<Tz>,
+    today: NaiveDate,
+    hour24: bool,
+    date_format: &str,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let clock = clock_label_with(time, hour24);
+    let date = time.date_naive();
+    match today.signed_duration_since(date).num_days() {
+        0 => clock,
+        1 => format!("Yesterday {clock}"),
+        _ => format!("{} {clock}", short_date_label(date, date_format)),
+    }
+}
+
+/// The tooltip of a header time: the full date, then the time with seconds.
+pub fn full_time_label<Tz: TimeZone>(time: &DateTime<Tz>, hour24: bool, date_format: &str) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let seconds = if hour24 { "%H:%M:%S" } else { "%-I:%M:%S %p" };
+    format!(
+        "{}\n{}",
+        short_date_label(time.date_naive(), date_format),
+        time.format(seconds)
+    )
 }
 
 fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
@@ -206,6 +485,35 @@ fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
 
 pub fn local_clock_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| clock_label(&time))
+}
+
+/// The header time of a message: see [`header_time_label`].
+pub fn local_header_time_label(timestamp_ms: u64) -> String {
+    local_time(timestamp_ms).map_or_else(String::new, |time| {
+        header_time_label(
+            &time,
+            Local::now().date_naive(),
+            HOUR24.load(std::sync::atomic::Ordering::Relaxed),
+            &date_format(),
+        )
+    })
+}
+
+/// The time of a state line or a thread message: the same words as a
+/// message header.
+pub fn local_message_time_label(timestamp_ms: u64) -> String {
+    local_header_time_label(timestamp_ms)
+}
+
+/// The tooltip of a header time: see [`full_time_label`].
+pub fn local_full_time_label(timestamp_ms: u64) -> String {
+    local_time(timestamp_ms).map_or_else(String::new, |time| {
+        full_time_label(
+            &time,
+            HOUR24.load(std::sync::atomic::Ordering::Relaxed),
+            &date_format(),
+        )
+    })
 }
 
 pub fn local_day_label(timestamp_ms: u64) -> String {
@@ -271,7 +579,59 @@ impl TypingNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_message_layout_has_its_parts() {
+        let modern = row_layout(MessageLayout::Modern, true);
+        assert!(modern.avatar_column && modern.header_above && !modern.bubble);
+        assert!(!modern.header_spread);
+        assert!(!row_layout(MessageLayout::Modern, false).header_above);
+
+        let compact = row_layout(MessageLayout::Compact, true);
+        assert!(!compact.avatar_column && !compact.header_above && !compact.bubble);
+
+        let bubble = row_layout(MessageLayout::Bubble, true);
+        assert!(bubble.avatar_column && bubble.header_above && bubble.header_spread);
+        assert!(bubble.bubble && bubble.bubble_points);
+        let follow_up = row_layout(MessageLayout::Bubble, false);
+        assert!(follow_up.bubble && !follow_up.bubble_points && !follow_up.header_above);
+    }
+
+    #[test]
+    fn compact_text_starts_after_its_column() {
+        assert_eq!(body_indent(MessageLayout::Modern, 54.), 54.);
+        assert_eq!(body_indent(MessageLayout::Bubble, 54.), 54.);
+        assert_eq!(
+            body_indent(MessageLayout::Compact, 54.),
+            COMPACT_COLUMN + 8.
+        );
+    }
+
+    #[test]
+    fn message_spacing_moves_the_gap_above_a_group() {
+        assert_eq!(group_gap(12., MessageSpacing::default()), 12.);
+        let gaps = MessageSpacing::ALL.map(|spacing| group_gap(12., spacing));
+        assert_eq!(gaps, [8., 9., 10., 12., 14., 16.]);
+        assert!(gaps.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(group_gap(2., MessageSpacing::None), 0.);
+    }
+
+    #[test]
+    fn jump_keeps_two_rows_above_the_target() {
+        assert_eq!(jump_offset(10), 8);
+        assert_eq!(jump_offset(1), 0);
+        assert_eq!(jump_offset(0), 0);
+    }
+
+    #[test]
+    fn newer_messages_load_near_the_end_only() {
+        assert!(wants_newer_page(100, 100, 6));
+        assert!(wants_newer_page(94, 100, 6));
+        assert!(!wants_newer_page(93, 100, 6));
+        assert!(wants_newer_page(0, 0, 6));
+    }
     use chrono::Utc;
+    use diddy_core::EventCategory;
     use diddy_core::{EventItem, MessageStyle, SendState};
 
     fn user(name: &str) -> UserRef {
@@ -299,6 +659,10 @@ mod tests {
                     formatted_html: None,
                     edited: false,
                 },
+                category: Default::default(),
+                mentions_me: false,
+                card: None,
+                card_action: false,
                 relations: Default::default(),
             }),
         }
@@ -307,10 +671,19 @@ mod tests {
     fn state(id: &str, sender: &str, ts: u64) -> TimelineItem {
         let mut item = text(id, sender, ts);
         if let ItemKind::Event(event) = &mut item.kind {
-            event.content = EventContent::State("joined".into());
+            event.content = EventContent::State(diddy_core::state_text::StateContent {
+                kind: diddy_core::state_text::StateKind::Join,
+                spans: vec![diddy_core::state_text::StateSpan::Text("joined".into())],
+            });
         }
         item
     }
+
+    const ALL: &TimelineFilter = &TimelineFilter {
+        hide_membership: false,
+        hide_profile: false,
+        show_hidden: true,
+    };
 
     fn ids(items: &[TimelineItem]) -> Vec<&str> {
         items.iter().map(|i| i.id.as_str()).collect()
@@ -469,10 +842,43 @@ mod tests {
             text("c", "bo", 61_000),
             text("d", "bo", 61_000 + GROUP_WINDOW_MS + 1),
         ];
-        assert!(is_group_start(&items, 0));
-        assert!(!is_group_start(&items, 1));
-        assert!(is_group_start(&items, 2));
-        assert!(is_group_start(&items, 3));
+        assert!(is_group_start(&items, 0, ALL));
+        assert!(!is_group_start(&items, 1, ALL));
+        assert!(is_group_start(&items, 2, ALL));
+        assert!(is_group_start(&items, 3, ALL));
+    }
+
+    #[test]
+    fn hidden_card_commands_do_not_split_groups() {
+        let mut command = text("c", "bob", 1_500);
+        if let ItemKind::Event(event) = &mut command.kind {
+            event.card_action = true;
+        }
+        let items = vec![
+            text("a", "alice", 1_000),
+            command,
+            text("b", "alice", 2_000),
+        ];
+        assert!(!is_shown(&items, 1, ALL));
+        assert!(!is_group_start(&items, 2, ALL));
+    }
+
+    #[test]
+    fn the_unread_marker_hides_above_own_messages_and_at_the_end() {
+        let marker = TimelineItem {
+            id: "m".into(),
+            kind: ItemKind::ReadMarker,
+        };
+        let mut own = text("b", "me", 1);
+        if let ItemKind::Event(event) = &mut own.kind {
+            event.is_own = true;
+        }
+        let items = vec![text("a", "al", 0), marker.clone(), text("c", "bo", 2)];
+        assert!(read_marker_visible(&items, 1));
+        let items = vec![text("a", "al", 0), marker.clone(), own];
+        assert!(!read_marker_visible(&items, 1));
+        // Nothing after it: nothing unread to point at.
+        assert!(!read_marker_visible(&[text("a", "al", 0), marker], 1));
     }
 
     #[test]
@@ -488,10 +894,45 @@ mod tests {
             state("s", "al", 2),
             text("c", "al", 3),
         ];
-        assert!(is_group_start(&items, 2));
-        assert!(is_group_start(&items, 3));
-        assert!(is_group_start(&items, 4));
-        assert!(is_group_start(&items, 99));
+        assert!(is_group_start(&items, 2, ALL));
+        assert!(is_group_start(&items, 3, ALL));
+        assert!(is_group_start(&items, 4, ALL));
+        assert!(is_group_start(&items, 99, ALL));
+    }
+
+    #[test]
+    fn hidden_events_neither_show_nor_break_groups() {
+        let divider = |id: &str| TimelineItem {
+            id: id.into(),
+            kind: ItemKind::DateDivider { timestamp_ms: 0 },
+        };
+        let mut items = vec![
+            divider("d1"),
+            state("join", "al", 0),
+            divider("d2"),
+            text("a", "al", 1),
+            state("topic", "al", 2),
+            text("b", "al", 3),
+        ];
+        if let ItemKind::Event(event) = &mut items[1].kind {
+            event.category = EventCategory::Membership;
+        }
+        if let ItemKind::Event(event) = &mut items[4].kind {
+            event.category = EventCategory::Hidden;
+        }
+        let filter = TimelineFilter {
+            hide_membership: true,
+            ..TimelineFilter::default()
+        };
+        // A day of hidden joins keeps no divider.
+        assert!(!is_shown(&items, 0, &filter));
+        assert!(!is_shown(&items, 1, &filter));
+        assert!(is_shown(&items, 2, &filter));
+        assert!(!is_shown(&items, 4, &filter));
+        // The hidden state line no longer splits Al's messages.
+        assert!(!is_group_start(&items, 5, &filter));
+        assert!(is_group_start(&items, 5, ALL));
+        assert!(is_shown(&items, 0, ALL));
     }
 
     #[test]
@@ -511,17 +952,75 @@ mod tests {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(typing_text(&[]), None);
         assert_eq!(
-            typing_text(&names(&["Alice"])).as_deref(),
-            Some("Alice is typing…")
+            typing_text(&names(&["Ava"])).as_deref(),
+            Some("Ava is typing...")
         );
         assert_eq!(
-            typing_text(&names(&["Alice", "Bob"])).as_deref(),
-            Some("Alice and Bob are typing…")
+            typing_text(&names(&["Ava", "Leo"])).as_deref(),
+            Some("Ava and Leo are typing...")
         );
         assert_eq!(
-            typing_text(&names(&["A", "B", "C"])).as_deref(),
-            Some("Several people are typing…")
+            typing_text(&names(&["Ava", "Leo", "Mia"])).as_deref(),
+            Some("Ava, Leo and Mia are typing...")
         );
+        assert_eq!(
+            typing_text(&names(&["Ava", "Leo", "Mia", "Zoe"])).as_deref(),
+            Some("Ava, Leo, Mia and 1 others are typing...")
+        );
+        assert_eq!(
+            typing_text(&names(&["A", "B", "C", "D", "E", "F"])).as_deref(),
+            Some("A, B, C and 3 others are typing...")
+        );
+    }
+
+    #[test]
+    fn typing_names_are_marked_for_bold() {
+        let parts = typing_parts(&["Ava".to_owned(), "Leo".to_owned()]).unwrap();
+        assert_eq!(
+            parts,
+            [
+                TypingPart::Name("Ava".into()),
+                TypingPart::Glue(" and ".into()),
+                TypingPart::Name("Leo".into()),
+                TypingPart::Glue(" are typing...".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn dismissing_the_typing_pill_lasts_until_the_set_changes() {
+        let ava = vec!["Ava".to_owned()];
+        let both = vec!["Ava".to_owned(), "Leo".to_owned()];
+        assert!(!typing_visible(&[], None));
+        assert!(typing_visible(&ava, None));
+        assert!(!typing_visible(&ava, Some(&ava)));
+        assert!(typing_visible(&both, Some(&ava)));
+        // Nobody typing any more: the next time someone does, it shows again
+        // only if the caller forgot the dismissal, which it does on change.
+        assert!(!typing_visible(&[], Some(&ava)));
+    }
+
+    #[test]
+    fn typing_dots_pulse_one_after_another() {
+        assert_eq!(typing_dot_opacity(0., 0), 1.);
+        assert!((typing_dot_opacity(0.5, 0) - 0.4).abs() < 1e-6);
+        // The second dot lags a sixth of a cycle behind the first.
+        assert!(typing_dot_opacity(1. / 6., 1) > 0.99);
+        assert!(typing_dot_opacity(0.25, 0) < typing_dot_opacity(0.25, 1));
+        for phase in [0., 0.1, 0.33, 0.7, 0.99] {
+            for dot in 0..3 {
+                assert!((0.4..=1.).contains(&typing_dot_opacity(phase, dot)));
+            }
+        }
+    }
+
+    #[test]
+    fn unread_chips_show_while_the_marker_is_out_of_sight() {
+        assert!(!unread_chips_visible(false, None, 0));
+        assert!(unread_chips_visible(true, None, 0));
+        assert!(unread_chips_visible(true, Some(2), 5));
+        assert!(!unread_chips_visible(true, Some(5), 5));
+        assert!(!unread_chips_visible(true, Some(9), 5));
     }
 
     #[test]
@@ -535,8 +1034,81 @@ mod tests {
         assert_eq!(day_label(day, day.succ_opt().unwrap()), "Yesterday");
         assert_eq!(
             day_label(day, NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
-            "Thursday, 3 December 2026"
+            "3 December 2026"
         );
+    }
+
+    #[test]
+    fn header_time_names_yesterday_and_older_dates() {
+        let time = Utc.with_ymd_and_hms(2026, 12, 5, 9, 43, 7).unwrap();
+        let on = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        assert_eq!(
+            header_time_label(&time, on(5), false, "D MMM YYYY"),
+            "9:43 AM"
+        );
+        assert_eq!(
+            header_time_label(&time, on(6), false, "D MMM YYYY"),
+            "Yesterday 9:43 AM"
+        );
+        assert_eq!(
+            header_time_label(&time, on(9), false, "D MMM YYYY"),
+            "5 Dec 2026 9:43 AM"
+        );
+        assert_eq!(
+            header_time_label(&time, on(9), true, "D MMM YYYY"),
+            "5 Dec 2026 09:43"
+        );
+        assert_eq!(
+            full_time_label(&time, false, "D MMM YYYY"),
+            "5 Dec 2026\n9:43:07 AM"
+        );
+        assert_eq!(
+            full_time_label(&time, true, "D MMM YYYY"),
+            "5 Dec 2026\n09:43:07"
+        );
+        // The user's own date format applies.
+        assert_eq!(
+            header_time_label(&time, on(9), false, "YYYY-MM-DD"),
+            "2026-12-05 9:43 AM"
+        );
+    }
+
+    #[test]
+    fn the_quote_bend_ends_before_the_quote() {
+        // The timeline's 42 px avatar + 12 px gap.
+        let wide = quote_geometry(54., 36.);
+        assert_eq!((wide.bend_left, wide.bend_width), (20., 30.));
+        // A narrower avatar column shortens it but never to nothing.
+        assert_eq!(quote_geometry(36., 28.).bend_width, 16.);
+        assert_eq!(quote_geometry(10., 36.).bend_width, 4.);
+    }
+
+    #[test]
+    fn state_diffs_are_found() {
+        assert!(diff_touches_state(&TimelineDiff::PushBack(state(
+            "s", "al", 0
+        ))));
+        assert!(diff_touches_state(&TimelineDiff::Append(vec![
+            text("a", "al", 0),
+            state("s", "al", 1)
+        ])));
+        assert!(!diff_touches_state(&TimelineDiff::PushBack(text(
+            "a", "al", 0
+        ))));
+        assert!(!diff_touches_state(&TimelineDiff::Clear));
+    }
+
+    #[test]
+    fn replies_start_their_own_group() {
+        let mut items = vec![text("a", "al", 0), text("b", "al", 1_000)];
+        assert!(!is_group_start(&items, 1, ALL));
+        if let ItemKind::Event(event) = &mut items[1].kind {
+            event.relations.in_reply_to = Some(diddy_core::ReplyPreview {
+                event_id: "$a".into(),
+                state: diddy_core::ReplyState::Loading,
+            });
+        }
+        assert!(is_group_start(&items, 1, ALL));
     }
 
     #[test]

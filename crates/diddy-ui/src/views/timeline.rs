@@ -2,35 +2,56 @@
 //! visible rows, sticks to the bottom, loads history when scrolled to the top
 //! and keeps the room's read receipt up to date.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 use diddy_core::{
-    CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, PAGINATION_BATCH, RoomPermissions,
-    SendState, TimelineItem, TimelineUpdate, UserRef,
+    CoreEvent, EventContent, EventItem, ItemKind, Outgoing, PAGINATION_BATCH, RoomPermissions,
+    RoomSenders, SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate, is_pinned,
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, FollowMode, FontWeight, ListAlignment,
-    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
-    div, list, px,
+    AnyElement, App, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight,
+    ListAlignment, ListOffset, ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, Subscription, Window, div, list, px,
 };
 
+pub(super) mod dividers;
+mod floats;
+pub(super) mod sender;
+
+use super::link_cards;
 use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::message_cards::{self, card_key};
+use super::message_fallback::{fallback_line, location_content};
+use super::message_menu::message_menu;
+use super::poll_card::PollCard;
+use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use crate::media_model::IMAGE_MAX;
-use crate::message_model::{Available, index_of_event, last_editable, message_text};
+use crate::message_menu_model::event_permalink;
+use crate::message_model::{
+    Available, ComposerMode, index_of_event, is_for_me, last_editable, message_text, outgoing_text,
+};
 
-use crate::components::{Avatar, Button, Spinner, h_flex, v_flex};
-use crate::rich_text::{EDITED_NOTE, RichText, rich_text_element, text_with_note};
+use super::message_body::{Bodies, mention_context, message_body};
+use crate::components::{
+    Avatar, Button, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, v_flex,
+};
+use crate::emoji;
+use crate::icons::Icon;
+use crate::rich_text::{MentionContext, RichText};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
-    self as model, MAX_RECEIPT_AVATARS, RowChange, apply_diff, is_group_start, neighbours,
-    summarise_receipts, typing_text,
+    self as model, RowChange, apply_diff, is_group_start, jump_offset, neighbours, typing_parts,
+    typing_visible, unread_chips_visible, wants_newer_page,
 };
+
+mod state_rows;
 
 /// Back-pagination starts when this many rows or fewer are above the viewport.
 const PAGINATE_WITHIN_ROWS: usize = 6;
@@ -39,12 +60,28 @@ const PAGINATE_WITHIN_ROWS: usize = 6;
 /// though nothing was scrolled, so the first screen is not empty.
 const MIN_EVENTS_ON_OPEN: usize = 25;
 
+/// How long a message that was jumped to stays highlighted, like the
+/// previous client's `HighlightVariant`.
+const HIGHLIGHT_FOR: Duration = Duration::from_secs(2);
+
 /// Rows rendered beyond the viewport so scrolling does not show blanks.
 const OVERDRAW: Pixels = px(600.);
 
 const AVATAR_SIZE: Pixels = px(36.);
 /// The avatar column of the previous client's Modern layout: 42 px, 12 px gap.
 const GUTTER: Pixels = px(54.);
+
+/// A message being edited in place, as the previous client does: the editor
+/// takes the place of its text until it is saved or cancelled.
+struct InlineEdit {
+    event_id: String,
+    /// What the message said, to skip sending an unchanged edit.
+    original: String,
+    input: Entity<TextInput>,
+    /// The edit is on its way; the editor stays until it arrived.
+    saving: bool,
+    _subscription: Subscription,
+}
 
 pub struct TimelineView {
     state: Entity<AppState>,
@@ -56,6 +93,19 @@ pub struct TimelineView {
     loaded: bool,
     paginating: bool,
     reached_start: bool,
+    /// Showing the messages around an event that was not loaded instead of
+    /// the live timeline; "Jump to Latest" goes back.
+    focused: bool,
+    /// Newer messages of a focused timeline are being loaded.
+    paginating_forwards: bool,
+    /// The event to scroll to once the focused timeline's snapshot arrives.
+    jump_target: Option<String>,
+    /// The message that was jumped to, highlighted for [`HIGHLIGHT_FOR`].
+    highlight: Option<String>,
+    /// Tells the timer of an older highlight apart from the current one.
+    highlight_seq: u64,
+    /// The newest [`crate::state::EventTarget`] already handled.
+    handled_target: u64,
     /// Set after a failed pagination so we do not retry in a tight loop; the
     /// next scroll clears it.
     pagination_failed: bool,
@@ -63,16 +113,46 @@ pub struct TimelineView {
     /// Event the room was last marked as read up to.
     last_read_event: Option<String>,
     typing: Vec<String>,
+    /// The people the typing pill was dismissed for; it stays hidden until
+    /// that set changes.
+    typing_dismissed: Option<Vec<String>>,
+    /// The first visible row, for the unread chips.
+    first_visible: usize,
+    /// "Jump to Unread" is loading older messages to find the marker.
+    jumping_to_unread: bool,
     /// Parsed message bodies by item id, with the source they were parsed
     /// from so edits are re-parsed. Also keeps revealed spoilers across frames.
-    rich: HashMap<String, (String, Rc<RichText>)>,
+    rich: Bodies,
     /// What we may do in the open room; decides which message actions show.
     permissions: RoomPermissions,
+    /// Power tags, bots and via servers of the open room.
+    senders: RoomSenders,
+    /// The room's pinned event ids, for "Pin" or "Unpin" in the message menu.
+    pinned: Vec<String>,
     /// The right-click menu: where it opened and for which message.
     menu: Option<(Point<Pixels>, Box<EventItem>)>,
+    /// The most used emojis, read when the menu opened, for its quick reactions.
+    menu_recents: Vec<String>,
+    /// The reaction viewer, while open.
+    viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
+    /// Polls whose last vote could not be sent.
+    failed_votes: std::collections::HashSet<String>,
+    editing: Option<InlineEdit>,
     /// Whether a page hides the room.
     covered: bool,
+    /// Runs of room updates folded into one row, and the ones shown open.
+    runs: Vec<crate::state_rows_model::UpdateRun>,
+    open_runs: HashSet<String>,
+    /// Creator, predecessor and invite permission, for the room intro.
+    intro: Option<diddy_core::RoomIntroInfo>,
+    joining_old_room: bool,
+    /// Which events the timeline settings hide.
+    filter: TimelineFilter,
+    /// The "Message Spacing" setting.
+    spacing: diddy_core::settings::MessageSpacing,
+    /// The "Message Layout" setting.
+    layout: diddy_core::settings::MessageLayout,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -82,6 +162,7 @@ impl TimelineView {
         let state = AppState::global(cx);
         cx.observe_in(&state, window, |this, state, window, cx| {
             this.sync_room(cx);
+            this.follow_event_target(cx);
             // Messages that arrived behind a page count as read once it closes.
             let covered = state.read(cx).page.is_some();
             if std::mem::replace(&mut this.covered, covered) && !covered {
@@ -95,6 +176,25 @@ impl TimelineView {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             this.mark_read(window.is_window_active(), cx)
+        })
+        .detach();
+
+        let handled_target = state.read(cx).event_target.as_ref().map_or(0, |t| t.seq);
+        cx.observe(&crate::settings::store(cx), |this, _, cx| {
+            let filter = TimelineFilter::from_settings(&crate::settings::current(cx));
+            let settings = crate::settings::current(cx);
+            let spacing_changed = std::mem::replace(&mut this.spacing, settings.message_spacing)
+                != settings.message_spacing;
+            let layout_changed = std::mem::replace(&mut this.layout, settings.message_layout)
+                != settings.message_layout;
+            if std::mem::replace(&mut this.filter, filter) != filter {
+                this.list.reset(this.items.len());
+                this.refresh_runs();
+                cx.notify();
+            } else if spacing_changed || layout_changed {
+                this.list.remeasure();
+                cx.notify();
+            }
         })
         .detach();
 
@@ -115,16 +215,55 @@ impl TimelineView {
             loaded: false,
             paginating: false,
             reached_start: false,
+            focused: false,
+            paginating_forwards: false,
+            jump_target: None,
+            highlight: None,
+            highlight_seq: 0,
+            handled_target,
             pagination_failed: false,
             at_bottom: true,
             last_read_event: None,
             typing: Vec::new(),
-            rich: HashMap::new(),
+            typing_dismissed: None,
+            first_visible: 0,
+            jumping_to_unread: false,
+            rich: Bodies::default(),
             permissions: RoomPermissions::default(),
+            senders: RoomSenders::default(),
+            pinned: Vec::new(),
             menu: None,
+            menu_recents: Vec::new(),
+            viewer: None,
             picker: None,
+            failed_votes: Default::default(),
+            editing: None,
             covered: false,
+            runs: Vec::new(),
+            open_runs: HashSet::new(),
+            intro: None,
+            joining_old_room: false,
+            filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
+            spacing: crate::settings::current(cx).message_spacing,
+            layout: crate::settings::current(cx).message_layout,
         }
+    }
+
+    /// The unread replies of the thread that `root_event_id` started.
+    fn thread_unread(&self, root_event_id: Option<&str>, cx: &App) -> Option<ThreadUnread> {
+        let threads = self.state.read(cx).threads_of(self.room_id.as_deref()?)?;
+        threads.unread.get(root_event_id?).copied()
+    }
+
+    /// The power tags and bots of the open room, for names outside the
+    /// timeline (the reply chip of the composer).
+    pub fn senders(&self) -> &RoomSenders {
+        &self.senders
+    }
+
+    /// Who has read the newest event, for the "Seen by" row under the composer.
+    pub fn readers(&self, own_id: Option<&str>) -> Option<super::workspace::Readers> {
+        super::workspace::latest_readers(&self.items, own_id)
     }
 
     /// Our newest message that can still be edited (for the Up key).
@@ -149,6 +288,77 @@ impl TimelineView {
         .detach();
     }
 
+    /// Reads the power tags and bots of the room; asked again when the room
+    /// reports a state change.
+    fn load_senders(&self, room_id: String, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().room_senders(room_id.clone());
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(senders) => {
+                this.update(cx, |this, cx| {
+                    if this.is_current(&room_id) {
+                        this.senders = senders;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            Err(err) => tracing::warn!("loading the room's senders failed: {err:#}"),
+        })
+        .detach();
+    }
+
+    /// Reads the room's pinned events again. Called when the room opens and
+    /// before the message menu shows, so a pin set by someone else is known.
+    fn load_pinned(&self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        let request = self.state.read(cx).core().pinned_events(room_id.clone());
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(pinned) => {
+                this.update(cx, |this, cx| {
+                    if this.is_current(&room_id) && this.pinned != pinned {
+                        this.pinned = pinned;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            Err(err) => tracing::warn!("loading the pinned messages failed: {err:#}"),
+        })
+        .detach();
+    }
+
+    fn set_pinned(&self, event_id: String, pin: bool, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .set_pinned(room_id, event_id, pin);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("changing the pinned messages failed: {err:#}");
+            }
+            this.update(cx, |this, cx| {
+                this.load_pinned(cx);
+                // The header counts the pins.
+                cx.emit(MessageIntent::PinsChanged);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What the hover bar and the menu offer for `event`.
+    fn available(&self, event: &EventItem) -> Available {
+        let mut available = Available::for_event(event, self.permissions, false);
+        available.pinned = is_pinned(event.event_id.as_deref(), &self.pinned);
+        available
+    }
+
     fn toggle_reaction(&self, event_id: String, key: String, cx: &mut Context<Self>) {
         if let Some(room_id) = self.room_id.clone() {
             let request = self
@@ -160,12 +370,137 @@ impl TimelineView {
         }
     }
 
+    fn vote(&mut self, event_id: String, answers: Vec<String>, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        self.failed_votes.remove(&event_id);
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .vote_poll(room_id, event_id.clone(), answers);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("voting failed: {err:#}");
+                this.update(cx, |this, cx| {
+                    this.failed_votes.insert(event_id);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn end_poll(&self, event_id: String, cx: &mut Context<Self>) {
+        if let Some(room_id) = self.room_id.clone() {
+            let request = self.state.read(cx).core().end_poll(room_id, event_id);
+            detach_logged(cx, request, "ending the poll");
+        }
+    }
+
+    /// Scrolls to `event_id` and highlights it. If it is not loaded, shows
+    /// the messages around it instead of the live timeline.
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
         if let Some(ix) = index_of_event(&self.items, event_id) {
+            self.open_run_at(ix);
             self.list.scroll_to_reveal_item(ix);
             self.at_bottom = false;
+            self.highlight(event_id.to_owned(), cx);
             cx.notify();
+        } else {
+            self.load_around(event_id.to_owned(), cx);
         }
+    }
+
+    /// Handles a new [`AppState::open_event`] request for the open room. One
+    /// for a room that was just selected is handled by [`Self::sync_room`].
+    fn follow_event_target(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.state.read(cx).event_target.clone() else {
+            return;
+        };
+        if target.seq <= self.handled_target || !self.is_current(&target.room_id) {
+            return;
+        }
+        self.handled_target = target.seq;
+        self.scroll_to_event(&target.event_id, cx);
+    }
+
+    fn highlight(&mut self, event_id: String, cx: &mut Context<Self>) {
+        self.highlight = Some(event_id);
+        self.highlight_seq += 1;
+        let seq = self.highlight_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HIGHLIGHT_FOR).await;
+            this.update(cx, |this, cx| {
+                if this.highlight_seq == seq {
+                    this.highlight = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Replaces the live timeline with the messages around `event_id`, which
+    /// the core loads from the server; scrolls there once they arrive.
+    fn load_around(&mut self, event_id: String, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        let was_focused = self.focused;
+        self.focused = true;
+        self.loaded = false;
+        self.paginating = false;
+        self.paginating_forwards = false;
+        self.reached_start = false;
+        self.pagination_failed = false;
+        self.at_bottom = false;
+        self.jump_target = Some(event_id.clone());
+        cx.notify();
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .open_room_at(room_id.clone(), event_id.clone());
+        cx.spawn(async move |this, cx| {
+            let Err(err) = request.await else {
+                return;
+            };
+            tracing::warn!("loading the messages around {event_id} failed: {err:#}");
+            // The room keeps showing what it showed before.
+            this.update(cx, |this, cx| {
+                if this.is_current(&room_id)
+                    && this.jump_target.as_deref() == Some(event_id.as_str())
+                {
+                    this.jump_target = None;
+                    this.focused = was_focused;
+                    this.loaded = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Leaves a focused timeline for the live one.
+    fn back_to_live(&mut self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        self.focused = false;
+        self.jump_target = None;
+        self.loaded = false;
+        self.paginating = false;
+        self.paginating_forwards = false;
+        self.reached_start = false;
+        self.pagination_failed = false;
+        let request = self.state.read(cx).core().open_room(room_id);
+        detach_logged(cx, request, "going back to the live timeline");
     }
 
     fn on_message_action(
@@ -208,7 +543,7 @@ impl TimelineView {
                 let root_event_id = event.relations.thread_root.clone().unwrap_or(event_id);
                 cx.emit(MessageIntent::OpenThread { root_event_id });
             }
-            MessageAction::Edit => cx.emit(MessageIntent::Edit(Box::new(event.clone()))),
+            MessageAction::Edit => self.begin_edit(event, window, cx),
             MessageAction::Delete => cx.emit(MessageIntent::Delete {
                 event: Box::new(event.clone()),
                 thread_root: None,
@@ -218,8 +553,298 @@ impl TimelineView {
                     actions::copy_text(text, cx);
                 }
             }
+            MessageAction::Pin(pin) => self.set_pinned(event_id, pin, cx),
+            MessageAction::ToggleSaved => {
+                if let Some(room_id) = self.room_id.clone() {
+                    cx.emit(MessageIntent::ToggleSaved { room_id, event_id });
+                }
+            }
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
+            MessageAction::ViewSource => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::ViewSource {
+                        event_id,
+                        thread_root: None,
+                    });
+                }
+            }
+            MessageAction::Report => {
+                if let Some(event_id) = event.event_id.clone() {
+                    cx.emit(MessageIntent::Report { event_id });
+                }
+            }
+            MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
+            MessageAction::EndPoll => self.end_poll(event_id, cx),
+            MessageAction::CopyLink => {
+                if let Some(room_id) = &self.room_id {
+                    let link = event_permalink(room_id, &event_id, &self.senders.via);
+                    actions::copy_text(link, cx);
+                }
+            }
+            // The reaction viewer (#202) opens from here.
+            MessageAction::ViewReactions(key) => {
+                self.viewer =
+                    ReactionViewer::open(event.relations.reactions.clone(), key.as_deref());
+                cx.notify();
+            }
+            MessageAction::ViewReaders => cx.emit(MessageIntent::ViewReaders(
+                super::workspace::event_readers(&self.items, &event_id),
+            )),
         }
+    }
+
+    /// Turns `event` into an editor in place. Does nothing for a message that
+    /// cannot be edited.
+    pub fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ComposerMode::Edit { event_id, original }) = ComposerMode::edit(event) else {
+            return;
+        };
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.event_id == event_id)
+        {
+            let input = self.editing.as_ref().map(|edit| edit.input.clone());
+            if let Some(input) = input {
+                input.focus_handle(cx).focus(window, cx);
+            }
+            return;
+        }
+        let previous = self.editing.take().map(|edit| edit.event_id);
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .multiline(true)
+                .placeholder("Edit Message")
+        });
+        input.update(cx, |input, cx| input.set_value(&original, window, cx));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => {
+                    if crate::settings::current(cx).enter_sends(*secondary) {
+                        this.save_edit(window, cx)
+                    } else {
+                        let input = this.editing.as_ref().map(|edit| edit.input.clone());
+                        if let Some(input) = input {
+                            input.update(cx, |input, cx| input.insert("\n", window, cx));
+                        }
+                    }
+                }
+                InputEvent::PressEscape => this.cancel_edit(cx),
+                InputEvent::Change => this.remeasure_edited(cx),
+                _ => {}
+            },
+        );
+        input.focus_handle(cx).focus(window, cx);
+        self.editing = Some(InlineEdit {
+            event_id: event_id.clone(),
+            original,
+            input,
+            saving: false,
+            _subscription: subscription,
+        });
+        self.menu = None;
+        self.remeasure_event(previous.as_deref());
+        self.remeasure_event(Some(&event_id));
+        if let Some(ix) = index_of_event(&self.items, &event_id) {
+            self.list.scroll_to_reveal_item(ix);
+        }
+        cx.notify();
+    }
+
+    /// Closes the editor and shows the message as it was.
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.editing.take() {
+            self.remeasure_event(Some(&edit.event_id));
+            cx.notify();
+        }
+    }
+
+    /// Sends the edit. An unchanged text just closes the editor; an empty one
+    /// asks to delete the message instead, as in the previous client.
+    fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        let Some(edit) = &mut self.editing else {
+            return;
+        };
+        if edit.saving {
+            return;
+        }
+        let value = edit.input.read(cx).value().to_owned();
+        let event_id = edit.event_id.clone();
+        let Some(text) = outgoing_text(&value, Some(&edit.original)) else {
+            if value.trim().is_empty() {
+                let event = index_of_event(&self.items, &event_id).and_then(|ix| {
+                    match &self.items[ix].kind {
+                        ItemKind::Event(event) => Some(event.clone()),
+                        _ => None,
+                    }
+                });
+                if let Some(event) = event
+                    .filter(|event| Available::for_event(event, self.permissions, false).delete)
+                {
+                    cx.emit(MessageIntent::Delete {
+                        event: Box::new(event),
+                        thread_root: None,
+                    });
+                }
+            } else {
+                self.cancel_edit(cx);
+            }
+            return;
+        };
+        edit.saving = true;
+        let request = self.state.read(cx).core().edit_message(
+            room_id,
+            None,
+            event_id.clone(),
+            Outgoing {
+                body: emoji::replace_shortcodes(&text),
+                ..Outgoing::default()
+            },
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                let ours = this
+                    .editing
+                    .as_ref()
+                    .is_some_and(|edit| edit.event_id == event_id);
+                match result {
+                    Ok(()) if ours => this.cancel_edit(cx),
+                    Ok(()) => {}
+                    Err(err) => {
+                        tracing::warn!("editing the message failed: {err:#}");
+                        if let Some(edit) = this.editing.as_mut().filter(|_| ours) {
+                            edit.saving = false;
+                            cx.notify();
+                        }
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn remeasure_edited(&mut self, cx: &mut Context<Self>) {
+        let event_id = self.editing.as_ref().map(|edit| edit.event_id.clone());
+        self.remeasure_event(event_id.as_deref());
+        cx.notify();
+    }
+
+    fn remeasure_event(&self, event_id: Option<&str>) {
+        if let Some(ix) = event_id.and_then(|id| index_of_event(&self.items, id)) {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+    }
+
+    fn open_edit_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(event_id) = self.editing.as_ref().map(|edit| edit.event_id.clone()) else {
+            return;
+        };
+        let recents = self
+            .state
+            .read(cx)
+            .core()
+            .data_dir()
+            .join("emoji-recents.json");
+        self.picker = Some(ReactionPicker::open(
+            event_id,
+            recents,
+            window.mouse_position(),
+            window,
+            cx,
+            |this: &mut Self, event_id, picked, window, cx| {
+                if let crate::emoji::EmojiPickerEvent::Picked(emoji) = picked
+                    && let Some(edit) = this
+                        .editing
+                        .as_ref()
+                        .filter(|edit| edit.event_id == event_id)
+                {
+                    let input = edit.input.clone();
+                    input.update(cx, |input, cx| input.insert(emoji, window, cx));
+                    input.focus_handle(cx).focus(window, cx);
+                }
+                this.picker = None;
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    /// The editor that stands in for the text of the message being edited:
+    /// the field, then Save and Cancel on the left and the emoji button on the
+    /// right (the previous client's MessageEditor).
+    fn render_editor(&self, edit: &InlineEdit, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let chip = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(28.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(font_size::BODY))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label)
+        };
+        let hover = theme.list_hover;
+        let save = chip("edit-save", "Save")
+            .bg(theme.primary_container)
+            .border_1()
+            .border_color(theme.primary)
+            .text_color(theme.primary_on_container)
+            .when(edit.saving, |chip| {
+                chip.opacity(0.6)
+                    .child(Spinner::new().size(px(12.)).color(theme.primary))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.save_edit(window, cx)));
+        let cancel = chip("edit-cancel", "Cancel")
+            .bg(theme.surface_variant)
+            .text_color(theme.foreground)
+            .hover(move |chip| chip.bg(hover))
+            .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)));
+        let emoji_button = div()
+            .id("edit-emoji")
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius::CONTROL)
+            .cursor_pointer()
+            .text_color(theme.foreground.opacity(0.6))
+            .hover(move |el| el.bg(hover).text_color(theme.foreground))
+            .tooltip(|_, cx| Tooltip::text("Emoji", cx))
+            .child(icon(Icon::Smile, px(20.)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_edit_emoji(window, cx)));
+        v_flex()
+            .mt(px(4.))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(theme.surface_variant_line)
+            .bg(theme.surface_variant)
+            .child(div().px(px(12.)).pt(px(8.)).child(edit.input.clone()))
+            .child(
+                h_flex()
+                    .p(px(8.))
+                    .pt(px(4.))
+                    .justify_between()
+                    .items_end()
+                    .child(h_flex().gap(px(4.)).child(save).child(cancel))
+                    .child(emoji_button),
+            )
+            .into_any_element()
     }
 
     fn action_handler(&self, event: &EventItem, cx: &mut Context<Self>) -> ActionHandler {
@@ -234,16 +859,73 @@ impl TimelineView {
     }
 
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
+        self.menu_recents = actions::recent_emojis(&self.state.read(cx).core().data_dir());
         self.menu = Some((position, Box::new(event.clone())));
+        if self.permissions.can_pin {
+            self.load_pinned(cx);
+        }
+        crate::saved_store::prepare(cx);
         cx.notify();
     }
 
     /// Scrolls to the newest message and follows new ones again, e.g. after the
     /// user sent something while reading history.
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        if self.focused {
+            self.back_to_live(cx);
+        }
         self.list.set_follow_mode(FollowMode::Tail);
         self.at_bottom = true;
         cx.notify();
+    }
+
+    fn marker_index(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| matches!(item.kind, ItemKind::ReadMarker))
+    }
+
+    /// Scrolls to the "New Messages" marker, loading older messages until it
+    /// is there.
+    fn jump_to_unread(&mut self, cx: &mut Context<Self>) {
+        self.jumping_to_unread = true;
+        self.continue_jump_to_unread(cx);
+    }
+
+    fn continue_jump_to_unread(&mut self, cx: &mut Context<Self>) {
+        if !self.jumping_to_unread {
+            return;
+        }
+        if let Some(ix) = self.marker_index() {
+            self.jumping_to_unread = false;
+            self.list.scroll_to_reveal_item(ix);
+            self.at_bottom = false;
+            cx.notify();
+        } else if self.reached_start || self.pagination_failed {
+            self.jumping_to_unread = false;
+        } else {
+            self.paginate(cx);
+        }
+    }
+
+    /// Marks the room as read up to its newest message, from the chip.
+    fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        self.last_read_event = latest_event_id(&self.items).map(str::to_owned);
+        let request = self.state.read(cx).core().mark_room_read(room_id);
+        detach_logged(cx, request, "marking the room as read");
+        cx.notify();
+    }
+
+    fn has_unread(&self, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        state
+            .rooms
+            .iter()
+            .find(|room| Some(&room.id) == self.room_id.as_ref())
+            .is_some_and(|room| room.unread_notifications > 0)
     }
 
     /// Follows the selected room: closes the old timeline, opens the new one.
@@ -263,18 +945,50 @@ impl TimelineView {
         self.loaded = false;
         self.paginating = false;
         self.reached_start = false;
+        self.focused = false;
+        self.paginating_forwards = false;
+        self.jump_target = None;
+        self.highlight = None;
         self.pagination_failed = false;
         self.at_bottom = true;
         self.last_read_event = None;
         self.typing.clear();
+        self.typing_dismissed = None;
+        self.first_visible = 0;
+        self.jumping_to_unread = false;
         self.menu = None;
+        self.viewer = None;
         self.picker = None;
+        self.editing = None;
         self.permissions = RoomPermissions::default();
-        if let Some(new) = &selected {
-            detach_logged(cx, core.open_room(new.clone()), "opening the room");
+        self.senders = RoomSenders::default();
+        self.runs.clear();
+        self.open_runs.clear();
+        self.intro = None;
+        self.joining_old_room = false;
+        self.pinned.clear();
+        self.room_id = selected.clone();
+        if let Some(new) = selected {
+            self.load_intro(new.clone(), cx);
+            // Opened to show an event (a search result, a notification…):
+            // start at that event rather than at the newest messages.
+            let target = self
+                .state
+                .read(cx)
+                .event_target
+                .clone()
+                .filter(|target| target.seq > self.handled_target && target.room_id == new);
+            match target {
+                Some(target) => {
+                    self.handled_target = target.seq;
+                    self.load_around(target.event_id, cx);
+                }
+                None => detach_logged(cx, core.open_room(new.clone()), "opening the room"),
+            }
             self.load_permissions(new.clone(), cx);
+            self.load_senders(new, cx);
         }
-        self.room_id = selected;
+        self.load_pinned(cx);
         cx.notify();
     }
 
@@ -284,8 +998,11 @@ impl TimelineView {
                 self.apply_update(update, cx);
                 self.mark_read(window.is_window_active(), cx);
             }
-            CoreEvent::Typing { room_id, users } if self.is_current(room_id) => {
+            CoreEvent::Typing { room_id, users, .. } if self.is_current(room_id) => {
                 self.typing = users.clone();
+                if self.typing_dismissed.as_deref() != Some(users.as_slice()) {
+                    self.typing_dismissed = None;
+                }
                 cx.notify();
             }
             _ => {}
@@ -301,11 +1018,31 @@ impl TimelineView {
             TimelineUpdate::Snapshot(items) => {
                 self.items = items.clone();
                 self.list.reset(self.items.len());
-                self.list.set_follow_mode(FollowMode::Tail);
-                self.at_bottom = true;
                 self.loaded = true;
+                if self.focused {
+                    self.list.set_follow_mode(FollowMode::Normal);
+                    self.at_bottom = false;
+                    if let Some(target) = self.jump_target.take()
+                        && let Some(ix) = index_of_event(&self.items, &target)
+                    {
+                        self.open_run_at(ix);
+                        self.list.scroll_to(ListOffset {
+                            item_ix: jump_offset(ix),
+                            offset_in_item: px(0.),
+                        });
+                        self.highlight(target, cx);
+                    }
+                } else {
+                    self.list.set_follow_mode(FollowMode::Tail);
+                    self.at_bottom = true;
+                }
             }
             TimelineUpdate::Diffs(diffs) => {
+                if let Some(room_id) = self.room_id.clone()
+                    && diffs.iter().any(model::diff_touches_state)
+                {
+                    self.load_senders(room_id, cx);
+                }
                 for diff in diffs {
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
                         self.update_rows(&change);
@@ -313,6 +1050,7 @@ impl TimelineView {
                 }
             }
         }
+        self.refresh_runs();
         if matches!(
             self.items.first().map(|item| &item.kind),
             Some(ItemKind::TimelineStart)
@@ -322,6 +1060,7 @@ impl TimelineView {
         if self.loaded && self.event_count() < MIN_EVENTS_ON_OPEN {
             self.paginate(cx);
         }
+        self.continue_jump_to_unread(cx);
         cx.notify();
     }
 
@@ -347,10 +1086,21 @@ impl TimelineView {
 
     fn on_scroll(&mut self, event: &ListScrollEvent, window_active: bool, cx: &mut Context<Self>) {
         // Must not touch `self.list` here: the list is borrowed while calling us.
-        self.at_bottom = !event.is_scrolled || event.is_following_tail;
+        // A focused timeline's last row is not the newest message.
+        self.at_bottom = !self.focused && (!event.is_scrolled || event.is_following_tail);
+        self.first_visible = event.visible_range.start;
         self.pagination_failed = false;
         if event.visible_range.start <= PAGINATE_WITHIN_ROWS {
             self.paginate(cx);
+        }
+        if self.focused
+            && wants_newer_page(
+                event.visible_range.end,
+                self.items.len(),
+                PAGINATE_WITHIN_ROWS,
+            )
+        {
+            self.paginate_forwards(cx);
         }
         self.mark_read(window_active, cx);
     }
@@ -363,6 +1113,7 @@ impl TimelineView {
             return;
         };
         self.paginating = true;
+        self.list.remeasure_items(0..1);
         cx.notify();
         let request = self
             .state
@@ -377,6 +1128,43 @@ impl TimelineView {
         .detach();
     }
 
+    /// Loads newer messages into a focused timeline; once the newest is
+    /// loaded, goes back to the live timeline, which gets new messages.
+    fn paginate_forwards(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || !self.focused || self.paginating_forwards || self.pagination_failed {
+            return;
+        }
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        self.paginating_forwards = true;
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .paginate_forwards(room_id.clone(), PAGINATION_BATCH);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                if !this.is_current(&room_id) || !this.focused {
+                    return;
+                }
+                this.paginating_forwards = false;
+                match result {
+                    Ok(true) => this.back_to_live(cx),
+                    Ok(false) => {}
+                    Err(err) => {
+                        tracing::warn!("loading newer messages failed: {err:#}");
+                        this.pagination_failed = true;
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn pagination_done(
         &mut self,
         room_id: &str,
@@ -387,8 +1175,14 @@ impl TimelineView {
             return;
         }
         self.paginating = false;
+        self.list.remeasure_items(0..1);
         match result {
-            Ok(reached_start) => self.reached_start |= reached_start,
+            Ok(reached_start) => {
+                if reached_start && !self.reached_start {
+                    self.load_intro(room_id.to_owned(), cx);
+                }
+                self.reached_start |= reached_start
+            }
             Err(err) => {
                 tracing::warn!("loading older messages failed: {err:#}");
                 self.pagination_failed = true;
@@ -397,6 +1191,7 @@ impl TimelineView {
         if self.loaded && self.event_count() < MIN_EVENTS_ON_OPEN {
             self.paginate(cx);
         }
+        self.continue_jump_to_unread(cx);
         cx.notify();
     }
 
@@ -405,7 +1200,7 @@ impl TimelineView {
     /// again while nothing new arrived.
     fn mark_read(&mut self, window_active: bool, cx: &mut Context<Self>) {
         let covered = self.state.read(cx).page.is_some();
-        if !(self.at_bottom && window_active && self.loaded) || covered {
+        if !(self.at_bottom && window_active && self.loaded) || covered || self.focused {
             return;
         }
         let Some(room_id) = self.room_id.clone() else {
@@ -444,87 +1239,35 @@ impl TimelineView {
         }
     }
 
-    fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix) else {
             return div().into_any_element();
         };
+        if !model::is_shown(&self.items, ix, &self.filter) {
+            return div().into_any_element();
+        }
         let theme = cx.theme().clone();
         match &item.kind {
             ItemKind::Event(event) => {
                 let event = event.clone();
                 let id = item.id.clone();
-                let group_start = is_group_start(&self.items, ix);
+                let group_start = is_group_start(&self.items, ix, &self.filter);
                 let rich = self.rich_text_for(id, &event);
                 self.render_event(ix, &event, group_start, rich, cx)
             }
-            ItemKind::DateDivider { timestamp_ms } => h_flex()
-                .w_full()
-                .justify_center()
-                .pt(px(12.))
-                .pb(px(4.))
-                .child(
-                    div()
-                        .px(px(12.))
-                        .h(px(20.))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.background)
-                        .text_size(px(font_size::CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.muted_foreground)
-                        .child(model::local_day_label(*timestamp_ms)),
-                )
-                .into_any_element(),
-            ItemKind::ReadMarker => h_flex()
-                .px_4()
-                .py_1()
-                .gap_3()
-                .text_xs()
-                .text_color(theme.primary)
-                .child(div().flex_1().h(px(1.)).bg(theme.primary))
-                .child("New messages")
-                .child(div().flex_1().h(px(1.)).bg(theme.primary))
-                .into_any_element(),
-            ItemKind::TimelineStart => div()
-                .w_full()
-                .py_4()
-                .text_center()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("This is the start of the room.")
-                .into_any_element(),
+            ItemKind::DateDivider { timestamp_ms } => {
+                dividers::day_divider(model::local_day_label(*timestamp_ms), &theme)
+            }
+            ItemKind::ReadMarker if model::read_marker_visible(&self.items, ix) => {
+                dividers::new_messages_divider(&theme)
+            }
+            ItemKind::ReadMarker => div().into_any_element(),
+            ItemKind::TimelineStart => self.render_intro(cx),
         }
     }
 
     fn rich_text_for(&mut self, id: String, event: &EventItem) -> Option<Rc<RichText>> {
-        let EventContent::Message {
-            style,
-            body,
-            formatted_html,
-            ..
-        } = &event.content
-        else {
-            return None;
-        };
-        // Emotes are rendered with the sender's name in front, as plain text.
-        if *style == MessageStyle::Emote {
-            return None;
-        }
-        let source = formatted_html.as_ref().unwrap_or(body);
-        if let Some((cached_source, rich)) = self.rich.get(&id)
-            && cached_source == source
-        {
-            return Some(rich.clone());
-        }
-        let rich = Rc::new(match formatted_html {
-            Some(html) => RichText::from_html(html),
-            None => RichText::from_plain(body),
-        });
-        self.rich.insert(id, (source.clone(), rich.clone()));
-        Some(rich)
+        self.rich.get(&id, event)
     }
 
     fn render_event(
@@ -536,23 +1279,60 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        if let EventContent::State(text) = &event.content {
-            return h_flex()
-                .px_4()
-                .py_0p5()
-                .gap_2()
-                .pl(GUTTER + px(16.))
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text.clone())
-                .child(model::local_clock_label(event.timestamp_ms))
-                .into_any_element();
+        if let EventContent::State(content) = &event.content {
+            return self.render_state_event(ix, event, content, cx);
         }
 
         let sending = event.send_state == SendState::Sending;
-        let time = model::local_clock_label(event.timestamp_ms);
+        let time = model::local_message_time_label(event.timestamp_ms);
+        let shape = model::row_layout(self.layout, group_start);
+        let header_time = || {
+            div()
+                .id(ElementId::named_usize("header-time", ix))
+                .flex_none()
+                .text_size(px(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
+                .tooltip({
+                    let full = SharedString::from(model::local_full_time_label(event.timestamp_ms));
+                    move |_, cx| Tooltip::text(full.clone(), cx)
+                })
+                .child(model::local_header_time_label(event.timestamp_ms))
+        };
 
-        let gutter = if group_start {
+        let gutter = if !shape.avatar_column {
+            // Compact: the time and the name in a column before the text;
+            // follow-up messages show their time there while hovered.
+            let column = div()
+                .w(px(model::COMPACT_COLUMN))
+                .flex_none()
+                .mr(px(8.))
+                .h(px(22.));
+            if group_start {
+                column.child(
+                    h_flex()
+                        .size_full()
+                        .gap(px(8.))
+                        .justify_between()
+                        .child(header_time())
+                        .child(div().min_w_0().truncate().child(sender::sender_name(
+                            ElementId::named_usize("sender", ix),
+                            &event.sender,
+                            &self.senders,
+                            cx,
+                        ))),
+                )
+            } else {
+                column
+                    .pt(px(1.))
+                    .text_size(px(font_size::CAPTION2))
+                    .text_color(theme.muted_foreground)
+                    .invisible()
+                    .group_hover(SharedString::from(format!("message-{ix}")), |style| {
+                        style.visible()
+                    })
+                    .child(time)
+            }
+        } else if group_start {
             div().w(GUTTER).flex_none().pt(px(2.)).child(
                 actions::sender_link(
                     ElementId::named_usize("sender-avatar", ix),
@@ -581,23 +1361,26 @@ impl TimelineView {
                 .group_hover(SharedString::from(format!("message-{ix}")), |style| {
                     style.visible()
                 })
-                .child(time.clone())
+                .child(time)
         };
 
-        let header = group_start.then(|| {
+        let header = shape.header_above.then(|| {
             h_flex()
                 .gap(px(8.))
                 .h(px(22.))
-                .child(
-                    actions::sender_name(ElementId::named_usize("sender", ix), &event.sender, cx)
-                        .text_size(px(15.)),
-                )
+                .when(shape.header_spread, |header| header.justify_between())
                 .child(
                     div()
-                        .text_size(px(font_size::CAPTION))
-                        .text_color(theme.muted_foreground)
-                        .child(time),
+                        .min_w_0()
+                        .text_size(px(15.))
+                        .child(sender::sender_name(
+                            ElementId::named_usize("sender", ix),
+                            &event.sender,
+                            &self.senders,
+                            cx,
+                        )),
                 )
+                .child(header_time())
         });
 
         let failed = match &event.send_state {
@@ -628,31 +1411,67 @@ impl TimelineView {
                 })
         });
 
-        let receipts =
-            (!event.read_receipts.is_empty()).then(|| render_receipts(&event.read_receipts, cx));
+        // A card replaces the text, links and all.
+        let link_cards = match event.card {
+            Some(_) => None,
+            None => link_cards::for_event(event, IMAGE_MAX.0, cx),
+        };
 
-        let available = Available::for_event(event, self.permissions, false);
+        let editor = self
+            .editing
+            .as_ref()
+            .filter(|edit| event.event_id.as_deref() == Some(edit.event_id.as_str()))
+            .map(|edit| self.render_editor(edit, cx));
+        let mut available = self.available(event);
+        if editor.is_some() {
+            // The hover bar and the menu would act on what the editor replaces.
+            available = Available::default();
+        }
         let handler = self.action_handler(event, cx);
         let quote = event
             .relations
             .in_reply_to
             .as_ref()
-            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme, cx));
+            .filter(|_| group_start)
+            .map(|reply| {
+                let indent = px(model::body_indent(self.layout, f32::from(GUTTER)));
+                let avatar = if shape.avatar_column {
+                    AVATAR_SIZE
+                } else {
+                    px(0.)
+                };
+                actions::reply_quote(ix, reply, indent, avatar, &self.senders, &handler, cx)
+            });
         let chips = actions::reaction_chips(
             ix,
             &event.relations.reactions,
             &handler,
             available.react,
             &theme,
+            cx,
         );
-        let thread = event
-            .relations
-            .thread_summary
-            .as_ref()
-            .map(|summary| actions::thread_summary(ix, summary, &handler, &theme));
+        let thread = event.relations.thread_summary.as_ref().map(|summary| {
+            let unread = self.thread_unread(event.event_id.as_deref(), cx);
+            actions::thread_summary(ix, summary, unread, &handler, &theme)
+        });
         let group = SharedString::from(format!("message-{ix}"));
         let context_event = event.clone();
-        let hover_bg = theme.list_hover;
+        let highlighted = event.event_id.is_some() && event.event_id == self.highlight;
+        let mentions = rich
+            .as_ref()
+            .map(|rich| mention_context(rich, &self.items, self.room_id.as_deref(), cx));
+        let pills_me = match (&rich, &mentions) {
+            (Some(rich), Some(mentions)) => rich.mentions().iter().any(|m| mentions.is_own(m)),
+            _ => false,
+        };
+        // Mentions of us and replies to us: the previous client's 8 % primary
+        // tint, 12 % under the pointer.
+        let for_me = is_for_me(event, self.state.read(cx).own_user_id(), pills_me);
+        let hover_bg = if for_me {
+            theme.primary.opacity(0.12)
+        } else {
+            theme.list_hover
+        };
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
             let event = event.clone();
@@ -662,11 +1481,10 @@ impl TimelineView {
             })
         };
 
-        let row = h_flex()
+        let row = v_flex()
             .id(ElementId::named_usize("event", ix))
             .group(group.clone())
             .relative()
-            .items_start()
             .w_full()
             .flex_none()
             // The previous client's rows: 12 px radius, 4/8/4/12 padding, soft
@@ -678,7 +1496,9 @@ impl TimelineView {
             .rounded(radius::ROW)
             .text_size(px(15.))
             .line_height(px(22.))
+            .when(for_me, |row| row.bg(theme.primary.opacity(0.08)))
             .hover(|style| style.bg(hover_bg))
+            .when(highlighted, |row| row.bg(theme.primary_container))
             .when(sending, |row| row.opacity(0.6))
             .when(available.any(), |row| {
                 row.on_mouse_down(
@@ -688,25 +1508,52 @@ impl TimelineView {
                     }),
                 )
             })
-            .child(gutter)
+            // A reply's quote sits above the avatar row, joined to the avatar.
+            .children(quote)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .children(header)
-                    .children(quote)
-                    .child(render_content(event, rich, cx))
-                    .children(chips)
-                    .children(thread)
-                    .children(actions)
-                    .children(receipts),
+                h_flex().items_start().w_full().child(gutter).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .children(header)
+                        .child(bubble(
+                            shape,
+                            &theme,
+                            match (editor, &event.card, &event.content) {
+                                (Some(editor), _, _) => editor,
+                                (None, Some(card), _) => message_cards::render(
+                                    &card_key(ix, event),
+                                    card,
+                                    self.room_id.as_deref(),
+                                    IMAGE_MAX.0,
+                                    cx,
+                                ),
+                                (None, None, EventContent::Poll(poll)) => PollCard {
+                                    id: ElementId::named_usize("poll", ix),
+                                    poll,
+                                    me: self.state.read(cx).own_user_id(),
+                                    can_vote: available.react,
+                                    failed: event
+                                        .event_id
+                                        .as_ref()
+                                        .is_some_and(|id| self.failed_votes.contains(id)),
+                                }
+                                .render(&theme, handler.clone()),
+                                (None, _, _) => render_content(event, rich.zip(mentions), cx),
+                            },
+                            link_cards,
+                        ))
+                        .children(chips)
+                        .children(thread)
+                        .children(actions),
+                ),
             )
             .when(available.any(), |row| {
                 row.child(
                     div()
                         .absolute()
-                        .top(px(-16.))
-                        .right(px(8.))
+                        .top(px(-22.))
+                        .right(px(16.))
                         .invisible()
                         .group_hover(group, |style| style.visible())
                         .child(actions::hover_bar_with_more(
@@ -721,10 +1568,43 @@ impl TimelineView {
         div()
             .w_full()
             .px(px(8.))
-            .pt(if group_start { px(12.) } else { px(0.) })
+            .pt(if group_start {
+                px(model::group_gap(12., self.spacing))
+            } else {
+                px(0.)
+            })
             .child(row)
             .into_any_element()
     }
+}
+
+/// The body of a message, with its link cards: as it is, or in the Bubble
+/// layout inside a bubble as wide as its text, as in the previous client.
+fn bubble(
+    shape: model::RowLayout,
+    theme: &crate::theme::Theme,
+    body: AnyElement,
+    link_cards: Option<AnyElement>,
+) -> AnyElement {
+    if !shape.bubble {
+        return v_flex().child(body).children(link_cards).into_any_element();
+    }
+    h_flex()
+        .w_full()
+        .child(
+            v_flex()
+                .min_w_0()
+                .max_w(px(800.))
+                .px(px(12.))
+                .py(px(7.))
+                .rounded(radius::CARD)
+                .when(shape.bubble_points, |bubble| bubble.rounded_tl(px(0.)))
+                .bg(theme.surface_variant)
+                .text_color(theme.surface_variant_on)
+                .child(body)
+                .children(link_cards),
+        )
+        .into_any_element()
 }
 
 /// The newest event the server knows, to point the read receipt at.
@@ -737,63 +1617,27 @@ fn latest_event_id(items: &[TimelineItem]) -> Option<&str> {
 
 fn render_content(
     event: &EventItem,
-    rich: Option<Rc<RichText>>,
+    text: Option<(Rc<RichText>, MentionContext)>,
     cx: &mut Context<TimelineView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let muted = theme.muted_foreground;
     match &event.content {
-        EventContent::Message {
-            style,
-            body,
-            edited,
-            ..
-        } => {
-            let content = match rich {
-                Some(rich) => {
-                    let emoji_only = rich.emoji_only();
-                    // Mentions only render as pills for now; clicking one
-                    // does not open the profile or room yet.
-                    div()
-                        .when(emoji_only, |el| el.text_size(px(32.)))
-                        .child(if *edited {
-                            rich_text_element(
-                                &(*rich).clone().with_note(EDITED_NOTE),
-                                &theme,
-                                |_| {},
-                            )
-                            .into_any_element()
-                        } else {
-                            rich_text_element(&rich, &theme, |_| {}).into_any_element()
-                        })
-                        .into_any_element()
-                }
-                None => {
-                    let text = match style {
-                        MessageStyle::Emote => format!("* {} {body}", event.sender.name),
-                        _ => body.clone(),
-                    };
-                    if *edited {
-                        text_with_note(&text, EDITED_NOTE, muted)
-                    } else {
-                        text.into_any_element()
-                    }
-                }
-            };
-            div()
-                .when(*style == MessageStyle::Notice, |el| el.text_color(muted))
-                .when(*style == MessageStyle::Emote, |el| el.italic())
-                .child(content)
-                .into_any_element()
-        }
+        EventContent::Message { body, .. } => match text {
+            Some((rich, mentions)) => message_body(event, &rich, mentions, &theme, cx),
+            None => body.clone().into_any_element(),
+        },
         EventContent::Media(media) => render_media(event, media, IMAGE_MAX.0, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
-        EventContent::Redacted => italic_line("Message deleted".into(), muted),
-        EventContent::UnableToDecrypt => italic_line(
-            "Unable to decrypt this message. Waiting for the key…".into(),
-            theme.warning,
-        ),
-        EventContent::State(text) => italic_line(text.clone(), muted),
+        // Drawn by the row, which knows who may vote.
+        EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
+        EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
+        content @ (EventContent::Redacted { .. }
+        | EventContent::UnableToDecrypt { .. }
+        | EventContent::Unsupported) => {
+            fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
+        }
+        EventContent::State(content) => italic_line(content.to_plain(), muted),
     }
 }
 
@@ -802,30 +1646,6 @@ fn italic_line(text: String, color: gpui::Hsla) -> AnyElement {
         .italic()
         .text_color(color)
         .child(SharedString::from(text))
-        .into_any_element()
-}
-
-/// Small avatars of the users who have read up to this event.
-fn render_receipts(users: &[UserRef], cx: &mut Context<TimelineView>) -> AnyElement {
-    let theme = cx.theme().clone();
-    let (shown, more) = summarise_receipts(users, MAX_RECEIPT_AVATARS);
-    h_flex()
-        .justify_end()
-        .gap_0p5()
-        .pt_0p5()
-        .children(
-            shown
-                .iter()
-                .map(|user| Avatar::new(user.name.clone()).size(px(14.))),
-        )
-        .when(more > 0, |row| {
-            row.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("+{more}")),
-            )
-        })
         .into_any_element()
 }
 
@@ -844,7 +1664,7 @@ fn detach_logged<T: Send + 'static>(
 }
 
 impl Render for TimelineView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let rows = list(
             self.list.clone(),
@@ -853,18 +1673,83 @@ impl Render for TimelineView {
         .size_full();
 
         let busy = self.paginating || (!self.loaded && self.room_id.is_some());
-        let typing = typing_text(&self.typing);
+        let typing = typing_visible(&self.typing, self.typing_dismissed.as_deref())
+            .then(|| typing_parts(&self.typing))
+            .flatten()
+            .map(|parts| {
+                let view = cx.weak_entity();
+                let people = self.typing.clone();
+                floats::typing_pill(
+                    parts,
+                    move |_, cx| {
+                        view.update(cx, |this, cx| {
+                            this.typing_dismissed = Some(people.clone());
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                    &theme,
+                )
+            });
+        let unread_chips = self.loaded
+            && unread_chips_visible(self.has_unread(cx), self.marker_index(), self.first_visible);
+        let latest_chip = self.loaded && !self.at_bottom;
         let menu = self.menu.clone().map(|(position, event)| {
-            let available = Available::for_event(&event, self.permissions, false);
+            let mut available = self.available(&event);
+            available.source = crate::settings::current(cx).developer_tools;
+            if let Some(room_id) = self.room_id.as_deref() {
+                crate::saved_store::fill_in(&mut available, room_id, event.event_id.as_deref(), cx);
+            }
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
-            actions::context_menu(position, available, &handler, move |_, cx| {
-                view.update(cx, |this, cx| {
-                    this.menu = None;
-                    cx.notify();
-                })
-                .ok();
-            })
+            message_menu(
+                position,
+                available,
+                !event.relations.reactions.is_empty(),
+                &self.menu_recents,
+                &handler,
+                &theme,
+                move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
+        });
+        let viewer = self.viewer.as_ref().map(|viewer| {
+            let (select, profile, close) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+            let handlers = ViewerHandlers {
+                select: Rc::new(move |ix, _, cx| {
+                    select
+                        .update(cx, |this, cx| {
+                            if let Some(viewer) = &mut this.viewer {
+                                viewer.select(ix);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+                profile: Rc::new(move |user, _, cx| {
+                    profile
+                        .update(cx, |this, cx| {
+                            this.viewer = None;
+                            cx.emit(MessageIntent::OpenProfile(user));
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+                close: Rc::new(move |_, cx| {
+                    close
+                        .update(cx, |this, cx| {
+                            this.viewer = None;
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+            };
+            reaction_viewer::render(viewer, &handlers, window, cx)
         });
         let picker = self.picker.as_ref().map(|picker| {
             let view = cx.weak_entity();
@@ -904,17 +1789,66 @@ impl Render for TimelineView {
                                         .child(Spinner::new().size(px(16.))),
                                 ),
                         )
-                    }),
-            )
-            .child(
-                div()
-                    .h(px(20.))
-                    .px_4()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .children(typing),
+                    })
+                    .when(unread_chips, |el| {
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .top(px(16.))
+                                .left_0()
+                                .right_0()
+                                .justify_center()
+                                .gap(px(8.))
+                                .child(floats::float_chip(
+                                    "jump-to-unread",
+                                    Icon::MessageUnread,
+                                    "Jump to Unread",
+                                    true,
+                                    cx.listener(|this, _, _, cx| this.jump_to_unread(cx)),
+                                    &theme,
+                                ))
+                                .child(floats::float_chip(
+                                    "mark-as-read",
+                                    Icon::CheckTwice,
+                                    "Mark as Read",
+                                    false,
+                                    cx.listener(|this, _, _, cx| this.mark_all_read(cx)),
+                                    &theme,
+                                )),
+                        )
+                    })
+                    .when(latest_chip, |el| {
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .bottom(px(16.))
+                                .left_0()
+                                .right_0()
+                                .justify_center()
+                                .child(floats::float_chip(
+                                    "jump-to-latest",
+                                    Icon::ArrowBottom,
+                                    "Jump to Latest",
+                                    false,
+                                    cx.listener(|this, _, _, cx| this.jump_to_latest(cx)),
+                                    &theme,
+                                )),
+                        )
+                    })
+                    // The typing pill hangs over the bottom edge of the list and
+                    // takes no room of its own.
+                    .children(typing.map(|pill| {
+                        h_flex()
+                            .absolute()
+                            .bottom(px(4.))
+                            .left_0()
+                            .right_0()
+                            .px(px(16.))
+                            .child(pill)
+                    })),
             )
             .children(menu)
             .children(picker)
+            .children(viewer)
     }
 }

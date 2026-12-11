@@ -1,0 +1,348 @@
+//! What the Diddy and occasion themes paint behind the card and the space
+//! rail (previous client: `cinny/src/index.css`, `body.<theme>-theme`): two
+//! soft glows on the theme's window colour and, for Valentine, Easter,
+//! Halloween, Christmas and New Year, a layer of small shapes.
+//!
+//! Both are SVGs built from [`crate::theme_data::BACKDROPS`] and drawn as
+//! images: the glows stretched over the window (the previous client sized
+//! them in percent of the window, so stretching keeps them right), the shapes
+//! as 720 px tiles (a multiple of every layer's tile) that move by one pixel
+//! eight times a second, the previous client's 720 px in 90 s. Snow, petals
+//! and confetti fall, hearts rise, Halloween's stars stand still. The layer
+//! only moves while the window is active, so an idle Diddy in the background
+//! does not redraw.
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::theme::img;
+use gpui::prelude::*;
+use gpui::{Context, Image, ImageFormat, ObjectFit, Pixels, Size, Task, Window, div, px};
+
+use crate::theme::ActiveTheme as _;
+use crate::theme_data::{Backdrop, Glow, Motion, Shape, ShapeLayer, backdrop};
+
+/// Edge of the square every shape layer repeats in.
+pub const TILE: u32 = 720;
+/// One pixel per step at the previous client's 8 px a second.
+const STEP: Duration = Duration::from_millis(125);
+
+/// `0xRRGGBB` as an SVG colour.
+fn hex(color: u32) -> String {
+    format!("#{color:06x}")
+}
+
+/// A fraction in percent, without float noise (`60`, not `60.000004`).
+fn percent(fraction: f32) -> f32 {
+    (fraction * 10_000.).round() / 100.
+}
+
+/// The two glows as an SVG of 100 × 100 units stretched to the window
+/// (`preserveAspectRatio="none"`), so one unit is 1 % of its width or height.
+pub fn glow_svg(glows: &[Glow]) -> String {
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 100 100" preserveAspectRatio="none"><defs>"#,
+    );
+    for (ix, glow) in glows.iter().enumerate() {
+        let (cx, cy) = (percent(glow.at.0), percent(glow.at.1));
+        let (rx, ry) = (percent(glow.radii.0), percent(glow.radii.1));
+        let _ = write!(
+            svg,
+            r#"<radialGradient id="g{ix}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({cx} {cy}) scale({rx} {ry})">"#
+        );
+        for (offset, alpha) in glow.stops {
+            let _ = write!(
+                svg,
+                r#"<stop offset="{offset}" stop-color="{}" stop-opacity="{alpha}"/>"#,
+                hex(glow.color)
+            );
+        }
+        svg.push_str("</radialGradient>");
+    }
+    svg.push_str("</defs>");
+    for ix in 0..glows.len() {
+        let _ = write!(
+            svg,
+            r#"<rect width="100" height="100" fill="url(#g{ix})"/>"#
+        );
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+const HEART: &str = "M0 .95C-.3 .72 -1 .25 -1 -.28C-1 -.7 -.7 -.98 -.38 -.98C-.18 -.98 -.05 -.86 0 -.7C.05 -.86 .18 -.98 .38 -.98C.7 -.98 1 -.7 1 -.28C1 .25 .3 .72 0 .95Z";
+const STAR: &str = "M0 -1Q.12 -.12 1 0Q.12 .12 0 1Q-.12 .12 -1 0Q-.12 -.12 0 -1Z";
+
+/// One shape at `(x, y)`; `gradient` names the soft-edged fill of dots.
+fn shape_svg(svg: &mut String, layer: &ShapeLayer, x: f32, y: f32, gradient: &str) {
+    let fill = hex(layer.color);
+    let alpha = layer.alpha;
+    let _ = match layer.shape {
+        Shape::Heart { scale } => write!(
+            svg,
+            r#"<path transform="translate({x} {y}) scale({scale})" fill="{fill}" fill-opacity="{alpha}" d="{HEART}"/>"#
+        ),
+        Shape::Star { scale } => write!(
+            svg,
+            r#"<path transform="translate({x} {y}) scale({scale})" fill="{fill}" fill-opacity="{alpha}" d="{STAR}"/>"#
+        ),
+        Shape::Dot { edge, .. } => write!(
+            svg,
+            r#"<circle cx="{x}" cy="{y}" r="{edge}" fill="url(#{gradient})"/>"#
+        ),
+        Shape::Confetti { angle } => write!(
+            svg,
+            r#"<rect x="{}" y="{}" width="4" height="10" rx="1.5" transform="rotate({angle} {x} {y})" fill="{fill}" fill-opacity="{alpha}"/>"#,
+            x - 2.,
+            y - 5.
+        ),
+    };
+}
+
+/// The shape layers as one [`TILE`] px square SVG that repeats without a
+/// seam: every layer repeats `TILE / layer.tile` times each way.
+pub fn shapes_svg(layers: &[ShapeLayer]) -> String {
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{TILE}" height="{TILE}" viewBox="0 0 {TILE} {TILE}"><defs>"#
+    );
+    for (ix, layer) in layers.iter().enumerate() {
+        if let Shape::Dot { radius, edge } = layer.shape {
+            // Solid out to `radius`, transparent at `edge`, as the previous
+            // client's `radial-gradient(circle, c 0 2.5px, transparent 3.5px)`.
+            let _ = write!(
+                svg,
+                r#"<radialGradient id="d{ix}"><stop offset="{}" stop-color="{c}" stop-opacity="{a}"/><stop offset="1" stop-color="{c}" stop-opacity="0"/></radialGradient>"#,
+                radius / edge,
+                c = hex(layer.color),
+                a = layer.alpha,
+            );
+        }
+    }
+    svg.push_str("</defs>");
+    for (ix, layer) in layers.iter().enumerate() {
+        let count = TILE / layer.tile.max(1);
+        let gradient = format!("d{ix}");
+        for row in 0..count {
+            for column in 0..count {
+                let x = layer.at.0 + (column * layer.tile) as f32;
+                let y = layer.at.1 + (row * layer.tile) as f32;
+                shape_svg(&mut svg, layer, x, y, &gradient);
+            }
+        }
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+/// How far the shapes have moved down after `steps` one-pixel steps, in
+/// `0..TILE`.
+pub fn shape_offset(motion: Motion, steps: u64) -> f32 {
+    let travelled = (steps % u64::from(TILE)) as f32;
+    match motion {
+        Motion::Fall => travelled,
+        Motion::Rise => (TILE as f32 - travelled) % TILE as f32,
+        Motion::Still => 0.,
+    }
+}
+
+/// Top left corners of the tiles that cover a window of `size` when the
+/// layer has moved down by `offset`.
+pub fn tile_origins(size: Size<f32>, offset: f32) -> Vec<(f32, f32)> {
+    let tile = TILE as f32;
+    let mut origins = Vec::new();
+    // The row above the window only shows once the layer has moved.
+    let mut y = if offset > 0. { offset - tile } else { offset };
+    while y < size.height {
+        let mut x = 0.;
+        while x < size.width {
+            origins.push((x, y));
+            x += tile;
+        }
+        y += tile;
+    }
+    origins
+}
+
+/// The pictures of one theme, built once.
+struct Pictures {
+    theme: &'static str,
+    glows: Arc<Image>,
+    shapes: Option<Arc<Image>>,
+}
+
+impl Pictures {
+    fn new(backdrop: &Backdrop) -> Self {
+        let svg = |source: String| Arc::new(Image::from_bytes(ImageFormat::Svg, source.into()));
+        Self {
+            theme: backdrop.theme,
+            glows: svg(glow_svg(&backdrop.glows)),
+            shapes: (!backdrop.shapes.is_empty()).then(|| svg(shapes_svg(backdrop.shapes))),
+        }
+    }
+}
+
+/// Paints the backdrop of the current theme over the window colour; nothing
+/// for themes without one. Put it first into a full-size, relative parent.
+pub struct BackdropView {
+    pictures: Option<Pictures>,
+    steps: u64,
+    ticker: Option<Task<()>>,
+}
+
+impl BackdropView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
+        Self {
+            pictures: None,
+            steps: 0,
+            ticker: None,
+        }
+    }
+
+    /// Moves the shapes one pixel per [`STEP`] while the window is active.
+    fn tick(&mut self, moving: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !moving || !window.is_window_active() {
+            self.ticker = None;
+            return;
+        }
+        if self.ticker.is_some() {
+            return;
+        }
+        self.ticker = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(STEP).await;
+                let Ok(()) = this.update(cx, |this, cx| {
+                    this.steps = this.steps.wrapping_add(1);
+                    cx.notify();
+                }) else {
+                    break;
+                };
+            }
+        }));
+    }
+}
+
+impl Render for BackdropView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme_id = cx.theme().id;
+        let Some(backdrop) = backdrop(theme_id) else {
+            self.pictures = None;
+            self.ticker = None;
+            return div().into_any_element();
+        };
+        if self.pictures.as_ref().map(|pictures| pictures.theme) != Some(theme_id) {
+            self.pictures = Some(Pictures::new(backdrop));
+        }
+        let moving = backdrop.motion != Motion::Still;
+        self.tick(moving, window, cx);
+        let Some(pictures) = &self.pictures else {
+            return div().into_any_element();
+        };
+        let viewport = window.viewport_size();
+        let size = Size {
+            width: f32::from(viewport.width),
+            height: f32::from(viewport.height),
+        };
+        let offset = shape_offset(backdrop.motion, self.steps);
+        let tile: Pixels = px(TILE as f32);
+        let tiles = pictures.shapes.clone().map(|shapes| {
+            tile_origins(size, offset).into_iter().map(move |(x, y)| {
+                img(shapes.clone())
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .size(tile)
+            })
+        });
+        div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .child(
+                img(pictures.glows.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            )
+            .children(tiles.into_iter().flatten())
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme_data::{BACKDROPS, THEMES};
+
+    #[test]
+    fn every_backdrop_belongs_to_a_theme() {
+        for backdrop in &BACKDROPS {
+            assert!(
+                THEMES.iter().any(|theme| theme.id == backdrop.theme),
+                "{}",
+                backdrop.theme
+            );
+            for layer in backdrop.shapes {
+                assert_eq!(
+                    TILE % layer.tile,
+                    0,
+                    "{} tile {}",
+                    backdrop.theme,
+                    layer.tile
+                );
+            }
+        }
+        assert!(backdrop("dark").is_none());
+        assert_eq!(backdrop("diddy").map(|b| b.window), Some(0x140916));
+    }
+
+    #[test]
+    fn glows_are_ellipses_in_percent_of_the_window() {
+        let svg = glow_svg(&backdrop("diddy").unwrap().glows);
+        assert!(svg.contains(r#"preserveAspectRatio="none""#));
+        assert!(svg.contains("translate(0 0) scale(60 55)"));
+        assert!(svg.contains("translate(100 100) scale(45 40)"));
+        assert!(
+            svg.contains(r##"<stop offset="0.45" stop-color="#872d50" stop-opacity="0.22"/>"##)
+        );
+        assert_eq!(svg.matches("<rect").count(), 2);
+    }
+
+    #[test]
+    fn every_layer_fills_the_tile() {
+        let svg = shapes_svg(backdrop("valentine").unwrap().shapes);
+        // 3 × 3 + 4 × 4 + 2 × 2 + 6 × 6 hearts.
+        assert_eq!(svg.matches("<path").count(), 9 + 16 + 4 + 36);
+        let snow = shapes_svg(backdrop("christmas").unwrap().shapes);
+        assert_eq!(snow.matches("<circle").count(), 9 + 16 + 4 + 36);
+        assert_eq!(snow.matches("<radialGradient").count(), 4);
+    }
+
+    #[test]
+    fn shapes_loop_without_a_jump() {
+        assert_eq!(shape_offset(Motion::Fall, 0), 0.);
+        assert_eq!(shape_offset(Motion::Fall, 719), 719.);
+        assert_eq!(shape_offset(Motion::Fall, 720), 0.);
+        assert_eq!(shape_offset(Motion::Rise, 0), 0.);
+        assert_eq!(shape_offset(Motion::Rise, 1), 719.);
+        assert_eq!(shape_offset(Motion::Still, 300), 0.);
+    }
+
+    #[test]
+    fn tiles_cover_the_window() {
+        let size = Size {
+            width: 1280.,
+            height: 800.,
+        };
+        assert_eq!(
+            tile_origins(size, 0.),
+            [(0., 0.), (720., 0.), (0., 720.), (720., 720.)]
+        );
+        let moved = tile_origins(size, 100.);
+        assert_eq!(moved.first(), Some(&(0., -620.)));
+        assert_eq!(moved.last(), Some(&(720., 100.)));
+    }
+}

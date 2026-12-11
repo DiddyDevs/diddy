@@ -1,11 +1,56 @@
+use crate::theme::img;
 use diddy_core::Presence;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, FontWeight, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    div, img, px,
+    App, FontWeight, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
+    Window, div, px, rgb, svg,
 };
 
+use crate::assets;
 use crate::theme::ActiveTheme;
+
+/// The fixed colour of a presence, the same in every theme so a status reads
+/// the same everywhere (previous client's `PRESENCE_STATE_HEX`).
+pub fn presence_color(presence: Presence) -> Hsla {
+    rgb(match presence {
+        Presence::Online => 0x23a55a,
+        Presence::Idle => 0xf0b232,
+        Presence::DoNotDisturb => 0xf23f43,
+        Presence::Invisible => 0x80848e,
+    })
+    .into()
+}
+
+/// The shape that tells a presence apart without its colour: a filled circle
+/// for online, a crescent for idle, a circle with a bar for do not disturb and
+/// a ring for offline or invisible (previous client's `StatusIcon`).
+pub fn presence_shape(presence: Presence) -> &'static str {
+    match presence {
+        Presence::Online => assets::STATUS_ONLINE,
+        Presence::Idle => assets::STATUS_IDLE,
+        Presence::DoNotDisturb => assets::STATUS_DND,
+        Presence::Invisible => assets::STATUS_OFFLINE,
+    }
+}
+
+/// The presence shape in its colour, `size` wide.
+pub fn status_icon(presence: Presence, size: Pixels) -> impl IntoElement {
+    svg()
+        .path(presence_shape(presence))
+        .size(size)
+        .flex_none()
+        .text_color(presence_color(presence))
+}
+
+/// Size of the presence shape on an avatar, the width of the ring around it
+/// and how far the ring reaches past the avatar's bottom right corner: 12 px
+/// with a 2 px ring 3 px out on the 36 px avatar of the user panel, as in the
+/// previous client, smaller on small avatars.
+fn badge_metrics(avatar: f32) -> (f32, f32, f32) {
+    let shape = (avatar / 3.).round().max(8.);
+    let outset = if avatar >= 32. { 3. } else { 2. };
+    (shape, 2., outset)
+}
 
 /// The avatar image if there is one and it has loaded, otherwise initials on
 /// a colour derived from the name.
@@ -20,6 +65,7 @@ pub struct Avatar {
     radius: Option<Pixels>,
     letters: usize,
     person: bool,
+    presence_ring: Option<Hsla>,
 }
 
 impl Avatar {
@@ -34,6 +80,7 @@ impl Avatar {
             radius: None,
             letters: 0,
             person: false,
+            presence_ring: None,
         }
     }
 
@@ -85,6 +132,13 @@ impl Avatar {
         self.presence = Some(presence);
         self
     }
+
+    /// The colour of the ring around the presence shape: the surface the
+    /// avatar sits on. Defaults to the room list's.
+    pub fn presence_ring(mut self, color: Hsla) -> Self {
+        self.presence_ring = Some(color);
+        self
+    }
 }
 
 impl RenderOnce for Avatar {
@@ -95,12 +149,7 @@ impl RenderOnce for Avatar {
             .and_then(|uri| crate::images::thumbnail(uri, u32::from(self.size), cx));
         let image_missing = image.is_none();
         let theme = cx.theme();
-        let badge_color = self.presence.map(|presence| match presence {
-            Presence::Online => theme.success,
-            Presence::Idle => theme.warning,
-            Presence::DoNotDisturb => theme.danger,
-            Presence::Invisible => theme.muted_foreground,
-        });
+        let ring = self.presence_ring.unwrap_or(theme.sidebar);
         let seed = self.seed.as_ref().unwrap_or(&self.name);
         let color = theme.user_color(seed);
         let (fill, text) = if self.tinted {
@@ -149,16 +198,17 @@ impl RenderOnce for Avatar {
                         }),
                 ))
             })
-            .children(badge_color.map(|color| {
+            .children(self.presence.map(|presence| {
+                let (shape, ring_width, outset) = badge_metrics(f32::from(self.size));
                 div()
                     .absolute()
-                    .bottom(px(0.))
-                    .right(px(0.))
-                    .size((self.size * 0.3).max(px(8.)))
+                    .bottom(px(-outset))
+                    .right(px(-outset))
+                    .flex()
+                    .p(px(ring_width))
                     .rounded_full()
-                    .border_2()
-                    .border_color(theme.sidebar)
-                    .bg(color)
+                    .bg(ring)
+                    .child(status_icon(presence, px(shape)))
             }))
     }
 }
@@ -177,6 +227,30 @@ fn initials(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_badge_matches_the_user_panel_of_the_previous_client() {
+        assert_eq!(badge_metrics(36.), (12., 2., 3.));
+        assert_eq!(badge_metrics(24.), (8., 2., 2.));
+        assert_eq!(badge_metrics(16.), (8., 2., 2.));
+    }
+
+    #[test]
+    fn every_presence_has_its_own_shape_and_colour() {
+        let all = [
+            Presence::Online,
+            Presence::Idle,
+            Presence::DoNotDisturb,
+            Presence::Invisible,
+        ];
+        for (ix, a) in all.iter().enumerate() {
+            for b in &all[ix + 1..] {
+                assert_ne!(presence_shape(*a), presence_shape(*b));
+                assert_ne!(presence_color(*a), presence_color(*b));
+            }
+        }
+        assert_eq!(presence_color(Presence::Online), Hsla::from(rgb(0x23a55a)));
+    }
 
     #[test]
     fn initials_are_one_upper_case_letter_without_sigils() {

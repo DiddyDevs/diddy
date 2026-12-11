@@ -1,0 +1,277 @@
+//! Spell checking for the composer, like the previous client's web view did it
+//! (Electron's `spellcheck: true`): misspelled words get a red wavy underline,
+//! and a right-click on one offers up to five suggestions and "Add to
+//! dictionary".
+//!
+//! Every platform checks with the same bundled Hunspell dictionaries (English
+//! and German, see `dictionaries/README.md`), so Linux, macOS and Windows
+//! behave alike. A word counts as correct when any loaded dictionary or the
+//! user's own word list accepts it.
+//!
+//! [`words`] decides which parts of a text are checked at all (no code, links,
+//! mentions or commands); [`personal`] reads and writes the user's word list.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+pub mod personal;
+pub mod words;
+
+/// The most suggestions the menu shows, as in the previous client.
+pub const MAX_SUGGESTIONS: usize = 5;
+
+/// A bundled dictionary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Language {
+    English,
+    German,
+}
+
+impl Language {
+    pub const ALL: [Language; 2] = [Language::English, Language::German];
+
+    /// The language a locale such as `de-DE`, `de_AT.UTF-8` or `en` names, if
+    /// one is bundled.
+    pub fn from_locale(locale: &str) -> Option<Self> {
+        let code = locale
+            .split(['-', '_', '.', '@'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match code.as_str() {
+            "en" => Some(Self::English),
+            "de" => Some(Self::German),
+            _ => None,
+        }
+    }
+
+    fn files(self) -> (&'static str, &'static str) {
+        match self {
+            Self::English => (
+                include_str!("../dictionaries/en_US.aff"),
+                include_str!("../dictionaries/en_US.dic"),
+            ),
+            Self::German => (
+                include_str!("../dictionaries/de_DE.aff"),
+                include_str!("../dictionaries/de_DE.dic"),
+            ),
+        }
+    }
+}
+
+/// The dictionaries to load for `locale` (the interface language, or the
+/// system's): its own language first, then English, which chats mix in
+/// whatever the locale.
+pub fn languages_for(locale: Option<&str>) -> Vec<Language> {
+    let mut languages = Vec::new();
+    if let Some(language) = locale.and_then(Language::from_locale) {
+        languages.push(language);
+    }
+    if !languages.contains(&Language::English) {
+        languages.push(Language::English);
+    }
+    languages
+}
+
+/// The system's locale, e.g. `de-DE`.
+pub fn system_locale() -> Option<String> {
+    sys_locale::get_locale()
+}
+
+/// The loaded dictionaries. Loading parses a few megabytes, so do it once and
+/// off the UI thread.
+pub struct Speller {
+    dictionaries: Vec<spellbook::Dictionary>,
+}
+
+impl Speller {
+    pub fn load(languages: &[Language]) -> Result<Self, String> {
+        let dictionaries = languages
+            .iter()
+            .map(|language| {
+                let (aff, dic) = language.files();
+                spellbook::Dictionary::new(aff, dic)
+                    .map_err(|err| format!("loading the {language:?} dictionary: {err}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { dictionaries })
+    }
+
+    /// Whether `word` is spelled right in any dictionary or is in `own`, the
+    /// user's word list.
+    pub fn is_correct(&self, word: &str, own: &BTreeSet<String>) -> bool {
+        let known = |word: &str| {
+            personal::contains(own, word) || self.dictionaries.iter().any(|dict| dict.check(word))
+        };
+        known(word) || clitic_stem(word).is_some_and(known)
+    }
+
+    /// The misspelled words of `text`, as byte ranges in order. The word that
+    /// ends at `cursor` is still being typed and is left alone, as in the
+    /// previous client.
+    pub fn misspelled(
+        &self,
+        text: &str,
+        cursor: Option<usize>,
+        own: &BTreeSet<String>,
+    ) -> Vec<Range<usize>> {
+        words::checkable(text)
+            .into_iter()
+            .filter(|range| Some(range.end) != cursor)
+            .filter(|range| !self.is_correct(&text[range.clone()], own))
+            .collect()
+    }
+
+    /// Up to [`MAX_SUGGESTIONS`] replacements for `word`: the dictionaries'
+    /// suggestions taken in turns, the first dictionary first.
+    pub fn suggestions(&self, word: &str) -> Vec<String> {
+        let lists = self
+            .dictionaries
+            .iter()
+            .map(|dict| {
+                let mut list = Vec::new();
+                dict.suggest(word, &mut list);
+                list
+            })
+            .collect::<Vec<_>>();
+        interleave(lists, MAX_SUGGESTIONS)
+    }
+}
+
+/// The lists' entries taken in turns (first of each, then second of each, …),
+/// without repeats, at most `max`.
+fn interleave(lists: Vec<Vec<String>>, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    for index in 0..longest {
+        for list in &lists {
+            if out.len() == max {
+                return out;
+            }
+            if let Some(entry) = list.get(index)
+                && !out.contains(entry)
+            {
+                out.push(entry.clone());
+            }
+        }
+    }
+    out.truncate(max);
+    out
+}
+
+/// `geht` for `geht's`, `Gabi` for `Gabi’s`: German contractions and
+/// possessives the dictionaries do not list themselves.
+fn clitic_stem(word: &str) -> Option<&str> {
+    let (stem, suffix) = word.rsplit_once(['\'', '\u{2019}'])?;
+    (suffix == "s" && !stem.is_empty()).then_some(stem)
+}
+
+/// The misspelled word at `offset` (a click inside it or right at its end),
+/// among `misspelled` ranges.
+pub fn word_at(misspelled: &[Range<usize>], offset: usize) -> Option<Range<usize>> {
+    misspelled
+        .iter()
+        .find(|range| range.start <= offset && offset <= range.end)
+        .cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+
+    use super::*;
+
+    fn speller() -> &'static Speller {
+        static SPELLER: OnceLock<Speller> = OnceLock::new();
+        SPELLER.get_or_init(|| {
+            Speller::load(&[Language::German, Language::English]).expect("dictionaries load")
+        })
+    }
+
+    fn misspelled(text: &str, cursor: Option<usize>) -> Vec<&str> {
+        speller()
+            .misspelled(text, cursor, &BTreeSet::new())
+            .into_iter()
+            .map(|range| &text[range])
+            .collect()
+    }
+
+    #[test]
+    fn locales_pick_their_language_and_english() {
+        assert_eq!(
+            languages_for(Some("de-DE")),
+            [Language::German, Language::English]
+        );
+        assert_eq!(
+            languages_for(Some("de_AT.UTF-8")),
+            [Language::German, Language::English]
+        );
+        assert_eq!(languages_for(Some("en-GB")), [Language::English]);
+        assert_eq!(languages_for(Some("fr-FR")), [Language::English]);
+        assert_eq!(languages_for(None), [Language::English]);
+    }
+
+    #[test]
+    fn both_languages_are_accepted() {
+        assert!(misspelled("Hallo, wie geht's? Hello, how are you?", None).is_empty());
+        assert!(misspelled("Die Straßenbahn kommt gleich, don't worry.", None).is_empty());
+        assert_eq!(
+            misspelled("Ich hab das Strassenbahn-Tikcet, helo", None),
+            ["Strassenbahn", "Tikcet", "helo"]
+        );
+    }
+
+    #[test]
+    fn contractions_with_s_check_their_stem() {
+        assert_eq!(clitic_stem("geht's"), Some("geht"));
+        assert_eq!(clitic_stem("Gabi\u{2019}s"), Some("Gabi"));
+        assert_eq!(clitic_stem("don't"), None);
+        assert_eq!(clitic_stem("'s"), None);
+        assert!(misspelled("wie geht's, gibt\u{2019}s Neues?", None).is_empty());
+        assert_eq!(misspelled("wie gehtt's", None), ["gehtt's"]);
+    }
+
+    #[test]
+    fn the_word_being_typed_is_left_alone() {
+        let text = "wie gehtt";
+        assert!(misspelled(text, Some(text.len())).is_empty());
+        assert_eq!(misspelled(text, Some(3)), ["gehtt"]);
+        assert_eq!(misspelled(text, None), ["gehtt"]);
+    }
+
+    #[test]
+    fn own_words_count_as_correct() {
+        let mut own = BTreeSet::new();
+        personal::add(&mut own, "Diddy");
+        assert!(speller().is_correct("Diddy", &own));
+        assert!(!speller().is_correct("Diddyy", &own));
+    }
+
+    #[test]
+    fn suggestions_are_capped_and_include_the_fix() {
+        let suggestions = speller().suggestions("Strassenbahn");
+        assert!(suggestions.len() <= MAX_SUGGESTIONS);
+        assert_eq!(suggestions.first().map(String::as_str), Some("Straßenbahn"));
+        assert!(speller().suggestions("helo").iter().any(|s| s == "hello"));
+    }
+
+    #[test]
+    fn interleaving_takes_turns_and_drops_repeats() {
+        let lists = vec![
+            vec!["a".to_string(), "b".into(), "c".into()],
+            vec!["a".to_string(), "x".into()],
+        ];
+        assert_eq!(interleave(lists.clone(), 5), ["a", "b", "x", "c"]);
+        assert_eq!(interleave(lists, 2), ["a", "b"]);
+        assert!(interleave(Vec::new(), 5).is_empty());
+    }
+
+    #[test]
+    fn word_at_finds_the_clicked_word() {
+        let ranges = [2..6, 10..14];
+        assert_eq!(word_at(&ranges, 2), Some(2..6));
+        assert_eq!(word_at(&ranges, 6), Some(2..6));
+        assert_eq!(word_at(&ranges, 12), Some(10..14));
+        assert_eq!(word_at(&ranges, 8), None);
+    }
+}

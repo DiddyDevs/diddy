@@ -5,9 +5,13 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Window};
 
 use super::Workspace;
+use crate::explore_model::ExploreTarget;
 use crate::state::Page;
+use crate::views::create_chat::CreateChatView;
 use crate::views::explore::ExploreView;
+use crate::views::inbox::{InvitesView, NotificationsView, SavedView};
 use crate::views::lobby::LobbyView;
+use crate::views::message_search::MessageSearchView;
 
 #[derive(Default)]
 pub(super) struct Pages {
@@ -15,6 +19,16 @@ pub(super) struct Pages {
     explore: Option<Entity<ExploreView>>,
     /// The lobby of the last space opened; another space starts afresh.
     lobby: Option<Entity<LobbyView>>,
+    /// Kept while hidden like Explore; opening it for another scope starts
+    /// afresh.
+    message_search: Option<Entity<MessageSearchView>>,
+    /// Kept while hidden, so a half-typed user ID survives a look elsewhere.
+    create_chat: Option<Entity<CreateChatView>>,
+    /// The Inbox's pages live while they are shown, so each opening loads
+    /// them afresh, as the previous client does.
+    notifications: Option<Entity<NotificationsView>>,
+    saved: Option<Entity<SavedView>>,
+    invites: Option<Entity<InvitesView>>,
 }
 
 impl Workspace {
@@ -32,6 +46,10 @@ impl Workspace {
             self.pages.explore = Some(cx.new(|cx| ExploreView::new(window, cx)));
             cx.notify();
         }
+        if page == Some(Page::CreateChat) && self.pages.create_chat.is_none() {
+            self.pages.create_chat = Some(cx.new(|cx| CreateChatView::new(window, cx)));
+            cx.notify();
+        }
         if let Some(Page::Lobby(space_id)) = &page {
             let current = self
                 .pages
@@ -46,6 +64,71 @@ impl Workspace {
                 cx.notify();
             }
         }
+        self.sync_message_search(page.as_ref(), window, cx);
+        self.sync_inbox(page.as_ref(), cx);
+    }
+
+    /// Creates the Inbox page that is shown and drops the others.
+    fn sync_inbox(&mut self, page: Option<&Page>, cx: &mut Context<Self>) {
+        let pages = &mut self.pages;
+        let mut changed = false;
+        match page {
+            Some(Page::Notifications) if pages.notifications.is_none() => {
+                pages.notifications = Some(cx.new(NotificationsView::new));
+                changed = true;
+            }
+            Some(Page::Saved) if pages.saved.is_none() => {
+                pages.saved = Some(cx.new(SavedView::new));
+                changed = true;
+            }
+            Some(Page::Invites) if pages.invites.is_none() => {
+                pages.invites = Some(cx.new(InvitesView::new));
+                changed = true;
+            }
+            _ => {}
+        }
+        if page != Some(&Page::Notifications) {
+            changed |= pages.notifications.take().is_some();
+        }
+        if page != Some(&Page::Saved) {
+            changed |= pages.saved.take().is_some();
+        }
+        if page != Some(&Page::Invites) {
+            changed |= pages.invites.take().is_some();
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Message search for `scope`, kept if it is already open for it.
+    fn sync_message_search(
+        &mut self,
+        page: Option<&Page>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Page::MessageSearch(scope)) = page else {
+            return;
+        };
+        let current = self
+            .pages
+            .message_search
+            .as_ref()
+            .is_some_and(|search| search.read(cx).scope() == scope);
+        if !current {
+            let scope = scope.clone();
+            self.pages.message_search =
+                Some(cx.new(|cx| MessageSearchView::new(scope, window, cx)));
+            cx.notify();
+        }
+    }
+
+    /// Opens Explore on the public rooms of `server`.
+    pub(super) fn explore_server(&mut self, server: String, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.open_explore(ExploreTarget::Server(server), cx)
+        });
     }
 
     /// What to show instead of the selected room, if anything.
@@ -56,7 +139,28 @@ impl Workspace {
                 .explore
                 .clone()
                 .map(IntoElement::into_any_element),
+            Page::CreateChat => self
+                .pages
+                .create_chat
+                .clone()
+                .map(IntoElement::into_any_element),
             Page::Lobby(_) => self.pages.lobby.clone().map(IntoElement::into_any_element),
+            Page::Notifications => self
+                .pages
+                .notifications
+                .clone()
+                .map(IntoElement::into_any_element),
+            Page::Saved => self.pages.saved.clone().map(IntoElement::into_any_element),
+            Page::Invites => self
+                .pages
+                .invites
+                .clone()
+                .map(IntoElement::into_any_element),
+            Page::MessageSearch(_) => self
+                .pages
+                .message_search
+                .clone()
+                .map(IntoElement::into_any_element),
         }
     }
 }

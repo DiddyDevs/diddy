@@ -4,15 +4,16 @@
 use diddy_audio::AppSound;
 use diddy_core::settings::{AgentMute, InputMode};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, SharedString, Window, div, px};
+use gpui::{AnyElement, Context, PathPromptOptions, Window, div, px};
 
 use diddy_core::planned::issue;
 
 use super::SettingsView;
 use super::kit::{
-    self, Tone, button, card, disabled_button, hint, not_applied, row, section, segmented, switch,
-    switch_row,
+    self, Tone, button, card, disabled_button, hint, not_applied, pill, row, section, segmented,
+    switch, switch_row,
 };
+use crate::audio::Audio;
 use crate::components::{h_flex, icon};
 use crate::icons::Icon;
 use crate::settings as prefs;
@@ -162,7 +163,8 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let s = prefs::current(cx);
 
-        // Nothing to put back until volumes of people can be set.
+        // Volumes last until we leave the call, so there is nothing kept to
+        // put back yet.
         let reset_volumes = disabled_button(cx, "reset-volumes", "Reset volumes", Tone::Secondary);
         let calls = card(
                 cx,
@@ -196,11 +198,8 @@ impl SettingsView {
                         cx,
                         "Volumes of people",
                         Some(
-                            format!(
-                                "Setting the volume of one person in a call is not implemented yet (#{}).",
-                                issue::CALL_VOLUMES
-                            )
-                            .into(),
+                            "Right-click a person in a call to set how loud they are for you. It lasts until you leave the call."
+                                .into(),
                         ),
                         Some(reset_volumes.into_any_element()),
                     ),
@@ -237,12 +236,11 @@ impl SettingsView {
         let mut ptt_rows = vec![row(
             cx,
             "Input mode",
-            Some(if ptt {
+            Some(if ptt && s.push_to_talk_key.is_empty() {
                 // The microphone must not look closed while it is open.
-                SharedString::from(format!(
-                    "Push to talk is not implemented yet (#{}): your microphone stays open in calls.",
-                    issue::PUSH_TO_TALK
-                ))
+                "Choose a key below: until then your microphone stays open in calls.".into()
+            } else if ptt {
+                "Your microphone is open only while you hold the push-to-talk key.".into()
             } else {
                 "Your microphone is open while it is on (voice activity).".into()
             }),
@@ -264,8 +262,10 @@ impl SettingsView {
                 Some(
                     if recording {
                         "Press the key or combination now (Escape cancels)."
+                    } else if cfg!(target_os = "linux") {
+                        "Also works while Diddy is in the background, except under Wayland."
                     } else {
-                        "The key is saved for when push to talk works."
+                        "Also works while Diddy is in the background."
                     }
                     .into(),
                 ),
@@ -296,55 +296,62 @@ impl SettingsView {
                 })),
             ));
         }
-        let push_to_talk = section(
-            "Push to talk",
-            vec![
-                card(cx, ptt_rows),
-                hint(
-                    cx,
-                    format!(
-                        "Push to talk is not implemented yet (#{}).",
-                        issue::PUSH_TO_TALK
-                    ),
-                ),
-            ],
-        );
+        let push_to_talk = section("Push to talk", vec![card(cx, ptt_rows)]);
 
         // The app's sounds.
-        let sounds =
-            |title: &'static str, id: &'static str, rows: &[SoundRow], cx: &mut Context<Self>| {
-                let s = prefs::current(cx);
-                section(
-                    title,
-                    vec![card(
+        let sounds = |this: &Self,
+                      title: &'static str,
+                      id: &'static str,
+                      rows: &[SoundRow],
+                      cx: &mut Context<Self>| {
+            let s = prefs::current(cx);
+            let custom = cx
+                .try_global::<Audio>()
+                .map(|audio| audio.custom_sounds.clone());
+            let rows = rows
+                .iter()
+                .enumerate()
+                .map(|(index, sound)| {
+                    let sound_id = sound.sound.id();
+                    let description = sound_description(
+                        sound.description,
+                        custom.as_ref().and_then(|custom| custom.name(sound.sound)),
+                        this.sound_errors
+                            .get(&sound.sound)
+                            .map(|error| error.as_ref()),
+                    );
+                    let has_custom = custom
+                        .as_ref()
+                        .is_some_and(|custom| custom.name(sound.sound).is_some());
+                    sound_row(
                         cx,
-                        rows.iter()
-                            .enumerate()
-                            .map(|(index, sound)| {
-                                let sound_id = sound.sound.id();
-                                sound_row(cx, (id, index), sound, s.sound_enabled(sound_id))
-                            })
-                            .collect(),
-                    )],
-                )
-            };
+                        (id, index),
+                        sound,
+                        description,
+                        has_custom,
+                        s.sound_enabled(sound_id),
+                    )
+                })
+                .collect();
+            section(title, vec![card(cx, rows)])
+        };
         let soundboard = self.soundboard_section(cx);
         let volume = section(
             "Sounds",
-            vec![
-                card(cx, vec![volume_row(cx, prefs::current(cx).sound_volume)]),
-                hint(
-                    cx,
-                    format!(
-                        "The push to talk sounds play once push to talk works (#{}).",
-                        issue::PUSH_TO_TALK
-                    ),
-                ),
-            ],
+            vec![card(
+                cx,
+                vec![volume_row(cx, prefs::current(cx).sound_volume)],
+            )],
         );
-        let sounds_messages = sounds("Sounds: Messages", "sound-messages", &MESSAGES, cx);
-        let sounds_calls = sounds("Sounds: Calls", "sound-calls", &CALLS, cx);
-        let sounds_controls = sounds("Sounds: Your controls", "sound-controls", &CONTROLS, cx);
+        let sounds_messages = sounds(self, "Sounds: Messages", "sound-messages", &MESSAGES, cx);
+        let sounds_calls = sounds(self, "Sounds: Calls", "sound-calls", &CALLS, cx);
+        let sounds_controls = sounds(
+            self,
+            "Sounds: Your controls",
+            "sound-controls",
+            &CONTROLS,
+            cx,
+        );
 
         // Talking to an agent.
         let mut agent_rows = vec![switch_row(
@@ -630,15 +637,101 @@ fn volume_row(cx: &gpui::App, volume: u8) -> AnyElement {
     )
 }
 
-/// A row of one sound: play, a switch.
+/// A row's description: the error of the last replacement, else the sound's
+/// description with the own file's name ("… Own sound: ding.mp3").
+fn sound_description(description: &str, custom: Option<String>, error: Option<&str>) -> String {
+    match (error, custom) {
+        (Some(error), _) => error.to_owned(),
+        (None, Some(name)) => format!("{description} Own sound: {name}"),
+        (None, None) => description.to_owned(),
+    }
+}
+
+impl SettingsView {
+    /// Asks for an audio file and plays it in place of `sound` from now on.
+    fn replace_sound(&mut self, sound: AppSound, cx: &mut Context<Self>) {
+        let Some(custom) = cx
+            .try_global::<Audio>()
+            .map(|audio| audio.custom_sounds.clone())
+        else {
+            return;
+        };
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Replace".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { custom.set(sound, &path) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.sound_changed(sound, result, true, cx));
+        })
+        .detach();
+    }
+
+    /// Goes back to the built-in sound.
+    fn reset_sound(&mut self, sound: AppSound, cx: &mut Context<Self>) {
+        let Some(custom) = cx
+            .try_global::<Audio>()
+            .map(|audio| audio.custom_sounds.clone())
+        else {
+            return;
+        };
+        let task = cx.background_spawn(async move { custom.reset(sound) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.sound_changed(sound, result, false, cx));
+        })
+        .detach();
+    }
+
+    fn sound_changed(
+        &mut self,
+        sound: AppSound,
+        result: anyhow::Result<()>,
+        play: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.sound_errors.remove(&sound);
+                if let Some(audio) = cx.try_global::<Audio>() {
+                    audio.player.reload(sound);
+                    if play {
+                        audio.player.audition(sound);
+                    }
+                }
+            }
+            Err(error) => {
+                self.sound_errors.insert(sound, format!("{error:#}").into());
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// A row of one sound: play, Replace, Reset while it has an own file, a switch.
 fn sound_row(
-    cx: &gpui::App,
+    cx: &mut Context<SettingsView>,
     id: (&'static str, usize),
     sound: &SoundRow,
+    description: String,
+    has_custom: bool,
     enabled: bool,
 ) -> AnyElement {
-    let theme = cx.theme();
     let app_sound = sound.sound;
+    let on_replace = cx.listener(move |this, _, _, cx| this.replace_sound(app_sound, cx));
+    let on_reset = cx.listener(move |this, _, _, cx| this.reset_sound(app_sound, cx));
+    let hover = cx.theme().ghost_hover;
     let play = div()
         .id((id.0, id.1 + 1000))
         .size(px(24.))
@@ -647,25 +740,61 @@ fn sound_row(
         .justify_center()
         .rounded_full()
         .cursor_pointer()
-        .hover(|el| el.bg(theme.ghost_hover))
+        .hover(move |el| el.bg(hover))
         .child(icon(Icon::Play, px(14.)))
         .on_click(move |_, _, cx| {
-            if let Some(audio) = cx.try_global::<crate::audio::Audio>() {
+            if let Some(audio) = cx.try_global::<Audio>() {
                 audio.player.audition(app_sound);
             }
         });
+    let replace = pill(
+        cx,
+        (id.0, id.1 + 2000),
+        "Replace",
+        Tone::Secondary,
+        on_replace,
+    );
+    let reset = has_custom.then(|| pill(cx, (id.0, id.1 + 3000), "Reset", Tone::Quiet, on_reset));
     row(
         cx,
         sound.title,
-        Some(sound.description.into()),
+        Some(description.into()),
         Some(
             h_flex()
-                .gap(px(12.))
+                .gap(px(8.))
                 .child(play)
+                .child(replace)
+                .children(reset)
+                .child(div().w(px(4.)))
                 .child(switch(cx, id, enabled, move |value, _, cx| {
                     prefs::edit(cx, |s| s.set_sound_enabled(app_sound.id(), value))
                 }))
                 .into_any_element(),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptions_name_the_own_sound_or_the_error() {
+        assert_eq!(
+            sound_description("New message.", None, None),
+            "New message."
+        );
+        assert_eq!(
+            sound_description("New message.", Some("ding.mp3".into()), None),
+            "New message. Own sound: ding.mp3"
+        );
+        assert_eq!(
+            sound_description(
+                "New message.",
+                Some("ding.mp3".into()),
+                Some("This file cannot be used.")
+            ),
+            "This file cannot be used."
+        );
+    }
 }

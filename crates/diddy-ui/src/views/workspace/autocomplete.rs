@@ -4,12 +4,13 @@
 
 use std::ops::Range;
 
-use diddy_core::{Mention, Outgoing, TextKind};
+use diddy_core::slash_commands::{COMMANDS, SHRUG, TABLEFLIP, UNFLIP};
+use diddy_core::{Mention, Outgoing, ROOM_MENTION, TextKind};
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, ScrollHandle, Window, div, px, relative};
 
-use super::Workspace;
+use super::{Workspace, custom_emoji};
 use crate::components::{Avatar, h_flex, v_flex};
 use crate::emoji;
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -23,6 +24,10 @@ pub(super) enum Trigger {
     Room,
     Emoji,
     Command,
+    /// `!` and what a bot announced for it.
+    BotCommand,
+    /// The argument after a bot command.
+    BotArgument,
 }
 
 impl Trigger {
@@ -32,8 +37,36 @@ impl Trigger {
             Self::Room => "Rooms",
             Self::Emoji => "Emojis",
             Self::Command => "Commands",
+            Self::BotCommand => "Bot commands",
+            Self::BotArgument => "Arguments",
         }
     }
+}
+
+/// Characters a bot's command prefix is made of.
+const BOT_PREFIX_CHARS: &str = "!%$.,;~?+*-";
+
+/// The argument after a bot command (`!mode o`): the first word starts with
+/// one or two prefix characters and is finished, and the text is one line.
+/// Whether a bot announced the command is for the candidates to say.
+fn bot_argument(before_cursor: &str, word_start: usize) -> Option<Query> {
+    if before_cursor.contains('\n') {
+        return None;
+    }
+    let (first, _) = before_cursor.split_once(char::is_whitespace)?;
+    let starts_with_prefix = first
+        .chars()
+        .next()
+        .is_some_and(|ch| BOT_PREFIX_CHARS.contains(ch));
+    if !starts_with_prefix || first.chars().count() < 2 {
+        return None;
+    }
+    Some(Query {
+        trigger: Trigger::BotArgument,
+        range: word_start..before_cursor.len(),
+        // The whole message so far: the command decides what the word is.
+        text: before_cursor.to_owned(),
+    })
 }
 
 /// What the cursor is in the middle of typing.
@@ -54,7 +87,9 @@ pub(super) fn detect(before_cursor: &str) -> Option<Query> {
         .find(|(_, ch)| ch.is_whitespace())
         .map_or(0, |(i, ch)| i + ch.len_utf8());
     let word = &before_cursor[start..];
-    let rest = word.get(1..)?;
+    let Some(rest) = word.get(1..) else {
+        return bot_argument(before_cursor, start);
+    };
     let (trigger, text) = match word.chars().next()? {
         '@' => (Trigger::Mention, rest.to_owned()),
         '#' => (Trigger::Room, rest.to_owned()),
@@ -63,7 +98,8 @@ pub(super) fn detect(before_cursor: &str) -> Option<Query> {
             (Trigger::Emoji, query)
         }
         '/' if start == 0 && !rest.contains('/') => (Trigger::Command, rest.to_owned()),
-        _ => return None,
+        '!' if start == 0 => (Trigger::BotCommand, word.to_owned()),
+        _ => return bot_argument(before_cursor, start),
     };
     Some(Query {
         trigger,
@@ -71,39 +107,6 @@ pub(super) fn detect(before_cursor: &str) -> Option<Query> {
         text,
     })
 }
-
-/// A slash command. Those that act on the room (join, kick, …) are not here.
-pub(super) struct CommandDef {
-    pub name: &'static str,
-    pub description: &'static str,
-}
-
-pub(super) const COMMANDS: [CommandDef; 5] = [
-    CommandDef {
-        name: "me",
-        description: "Send action message",
-    },
-    CommandDef {
-        name: "notice",
-        description: "Send notice",
-    },
-    CommandDef {
-        name: "shrug",
-        description: "Send ¯\\_(ツ)_/¯ as a plain-text message",
-    },
-    CommandDef {
-        name: "tableflip",
-        description: "Send (╯°□°)╯︵ ┻━┻ as a plain-text message",
-    },
-    CommandDef {
-        name: "unflip",
-        description: "Send ┬─┬ ノ( ゜-゜ノ) as a plain-text message",
-    },
-];
-
-const SHRUG: &str = "¯\\_(ツ)_/¯";
-const TABLEFLIP: &str = "(╯°□°)╯︵ ┻━┻";
-const UNFLIP: &str = "┬─┬ ノ( ゜-゜ノ)";
 
 /// Turns `/shrug hello` and the like into the message to send. `None` if the
 /// text is not one of the commands, so it goes out as typed.
@@ -132,14 +135,21 @@ pub(super) fn parse_command(text: &str) -> Option<(TextKind, String)> {
 }
 
 /// The message to send for what the composer holds: a slash command applied,
-/// the mentions kept.
-pub(super) fn outgoing(text: String, mentions: Vec<Mention>) -> Outgoing {
+/// the mentions kept, Markdown applied unless `markdown` is off.
+pub(super) fn outgoing(text: String, mentions: Vec<Mention>, markdown: bool) -> Outgoing {
     let (kind, body) = parse_command(&text).unwrap_or((TextKind::Text, text));
     Outgoing {
         body,
         kind,
         mentions,
+        plain: !markdown,
     }
+}
+
+/// Whether `@room` is offered for what was typed after the `@`: part of the
+/// word "room", and only to people who may notify the room.
+pub(super) fn offers_room_mention(typed: &str, can_notify_room: bool) -> bool {
+    can_notify_room && !typed.is_empty() && "room".starts_with(&typed.to_lowercase())
 }
 
 /// How an entry is drawn on the left.
@@ -156,6 +166,8 @@ pub(super) enum Visual {
         avatar: Option<String>,
     },
     Glyph(String),
+    /// A custom emoji, by its `mxc://` URI.
+    Image(String),
 }
 
 #[derive(Clone)]
@@ -172,6 +184,8 @@ pub(super) struct Menu {
     pub query: Query,
     pub items: Vec<Candidate>,
     pub selected: usize,
+    /// Replaces the trigger's title (a bot command's usage).
+    pub header: Option<String>,
     scroll: ScrollHandle,
 }
 
@@ -228,6 +242,12 @@ impl Workspace {
         if query.trigger == Trigger::Mention {
             self.load_members_for_autocomplete(window, cx);
         }
+        if query.trigger == Trigger::Emoji {
+            self.load_custom_emoji(window, cx);
+        }
+        if matches!(query.trigger, Trigger::BotCommand | Trigger::BotArgument) {
+            self.load_bot_commands(window, cx);
+        }
         let items = self.candidates(&query, cx);
         if items.is_empty() {
             self.close_autocomplete(cx);
@@ -240,10 +260,12 @@ impl Workspace {
             _ => (0, ScrollHandle::new()),
         };
         scroll.scroll_to_item(selected);
+        let header = self.bot_menu_header(&query);
         self.autocomplete = Some(Menu {
             query,
             items,
             selected,
+            header,
             scroll,
         });
         self.composer
@@ -270,7 +292,29 @@ impl Workspace {
                 if state.selected_room.as_ref() != Some(room) {
                     return Vec::new();
                 }
-                for member in members.iter().filter(|member| !member.invited) {
+                let can_notify = matches!(
+                    &self.room_permissions,
+                    Some((room_id, permissions)) if room_id == room && permissions.can_notify_room
+                );
+                if offers_room_mention(&query.text, can_notify) {
+                    items.push((
+                        0,
+                        Candidate {
+                            label: ROOM_MENTION.to_owned(),
+                            detail: Some("Notify the whole room".to_owned()),
+                            insert: format!("{ROOM_MENTION} "),
+                            mention: Some(Mention {
+                                label: ROOM_MENTION.to_owned(),
+                                target: ROOM_MENTION.to_owned(),
+                            }),
+                            visual: Visual::Glyph("@".to_owned()),
+                        },
+                    ));
+                }
+                for member in members
+                    .iter()
+                    .filter(|member| member.membership == diddy_core::Membership::Joined)
+                {
                     let name = member.name().to_owned();
                     let Some(rank) = rank(&[&name, &member.user_id], &query.text) else {
                         continue;
@@ -321,6 +365,18 @@ impl Workspace {
                 }
             }
             Trigger::Emoji => {
+                for emoji in custom_emoji::search(&self.custom_emoji, &query.text, MAX_ITEMS) {
+                    items.push((
+                        0,
+                        Candidate {
+                            label: emoji.label(),
+                            detail: Some(emoji.pack.clone()),
+                            insert: format!("{} ", emoji.label()),
+                            mention: Some(emoji.mention()),
+                            visual: Visual::Image(emoji.mxc_uri.clone()),
+                        },
+                    ));
+                }
                 for hit in emoji::search(&query.text, MAX_ITEMS) {
                     items.push((
                         0,
@@ -335,7 +391,10 @@ impl Workspace {
                 }
             }
             // An edit does not run commands, so none are offered for it.
-            Trigger::Command if self.is_editing() => {}
+            Trigger::Command | Trigger::BotCommand | Trigger::BotArgument if self.is_editing() => {}
+            Trigger::BotCommand | Trigger::BotArgument => {
+                return self.bot_candidates(query, cx);
+            }
             Trigger::Command => {
                 for command in &COMMANDS {
                     let Some(rank) = rank(&[command.name], &query.text) else {
@@ -368,6 +427,19 @@ impl Workspace {
             return;
         }
         self.members_room = Some(room_id.clone());
+        // Whether `@room` may be offered.
+        let permissions = self.state.read(cx).core().room_permissions(room_id.clone());
+        let permissions_room = room_id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(permissions) = permissions.await {
+                this.update_in(cx, |this, window, cx| {
+                    this.room_permissions = Some((permissions_room, permissions));
+                    this.update_autocomplete(window, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
         let request = self.state.read(cx).core().room_members(room_id.clone());
         cx.spawn_in(window, async move |this, cx| {
             let members = request.await;
@@ -411,6 +483,15 @@ impl Workspace {
         };
         self.composer
             .update(cx, |input, _| input.set_intercept(false));
+        // A hint has nothing to insert: Enter sends the message as it is.
+        if menu
+            .items
+            .get(menu.selected)
+            .is_some_and(|item| item.insert.is_empty())
+        {
+            cx.notify();
+            return false;
+        }
         if let Some(item) = menu.items.get(menu.selected) {
             if let Some(mention) = &item.mention {
                 // One label names one target: the one chosen last.
@@ -430,75 +511,94 @@ impl Workspace {
         true
     }
 
+    /// Shows the mentions and links in the text as pills.
+    pub(super) fn sync_pills(&mut self, cx: &mut Context<Self>) {
+        let spans = diddy_core::mention_spans(self.composer.read(cx).value(), &self.mentions);
+        self.composer
+            .update(cx, |input, cx| input.set_pills(spans, cx));
+    }
+
     /// The menu above the composer card.
     pub(super) fn render_autocomplete(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.autocomplete.as_ref()?;
         let theme = cx.theme().clone();
-        let rows = menu.items.iter().enumerate().map(|(index, item)| {
-            let selected = index == menu.selected;
-            let hover = theme.list_hover;
-            let visual = match &item.visual {
-                Visual::Person { name, id, avatar } => Avatar::new(name.clone())
-                    .seed(id.clone())
-                    .image(avatar.clone())
-                    .person()
-                    .size(px(24.))
-                    .into_any_element(),
-                Visual::Room { name, id, avatar } => Avatar::new(name.clone())
-                    .seed(id.clone())
-                    .image(avatar.clone())
-                    .tinted()
-                    .radius(px(6.))
-                    .size(px(24.))
-                    .into_any_element(),
-                Visual::Glyph(glyph) => div()
-                    .w(px(24.))
-                    .flex()
-                    .justify_center()
-                    .text_size(px(16.))
-                    .child(glyph.clone())
-                    .into_any_element(),
-            };
-            h_flex()
-                .id(("autocomplete", index))
-                .h(px(36.))
-                .px(px(8.))
-                .gap(px(8.))
-                .flex_none()
-                .rounded(radius::CONTROL)
-                .cursor_pointer()
-                .when(selected, |el| el.bg(hover))
-                .hover(move |el| el.bg(hover))
-                .child(visual)
-                .child(
-                    div()
+        let rows = menu
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let selected = index == menu.selected;
+                let hover = theme.list_hover;
+                let visual = match &item.visual {
+                    Visual::Person { name, id, avatar } => Avatar::new(name.clone())
+                        .seed(id.clone())
+                        .image(avatar.clone())
+                        .person()
+                        .size(px(24.))
+                        .into_any_element(),
+                    Visual::Room { name, id, avatar } => Avatar::new(name.clone())
+                        .seed(id.clone())
+                        .image(avatar.clone())
+                        .tinted()
+                        .radius(px(6.))
+                        .size(px(24.))
+                        .into_any_element(),
+                    Visual::Image(mxc) => div()
+                        .size(px(24.))
                         .flex_none()
-                        .max_w(px(260.))
-                        .truncate()
-                        .text_size(px(font_size::BODY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(item.label.clone()),
-                )
-                .when_some(item.detail.clone(), |el, detail| {
-                    el.child(
+                        .children(crate::images::thumbnail(mxc, 24, cx).map(|image| {
+                            crate::theme::img(gpui::ImageSource::from(image)).size(px(24.))
+                        }))
+                        .into_any_element(),
+                    Visual::Glyph(glyph) => div()
+                        .w(px(24.))
+                        .flex()
+                        .justify_center()
+                        .text_size(px(16.))
+                        .child(glyph.clone())
+                        .into_any_element(),
+                };
+                h_flex()
+                    .id(("autocomplete", index))
+                    .h(px(36.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .flex_none()
+                    .rounded(radius::CONTROL)
+                    .cursor_pointer()
+                    .when(selected, |el| el.bg(hover))
+                    .hover(move |el| el.bg(hover))
+                    .child(visual)
+                    .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .flex_none()
+                            .max_w(px(260.))
                             .truncate()
-                            .text_right()
-                            .text_size(px(font_size::CAPTION))
-                            .text_color(theme.foreground.opacity(0.65))
-                            .child(detail),
+                            .text_size(px(font_size::BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(item.label.clone()),
                     )
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(menu) = &mut this.autocomplete {
-                        menu.selected = index;
-                    }
-                    this.accept_autocomplete(window, cx);
-                    this.composer.focus_handle(cx).focus(window, cx);
-                }))
-        });
+                    .when_some(item.detail.clone(), |el, detail| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_right()
+                                .text_size(px(font_size::CAPTION))
+                                .text_color(theme.foreground.opacity(0.65))
+                                .child(detail),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(menu) = &mut this.autocomplete {
+                            menu.selected = index;
+                        }
+                        this.accept_autocomplete(window, cx);
+                        this.composer.focus_handle(cx).focus(window, cx);
+                    }))
+            })
+            .collect::<Vec<_>>();
         Some(
             v_flex()
                 // Clicks and scrolling stay off the timeline underneath.
@@ -506,8 +606,8 @@ impl Workspace {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_autocomplete(cx)))
                 .absolute()
                 .bottom(relative(1.))
-                .left(px(32.))
-                .right(px(32.))
+                .left(px(16.))
+                .right(px(16.))
                 .mb(px(8.))
                 .max_h(px(240.))
                 .rounded(radius::PANEL)
@@ -532,7 +632,11 @@ impl Workspace {
                             div()
                                 .text_size(px(font_size::CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(menu.query.trigger.title()),
+                                .child(
+                                    menu.header
+                                        .clone()
+                                        .unwrap_or_else(|| menu.query.trigger.title().to_owned()),
+                                ),
                         ),
                 )
                 .child(
@@ -570,6 +674,34 @@ mod tests {
         assert_eq!((q.trigger, q.text.as_str()), (Trigger::Emoji, "roc"));
         let q = detect("/sh").unwrap();
         assert_eq!((q.trigger, q.text.as_str()), (Trigger::Command, "sh"));
+    }
+
+    #[test]
+    fn detects_bot_commands_and_their_arguments() {
+        let q = detect("!pl").unwrap();
+        assert_eq!(
+            (q.trigger, q.range, q.text.as_str()),
+            (Trigger::BotCommand, 0..3, "!pl")
+        );
+        let q = detect("!").unwrap();
+        assert_eq!((q.trigger, q.text.as_str()), (Trigger::BotCommand, "!"));
+        // After the command, the word being typed is the argument ...
+        let q = detect("!mode o").unwrap();
+        assert_eq!(
+            (q.trigger, q.range, q.text.as_str()),
+            (Trigger::BotArgument, 6..7, "!mode o")
+        );
+        // ... or the next one, after a space.
+        let q = detect("!mode on ").unwrap();
+        assert_eq!((q.trigger, q.range), (Trigger::BotArgument, 9..9));
+        let q = detect("%mode ").unwrap();
+        assert_eq!(q.trigger, Trigger::BotArgument);
+        // Mentions still work in the arguments, and plain text is left alone.
+        assert_eq!(detect("!kick @al").unwrap().trigger, Trigger::Mention);
+        assert_eq!(detect("hello world"), None);
+        assert_eq!(detect("hello !pl"), None);
+        assert_eq!(detect("- item two"), None);
+        assert_eq!(detect("!a\nb c"), None);
     }
 
     #[test]
@@ -617,17 +749,28 @@ mod tests {
             label: "@Al".into(),
             target: "@al:x".into(),
         };
-        let message = outgoing("/me hugs @Al".into(), vec![mention.clone()]);
+        let message = outgoing("/me hugs @Al".into(), vec![mention.clone()], true);
         assert_eq!(
             (message.kind, message.body.as_str()),
             (TextKind::Emote, "hugs @Al")
         );
         assert_eq!(message.mentions, vec![mention]);
-        let message = outgoing("/unknown".into(), Vec::new());
+        let message = outgoing("/unknown".into(), Vec::new(), true);
         assert_eq!(
             (message.kind, message.body.as_str()),
             (TextKind::Text, "/unknown")
         );
+    }
+
+    #[test]
+    fn at_room_is_offered_for_a_prefix_of_room_to_those_who_may() {
+        assert!(offers_room_mention("ro", true));
+        assert!(offers_room_mention("ROOM", true));
+        assert!(offers_room_mention("r", true));
+        assert!(!offers_room_mention("ro", false));
+        assert!(!offers_room_mention("", true));
+        assert!(!offers_room_mention("roomy", true));
+        assert!(!offers_room_mention("al", true));
     }
 
     #[test]

@@ -4,16 +4,38 @@
 use anyhow::{Context, anyhow};
 use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
 use matrix_sdk::ruma::api::error::ErrorKind;
-use matrix_sdk::ruma::directory::PublicRoomsChunk;
-use matrix_sdk::ruma::room::{JoinRuleKind, RoomType};
-use matrix_sdk::ruma::{OwnedServerName, ServerName, UInt};
+use matrix_sdk::ruma::directory::{PublicRoomsChunk, RoomTypeFilter};
+use matrix_sdk::ruma::room::{JoinRuleKind, JoinRuleSummary, RoomType};
+use matrix_sdk::ruma::{OwnedServerName, RoomOrAliasId, ServerName, UInt};
 use tracing::warn;
 
 use crate::room_address::{RoomAddress, route_to};
 use crate::service::{Core, CoreFuture};
 
-/// Rooms asked for at a time.
+/// Rooms asked for at a time when the query does not say.
 const PAGE_SIZE: u32 = 30;
+/// The most rooms one page may ask for.
+const MAX_PAGE_SIZE: u32 = 500;
+
+/// Which kind of rooms a directory query lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DirectoryRoomType {
+    #[default]
+    All,
+    Spaces,
+    /// Rooms that are not spaces.
+    Rooms,
+}
+
+impl DirectoryRoomType {
+    fn filter(self) -> Vec<RoomTypeFilter> {
+        match self {
+            Self::All => Vec::new(),
+            Self::Spaces => vec![RoomTypeFilter::Space],
+            Self::Rooms => vec![RoomTypeFilter::Default],
+        }
+    }
+}
 
 /// One page of the directory to ask for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,8 +44,12 @@ pub struct DirectoryQuery {
     pub server: String,
     /// Searched for by the server; empty lists everything.
     pub term: String,
-    /// [`DirectoryPage::next`] of the page before; `None` for the first one.
+    /// [`DirectoryPage::next`] or [`DirectoryPage::prev`] of the page
+    /// shown; `None` for the first one.
     pub since: Option<String>,
+    pub room_type: DirectoryRoomType,
+    /// Rooms per page; 0 for the default.
+    pub limit: u32,
 }
 
 /// A room or space listed in a directory.
@@ -59,6 +85,8 @@ pub struct DirectoryPage {
     pub rooms: Vec<PublicRoom>,
     /// Where the next page starts; `None` on the last one.
     pub next: Option<String>,
+    /// Where the page before starts; `None` on the first one.
+    pub prev: Option<String>,
 }
 
 /// The server whose directory to ask, from what the user typed: a server name
@@ -129,10 +157,11 @@ impl Core {
                 directory_server(&query.server, own.as_str()).map_err(|err| anyhow!(err))?;
             let mut request = get_public_rooms_filtered::v3::Request::new();
             request.server = server.clone();
-            request.limit = Some(UInt::from(PAGE_SIZE));
+            request.limit = Some(UInt::from(page_size(query.limit)));
             request.since = query.since;
             let term = query.term.trim();
             request.filter.generic_search_term = (!term.is_empty()).then(|| term.to_owned());
+            request.filter.room_types = query.room_type.filter();
 
             let response = client.public_rooms_filtered(request).await.map_err(|err| {
                 warn!("loading the room directory failed: {err:#}");
@@ -149,8 +178,62 @@ impl Core {
                     .map(|chunk| public_room(chunk, server.as_deref()))
                     .collect(),
                 next: response.next_batch,
+                prev: response.prev_batch,
             })
         })
+    }
+
+    /// What a room's preview (MSC3266 summary, else its state or the
+    /// directory) says about the room or space at `address`, an alias or
+    /// room ID, as Explore's "Featured" cards show it.
+    pub fn room_preview(&self, address: String) -> CoreFuture<PublicRoom> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let target = RoomOrAliasId::parse(address.trim())
+                .map_err(|_| anyhow!("{address} is not a room address."))?;
+            let via: Vec<OwnedServerName> = target
+                .server_name()
+                .into_iter()
+                .map(ToOwned::to_owned)
+                .collect();
+            let preview = client
+                .get_room_preview(&target, via.clone())
+                .await
+                .with_context(|| format!("Could not load {address}"))?;
+            let alias = preview.canonical_alias.map(|alias| alias.to_string());
+            let route_alias = alias
+                .clone()
+                .or_else(|| target.is_room_alias_id().then(|| target.to_string()));
+            let room_id = preview.room_id;
+            Ok(PublicRoom {
+                room_id: room_id.to_string(),
+                name: Some(one_line(preview.name.as_deref())).filter(|name| !name.is_empty()),
+                alias,
+                topic: one_line(preview.topic.as_deref()),
+                avatar_url: preview.avatar_url.map(|url| url.to_string()),
+                member_count: preview.num_joined_members,
+                is_space: preview.room_type == Some(RoomType::Space),
+                invite_only: preview.join_rule.as_ref().is_some_and(is_closed),
+                address: route_to(&room_id, route_alias.as_deref(), &via),
+            })
+        })
+    }
+}
+
+/// Joining takes an invite (or a knock).
+fn is_closed(rule: &JoinRuleSummary) -> bool {
+    matches!(
+        rule,
+        JoinRuleSummary::Invite | JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_)
+    )
+}
+
+/// Rooms to ask for: the query's number, within what servers accept.
+fn page_size(limit: u32) -> u32 {
+    match limit {
+        0 => PAGE_SIZE,
+        limit => limit.min(MAX_PAGE_SIZE),
     }
 }
 
@@ -228,6 +311,18 @@ mod tests {
         assert_eq!(room.address.target, "!abc:origin.org");
         // The server that listed it first, then the one in the ID.
         assert_eq!(room.address.via, ["other.net", "origin.org"]);
+    }
+
+    #[test]
+    fn page_sizes_and_type_filters() {
+        assert_eq!(page_size(0), PAGE_SIZE);
+        assert_eq!(page_size(24), 24);
+        assert_eq!(page_size(10_000), MAX_PAGE_SIZE);
+        assert!(DirectoryRoomType::All.filter().is_empty());
+        assert_eq!(DirectoryRoomType::Spaces.filter(), [RoomTypeFilter::Space]);
+        assert_eq!(DirectoryRoomType::Rooms.filter(), [RoomTypeFilter::Default]);
+        assert!(is_closed(&JoinRuleSummary::Invite));
+        assert!(!is_closed(&JoinRuleSummary::Public));
     }
 
     #[test]

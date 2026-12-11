@@ -7,16 +7,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use diddy_core::UserRef;
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{
     CAMERA_CAPTURE_AVAILABLE, CallAudio, CallStatus, FrameSlot, VideoSource, VideoStream,
 };
 use gpui::prelude::*;
-use gpui::{App, Entity, Pixels, Point, RenderImage, SharedString, Window, div};
+use gpui::{App, Entity, EventEmitter, Pixels, Point, RenderImage, SharedString, Window, div};
 use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
 use crate::call_state::{self, CallPrefs, CallUiState};
+use crate::call_volume_model::{MemberVolume, Sound};
 use crate::components::v_flex;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -132,7 +134,8 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx
     });
     let core = state.read(cx).core().clone();
     let audio = CallAudio {
-        muted: !prefs.microphone,
+        // Push to talk opens the microphone only while its key is held.
+        muted: !prefs.microphone || crate::push_to_talk::starts_closed(cx),
         deafened: !prefs.sound,
     };
     let future = core.join_call(room_id.clone(), audio);
@@ -207,7 +210,23 @@ pub struct CallView {
     pub(super) all_members: bool,
     /// The last message of a planned feature, above the bar.
     pub(super) notice: Option<SharedString>,
+    /// The right-click menu of a person on the stage: where it was opened,
+    /// who, their call member ID and whether it was opened on their screen
+    /// share's tile.
+    pub(super) user_menu: Option<(Point<Pixels>, UserRef, String, Sound)>,
+    /// How loud each call member's voice and screen share play for us (#88),
+    /// by member ID. The call keeps the volumes until we leave it, so they
+    /// are forgotten then too.
+    pub(super) volumes: HashMap<(String, Sound), MemberVolume>,
 }
+
+/// What the call view asks of the workspace.
+pub enum CallViewEvent {
+    /// "Profile" in a person's menu: their profile card opens.
+    OpenProfile(UserRef),
+}
+
+impl EventEmitter<CallViewEvent> for CallView {}
 
 struct PaintedFrame {
     slot: FrameSlot,
@@ -218,7 +237,10 @@ struct PaintedFrame {
 impl CallView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |this, _, cx| {
+        cx.observe(&state, |this, state, cx| {
+            if state.read(cx).calls.session.is_none() {
+                this.volumes.clear();
+            }
             this.ensure_repaint(cx);
             cx.notify();
         })
@@ -234,6 +256,8 @@ impl CallView {
             focus: None,
             all_members: false,
             notice: None,
+            user_menu: None,
+            volumes: HashMap::new(),
         }
     }
 
@@ -437,5 +461,6 @@ impl Render for CallView {
             .text_color(theme.foreground)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.open_menu(cx))
+            .children(self.participant_menu(cx))
     }
 }

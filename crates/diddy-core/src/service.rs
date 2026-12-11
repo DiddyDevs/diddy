@@ -6,11 +6,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
-    UserId,
-    events::{AnyGlobalAccountDataEventContent, presence::PresenceEvent},
+    OwnedUserId, UserId,
+    events::{
+        AnyGlobalAccountDataEventContent, SyncStateEvent, presence::PresenceEvent,
+        space::child::SpaceChildEventContent, typing::SyncTypingEvent,
+    },
     serde::Raw,
 };
-use matrix_sdk::{Client, SessionChange};
+use matrix_sdk::{Client, Room, SessionChange};
 use matrix_sdk_ui::sync_service::SyncService;
 use tokio::runtime::Runtime;
 use tokio::sync::{
@@ -40,16 +43,29 @@ pub use register::{
 };
 
 mod accounts;
+mod cache;
 mod create_space;
-pub use accounts::SwitchedAccount;
+pub use accounts::{BackgroundAccount, SwitchedAccount};
+mod devices;
+pub use devices::{DeviceAccountAction, device_account_url};
 
+mod ignored_users;
+mod member_moderation;
 mod members;
 mod membership;
 mod message_actions;
 mod oauth;
+mod options_rooms;
+mod room_intro;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
+mod senders;
 
+mod slash;
+pub use slash::{RedactReport, RoomAvatar};
+mod scheduled;
+pub use scheduled::{RoutePreview, ScheduleOutcome, ScheduleRequest};
+mod thread_unread;
 mod timelines;
 pub use timelines::PAGINATION_BATCH;
 
@@ -116,6 +132,9 @@ struct Inner {
     is_dnd: AtomicBool,
     timelines: timelines::Timelines,
     threads: message_actions::Threads,
+    thread_watch: thread_unread::ThreadWatch,
+    /// Server counts the thread watcher found out of date.
+    stale_counts: room_state::StaleServerCounts,
     /// Privacy settings; see [`Core::set_privacy`].
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
@@ -132,6 +151,10 @@ struct Inner {
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
     profiles: profiles::Profiles,
+    /// Messages scheduled to be sent later, see [`Core::schedule_message`].
+    scheduled: scheduled::ScheduledState,
+    /// Set while [`Core::clear_cache`] runs.
+    clearing_cache: AtomicBool,
 }
 
 impl Drop for Inner {
@@ -160,8 +183,22 @@ impl Core {
 
     /// The receiver must be drained by the UI for as long as the app runs.
     pub fn new(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
+        Self::with_workers(paths, None)
+    }
+
+    /// Like [`Core::new`], with at most `workers` runtime threads (`None`:
+    /// one per CPU core). Accounts that only sync in the background need
+    /// few, see [`crate::accounts::BACKGROUND_WORKERS`].
+    pub(crate) fn with_workers(
+        paths: AppPaths,
+        workers: Option<usize>,
+    ) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
         crate::call::install_tls_provider();
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if let Some(workers) = workers {
+            builder.worker_threads(workers);
+        }
+        let runtime = builder
             .thread_name("diddy-core")
             .enable_all()
             .build()
@@ -185,6 +222,8 @@ impl Core {
                 is_dnd: AtomicBool::new(false),
                 timelines: Default::default(),
                 threads: Default::default(),
+                thread_watch: Default::default(),
+                stale_counts: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 update_checks,
@@ -195,6 +234,8 @@ impl Core {
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
+                scheduled: Default::default(),
+                clearing_cache: AtomicBool::new(false),
             }),
         };
         Ok((core, receiver))
@@ -286,6 +327,18 @@ impl Core {
         self.run(async move { core.logout_inner().await })
     }
 
+    /// The access token of the signed-in session, for Settings → Developer
+    /// Tools' "Copy".
+    pub fn access_token(&self) -> CoreFuture<String> {
+        let core = self.clone();
+        self.run(async move {
+            core.client()
+                .await?
+                .access_token()
+                .context("The session has no access token.")
+        })
+    }
+
     pub fn install_update(&self, asset: UpdateAsset) -> CoreFuture<UpdateOutcome> {
         self.run(update::install(asset))
     }
@@ -349,8 +402,14 @@ impl Core {
     }
 
     /// Opens the direct chat with `user_id` and returns its room id. Reuses an
-    /// existing chat instead of creating a second one.
+    /// existing chat instead of creating a second one; a new one is encrypted.
     pub fn start_dm(&self, user_id: String) -> CoreFuture<String> {
+        self.create_chat(user_id, true)
+    }
+
+    /// The Create Chat page: like [`Core::start_dm`], with the choice whether
+    /// a new chat is end-to-end encrypted. An existing chat is reused as it is.
+    pub fn create_chat(&self, user_id: String, encrypted: bool) -> CoreFuture<String> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
@@ -362,9 +421,7 @@ impl Core {
             }
             let room = match client.get_dm_room(&user_id) {
                 Some(room) => room,
-                None => membership::create_dm(&client, user_id)
-                    .await
-                    .context("Could not create the chat.")?,
+                None => membership::create_dm(&client, vec![user_id], encrypted).await?,
             };
             // The room list only refreshes on the next sync; the UI wants to
             // select the room right away.
@@ -549,6 +606,29 @@ impl Core {
             }
         });
 
+        let events = self.inner.events.clone();
+        let own_user = client.user_id().map(ToOwned::to_owned);
+        client.add_event_handler(move |event: SyncTypingEvent, room: Room| {
+            let typing = others_typing(&event.content.user_ids, own_user.as_deref());
+            let _ = events.try_send(CoreEvent::RoomTyping {
+                room_id: room.room_id().to_string(),
+                typing,
+            });
+            async {}
+        });
+
+        let events = self.inner.events.clone();
+        client.add_event_handler(
+            move |_: SyncStateEvent<SpaceChildEventContent>, room: Room| {
+                let _ = events.try_send(CoreEvent::SpaceChildChanged {
+                    space_id: room.room_id().to_string(),
+                });
+                async {}
+            },
+        );
+
+        crate::space_order::watch_space_order(&client, self.inner.events.clone()).await;
+
         // Off by default in the SDK; without it attachments show no progress.
         client.send_queue().enable_upload_progress(true);
 
@@ -572,6 +652,7 @@ impl Core {
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
+            self.spawn(self.clone().watch_scheduled(client.clone())),
         ];
         // Before the first sync, so no incoming verification request or call
         // is missed.
@@ -630,7 +711,8 @@ impl Core {
     /// Spaces first, so the UI never sees rooms that point to unknown spaces.
     pub(crate) async fn emit_room_state(&self, client: &Client) {
         let show_options_rooms = self.inner.show_options_rooms.load(Ordering::Relaxed);
-        let mut state = room_state::load(client, show_options_rooms).await;
+        let mut state =
+            room_state::load(client, show_options_rooms, &self.inner.stale_counts).await;
         self.apply_notification_levels(&mut state.rooms).await;
         self.emit(CoreEvent::Invites(state.invites));
         self.emit(CoreEvent::LeftRooms(state.left_rooms));
@@ -667,9 +749,12 @@ impl Core {
         let active = self.inner.active.lock().await.take()?;
         self.inner.timelines.clear();
         self.inner.threads.close();
+        self.inner.thread_watch.clear();
+        self.inner.stale_counts.clear();
         self.inner.members.close();
         self.inner.space_listings.clear();
         self.inner.profiles.clear();
+        self.inner.scheduled.clear();
         active.sync.stop().await;
         for task in &active.tasks {
             task.abort();
@@ -709,6 +794,17 @@ impl Core {
         self.emit(CoreEvent::Session(SessionState::LoggedOut));
         self.inner.is_dnd.store(false, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// What the welcome guide remembers for this account.
+    pub fn onboarding(&self) -> CoreFuture<crate::Onboarding> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(crate::Onboarding::load(&path)) })
+    }
+
+    pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
+        let path = self.inner.paths.onboarding_file();
+        self.run(async move { Ok(state.save(&path)?) })
     }
 
     async fn load_presence(&self) -> PresenceSettings {
@@ -773,9 +869,24 @@ pub(crate) fn sort_rooms(rooms: &mut [RoomSummary]) {
     });
 }
 
+/// Whether anyone but `own` is among the users typing in a room.
+fn others_typing(user_ids: &[OwnedUserId], own: Option<&UserId>) -> bool {
+    user_ids.iter().any(|user| Some(user.as_ref()) != own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_someone_else_typing_counts() {
+        let me = matrix_sdk::ruma::owned_user_id!("@me:example.org");
+        let them = matrix_sdk::ruma::owned_user_id!("@them:example.org");
+        assert!(!others_typing(&[], Some(&me)));
+        assert!(!others_typing(std::slice::from_ref(&me), Some(&me)));
+        assert!(others_typing(&[me.clone(), them.clone()], Some(&me)));
+        assert!(others_typing(&[them], None));
+    }
 
     fn room(name: &str, recency: Option<u64>) -> RoomSummary {
         RoomSummary {
@@ -794,6 +905,8 @@ mod tests {
             member_count: 0,
             is_encrypted: false,
             is_public: false,
+            is_call_room: false,
+            is_favourite: false,
         }
     }
 

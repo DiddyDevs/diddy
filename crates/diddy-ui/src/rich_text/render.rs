@@ -1,15 +1,27 @@
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    App, FontStyle, FontWeight, Hsla, InteractiveText, IntoElement, SharedString, StyledText,
-    Window, div, px, rgb,
+    ElementId, FontWeight, HighlightStyle, IntoElement, SharedString, StyledText, div,
+    linear_color_stop, linear_gradient, px,
 };
 
+use crate::theme::img;
+use diddy_core::{FetchFormat, MediaSourceRef};
+use gpui::{ImageSource, ObjectFit};
+
+use crate::components::icon;
+use crate::icons::Icon;
+use crate::media_cache;
 use crate::theme::Theme;
 
+use super::code::{self, Token};
+use super::flow::{self, MentionContext};
+use super::inline::{Env, InlineFlow, Palette};
 use super::parse::{
-    Block, Document, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
+    Block, Document, InlineImage, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
 };
 
 /// The note after an edited message's text.
@@ -20,6 +32,18 @@ pub const EDITED_NOTE: &str = " (edited)";
 pub struct RichText {
     document: Document,
     revealed_spoilers: Rc<RefCell<HashSet<String>>>,
+    code: Rc<RefCell<CodeState>>,
+}
+
+/// What code blocks remember between frames, by block scope.
+#[derive(Debug, Default)]
+struct CodeState {
+    /// When the block's Copy button was pressed.
+    copied: HashMap<String, Instant>,
+    /// Long blocks the reader expanded.
+    expanded: HashSet<String>,
+    /// Highlighting, computed once per block.
+    highlights: HashMap<String, Rc<code::Tokens>>,
 }
 
 impl RichText {
@@ -27,16 +51,65 @@ impl RichText {
         Self {
             document: from_html(html),
             revealed_spoilers: Rc::default(),
+            code: Rc::default(),
         }
     }
     pub fn from_plain(text: &str) -> Self {
         Self {
             document: from_plain(text),
             revealed_spoilers: Rc::default(),
+            code: Rc::default(),
         }
     }
     pub fn emoji_only(&self) -> bool {
         self.document.emoji_only
+    }
+
+    /// The users and rooms the message mentions, each once, in order.
+    pub fn mentions(&self) -> Vec<Mention> {
+        fn runs_of(block: &Block, out: &mut Vec<Mention>) {
+            let mut take = |runs: &[InlineRun]| {
+                for run in runs {
+                    if let Some(LinkTarget::Mention(mention)) = &run.link
+                        && !out.contains(mention)
+                    {
+                        out.push(mention.clone());
+                    }
+                }
+            };
+            match block {
+                Block::Paragraph(runs) | Block::Heading { content: runs, .. } => take(runs),
+                Block::Table(rows) => rows.iter().flatten().for_each(|cell| take(cell)),
+                Block::BlockQuote(blocks) => blocks.iter().for_each(|b| runs_of(b, out)),
+                Block::List { items, .. } => items.iter().flatten().for_each(|b| runs_of(b, out)),
+                Block::CodeBlock { .. } | Block::HorizontalRule => {}
+            }
+        }
+        let mut out = Vec::new();
+        for block in &self.document.blocks {
+            runs_of(block, &mut out);
+        }
+        out
+    }
+
+    /// An emote ("/me waves"): the sender's name in bold before the text, so it
+    /// reads "**Ava** waves" with the formatting kept.
+    pub fn emote(mut self, name: &str) -> Self {
+        let run = InlineRun {
+            text: format!("{name} "),
+            style: RunStyle {
+                bold: true,
+                ..RunStyle::default()
+            },
+            link: None,
+            image: None,
+        };
+        match self.document.blocks.first_mut() {
+            Some(Block::Paragraph(runs)) => runs.insert(0, run),
+            _ => self.document.blocks.insert(0, Block::Paragraph(vec![run])),
+        }
+        self.document.emoji_only = false;
+        self
     }
 
     /// Appends a muted `note` to the last paragraph, so it sits on the text's
@@ -49,7 +122,7 @@ impl RichText {
                 ..RunStyle::default()
             },
             link: None,
-            spoiler_revealed: false,
+            image: None,
         };
         match self.document.blocks.last_mut() {
             Some(Block::Paragraph(runs)) => runs.push(run),
@@ -59,52 +132,90 @@ impl RichText {
     }
 }
 
-/// Plain `text` followed by a muted `note` in one text run, so the note sits on
-/// the text's last line.
-pub fn text_with_note(text: &str, note: &str, muted: Hsla) -> gpui::AnyElement {
-    let start = text.len();
-    StyledText::new(format!("{text}{note}"))
-        .with_highlights([(
-            start..start + note.len(),
-            gpui::HighlightStyle {
-                color: Some(muted),
-                ..Default::default()
-            },
-        )])
-        .into_any_element()
-}
-
 /// Build GPUI elements from a parsed message. Mention targets are passed to the caller.
 pub fn rich_text_element(
     rich_text: &RichText,
     theme: &Theme,
-    on_mention: impl Fn(Mention) + 'static,
+    on_mention: impl Fn(Mention, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    let callback: Rc<dyn Fn(Mention)> = Rc::new(on_mention);
-    let mut root = div().flex().flex_col().gap_1().text_color(theme.foreground);
-    for (index, block) in rich_text.document.blocks.iter().enumerate() {
-        root = root.child(render_block(
-            block,
-            index,
-            theme,
-            callback.clone(),
-            rich_text.revealed_spoilers.clone(),
-        ));
-    }
-    root
+    rich_text_element_in(rich_text, theme, MentionContext::default(), on_mention)
 }
 
-fn render_block(
-    block: &Block,
-    index: usize,
+/// Like [`rich_text_element`], with what is needed to label mentions: who is
+/// reading, in which room, and the names of members.
+pub fn rich_text_element_in(
+    rich_text: &RichText,
     theme: &Theme,
-    on_mention: Rc<dyn Fn(Mention)>,
-    revealed: Rc<RefCell<HashSet<String>>>,
-) -> gpui::AnyElement {
+    mentions: MentionContext,
+    on_mention: impl Fn(Mention, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let ctx = Ctx {
+        theme,
+        palette: Palette::of(theme),
+        env: Env {
+            mentions,
+            on_mention: Rc::new(on_mention),
+            revealed: rich_text.revealed_spoilers.clone(),
+        },
+        code: rich_text.code.clone(),
+    };
+    column(&rich_text.document.blocks, &ctx, &[])
+}
+
+/// What every block needs to draw itself.
+struct Ctx<'a> {
+    theme: &'a Theme,
+    palette: Palette,
+    env: Env,
+    code: Rc<RefCell<CodeState>>,
+}
+
+/// The space the previous client puts above and below a block (`MarginSpaced`):
+/// 8 px, headings 16 px above.
+fn margins(block: &Block) -> (f32, f32) {
     match block {
-        Block::Paragraph(runs) => {
-            inline_row(runs, index, theme, on_mention, revealed).into_any_element()
-        }
+        Block::Heading { .. } => (16., 8.),
+        _ => (8., 8.),
+    }
+}
+
+/// The space between two blocks: the larger of the margins that meet, like
+/// collapsing margins in the browser. The first and last block have none.
+fn gap_between(previous: &Block, next: &Block) -> f32 {
+    margins(previous).1.max(margins(next).0)
+}
+
+/// The blocks of a message, or of a quote or list item, one below the other.
+fn column(blocks: &[Block], ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
+    let mut root = div().flex().flex_col();
+    for (index, block) in blocks.iter().enumerate() {
+        let mut here = path.to_vec();
+        here.push(index);
+        let gap = index
+            .checked_sub(1)
+            .map_or(0., |before| gap_between(&blocks[before], block));
+        root = root.child(
+            div()
+                .when(gap > 0., |el| el.mt(px(gap)))
+                .child(render_block(block, ctx, &here)),
+        );
+    }
+    root.into_any_element()
+}
+
+/// Names a block by where it sits in the message: `2-0` is the first block of the
+/// third block's content. Keys element ids and the state of spoilers and code blocks.
+fn scope(path: &[usize]) -> String {
+    path.iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
+    let theme = ctx.theme;
+    match block {
+        Block::Paragraph(runs) => paragraph(runs, ctx, path),
         Block::Heading { level, content } => {
             let size = match level {
                 1 => 24.,
@@ -116,82 +227,17 @@ fn render_block(
             div()
                 .text_size(px(size))
                 .font_weight(FontWeight::BOLD)
-                .child(inline_row(content, index, theme, on_mention, revealed))
+                .child(paragraph(content, ctx, path))
                 .into_any_element()
         }
-        Block::CodeBlock { language: _, text } => {
-            let copied = text.clone();
-            let hover = theme.list_hover;
-            div()
-                .flex()
-                .flex_col()
-                .my(px(4.))
-                .max_w(px(640.))
-                .overflow_hidden()
-                .bg(theme.surface_variant)
-                .border_1()
-                .border_color(theme.surface_variant_line)
-                .rounded(px(8.))
-                // Header: "Code" and a copy button, like the previous client.
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .h(px(40.))
-                        .pl(px(12.))
-                        .pr(px(8.))
-                        .bg(theme.background)
-                        .border_b_1()
-                        .border_color(theme.surface_variant_line)
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Code")
-                        .child(
-                            div()
-                                .id(("copy-code", index))
-                                .px(px(8.))
-                                .h(px(28.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover))
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        copied.clone(),
-                                    ))
-                                })
-                                .child("Copy"),
-                        ),
-                )
-                .child(div().p(px(8.)).text_size(px(13.)).child(
-                    StyledText::new(text.trim_end().to_owned()).with_font_family_overrides(vec![(
-                        0..text.trim_end().len(),
-                        SharedString::from(crate::assets::MONO_FONT),
-                    )]),
-                ))
-                .into_any_element()
-        }
-        Block::BlockQuote(blocks) => {
-            let mut quoted = div()
-                .flex()
-                .flex_col()
-                .border_l_4()
-                .border_color(theme.surface_variant_line)
-                .pl(px(8.))
-                .italic();
-            for (child_index, child) in blocks.iter().enumerate() {
-                quoted = quoted.child(render_block(
-                    child,
-                    index * 100 + child_index,
-                    theme,
-                    on_mention.clone(),
-                    revealed.clone(),
-                ));
-            }
-            quoted.into_any_element()
-        }
+        Block::CodeBlock { language, text } => code_block(language.as_deref(), text, ctx, path),
+        Block::BlockQuote(blocks) => div()
+            .border_l_4()
+            .border_color(theme.surface_variant_line)
+            .pl(px(8.))
+            .italic()
+            .child(column(blocks, ctx, path))
+            .into_any_element(),
         Block::List {
             ordered,
             start,
@@ -199,32 +245,29 @@ fn render_block(
         } => {
             let mut list = div().flex().flex_col();
             for (item_index, item) in items.iter().enumerate() {
-                let marker = if *ordered {
-                    format!("{}. ", start + item_index as u64)
-                } else {
-                    "• ".to_owned()
-                };
+                let mut here = path.to_vec();
+                here.push(item_index);
+                let marker = list_marker(*ordered, *start, item_index, path.len() / 2);
                 list = list.child(
                     div()
                         .flex()
-                        .child(StyledText::new(marker))
-                        .child(inline_row(
-                            item,
-                            index * 100 + item_index,
-                            theme,
-                            on_mention.clone(),
-                            revealed.clone(),
-                        )),
+                        .items_start()
+                        // The marker sits in the indent, so wrapped lines line up with the text.
+                        .child(
+                            div()
+                                .w(px(LIST_INDENT))
+                                .flex_none()
+                                .flex()
+                                .justify_end()
+                                .pr(px(6.))
+                                .child(marker),
+                        )
+                        .child(div().flex_1().min_w_0().child(column(item, ctx, &here))),
                 );
             }
             list.into_any_element()
         }
-        Block::HorizontalRule => div()
-            .h(px(1.))
-            .w_full()
-            .bg(theme.border)
-            .my_1()
-            .into_any_element(),
+        Block::HorizontalRule => div().h(px(1.)).w_full().bg(theme.border).into_any_element(),
         Block::Table(rows) => {
             let mut table = div()
                 .flex()
@@ -234,6 +277,8 @@ fn render_block(
             for (row_index, row) in rows.iter().enumerate() {
                 let mut row_el = div().flex();
                 for (col_index, cell) in row.iter().enumerate() {
+                    let mut here = path.to_vec();
+                    here.extend([row_index, col_index]);
                     row_el = row_el.child(
                         div()
                             .flex_1()
@@ -241,13 +286,7 @@ fn render_block(
                             .border_color(theme.border)
                             .px_2()
                             .py_1()
-                            .child(inline_row(
-                                cell,
-                                index * 10000 + row_index * 100 + col_index,
-                                theme,
-                                on_mention.clone(),
-                                revealed.clone(),
-                            )),
+                            .child(paragraph(cell, ctx, &here)),
                     );
                 }
                 table = table.child(row_el);
@@ -257,147 +296,334 @@ fn render_block(
     }
 }
 
-fn inline_row(
-    runs: &[InlineRun],
-    index: usize,
-    theme: &Theme,
-    on_mention: Rc<dyn Fn(Mention)>,
-    revealed: Rc<RefCell<HashSet<String>>>,
-) -> gpui::AnyElement {
-    let mut row = div().flex().flex_wrap().items_start();
-    for (run_index, run) in runs.iter().enumerate() {
-        let spoiler_key = format!("{index}-{run_index}");
-        let revealed_now = revealed.borrow().contains(&spoiler_key);
-        let visible_text = if run.style.spoiler && !revealed_now {
-            "████".repeat(run.text.chars().count().max(1))
+/// A code block like the previous client's: a header with the language, Copy and
+/// (for long blocks) Expand, then the code, highlighted and scrolling sideways.
+fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
+    let theme = ctx.theme;
+    let key = scope(path);
+    let code_text = text.trim_end().to_owned();
+    let collapsible = code::is_collapsible(&code_text);
+    let (copied, expanded, tokens) = {
+        let mut state = ctx.code.borrow_mut();
+        let copied = code::shows_copied(state.copied.get(&key).copied(), Instant::now());
+        let expanded = state.expanded.contains(&key);
+        let tokens = state
+            .highlights
+            .entry(key.clone())
+            .or_insert_with(|| Rc::new(code::highlight(&code_text, language)))
+            .clone();
+        (copied, expanded, tokens)
+    };
+    let collapsed = collapsible && !expanded;
+
+    let copy = {
+        let state = ctx.code.clone();
+        let key = key.clone();
+        let copied_text = code_text.clone();
+        let hover = theme.list_hover;
+        let color = if copied {
+            theme.success
         } else {
-            run.text.clone()
+            theme.foreground
         };
-        let range = 0..visible_text.len();
-        let highlight = make_highlight(&run.style, theme, run.link.as_ref());
-        let mut styled =
-            StyledText::new(visible_text.clone()).with_highlights([(range.clone(), highlight)]);
-        if run.style.code {
-            styled = styled.with_font_family_overrides([(
-                0..visible_text.len(),
-                SharedString::from(crate::assets::MONO_FONT),
-            )]);
-        }
-        let clickable = run.link.is_some() || run.style.spoiler;
-        if clickable {
-            let target = run.link.clone();
-            let callback = on_mention.clone();
-            let run_spoiler_click = run.style.spoiler;
-            let spoiler_key_click = spoiler_key.clone();
-            let revealed_click = revealed.clone();
-            let text = InteractiveText::new(format!("rich-{index}-{run_index}"), styled).on_click(
-                vec![range],
-                move |_, window: &mut Window, cx: &mut App| {
-                    match target.as_ref() {
-                        Some(LinkTarget::Url(url))
-                            if url.starts_with("https://") || url.starts_with("http://") =>
-                        {
-                            cx.open_url(url)
-                        }
-                        Some(LinkTarget::Mention(mention)) => callback(mention.clone()),
-                        _ => {}
-                    }
-                    if run_spoiler_click {
-                        revealed_click
-                            .borrow_mut()
-                            .insert(spoiler_key_click.clone());
-                        window.refresh();
-                    }
+        div()
+            .id(ElementId::Name(format!("copy-code-{key}").into()))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(28.))
+            .px(px(10.))
+            .rounded_full()
+            .text_color(color)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .when(copied, |el| el.child(icon(Icon::Check, px(14.))))
+            .child(if copied { "Copied" } else { "Copy" })
+            .on_click(move |_, window, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied_text.clone()));
+                state
+                    .borrow_mut()
+                    .copied
+                    .insert(key.clone(), Instant::now());
+                window.refresh();
+                // Back to "Copy" once the time is up.
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor().timer(code::COPIED_FOR).await;
+                        cx.update(|window, _| window.refresh()).ok();
+                    })
+                    .detach();
+            })
+    };
+    let toggle = collapsible.then(|| {
+        let state = ctx.code.clone();
+        let key = key.clone();
+        let hover = theme.list_hover;
+        div()
+            .id(ElementId::Name(format!("expand-code-{key}").into()))
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.surface_variant_line)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .child(icon(
+                if expanded {
+                    Icon::ChevronTop
+                } else {
+                    Icon::ChevronBottom
                 },
-            );
-            if matches!(run.link, Some(LinkTarget::Mention(_))) {
-                row = row.child(
+                px(14.),
+            ))
+            .on_click(move |_, window, _| {
+                let mut state = state.borrow_mut();
+                if !state.expanded.remove(&key) {
+                    state.expanded.insert(key.clone());
+                }
+                window.refresh();
+            })
+    });
+
+    let len = code_text.len();
+    let highlights: Vec<_> = tokens
+        .iter()
+        .map(|(range, token)| (range.clone(), token_style(*token, theme)))
+        .collect();
+    let content = StyledText::new(code_text)
+        .with_font_family_overrides(vec![(0..len, SharedString::from(crate::assets::MONO_FONT))])
+        .with_highlights(highlights);
+
+    div()
+        .flex()
+        .flex_col()
+        .max_w(px(640.))
+        .overflow_hidden()
+        .bg(theme.surface_variant)
+        .border_1()
+        .border_color(theme.surface_variant_line)
+        .rounded(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .h(px(40.))
+                .pl(px(12.))
+                .pr(px(8.))
+                .bg(theme.background)
+                .border_b_1()
+                .border_color(theme.surface_variant_line)
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(
                     div()
-                        .bg(theme.primary.opacity(0.14))
-                        .rounded_sm()
-                        .px_1()
-                        .child(text),
-                );
-            } else {
-                row = row.child(text);
-            }
-        } else {
-            row = row.child(styled);
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(code::label(language)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(copy)
+                        .children(toggle),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .when(collapsed, |el| {
+                    el.max_h(px(code::COLLAPSED_HEIGHT)).overflow_hidden()
+                })
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("code-{key}").into()))
+                        .overflow_x_scroll()
+                        .child(
+                            div()
+                                .p(px(8.))
+                                .text_size(px(13.))
+                                .whitespace_nowrap()
+                                .child(content),
+                        ),
+                )
+                .when(collapsed, |el| {
+                    let fill = theme.surface_variant;
+                    el.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(40.))
+                            .bg(linear_gradient(
+                                180.,
+                                linear_color_stop(fill.opacity(0.), 0.),
+                                linear_color_stop(fill, 1.),
+                            )),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+/// The colour of a kind of token. Comments are also italic.
+fn token_style(token: Token, theme: &Theme) -> HighlightStyle {
+    let color = match token {
+        Token::Comment => theme.muted_foreground,
+        Token::Keyword => theme.primary,
+        Token::String => theme.success,
+        Token::Constant | Token::Attribute => theme.warning,
+        Token::Function => theme.link,
+        Token::Type => theme.danger,
+    };
+    HighlightStyle {
+        color: Some(color),
+        font_style: (token == Token::Comment).then_some(gpui::FontStyle::Italic),
+        ..HighlightStyle::default()
+    }
+}
+
+/// The width of the gutter a list's markers sit in (`S600`).
+const LIST_INDENT: f32 = 24.;
+
+/// The marker of a list item: a bullet that changes with the nesting depth, or
+/// the item's number.
+fn list_marker(ordered: bool, start: u64, index: usize, depth: usize) -> String {
+    if ordered {
+        format!("{}.", start.saturating_add(index as u64))
+    } else {
+        ["•", "◦", "▪"][depth.min(2)].to_owned()
+    }
+}
+
+/// A paragraph: text, links, code, mentions and custom emoji as one flow, and
+/// the pictures between.
+fn paragraph(runs: &[InlineRun], ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
+    let base = scope(path);
+    let mut pieces = flow::split_pictures(runs);
+    if let [flow::Piece::Flow(only)] = pieces.as_slice() {
+        return flow_element(only, ctx, base, 0);
+    }
+    let mut column = div().flex().flex_col().items_start();
+    for (index, piece) in pieces.drain(..).enumerate() {
+        column = column.child(match piece {
+            flow::Piece::Flow(part) => flow_element(part, ctx, base.clone(), index),
+            flow::Piece::Picture(run) => picture(run, ctx),
+        });
+    }
+    column.into_any_element()
+}
+
+fn flow_element(runs: &[InlineRun], ctx: &Ctx, scope: String, piece: usize) -> gpui::AnyElement {
+    InlineFlow::new(
+        ElementId::Name(format!("rich-{scope}-{piece}").into()),
+        // Spoilers are counted per flow; pieces keep their own count.
+        format!("{scope}/{piece}"),
+        runs.to_vec(),
+        ctx.palette,
+        ctx.env.clone(),
+    )
+    .into_any_element()
+}
+
+/// A picture of its own between two flows: its alt text until it can be drawn.
+fn picture(run: &InlineRun, ctx: &Ctx) -> gpui::AnyElement {
+    match &run.image {
+        Some(image) => InlinePicture {
+            image: image.clone(),
+            alt: run.text.clone(),
+            muted: ctx.theme.muted_foreground,
+        }
+        .into_any_element(),
+        None => div().child(run.text.clone()).into_any_element(),
+    }
+}
+
+/// An `mxc://` picture in a message, at most 296 px wide with rounded corners.
+#[derive(IntoElement)]
+struct InlinePicture {
+    image: InlineImage,
+    alt: String,
+    muted: gpui::Hsla,
+}
+
+impl RenderOnce for InlinePicture {
+    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let source = MediaSourceRef::Plain(self.image.mxc.clone());
+        let (width, height) = flow::picture_size(&self.image);
+        // A server-scaled copy, twice the drawn size for sharp HiDPI pictures.
+        let side = (flow::PICTURE_MAX_WIDTH * 2.) as u32;
+        let format = FetchFormat::Thumbnail {
+            width: side,
+            height: side,
+        };
+        match media_cache::image(&source, format, cx) {
+            Some(picture) => div()
+                .w(px(width))
+                .when_some(height, |el, height| el.h(px(height)))
+                .rounded(px(8.))
+                .overflow_hidden()
+                .child(
+                    img(ImageSource::from(picture))
+                        .w(px(width))
+                        .when_some(height, |el, height| el.h(px(height)))
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element(),
+            None => div()
+                .text_color(self.muted)
+                .child(self.alt)
+                .into_any_element(),
         }
     }
-    row.into_any_element()
-}
-
-/// Links stand out in the accent colour and underlined; mentions are only
-/// coloured (they get a pill around them).
-fn make_highlight(
-    style: &RunStyle,
-    theme: &Theme,
-    link: Option<&LinkTarget>,
-) -> gpui::HighlightStyle {
-    let linked = link.is_some();
-    let underlined = style.underline;
-    let foreground = style
-        .foreground
-        .as_deref()
-        .and_then(parse_color)
-        .unwrap_or({
-            if linked {
-                theme.link
-            } else if style.muted {
-                theme.muted_foreground
-            } else {
-                theme.foreground
-            }
-        });
-    let background = if style.spoiler {
-        Some(if style.foreground.is_some() {
-            theme.muted_foreground
-        } else {
-            theme.border
-        })
-    } else if style.code {
-        // Inline code sits on a grey chip.
-        Some(theme.surface_variant_line.opacity(0.45))
-    } else {
-        style.background.as_deref().and_then(parse_color)
-    };
-    gpui::HighlightStyle {
-        color: Some(foreground),
-        background_color: background,
-        font_weight: style.bold.then_some(FontWeight::BOLD),
-        font_style: style.italic.then_some(FontStyle::Italic),
-        underline: underlined.then_some(gpui::UnderlineStyle {
-            color: Some(foreground),
-            thickness: px(1.),
-            wavy: false,
-        }),
-        strikethrough: style.strike.then_some(gpui::StrikethroughStyle {
-            color: Some(foreground),
-            thickness: px(1.),
-        }),
-        ..Default::default()
-    }
-}
-
-fn parse_color(value: &str) -> Option<Hsla> {
-    let raw = value.strip_prefix('#')?;
-    let expanded = if raw.len() == 3 {
-        raw.chars().flat_map(|c| [c, c]).collect::<String>()
-    } else {
-        raw.to_owned()
-    };
-    if expanded.len() != 6 || !expanded.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(&expanded, 16)
-        .ok()
-        .map(|value| rgb(value).into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paragraph_block() -> Block {
+        Block::Paragraph(vec![])
+    }
+
+    #[test]
+    fn blocks_are_spaced_like_the_previous_client() {
+        let heading = Block::Heading {
+            level: 2,
+            content: vec![],
+        };
+        // Margins that meet collapse into the larger one.
+        assert_eq!(gap_between(&paragraph_block(), &paragraph_block()), 8.);
+        assert_eq!(gap_between(&paragraph_block(), &heading), 16.);
+        assert_eq!(gap_between(&heading, &paragraph_block()), 8.);
+        assert_eq!(gap_between(&Block::HorizontalRule, &heading), 16.);
+    }
+
+    #[test]
+    fn list_markers_follow_the_kind_and_depth() {
+        assert_eq!(list_marker(false, 1, 0, 0), "•");
+        assert_eq!(list_marker(false, 1, 3, 1), "◦");
+        assert_eq!(list_marker(false, 1, 0, 2), "▪");
+        assert_eq!(list_marker(false, 1, 0, 9), "▪");
+        assert_eq!(list_marker(true, 1, 0, 0), "1.");
+        assert_eq!(list_marker(true, 4, 2, 1), "6.");
+    }
+
+    #[test]
+    fn scopes_name_blocks_by_their_place() {
+        assert_eq!(scope(&[2]), "2");
+        assert_eq!(scope(&[2, 0, 1]), "2-0-1");
+    }
 
     #[test]
     fn note_joins_the_last_paragraph() {
@@ -410,6 +636,34 @@ mod tests {
         assert!(note.style.muted);
         assert_eq!(runs[0].text, "see you");
         assert!(!runs[0].style.muted);
+    }
+
+    #[test]
+    fn mentions_are_listed_once_from_every_block() {
+        let rich = RichText::from_html(
+            "<p><a href=\"https://matrix.to/#/@a:x\">A</a> and <a href=\"https://matrix.to/#/@a:x\">A</a></p>\
+             <ul><li><a href=\"https://matrix.to/#/%23room:x\">room</a></li></ul>",
+        );
+        assert_eq!(
+            rich.mentions(),
+            vec![
+                Mention::User("@a:x".into()),
+                Mention::Room("#room:x".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn emotes_lead_with_the_name_in_bold() {
+        let rich = RichText::from_html("<em>waves</em> hi").emote("Ava");
+        let [Block::Paragraph(runs)] = rich.document.blocks.as_slice() else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(runs[0].text, "Ava ");
+        assert!(runs[0].style.bold);
+        assert_eq!(runs[1].text, "waves");
+        assert!(runs[1].style.italic);
+        assert!(!RichText::from_plain("😀").emote("Ava").emoji_only());
     }
 
     #[test]

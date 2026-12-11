@@ -2,13 +2,40 @@ use diddy_core::{RoomSummary, SessionState};
 use gpui::{App, SystemNotification, SystemNotificationAction};
 
 use crate::rail::Unread;
+use crate::state::Page;
 use crate::{APP_ID, AppState, show_main_window};
 
 pub(crate) fn init(cx: &mut App) {
     cx.set_app_identity(APP_ID, "Diddy");
     cx.on_system_notification_response(|response, cx| {
         let state = AppState::global(cx);
-        let room_id = response.tag.to_string();
+        let (account, target) = parse_tag(response.tag.as_ref());
+        if let Some(account) = account
+            && account != state.read(cx).core().account_id()
+        {
+            // An account in the background: open it there (#67).
+            let running = state
+                .read(cx)
+                .background_accounts()
+                .iter()
+                .any(|running| running.account_id() == account);
+            if running {
+                let room_id = (target != INVITES_TAG).then(|| target.to_owned());
+                let account = account.to_owned();
+                state.update(cx, |state, cx| state.open_account_at(account, room_id, cx));
+                show_main_window(cx);
+            }
+            return;
+        }
+        if target == INVITES_TAG {
+            let app = state.read(cx);
+            if matches!(app.session, SessionState::LoggedIn { .. }) {
+                state.update(cx, |state, cx| state.open_inbox(Some(Page::Invites), cx));
+            }
+            show_main_window(cx);
+            return;
+        }
+        let room_id = target.to_owned();
         let app = state.read(cx);
         if matches!(app.session, SessionState::LoggedIn { .. })
             && !app.session_expired
@@ -26,7 +53,35 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn show_notification(room_id: String, title: String, body: String, cx: &App) {
+/// The tag of a notification about `target` (a room id or [`INVITES_TAG`])
+/// of the account `account_id`, so a click can tell which account it
+/// belongs to. Account ids never contain a slash.
+pub(crate) fn notification_tag(account_id: &str, target: &str) -> String {
+    format!("{account_id}/{target}")
+}
+
+/// The account and target of a tag made by [`notification_tag`]; a tag
+/// without an account names a target of the account on screen.
+pub(crate) fn parse_tag(tag: &str) -> (Option<&str>, &str) {
+    match tag.split_once('/') {
+        Some((account, target)) => (Some(account), target),
+        None => (None, tag),
+    }
+}
+
+/// The title of a notification from an account in the background, which
+/// names that account (#67).
+pub(crate) fn naming_account(title: &str, account: &str) -> String {
+    format!("{title} · {account}")
+}
+
+pub(crate) fn show_notification(
+    account_id: &str,
+    room_id: String,
+    title: String,
+    body: String,
+    cx: &App,
+) {
     // Freedesktop notification daemons may interpret markup in the body.
     #[cfg(target_os = "linux")]
     let body = body
@@ -36,7 +91,7 @@ pub(crate) fn show_notification(room_id: String, title: String, body: String, cx
 
     cx.show_system_notification(SystemNotification {
         // Where supported, replace the previous notification for this room.
-        tag: room_id.into(),
+        tag: notification_tag(account_id, &room_id).into(),
         title: title.into(),
         body: body.into(),
         actions: vec![SystemNotificationAction {
@@ -46,6 +101,26 @@ pub(crate) fn show_notification(room_id: String, title: String, body: String, cx
     });
 }
 
+/// Target of the notification about new invitations; room ids start with
+/// `!`, so it never names a room.
+const INVITES_TAG: &str = "invites";
+
+/// Tells about new invitations of the account `account_id`; clicking it
+/// opens them. A newer one replaces it, as in the previous client.
+pub(crate) fn show_invite_notification(account_id: &str, title: String, body: String, cx: &App) {
+    cx.show_system_notification(SystemNotification {
+        tag: notification_tag(account_id, INVITES_TAG).into(),
+        title: title.into(),
+        body: body.into(),
+        actions: Vec::new(),
+    });
+}
+
+pub(crate) fn dismiss_invite_notification(account_id: &str, cx: &App) {
+    cx.dismiss_system_notification(&notification_tag(account_id, INVITES_TAG))
+        .detach();
+}
+
 pub(crate) fn unread_total(rooms: &[RoomSummary]) -> u64 {
     rooms.iter().fold(0u64, |total, room| {
         // Highlights already belong to the notification count.
@@ -53,12 +128,34 @@ pub(crate) fn unread_total(rooms: &[RoomSummary]) -> u64 {
     })
 }
 
-pub(crate) fn window_title(unread: u64) -> String {
-    if unread == 0 {
-        "Diddy".into()
-    } else {
-        format!("({unread}) Diddy")
+/// The window title: "Diddy", the open room and the selected space in front
+/// of it with "Dynamic Page Title" ("Lounge – Friends – Diddy", as in the
+/// previous client), and the unread count first ("(6) Diddy"). Empty names are
+/// left out.
+pub(crate) fn window_title(unread: u64, room: Option<&str>, space: Option<&str>) -> String {
+    let mut title = [room, space]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .chain(["Diddy"])
+        .collect::<Vec<_>>()
+        .join(" – ");
+    if unread > 0 {
+        title = format!("({unread}) {title}");
     }
+    title
+}
+
+/// The window title for how things are now; see [`window_title`].
+pub(crate) fn current_window_title(cx: &App) -> String {
+    let state = AppState::global(cx).read(cx);
+    let (room, space) = if crate::settings::current(cx).dynamic_page_title {
+        (state.shown_room_name(), state.selected_space_name())
+    } else {
+        (None, None)
+    };
+    window_title(state.unread_total(), room, space)
 }
 
 #[cfg(test)]
@@ -94,8 +191,43 @@ mod tests {
     }
 
     #[test]
+    fn tags_name_the_account_and_the_target() {
+        let tag = notification_tag("main", "!room/with:slash");
+        assert_eq!(parse_tag(&tag), (Some("main"), "!room/with:slash"));
+        let tag = notification_tag("0123456789abcdef0123456789abcdef", INVITES_TAG);
+        assert_eq!(
+            parse_tag(&tag),
+            (Some("0123456789abcdef0123456789abcdef"), INVITES_TAG)
+        );
+        assert_eq!(parse_tag("!room:x"), (None, "!room:x"));
+    }
+
+    #[test]
+    fn background_notifications_name_the_account() {
+        assert_eq!(
+            naming_account("Alice", "@me:example.org"),
+            "Alice · @me:example.org"
+        );
+    }
+
+    #[test]
     fn title_only_shows_nonzero_count() {
-        assert_eq!(window_title(0), "Diddy");
-        assert_eq!(window_title(6), "(6) Diddy");
+        assert_eq!(window_title(0, None, None), "Diddy");
+        assert_eq!(window_title(6, None, None), "(6) Diddy");
+    }
+
+    #[test]
+    fn dynamic_titles_name_the_room_then_the_space() {
+        assert_eq!(
+            window_title(0, Some("Lounge"), Some("Friends")),
+            "Lounge – Friends – Diddy"
+        );
+        assert_eq!(window_title(0, Some("Lounge"), None), "Lounge – Diddy");
+        assert_eq!(window_title(0, None, Some("Friends")), "Friends – Diddy");
+        assert_eq!(
+            window_title(3, Some("Lounge"), Some("Friends")),
+            "(3) Lounge – Friends – Diddy"
+        );
+        assert_eq!(window_title(0, Some(" "), Some("")), "Diddy");
     }
 }

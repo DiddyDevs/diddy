@@ -43,6 +43,8 @@ pub(super) struct DevicePicker {
     error: Option<String>,
     /// Drawn as rows of the settings card instead of the call panel's list.
     in_settings: bool,
+    /// Drawn as the user panel's menu of this one kind.
+    menu: Option<CallDeviceKind>,
 }
 
 impl DevicePicker {
@@ -58,6 +60,17 @@ impl DevicePicker {
             in_settings: true,
             ..Self::new(cx)
         }
+    }
+
+    /// The previous client's device menu of the user panel for one kind:
+    /// "Input device" or "Output device" with the devices to pick from.
+    pub fn for_menu(kind: CallDeviceKind, cx: &mut Context<Self>) -> Self {
+        let mut picker = Self {
+            menu: Some(kind),
+            ..Self::new(cx)
+        };
+        picker.refresh(cx);
+        picker
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -347,8 +360,112 @@ impl DevicePicker {
     }
 }
 
+impl DevicePicker {
+    /// The user panel's device menu (previous client's `InputDeviceMenu` and
+    /// `OutputDeviceMenu` without the volume slider, which Diddy does not have
+    /// yet): a title, then the devices with a check on the chosen one.
+    fn render_menu(&self, kind: CallDeviceKind, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (_, title, default) = KINDS
+            .into_iter()
+            .find(|(of, _, _)| *of == kind)
+            .unwrap_or(KINDS[0]);
+        let title = menu_title(kind).unwrap_or(title);
+        let list = self.devices.as_ref().map(|devices| devices.for_kind(kind));
+        let available = list
+            .as_ref()
+            .and_then(|list| list.as_ref().ok())
+            .copied()
+            .unwrap_or(&[]);
+        let options = device_options(available, default);
+        let saved = prefs::current(cx)
+            .call_devices
+            .device(kind)
+            .map(str::to_owned);
+        // A saved device that is not plugged in behaves like the default.
+        let effective = saved.filter(|id| available.iter().any(|device| &device.id == id));
+        let status = if self.loading {
+            Some("Looking for devices…".to_owned())
+        } else if let Some(Err(error)) = list {
+            Some(format!("Could not list devices: {error}"))
+        } else {
+            self.error.clone()
+        };
+        v_flex()
+            .id("device-menu")
+            .occlude()
+            .w(px(280.))
+            .p(px(12.))
+            .gap(px(8.))
+            .rounded(crate::theme::radius::ROW)
+            .border_1()
+            .border_color(theme.rim)
+            .bg(theme.menu)
+            .text_color(theme.foreground)
+            .shadow(theme.shadow_2())
+            .child(
+                div()
+                    .text_size(px(crate::theme::font_size::BODY))
+                    .line_height(px(18.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                v_flex()
+                    .id("device-menu-list")
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .gap(px(4.))
+                    .children(options.into_iter().enumerate().map(|(index, option)| {
+                        let active = option.id == effective;
+                        h_flex()
+                            .id(("device-menu-option", index))
+                            .h(px(32.))
+                            .flex_none()
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .rounded(crate::theme::radius::CONTROL)
+                            .text_size(px(crate::theme::font_size::BODY))
+                            .when(!self.switching, |el| {
+                                el.cursor_pointer()
+                                    .hover(|el| el.bg(theme.list_hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select(kind, option.id.clone(), cx)
+                                    }))
+                            })
+                            .child(div().flex_1().min_w_0().truncate().child(option.label))
+                            .when(active, |el| {
+                                el.child(crate::components::icon(
+                                    crate::icons::Icon::Check,
+                                    px(16.),
+                                ))
+                            })
+                    })),
+            )
+            .children(status.map(|status| {
+                div()
+                    .text_size(px(crate::theme::font_size::CAPTION))
+                    .text_color(theme.muted_foreground)
+                    .child(status)
+            }))
+            .into_any_element()
+    }
+}
+
+/// The title of the user panel's device menu of `kind`; cameras have none.
+pub(super) fn menu_title(kind: CallDeviceKind) -> Option<&'static str> {
+    match kind {
+        CallDeviceKind::Microphone => Some("Input device"),
+        CallDeviceKind::Speakers => Some("Output device"),
+        CallDeviceKind::Camera => None,
+    }
+}
+
 impl Render for DevicePicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(kind) = self.menu {
+            return self.render_menu(kind, cx);
+        }
         if self.in_settings {
             return self.render_settings(cx);
         }
