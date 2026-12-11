@@ -26,6 +26,7 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::list_menu;
+use crate::options_rooms_upkeep::OptionsRoomsUpkeep;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
 use crate::search_model::SearchScope;
 use crate::space_auto_join::SpaceAutoJoin;
@@ -56,6 +57,8 @@ pub struct Sidebar {
     over_menu_button: bool,
     /// Invites, left rooms and the room menus.
     membership: SidebarMembership,
+    /// Joins and creates options rooms in the background.
+    _options_rooms: Entity<OptionsRoomsUpkeep>,
     /// Provides the entries of a room's menu.
     room_menu: Entity<RoomMenu>,
     /// The room row under the pointer: it shows its "⋮" button in place of
@@ -87,6 +90,7 @@ impl Sidebar {
             panel_hovered: false,
             over_menu_button: false,
             membership: SidebarMembership::new(dialogs, cx.new(SpaceAutoJoin::new)),
+            _options_rooms: cx.new(OptionsRoomsUpkeep::new),
             room_menu,
             hovered_room: None,
             focus_handle: cx.focus_handle(),

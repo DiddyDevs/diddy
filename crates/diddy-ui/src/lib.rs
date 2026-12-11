@@ -21,6 +21,7 @@ pub mod media_model;
 pub mod membership_model;
 mod message_menu_model;
 pub mod message_model;
+mod options_rooms_upkeep;
 pub mod profile_model;
 pub mod rail;
 pub mod rich_text;

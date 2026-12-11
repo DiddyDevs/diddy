@@ -32,6 +32,7 @@ mod notifications;
 pub mod notify_modes;
 pub mod oauth;
 pub mod onboarding;
+pub mod options_rooms;
 pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
