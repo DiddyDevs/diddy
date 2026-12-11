@@ -258,6 +258,9 @@ impl Core {
                     .to_raw_any(),
                 );
             }
+            if new.voice {
+                initial_state.push(crate::voice_room::call_state()?);
+            }
             if let Some(space) = &space {
                 let mut parent = SpaceParentEventContent::new(vec![server.clone()]);
                 parent.canonical = true;
@@ -276,9 +279,14 @@ impl Core {
                 preset: Some(preset),
                 room_alias_name: alias,
                 initial_state: initial_state,
+                // In a room made for calls everybody may call.
                 power_level_content_override: Some(
-                    call_power_levels(&client, new.public).await?,
+                    call_power_levels(&client, new.public && !new.voice).await?,
                 ),
+                creation_content: new
+                    .voice
+                    .then(crate::voice_room::creation_content)
+                    .transpose()?,
             });
             let room = match client.create_room(request).await {
                 Ok(room) => room,
@@ -430,7 +438,7 @@ fn joined_room(client: &Client, target: &RoomOrAliasId) -> Option<Room> {
     })
 }
 
-async fn may_add_children(space: &Room) -> bool {
+pub(super) async fn may_add_children(space: &Room) -> bool {
     space
         .power_levels_or_default()
         .await

@@ -31,6 +31,8 @@ pub struct CreateSpaceRequest {
     pub public: bool,
     /// Local part of the public address; only for public spaces.
     pub address: Option<String>,
+    /// The space to list the new one in.
+    pub parent_id: Option<String>,
 }
 
 /// The power level needed to post into the space room itself, as in the
@@ -133,6 +135,7 @@ mod tests {
             topic: None,
             public,
             address: address.map(str::to_owned),
+            parent_id: None,
         }
     }
 
@@ -189,6 +192,7 @@ mod tests {
                 topic: Some("  ".into()),
                 public: false,
                 address: Some("leftover".into()),
+                parent_id: None,
             },
             SERVER,
         );

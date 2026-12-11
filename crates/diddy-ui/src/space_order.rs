@@ -344,6 +344,21 @@ pub fn unpin(items: &[RailItem], space_id: &str) -> Vec<RailItem> {
         .collect()
 }
 
+/// Whether the rail has a tile for `space_id`, on its own or in a folder.
+pub fn is_pinned(items: &[RailItem], space_id: &str) -> bool {
+    items.iter().any(|item| match item {
+        RailItem::Space(id) => id == space_id,
+        RailItem::Folder(folder) => folder.content.iter().any(|id| id == space_id),
+    })
+}
+
+/// The rail with `space_id` at its end, as "Pin to Sidebar" leaves it.
+pub fn pin(items: &[RailItem], space_id: &str) -> Vec<RailItem> {
+    let mut next = unpin(items, space_id);
+    next.push(RailItem::Space(space_id.to_owned()));
+    next
+}
+
 /// Whether a space's tile offers "Unpin": a sub-space someone pinned to
 /// the rail. Top-level spaces are always there.
 pub fn offers_unpin(space_id: &str, spaces: &[SpaceSummary]) -> bool {
@@ -641,5 +656,17 @@ mod tests {
         assert!(!folder_selected(&f, Some(&RailSelection::Home)));
         assert!(!folder_selected(&f, None));
         assert_eq!(folder_category("f"), "rail|folder|f");
+    }
+
+    #[test]
+    fn pinning_puts_a_space_at_the_end_once() {
+        let items = [RailItem::Space("!a".into()), RailItem::Space("!b".into())];
+        assert!(is_pinned(&items, "!a"));
+        assert!(!is_pinned(&items, "!c"));
+        assert_eq!(
+            pin(&items, "!a"),
+            [RailItem::Space("!b".into()), RailItem::Space("!a".into())]
+        );
+        assert!(is_pinned(&pin(&items, "!c"), "!c"));
     }
 }

@@ -63,6 +63,7 @@ mod password_reset;
 mod senders;
 
 mod slash;
+mod space_edit;
 pub use slash::{RedactReport, RoomAvatar};
 mod scheduled;
 pub use scheduled::{RoutePreview, ScheduleOutcome, ScheduleRequest};

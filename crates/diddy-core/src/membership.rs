@@ -406,6 +406,8 @@ pub struct NewRoom {
     pub encrypted: bool,
     /// The space to list the room in.
     pub space_id: Option<String>,
+    /// A room made for calls, shown with a speaker.
+    pub voice: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

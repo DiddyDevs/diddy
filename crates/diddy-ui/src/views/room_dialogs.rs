@@ -76,6 +76,10 @@ struct CreateForm {
     /// The selected space, once we know the user may add rooms to it.
     space: Option<(String, String)>,
     in_space: bool,
+    /// A room made for calls.
+    voice: bool,
+    /// Opened by a space's "Add Room": the room goes there, no question.
+    fixed_space: bool,
 }
 
 /// A minimal Create Space form: name, topic, private/public and address. The
@@ -85,6 +89,8 @@ struct SpaceForm {
     topic: Entity<TextInput>,
     address: Entity<TextInput>,
     public: bool,
+    /// The space to list it in, from a space's "Add Space".
+    parent: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -162,7 +168,13 @@ impl RoomDialogs {
         self.show(Dialog::Join { address: input }, cx);
     }
 
-    pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_create(
+        &mut self,
+        space: Option<(String, String)>,
+        voice: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = self.input("Name", window, cx);
         let topic = self.input("Topic (optional)", window, cx);
         let alias = self.input("my-room", window, cx);
@@ -174,11 +186,29 @@ impl RoomDialogs {
                 alias,
                 public: false,
                 encrypted: true,
-                space: None,
-                in_space: false,
+                in_space: space.is_some(),
+                fixed_space: space.is_some(),
+                space,
+                voice,
             }),
             cx,
         );
+    }
+
+    /// "Chat Room" and "Voice Room" of a space's "Add Room".
+    pub fn open_create_in(
+        &mut self,
+        space_id: String,
+        space_name: String,
+        voice: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_create(Some((space_id, space_name)), voice, window, cx);
+    }
+
+    pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_create(None, false, window, cx);
 
         // Offer the selected space only if the server would accept the child.
         let state = self.state.read(cx);
@@ -207,6 +237,25 @@ impl RoomDialogs {
 
     /// The rail's "+".
     pub fn open_create_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_create_space(None, window, cx);
+    }
+
+    /// "New Space" of a space's "Add Space".
+    pub fn open_create_space_in(
+        &mut self,
+        parent_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_create_space(Some(parent_id), window, cx);
+    }
+
+    fn show_create_space(
+        &mut self,
+        parent: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = self.input("Name", window, cx);
         let topic = self.input("Topic (optional)", window, cx);
         let address = self.input("my-space", window, cx);
@@ -217,6 +266,7 @@ impl RoomDialogs {
                 topic,
                 address,
                 public: false,
+                parent,
             }),
             cx,
         );
@@ -554,6 +604,7 @@ impl RoomDialogs {
             alias: form.alias.read(cx).value().trim().to_owned(),
             encrypted: form.encrypted,
             space_id: space_id.clone(),
+            voice: form.voice,
         };
         if new.name.is_empty() {
             self.fail("Give the room a name.", cx);
@@ -582,7 +633,13 @@ impl RoomDialogs {
                             // sync, so stay on it rather than looking for it.
                             match space_id.filter(|_| created.space_error.is_none()) {
                                 Some(space) => {
-                                    state.select_rail(RailSelection::Space(space), cx);
+                                    // From a lobby the space can be a
+                                    // sub-space of the one on the rail.
+                                    let rail = match &state.rail {
+                                        RailSelection::Space(_) => state.rail.clone(),
+                                        _ => RailSelection::Space(space),
+                                    };
+                                    state.select_rail(rail, cx);
                                     state.select_room_when_available(created.room_id, cx);
                                 }
                                 None => state.reveal_room(created.room_id, cx),
@@ -613,7 +670,9 @@ impl RoomDialogs {
             address: form
                 .public
                 .then(|| form.address.read(cx).value().to_string()),
+            parent_id: form.parent.clone(),
         };
+        let in_parent = form.parent.is_some();
         let request = self.state.read(cx).core().create_space(request);
         self.busy = true;
         self.error = None;
@@ -626,10 +685,17 @@ impl RoomDialogs {
                     return;
                 }
                 match result {
-                    Ok(space_id) => {
+                    Ok(created) => {
                         this.close(cx);
-                        this.state
-                            .update(cx, |state, cx| state.reveal_room(space_id, cx));
+                        // A sub-space shows up in the lobby it was added
+                        // from, so stay there.
+                        if !in_parent {
+                            this.state
+                                .update(cx, |state, cx| state.reveal_room(created.room_id, cx));
+                        }
+                        if let Some(error) = created.space_error {
+                            this.show_error("Space created", error, cx);
+                        }
                     }
                     Err(err) => this.fail(format!("{err:#}"), cx),
                 }
@@ -727,7 +793,9 @@ impl RoomDialogs {
                 }),
             ))
         };
-        if let Some((_, space)) = &form.space {
+        if let Some((_, space)) = &form.space
+            && !form.fixed_space
+        {
             body = body.child(option(
                 format!("Add to {space}"),
                 "Lists the room in this space.",
@@ -736,7 +804,12 @@ impl RoomDialogs {
                 }),
             ));
         }
-        self.modal("Create room".into(), "Create", cx)
+        let title = match (form.fixed_space, form.voice) {
+            (true, true) => "New Voice Room",
+            (true, false) => "New Chat Room",
+            (false, _) => "Create room",
+        };
+        self.modal(title.into(), "Create", cx)
             .child(body)
             .children(self.render_error(&theme))
             .into_any_element()
@@ -783,7 +856,12 @@ impl RoomDialogs {
                     .child(muted("The part between # and your server's name.", &theme)),
             );
         }
-        self.modal("Create space".into(), "Create", cx)
+        let title = if form.parent.is_some() {
+            "New Space"
+        } else {
+            "Create space"
+        };
+        self.modal(title.into(), "Create", cx)
             .child(body)
             .children(self.render_error(&theme))
             .into_any_element()

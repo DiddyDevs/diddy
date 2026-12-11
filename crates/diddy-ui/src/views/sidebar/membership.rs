@@ -23,7 +23,7 @@ use crate::space_auto_join::SpaceAutoJoin;
 use crate::space_order;
 use crate::theme::{ActiveTheme as _, radius};
 use crate::views::room_dialogs::RoomDialogs;
-use crate::views::room_menu;
+use crate::views::room_menu::{self, RoomMenu};
 
 pub(super) struct SidebarMembership {
     dialogs: Entity<RoomDialogs>,
@@ -148,6 +148,12 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         self.open_menu_below(button, Menu::Lobby(space_id), cx);
+    }
+
+    /// The dialogs and room actions the lobby's item menus share with the
+    /// room list.
+    pub(in crate::views) fn room_actions(&self) -> (Entity<RoomDialogs>, Entity<RoomMenu>) {
+        (self.membership.dialogs(), self.room_menu.clone())
     }
 
     pub(in crate::views) fn lobby_menu_open(&self) -> bool {

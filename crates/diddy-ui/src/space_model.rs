@@ -25,6 +25,9 @@ struct Level {
     status: LevelStatus,
     /// Which load the level waits for; answers to older ones are dropped.
     generation: u64,
+    /// Set while the level is loaded again behind what it shows: the status
+    /// it had before.
+    refreshing: Option<LevelStatus>,
 }
 
 /// A page to load, and the number to hand it back with.
@@ -99,6 +102,7 @@ impl SpaceTree {
         let level = self.levels.entry(space_id.to_owned()).or_default();
         level.status = LevelStatus::Loading;
         level.generation = self.generation;
+        level.refreshing = None;
         if restart {
             level.children.clear();
         }
@@ -128,6 +132,34 @@ impl SpaceTree {
             .then(|| self.request(space_id, true))
     }
 
+    /// Loads a level again but keeps showing it until the new one is there.
+    pub fn refresh(&mut self, space_id: &str) -> Option<LevelRequest> {
+        let level = self.levels.get(space_id)?;
+        let before = level.refreshing.clone().unwrap_or(level.status.clone());
+        let request = self.request(space_id, false);
+        self.levels.get_mut(space_id)?.refreshing = Some(before);
+        Some(LevelRequest {
+            restart: true,
+            ..request
+        })
+    }
+
+    /// Marks a child as suggested, ahead of the server saying so.
+    pub fn set_suggested(&mut self, space_id: &str, child_id: &str, suggested: bool) {
+        if let Some(level) = self.levels.get_mut(space_id)
+            && let Some(child) = level.children.iter_mut().find(|c| c.room_id == child_id)
+        {
+            child.suggested = suggested;
+        }
+    }
+
+    /// Takes a child out, ahead of the server saying so.
+    pub fn remove_child(&mut self, space_id: &str, child_id: &str) {
+        if let Some(level) = self.levels.get_mut(space_id) {
+            level.children.retain(|child| child.room_id != child_id);
+        }
+    }
+
     /// Loads every level again.
     pub fn reload_all(&mut self) -> Vec<LevelRequest> {
         let mut ids: Vec<String> = self.levels.keys().cloned().collect();
@@ -143,8 +175,12 @@ impl SpaceTree {
         if level.generation != request.generation || level.status != LevelStatus::Loading {
             return false;
         }
+        let refreshing = level.refreshing.take();
         match result {
             Ok(page) => {
+                if refreshing.is_some() {
+                    level.children.clear();
+                }
                 for child in page.children {
                     if !level
                         .children
@@ -160,7 +196,8 @@ impl SpaceTree {
                     LevelStatus::More
                 };
             }
-            Err(error) => level.status = LevelStatus::Failed(error),
+            // What is shown stays; the next change tries again.
+            Err(error) => level.status = refreshing.unwrap_or(LevelStatus::Failed(error)),
         }
         true
     }
@@ -195,7 +232,9 @@ impl SpaceTree {
         } else {
             Vec::new()
         };
-        let tail = match level.map(|level| &level.status) {
+        // A level being refreshed still looks as it did.
+        let status = level.map(|level| level.refreshing.as_ref().unwrap_or(&level.status));
+        let tail = match status {
             _ if !open_here => None,
             None | Some(LevelStatus::Loading) => Some(Tail::Loading),
             Some(LevelStatus::More) => Some(Tail::More),
@@ -538,6 +577,31 @@ mod tests {
         assert!(tree.apply(&second, page(&["!fresh"], true)));
         assert_eq!(shown(&tree, all), ["# !Stop", "!fresh"]);
         assert_eq!(tree.reload("!Sunknown"), None);
+    }
+
+    #[test]
+    fn a_refresh_replaces_the_level_without_emptying_it() {
+        let mut tree = loaded(&[("!Stop", &["!a", "!b"])], all);
+        let request = tree.refresh("!Stop").unwrap();
+        assert!(request.restart);
+        assert_eq!(shown(&tree, all), ["# !Stop", "!a", "!b"]);
+        tree.apply(&request, page(&["!b", "!c"], true));
+        assert_eq!(shown(&tree, all), ["# !Stop", "!b", "!c"]);
+        // A failed one changes nothing.
+        let request = tree.refresh("!Stop").unwrap();
+        tree.apply(&request, Err("offline".into()));
+        assert_eq!(shown(&tree, all), ["# !Stop", "!b", "!c"]);
+        assert_eq!(tree.refresh("!Sunknown"), None);
+    }
+
+    #[test]
+    fn children_can_be_changed_ahead_of_the_server() {
+        let mut tree = loaded(&[("!Stop", &["!a", "!b"])], all);
+        tree.set_suggested("!Stop", "!b", true);
+        tree.remove_child("!Stop", "!a");
+        let sections = tree.sections(all);
+        assert_eq!(sections[0].rooms.len(), 1);
+        assert!(sections[0].rooms[0].suggested);
     }
 
     #[test]
