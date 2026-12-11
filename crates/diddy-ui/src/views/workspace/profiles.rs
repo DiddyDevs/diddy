@@ -25,7 +25,7 @@ impl Workspace {
             .is_none()
             .then(|| state.selected_room.clone())
             .flatten();
-        let card = cx.new(|cx| ProfileCard::new(user, room_id, click, window, cx));
+        let card = cx.new(|cx| ProfileCard::new(user.clone(), room_id, click, window, cx));
         cx.subscribe_in(
             &card,
             window,
@@ -43,6 +43,7 @@ impl Workspace {
             },
         )
         .detach();
+        self.member_panel_shows_profile(&user.id, &card, cx);
         self.profile_card = Some(card);
         cx.notify();
     }
