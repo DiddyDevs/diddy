@@ -381,7 +381,7 @@ fn now_ms() -> u64 {
 }
 
 /// One request of a moderation run.
-async fn apply(
+pub(super) async fn apply(
     room: &Room,
     action: ModerationAction,
     user: &str,
