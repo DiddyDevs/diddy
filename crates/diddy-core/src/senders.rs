@@ -255,6 +255,16 @@ impl RoomSenders {
             .unwrap_or_else(|| fallback_tag(power))
     }
 
+    /// The levels the room names or uses, highest first, with their tags:
+    /// what the power picker of the profile card offers.
+    pub fn levels(&self) -> Vec<(i64, PowerTag)> {
+        self.tags
+            .iter()
+            .rev()
+            .map(|(power, tag)| (*power, tag.clone()))
+            .collect()
+    }
+
     pub fn is_bot(&self, user_id: &str) -> bool {
         self.bots.contains(user_id)
     }
@@ -317,6 +327,28 @@ mod tests {
 
     fn senders(levels: Value, tags: Value) -> RoomSenders {
         RoomSenders::new(&levels, &tags, HashSet::new(), HashSet::new(), Vec::new())
+    }
+
+    #[test]
+    fn levels_list_named_and_used_levels_highest_first() {
+        let room = senders(
+            json!({"users": {"@a:x.org": 75}, "users_default": 0, "ban": 50}),
+            json!({"100": {"name": "Boss"}}),
+        );
+        let names: Vec<(i64, String)> = room
+            .levels()
+            .into_iter()
+            .map(|(power, tag)| (power, tag.name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (100, "Boss".to_owned()),
+                (75, "Moderator 75".to_owned()),
+                (50, "Moderator".to_owned()),
+                (0, "Member".to_owned()),
+            ]
+        );
     }
 
     #[test]

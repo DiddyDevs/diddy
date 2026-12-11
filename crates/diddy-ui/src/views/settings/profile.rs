@@ -23,7 +23,7 @@ use crate::profile_model::{
     profile_update, toggle_badge,
 };
 use crate::theme::{ActiveTheme as _, Theme};
-use crate::views::profile_card::{CardData, card_body};
+use crate::views::profile_card::{CardData, CardParts, card_body};
 
 /// The tabs of the editor.
 const TABS: [&str; 4] = ["Identity", "Card", "Avatar", "About"];
@@ -901,7 +901,7 @@ impl SettingsView {
                 avatar_preview: self.profile.avatar.preview(),
                 banner_preview: self.profile.banner.preview(),
             },
-            None,
+            CardParts::default(),
             cx,
         );
         panel(cx)
