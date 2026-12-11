@@ -384,7 +384,7 @@ mod tests {
         let before = body_source(&event);
         event.sender.name = "Ava".into();
         assert_ne!(body_source(&event), before);
-        event.content = EventContent::Redacted;
+        event.content = EventContent::Redacted { reason: None };
         assert_eq!(body_source(&event), None);
     }
 

@@ -2,7 +2,7 @@
 //! visible rows, sticks to the bottom, loads history when scrolled to the top
 //! and keeps the room's read receipt up to date.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
