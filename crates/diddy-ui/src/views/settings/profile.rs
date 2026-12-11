@@ -237,8 +237,11 @@ fn heading(cx: &App, glyph: Icon, title: &str, description: &str) -> AnyElement 
                 .child(icon(glyph, px(18.))),
         )
         .child(
+            // `min_w_0` lets the title and description wrap inside the
+            // panel instead of running past its right edge.
             v_flex()
                 .flex_1()
+                .min_w_0()
                 .child(
                     div()
                         .text_size(fs(15.))
@@ -750,11 +753,21 @@ impl SettingsView {
                 share
                     .child(
                         h_flex()
+                            .w_full()
                             .gap(px(16.))
-                            .child(div().w(px(150.)).text_size(fs(13.)).child("Room name"))
                             .child(
                                 div()
-                                    .w(px(380.))
+                                    .w(px(150.))
+                                    .flex_none()
+                                    .text_size(fs(13.))
+                                    .child("Room name"),
+                            )
+                            // Up to 380 px, narrower when the panel is.
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .max_w(px(380.))
                                     .child(kit::field(cx, self.profile.room_name.clone())),
                             ),
                     )
