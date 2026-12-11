@@ -19,9 +19,11 @@ use super::timeline::TimelineView;
 use crate::components::{Button, Spinner, Tooltip, h_flex, v_flex};
 use crate::media_cache::{self, SaveState};
 use crate::media_model::{
-    detail_line, file_badge, fit_within, inline_box, upload_fraction, upload_label,
+    detail_line, file_badge, fit_within, inline_box, upload_fraction, upload_label, view_key,
+    waits_for_view,
 };
 use crate::rich_text::{RichText, rich_text_element};
+use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 
 /// Asks the workspace to open the full-size viewer for a picture.
@@ -90,11 +92,13 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     let theme = cx.theme().clone();
     let (width, height) = fit_within(inline_box(media), (max_width, f32::MAX));
     let hidden = media.spoiler.is_some() && !media_cache::is_revealed(key, cx);
-    // A spoiler is not even downloaded until it is clicked open.
+    let held = held_back(key, media, cx);
+    // A spoiler is not even downloaded until it is clicked open, nor is a
+    // picture while "Disable Media Auto Load" holds it back.
     let image = media
         .preview
         .as_ref()
-        .filter(|_| !hidden)
+        .filter(|_| !hidden && !held)
         .and_then(|p| media_cache::image(&p.source, p.format, cx));
     let failed = media
         .preview
@@ -114,7 +118,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .flatten();
     let uploading = media.upload;
     let owned = media.clone();
-    let loading = image.is_none() && blur.is_none() && !hidden;
+    let loading = image.is_none() && blur.is_none() && !hidden && !held;
     let reveal_key = key.to_owned();
     div()
         .id(ElementId::Name(SharedString::from(format!(
@@ -164,18 +168,66 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .when(hidden, |el| {
             el.child(spoiler_cover(key, media.spoiler.as_ref(), &theme))
         })
+        .when(held, |el| el.child(view_cover(&theme)))
         .when_some(uploading, |el, progress| {
             el.child(upload_overlay(progress, &theme))
         })
         // A picture that has not loaded yet opens in the viewer too; a
-        // spoiler is clicked open first.
+        // spoiler is clicked open first, and a held back picture is loaded.
         .on_click(cx.listener(move |_, _, _, cx| {
             if hidden {
                 media_cache::reveal(&reveal_key, cx);
+            } else if held {
+                media_cache::reveal(&view_key(&reveal_key), cx);
             } else {
                 cx.emit(OpenViewer(owned.clone()));
             }
         }))
+        .into_any_element()
+}
+
+/// Whether "Disable Media Auto Load" holds the media under `key` back until
+/// its "View" button is clicked.
+fn held_back(key: &str, media: &MediaContent, cx: &mut gpui::App) -> bool {
+    let auto_load = prefs::current(cx).media_auto_load;
+    waits_for_view(
+        auto_load,
+        media_cache::is_revealed(&view_key(key), cx),
+        media.spoiler.is_some(),
+        media.upload.is_some(),
+    )
+}
+
+/// The previous client's "View" button in the middle of a picture that is not
+/// loaded by itself; a click anywhere on the picture loads it.
+fn view_cover(theme: &crate::theme::Theme) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            h_flex()
+                .h(px(32.))
+                .px(px(12.))
+                .gap(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.secondary_line)
+                .bg(theme.secondary)
+                .text_color(theme.foreground)
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(
+                    crate::components::icon(crate::icons::Icon::Photo, px(16.))
+                        .filled(true)
+                        .color(theme.foreground),
+                )
+                .child("View"),
+        )
         .into_any_element()
 }
 
@@ -232,12 +284,13 @@ fn render_poster<V: 'static>(
     let theme = cx.theme().clone();
     let (width, height) = fit_within(inline_box(media), (max_width, f32::MAX));
     let hidden = media.spoiler.is_some() && !media_cache::is_revealed(key, cx);
+    let held = held_back(key, media, cx);
     let image = media
         .preview
         .as_ref()
-        .filter(|_| !hidden)
+        .filter(|_| !hidden && !held)
         .and_then(|p| media_cache::image(&p.source, p.format, cx));
-    let blur = hidden
+    let blur = (hidden || held)
         .then(|| {
             media
                 .blurhash
@@ -251,9 +304,15 @@ fn render_poster<V: 'static>(
         .child(
             div()
                 .id(ElementId::Name(SharedString::from(format!("poster-{key}"))))
-                .when(hidden, |el| {
-                    el.cursor_pointer()
-                        .on_click(move |_, _, cx| media_cache::reveal(&reveal_key, cx))
+                .when(hidden || held, |el| {
+                    el.cursor_pointer().on_click(move |_, _, cx| {
+                        let key = if hidden {
+                            reveal_key.clone()
+                        } else {
+                            view_key(&reveal_key)
+                        };
+                        media_cache::reveal(&key, cx)
+                    })
                 })
                 .when_some(blur, |el, blur| {
                     el.child(
@@ -280,7 +339,8 @@ fn render_poster<V: 'static>(
                 .when(hidden, |el| {
                     el.child(spoiler_cover(key, media.spoiler.as_ref(), &theme))
                 })
-                .when(!hidden, |el| {
+                .when(held, |el| el.child(view_cover(&theme)))
+                .when(!hidden && !held, |el| {
                     el.child(
                         div()
                             .absolute()
