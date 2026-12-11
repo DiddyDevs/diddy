@@ -1,11 +1,11 @@
-//! The sidebar's part of room membership: the invite list, the left rooms,
+//! The sidebar's part of room membership: the left rooms,
 //! the menus to leave rooms, and the ⋮ menus of the list's header.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use diddy_core::{InviteSummary, LeftRoomSummary};
+use diddy_core::LeftRoomSummary;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Bounds, ClipboardItem, ElementId, Entity, MouseButton, Pixels, Point, canvas, div,
@@ -13,12 +13,9 @@ use gpui::{
 };
 
 use super::Sidebar;
-use crate::components::{Avatar, Button, ContextMenu, h_flex, icon, v_flex};
+use crate::components::{Avatar, Button, ContextMenu, h_flex, icon};
 use crate::icons::Icon;
 use crate::list_menu::{self, JoinAllState, ListMenu, SpaceEntry};
-use crate::membership_model::{
-    InviteRow, invite_description, invite_rows, inviter, unfolded_invite_rows,
-};
 use crate::rail::{self, RailSelection};
 use crate::settings as prefs;
 use crate::space_auto_join::SpaceAutoJoin;
@@ -29,8 +26,6 @@ use crate::views::room_menu;
 pub(super) struct SidebarMembership {
     dialogs: Entity<RoomDialogs>,
     menu: Option<(Point<Pixels>, Menu)>,
-    /// Invites being accepted or declined.
-    busy_invites: HashSet<String>,
     /// Where the header's ⋮ button was drawn last; its menu hangs below it.
     menu_button: Rc<Cell<Bounds<Pixels>>>,
     /// The menu was open when the ⋮ that opened it was pressed: the click
@@ -61,7 +56,6 @@ pub(super) enum Menu {
         room_id: String,
         name: String,
     },
-    Invite(InviteSummary),
     LeftRoom(LeftRoomSummary),
 }
 
@@ -86,7 +80,6 @@ impl SidebarMembership {
         Self {
             dialogs,
             menu: None,
-            busy_invites: HashSet::new(),
             menu_button: Rc::default(),
             menu_was_open: false,
             join_all: HashMap::new(),
@@ -382,57 +375,6 @@ impl Sidebar {
         context
     }
 
-    fn accept_invite(&mut self, room_id: String, cx: &mut Context<Self>) {
-        if !self.membership.busy_invites.insert(room_id.clone()) {
-            return;
-        }
-        cx.notify();
-        let request = self.state.read(cx).core().accept_invite(room_id.clone());
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                this.membership.busy_invites.remove(&room_id);
-                match result {
-                    Ok(()) => this
-                        .state
-                        .update(cx, |state, cx| state.reveal_room(room_id, cx)),
-                    Err(err) => this.membership.dialogs.update(cx, |dialogs, cx| {
-                        dialogs.show_error("Could not join", format!("{err:#}"), cx)
-                    }),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn decline_invite(&mut self, room_id: String, ignore_inviter: bool, cx: &mut Context<Self>) {
-        if !self.membership.busy_invites.insert(room_id.clone()) {
-            return;
-        }
-        cx.notify();
-        let request = self
-            .state
-            .read(cx)
-            .core()
-            .decline_invite(room_id.clone(), ignore_inviter);
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                this.membership.busy_invites.remove(&room_id);
-                if let Err(err) = result {
-                    this.membership.dialogs.update(cx, |dialogs, cx| {
-                        dialogs.show_error("Could not decline", format!("{err:#}"), cx)
-                    });
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn rejoin(&mut self, room_id: String, cx: &mut Context<Self>) {
         let request = self.state.read(cx).core().join_room(room_id);
         cx.spawn(async move |this, cx| {
@@ -448,107 +390,6 @@ impl Sidebar {
             .ok();
         })
         .detach();
-    }
-
-    pub(super) fn render_invites(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
-        let state = self.state.read(cx);
-        let invites = state.invites.clone();
-        let toggled = state.toggled_categories(cx);
-        let folded = |group: &str| rail::is_folded(&toggled, &rail::invite_category(group));
-        unfolded_invite_rows(invite_rows(&invites), folded)
-            .into_iter()
-            .map(|row| match row {
-                InviteRow::Header(label) => {
-                    let category = rail::invite_category(label);
-                    self.category_header(
-                        format!("invite-group-{label}").into(),
-                        label.into(),
-                        folded(label),
-                        0.,
-                        &theme,
-                        cx.listener(move |this, _, _, cx| this.toggle_category(&category, cx)),
-                    )
-                    .into_any_element()
-                }
-                InviteRow::Invite(invite) => self.render_invite(invite, cx),
-            })
-            .collect()
-    }
-
-    fn render_invite(&self, invite: &InviteSummary, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let busy = self.membership.busy_invites.contains(&invite.room_id);
-        let id = |what: &str| ElementId::Name(format!("{what}-{}", invite.room_id).into());
-        let accept_id = invite.room_id.clone();
-        let decline_id = invite.room_id.clone();
-        let for_menu = invite.clone();
-        let for_button = invite.clone();
-        h_flex()
-            .id(id("invite"))
-            .items_start()
-            .gap_2()
-            .px_2()
-            .py_2()
-            .rounded_md()
-            .hover(|el| el.bg(theme.list_hover))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.open_menu(event.position, Menu::Invite(for_menu.clone()), cx)
-                }),
-            )
-            .child(
-                Avatar::new(invite.name.clone())
-                    .image(invite.avatar_url.clone())
-                    .size(px(32.)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(div().truncate().child(invite.name.clone()))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(invite_description(invite)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Button::new(id("accept"), "Accept")
-                                    .primary()
-                                    .loading(busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.accept_invite(accept_id.clone(), cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new(id("decline"), "Decline")
-                                    .ghost()
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.decline_invite(decline_id.clone(), false, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new(id("invite-more"), "⋯")
-                                    .ghost()
-                                    .disabled(busy)
-                                    .on_click(cx.listener(
-                                        move |this, event: &gpui::ClickEvent, _, cx| {
-                                            let menu = Menu::Invite(for_button.clone());
-                                            this.open_menu(event.position(), menu, cx)
-                                        },
-                                    )),
-                            ),
-                    ),
-            )
-            .into_any_element()
     }
 
     /// The collapsible list of left rooms at the end of Home.
@@ -686,40 +527,6 @@ impl Sidebar {
                     dismiss,
                     cx,
                 )
-            }
-            Menu::Invite(invite) => {
-                let busy = self.membership.busy_invites.contains(&invite.room_id);
-                let who = inviter(&invite).unwrap_or("the sender").to_owned();
-                let (accept, decline, ignore) = (view.clone(), view.clone(), view);
-                let accept_id = invite.room_id.clone();
-                let decline_id = invite.room_id.clone();
-                let ignore_id = invite.room_id.clone();
-                context
-                    .item("Accept", None, busy, move |_, _, cx| {
-                        accept
-                            .update(cx, |this, cx| this.accept_invite(accept_id.clone(), cx))
-                            .ok();
-                    })
-                    .item("Decline", None, busy, move |_, _, cx| {
-                        decline
-                            .update(cx, |this, cx| {
-                                this.decline_invite(decline_id.clone(), false, cx)
-                            })
-                            .ok();
-                    })
-                    .separator()
-                    .item(
-                        format!("Decline and ignore {who}"),
-                        None,
-                        busy || invite.inviter_id.is_none(),
-                        move |_, _, cx| {
-                            ignore
-                                .update(cx, |this, cx| {
-                                    this.decline_invite(ignore_id.clone(), true, cx)
-                                })
-                                .ok();
-                        },
-                    )
             }
             Menu::LeftRoom(room) => {
                 let rejoin_id = room.room_id.clone();

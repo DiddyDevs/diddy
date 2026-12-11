@@ -3,11 +3,12 @@
 //! the small labels, filter chips, notes and the empty-page hero of the
 //! previous client.
 
+use diddy_core::RoomSummary;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, div, px};
 
 use super::sidebar::HEADER_HEIGHT;
-use crate::components::{h_flex, icon, icon_20, v_flex};
+use crate::components::{Avatar, h_flex, icon, icon_20, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
@@ -197,4 +198,43 @@ pub fn hero(
                 .child(text.into()),
         )
         .into_any_element()
+}
+
+/// The room's picture, or the icon of its kind.
+pub fn room_avatar(
+    room: Option<&RoomSummary>,
+    name: &str,
+    room_id: &str,
+    theme: &Theme,
+) -> AnyElement {
+    match room {
+        Some(room) if room.is_direct || room.avatar_url.is_some() => Avatar::new(name.to_owned())
+            .seed(
+                room.dm_user_id
+                    .clone()
+                    .unwrap_or_else(|| room_id.to_owned()),
+            )
+            .image(room.avatar_url.clone())
+            .tinted()
+            .radius(radius::CONTROL)
+            .size(px(24.))
+            .into_any_element(),
+        _ => div()
+            .size(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius::CONTROL)
+            .bg(theme.foreground.opacity(0.07))
+            .child(icon(
+                match room.map(|room| (room.is_encrypted, room.is_public)) {
+                    Some((_, true)) => Icon::HashGlobe,
+                    Some((true, false)) => Icon::HashLock,
+                    _ => Icon::Hash,
+                },
+                px(14.),
+            ))
+            .into_any_element(),
+    }
 }

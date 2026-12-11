@@ -1593,12 +1593,7 @@ impl Render for TimelineView {
             let mut available = self.available(&event);
             available.source = crate::settings::current(cx).developer_tools;
             if let Some(room_id) = self.room_id.as_deref() {
-                crate::saved_store::fill_in(
-                    &mut available,
-                    room_id,
-                    event.event_id.as_deref(),
-                    cx,
-                );
+                crate::saved_store::fill_in(&mut available, room_id, event.event_id.as_deref(), cx);
             }
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();

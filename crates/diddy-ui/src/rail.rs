@@ -104,11 +104,6 @@ pub fn space_category(root: &str, sub_space: &str) -> String {
     format!("{root}|{sub_space}")
 }
 
-/// The category of an invite group ("Direct messages", "Rooms", "Spaces").
-pub fn invite_category(group: &str) -> String {
-    format!("invites|{group}")
-}
-
 /// Whether `category` is folded, given the categories the user toggled.
 /// Most start open; the left rooms start folded, so for them a stored entry
 /// means open.
@@ -1112,8 +1107,6 @@ mod tests {
         assert!(is_folded(&toggled, HOME_ROOMS));
         assert!(!is_folded(&toggled, HOME_LEFT_ROOMS));
         assert_eq!(space_category("!top", "!sub"), "!top|!sub");
-        assert_eq!(invite_category("Rooms"), "invites|Rooms");
-        assert_ne!(invite_category("Rooms"), HOME_ROOMS);
     }
 
     #[test]

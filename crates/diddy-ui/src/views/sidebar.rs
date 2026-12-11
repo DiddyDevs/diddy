@@ -656,18 +656,6 @@ impl Sidebar {
         let inbox_nav =
             in_inbox.then(|| self.render_inbox_nav(page.as_ref(), invite_count, &theme, cx));
         let membership_rows = match selection {
-            // Until the Invites page has its cards (#174), the invites stay
-            // in the list, under its row.
-            RailSelection::Inbox if page == Some(Page::Invites) => {
-                let rows = self.render_invites(cx);
-                if rows.is_empty() {
-                    rows
-                } else {
-                    std::iter::once(div().h(px(12.)).flex_none().into_any_element())
-                        .chain(rows)
-                        .collect()
-                }
-            }
             RailSelection::Home => self.render_left_rooms(cx),
             _ => Vec::new(),
         };

@@ -92,7 +92,10 @@ pub enum MessageIntent {
         event_id: String,
     },
     /// "Save message" or "Remove from saved".
-    ToggleSaved { room_id: String, event_id: String },
+    ToggleSaved {
+        room_id: String,
+        event_id: String,
+    },
 }
 
 /// Something that stands for a sender (their avatar or name): clicking it

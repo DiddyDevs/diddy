@@ -198,7 +198,8 @@ pub const SAVED_GONE: &str = "This message is gone (deleted, or no longer availa
 pub const SAVED_NOT_JOINED: &str =
     "This message is in a room you are not in any more, so it cannot be shown.";
 pub const SAVED_EMPTY_TITLE: &str = "No saved messages";
-pub const SAVED_EMPTY_TEXT: &str = "Right-click a message and choose Save message. Your list is the same on all your devices.";
+pub const SAVED_EMPTY_TEXT: &str =
+    "Right-click a message and choose Save message. Your list is the same on all your devices.";
 pub const SAVED_REMOVE_FAILED: &str = "Could not remove this bookmark. Please try again.";
 
 // --- Invites ----------------------------------------------------------------
@@ -239,6 +240,12 @@ impl InviteGroup {
             ),
             Self::Spam => ("No Spam Invites", "Invites detected as spam appear here."),
         }
+    }
+
+    /// Only invites from people the user knows show the room's picture; the
+    /// others show its initials, as in the previous client.
+    pub fn shows_avatars(self) -> bool {
+        self == Self::Primary
     }
 }
 
@@ -326,7 +333,10 @@ pub fn invite_badges(invite: &InviteSummary, details: Option<&InviteDetails>) ->
 
 /// The sender line: "From: @alice:example.org".
 pub fn invite_from(invite: &InviteSummary) -> String {
-    format!("From: {}", invite.inviter_id.as_deref().unwrap_or("Unknown"))
+    format!(
+        "From: {}",
+        invite.inviter_id.as_deref().unwrap_or("Unknown")
+    )
 }
 
 pub fn invite_reason(reason: &str) -> String {
@@ -348,7 +358,17 @@ pub fn senders<'a>(invites: &[&'a InviteSummary]) -> Vec<&'a str> {
         .collect()
 }
 
-pub const SPAM_WARNING: &str = "Some of the following invites may contain harmful content or have been sent by banned users.";
+/// The senders "Block All" still has to block: those of `invites` that are
+/// not on the ignore list yet, once each.
+pub fn senders_to_block<'a>(invites: &[&'a InviteSummary], ignored: &[String]) -> Vec<&'a str> {
+    senders(invites)
+        .into_iter()
+        .filter(|sender| !ignored.iter().any(|user| user == sender))
+        .collect()
+}
+
+pub const SPAM_WARNING: &str =
+    "Some of the following invites may contain harmful content or have been sent by banned users.";
 /// The reason sent with "Report All".
 pub const SPAM_REPORT_REASON: &str = "Spam Invite";
 
@@ -394,7 +414,10 @@ mod tests {
         assert_eq!(second.from.as_deref(), Some("t1"));
         assert!(list.apply(
             second.generation,
-            feed(&[("!a", "$2", false), ("!b", "$3", true), ("!a", "$4", true)], None)
+            feed(
+                &[("!a", "$2", false), ("!b", "$3", true), ("!a", "$4", true)],
+                None
+            )
         ));
         assert_eq!(*list.status(), FeedStatus::End);
         let groups = list.groups();
@@ -535,5 +558,8 @@ mod tests {
         let invites = [dm.clone(), dm.clone(), space];
         let refs: Vec<&InviteSummary> = invites.iter().collect();
         assert_eq!(senders(&refs), ["@alice:x"]);
+        assert_eq!(senders_to_block(&refs, &[]), ["@alice:x"]);
+        assert!(senders_to_block(&refs, &["@alice:x".to_owned()]).is_empty());
+        assert!(InviteGroup::Primary.shows_avatars() && !InviteGroup::Spam.shows_avatars());
     }
 }
