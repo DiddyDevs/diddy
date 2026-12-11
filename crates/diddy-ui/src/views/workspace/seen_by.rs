@@ -131,6 +131,7 @@ impl Workspace {
                             .child(
                                 Avatar::new(user.name.clone())
                                     .seed(user.id.clone())
+                                    .place(crate::avatar_motion_model::AvatarPlace::MemberList)
                                     .image(user.avatar_url.clone())
                                     .person()
                                     .size(px(18.)),
@@ -195,6 +196,7 @@ impl Workspace {
                 .child(
                     Avatar::new(user.name.clone())
                         .seed(user.id.clone())
+                        .place(crate::avatar_motion_model::AvatarPlace::MemberList)
                         .image(user.avatar_url.clone())
                         .person()
                         .size(px(32.)),

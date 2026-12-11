@@ -479,6 +479,7 @@ fn render_member(
     let name = member.name().to_owned();
     let avatar = Avatar::new(name.clone())
         .seed(member.user_id.clone())
+        .place(crate::avatar_motion_model::AvatarPlace::MemberList)
         .image(member.avatar_url.clone())
         .size(AVATAR_SIZE);
     let avatar = match member_badge(shown_presence(matrix, status)) {
