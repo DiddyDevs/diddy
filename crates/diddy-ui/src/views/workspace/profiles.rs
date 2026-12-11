@@ -37,7 +37,7 @@ impl Workspace {
                         window.dispatch_action(OpenProfileSettings.boxed_clone(), cx)
                     }
                     ProfileCardEvent::ExploreServer(server) => {
-                        this.explore_server(server.clone(), window, cx)
+                        this.explore_server(server.clone(), cx)
                     }
                 }
             },

@@ -100,6 +100,8 @@ pub struct AppState {
     pub page: Option<Page>,
     /// The Inbox page shown last, which the Inbox tile opens again.
     last_inbox_page: Option<Page>,
+    /// What Explore shows: Featured or a server's directory.
+    pub explore: crate::explore_model::ExploreTarget,
     pub encryption: EncryptionStatus,
     /// Verification flows in the order they started, finished ones included
     /// until the user closes their dialog.
@@ -265,6 +267,7 @@ impl AppState {
             show_members: false,
             page: None,
             last_inbox_page: None,
+            explore: Default::default(),
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
@@ -902,6 +905,16 @@ impl AppState {
         cx.notify();
     }
 
+    /// Opens Explore on `target`.
+    pub fn open_explore(
+        &mut self,
+        target: crate::explore_model::ExploreTarget,
+        cx: &mut Context<Self>,
+    ) {
+        self.explore = target;
+        self.open_page(Page::Explore, cx);
+    }
+
     pub fn close_page(&mut self, cx: &mut Context<Self>) {
         self.page = None;
         self.update_focused_room();
@@ -1111,6 +1124,7 @@ impl AppState {
                     self.show_members = false;
                     self.page = None;
                     self.last_inbox_page = None;
+                    self.explore = Default::default();
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
                     self.dismissed_verifications.clear();

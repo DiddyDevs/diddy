@@ -1,25 +1,208 @@
-//! Paging through a public room directory, as plain data. The view sends the
-//! queries this hands out and gives the answers back.
+//! Explore's rules as plain data: the servers of its nav column, the
+//! Featured list, and paging through a server's public room directory page
+//! by page as the previous client does (`app/pages/client/explore/`). The
+//! views send the queries this hands out and give the answers back.
 
-use std::collections::HashSet;
+use diddy_core::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
 
-use diddy_core::{DirectoryPage, DirectoryQuery, PublicRoom};
-
-/// The next page is asked for once this few rooms are left below the screen.
-const PREFETCH: usize = 10;
-/// A server that keeps answering with nothing new, but says there is more, is
-/// not asked forever.
-const MAX_EMPTY_PAGES: u32 = 5;
-
+/// What Explore shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum ListStatus {
-    /// A page is on its way.
-    Loading,
-    /// There is another page to ask for.
-    More,
-    /// Everything has arrived.
+pub enum ExploreTarget {
+    /// The spaces and rooms the client features.
     #[default]
-    End,
+    Featured,
+    /// The public room directory of a server.
+    Server(String),
+}
+
+/// The servers the previous client lists under "Servers" (its
+/// `config.json`, `featuredCommunities.servers`).
+pub const CONFIG_SERVERS: [&str; 4] = [
+    "matrixrooms.info",
+    "matrix.org",
+    "mozilla.org",
+    "unredacted.org",
+];
+
+/// "Featured Spaces", from the same config.
+pub const FEATURED_SPACES: [&str; 9] = [
+    "#cinny:matrix.org",
+    "#community:matrix.org",
+    "#space:unredacted.org",
+    "#librewolf-community:matrix.org",
+    "#stickers-and-emojis:tastytea.de",
+    "#videogames:waywardinn.com",
+    "#science-space:matrix.org",
+    "#libregaming-games:tchncs.de",
+    "#mathematics-on:matrix.org",
+];
+
+/// "Featured Rooms", from the same config.
+pub const FEATURED_ROOMS: [&str; 3] = [
+    "#tuwunel:grin.hu",
+    "#freesoftware:matrix.org",
+    "#gentoo:matrix.org",
+];
+
+/// A row under "Servers".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerEntry {
+    pub name: String,
+    /// Added by the user, so it can be taken off the list again.
+    pub removable: bool,
+}
+
+fn same_server(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// The "Servers" rows: the configured ones, then the ones the user added,
+/// each once and without the user's own server, which has its own row.
+pub fn server_list(own: &str, added: &[String]) -> Vec<ServerEntry> {
+    let mut entries: Vec<ServerEntry> = Vec::new();
+    let configured = CONFIG_SERVERS.iter().map(|name| (*name, false));
+    let added = added.iter().map(|name| (name.as_str(), true));
+    for (name, removable) in configured.chain(added) {
+        if same_server(name, own) || entries.iter().any(|entry| same_server(&entry.name, name)) {
+            continue;
+        }
+        entries.push(ServerEntry {
+            name: name.to_owned(),
+            removable,
+        });
+    }
+    entries
+}
+
+/// The server name in what was typed into "Add Server": without a scheme,
+/// path slash or spaces around it.
+pub fn server_input(input: &str) -> Result<String, &'static str> {
+    let input = input.trim();
+    let name = input
+        .strip_prefix("https://")
+        .or_else(|| input.strip_prefix("http://"))
+        .unwrap_or(input)
+        .trim_end_matches('/');
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
+    if valid {
+        Ok(name.to_owned())
+    } else {
+        Err("That is not a server name, e.g. matrix.org.")
+    }
+}
+
+/// The user's servers after viewing `server`: added at the end unless it is
+/// listed already.
+pub fn with_server(added: &[String], server: &str, own: &str) -> Vec<String> {
+    let listed = server_list(own, added)
+        .iter()
+        .any(|entry| same_server(&entry.name, server));
+    let mut servers = added.to_vec();
+    if !listed && !same_server(server, own) {
+        servers.push(server.to_owned());
+    }
+    servers
+}
+
+/// The user's servers without `server`.
+pub fn without_server(added: &[String], server: &str) -> Vec<String> {
+    added
+        .iter()
+        .filter(|name| !same_server(name, server))
+        .cloned()
+        .collect()
+}
+
+/// The page sizes the "Page Limit" menu offers.
+pub const PAGE_LIMITS: [u32; 3] = [24, 48, 96];
+/// Rooms per page until another size is picked.
+pub const DEFAULT_LIMIT: u32 = 24;
+
+pub fn page_limit_label(limit: u32) -> String {
+    format!("Page Limit: {limit}")
+}
+
+/// The type filter chips, in order.
+pub const ROOM_TYPES: [DirectoryRoomType; 3] = [
+    DirectoryRoomType::All,
+    DirectoryRoomType::Spaces,
+    DirectoryRoomType::Rooms,
+];
+
+pub fn room_type_label(room_type: DirectoryRoomType) -> &'static str {
+    match room_type {
+        DirectoryRoomType::All => "All",
+        DirectoryRoomType::Spaces => "Spaces",
+        DirectoryRoomType::Rooms => "Rooms",
+    }
+}
+
+/// The title above the cards.
+pub fn results_title(term: &str) -> String {
+    if term.is_empty() {
+        "Popular Communities".to_owned()
+    } else {
+        format!("Results for \"{term}\"")
+    }
+}
+
+/// Columns of the card grid at `width` pixels, as the previous client's
+/// `RoomCardGrid`.
+pub fn grid_columns(width: f32) -> usize {
+    if width <= 498. {
+        1
+    } else if width <= 748. {
+        2
+    } else {
+        3
+    }
+}
+
+/// A count as the `millify` package writes it: "999", "1.2K", "3M".
+pub fn millify(count: u64) -> String {
+    const UNITS: [&str; 5] = ["", "K", "M", "B", "T"];
+    let mut value = count as f64;
+    let mut unit = 0;
+    while unit + 1 < UNITS.len() && (value * 10.).round() / 10. >= 1000. {
+        value /= 1000.;
+        unit += 1;
+    }
+    let rounded = (value * 10.).round() / 10.;
+    let text = format!("{rounded:.1}");
+    let text = text.strip_suffix(".0").unwrap_or(&text);
+    format!("{text}{}", UNITS[unit])
+}
+
+/// "1.2K Members" under a card.
+pub fn members_label(count: u64) -> String {
+    format!("{} Members", millify(count))
+}
+
+/// The name a card shows until the room is known: the alias without `#`
+/// and server, as the previous client's fallback.
+pub fn fallback_name(address: &str) -> String {
+    let local = address
+        .strip_prefix(['#', '!'])
+        .unwrap_or(address)
+        .split(':')
+        .next()
+        .unwrap_or(address);
+    if local.is_empty() {
+        address.to_owned()
+    } else {
+        local.to_owned()
+    }
+}
+
+/// Where a server page stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PageStatus {
+    #[default]
+    Loading,
+    Loaded,
     Failed(String),
 }
 
@@ -30,65 +213,102 @@ pub struct PageRequest {
     pub query: DirectoryQuery,
 }
 
-/// The results of one search, as far as they have been loaded.
+/// One page of a server's directory, with its search, type filter, page
+/// size and the tokens of the pages around it.
 #[derive(Debug, Default)]
-pub struct DirectoryList {
-    rooms: Vec<PublicRoom>,
-    /// IDs in `rooms`. Pages overlap when the directory changes in between.
-    seen: HashSet<String>,
+pub struct ServerPage {
     query: DirectoryQuery,
-    status: ListStatus,
-    empty_pages: u32,
-    /// Changes with every search, so answers to an older one are dropped.
+    status: PageStatus,
+    rooms: Vec<PublicRoom>,
+    next: Option<String>,
+    prev: Option<String>,
+    /// Changes with every request, so answers to an older one are dropped.
     generation: u64,
 }
 
-impl DirectoryList {
-    pub fn rooms(&self) -> &[PublicRoom] {
-        &self.rooms
-    }
-
-    pub fn status(&self) -> &ListStatus {
-        &self.status
-    }
-
-    /// The server and search term the list is about.
+impl ServerPage {
     pub fn query(&self) -> &DirectoryQuery {
         &self.query
     }
 
-    /// Starts over with a new search.
-    pub fn search(&mut self, server: &str, term: &str) -> PageRequest {
-        self.rooms.clear();
-        self.seen.clear();
-        self.empty_pages = 0;
-        self.generation += 1;
+    pub fn status(&self) -> &PageStatus {
+        &self.status
+    }
+
+    pub fn rooms(&self) -> &[PublicRoom] {
+        &self.rooms
+    }
+
+    pub fn has_next(&self) -> bool {
+        self.next.is_some()
+    }
+
+    pub fn has_prev(&self) -> bool {
+        self.prev.is_some()
+    }
+
+    /// The first page of `server`'s directory, everything else as new.
+    pub fn open(&mut self, server: &str) -> PageRequest {
         self.query = DirectoryQuery {
             server: server.trim().to_owned(),
-            term: term.trim().to_owned(),
-            since: None,
+            limit: DEFAULT_LIMIT,
+            ..DirectoryQuery::default()
         };
         self.request()
     }
 
-    /// The next page, if there is one and none is on its way.
-    pub fn load_more(&mut self) -> Option<PageRequest> {
-        (self.status == ListStatus::More).then(|| self.request())
+    /// Searches for `term`; an empty one asks nothing.
+    pub fn search(&mut self, term: &str) -> Option<PageRequest> {
+        let term = term.trim();
+        if term.is_empty() {
+            return None;
+        }
+        self.query.term = term.to_owned();
+        self.query.since = None;
+        Some(self.request())
+    }
+
+    /// Back to the server's popular communities.
+    pub fn clear_search(&mut self) -> PageRequest {
+        self.query.term.clear();
+        self.query.since = None;
+        self.request()
+    }
+
+    pub fn set_room_type(&mut self, room_type: DirectoryRoomType) -> PageRequest {
+        self.query.room_type = room_type;
+        self.query.since = None;
+        self.request()
+    }
+
+    pub fn set_limit(&mut self, limit: u32) -> PageRequest {
+        self.query.limit = limit;
+        self.request()
+    }
+
+    pub fn next_page(&mut self) -> Option<PageRequest> {
+        let token = self.next.clone()?;
+        self.query.since = Some(token);
+        Some(self.request())
+    }
+
+    pub fn prev_page(&mut self) -> Option<PageRequest> {
+        let token = self.prev.clone()?;
+        self.query.since = Some(token);
+        Some(self.request())
     }
 
     /// Asks again for the page that failed.
     pub fn retry(&mut self) -> Option<PageRequest> {
-        matches!(self.status, ListStatus::Failed(_)).then(|| self.request())
-    }
-
-    /// Whether to load the next page with the rows up to `visible_end` on
-    /// screen.
-    pub fn wants_more(&self, visible_end: usize) -> bool {
-        self.status == ListStatus::More && visible_end + PREFETCH >= self.rooms.len()
+        matches!(self.status, PageStatus::Failed(_)).then(|| self.request())
     }
 
     fn request(&mut self) -> PageRequest {
-        self.status = ListStatus::Loading;
+        self.generation += 1;
+        self.status = PageStatus::Loading;
+        self.rooms.clear();
+        self.next = None;
+        self.prev = None;
         PageRequest {
             generation: self.generation,
             query: self.query.clone(),
@@ -97,36 +317,18 @@ impl DirectoryList {
 
     /// Takes the answer to a request. Returns whether it was still wanted.
     pub fn apply(&mut self, generation: u64, result: Result<DirectoryPage, String>) -> bool {
-        if generation != self.generation || self.status != ListStatus::Loading {
+        if generation != self.generation || self.status != PageStatus::Loading {
             return false;
         }
-        let page = match result {
-            Ok(page) => page,
-            Err(error) => {
-                self.status = ListStatus::Failed(error);
-                return true;
+        match result {
+            Ok(page) => {
+                self.rooms = page.rooms;
+                self.next = page.next;
+                self.prev = page.prev;
+                self.status = PageStatus::Loaded;
             }
-        };
-        let before = self.rooms.len();
-        for room in page.rooms {
-            if self.seen.insert(room.room_id.clone()) {
-                self.rooms.push(room);
-            }
+            Err(error) => self.status = PageStatus::Failed(error),
         }
-        self.empty_pages = if self.rooms.len() == before {
-            self.empty_pages + 1
-        } else {
-            0
-        };
-        // The same token again would only bring the same page again.
-        let stuck = page.next == self.query.since || self.empty_pages >= MAX_EMPTY_PAGES;
-        self.status = match page.next {
-            Some(next) if !stuck => {
-                self.query.since = Some(next);
-                ListStatus::More
-            }
-            _ => ListStatus::End,
-        };
         true
     }
 }
@@ -161,106 +363,129 @@ mod tests {
         }
     }
 
-    fn page(ids: &[&str], next: Option<&str>) -> Result<DirectoryPage, String> {
+    fn page(ids: &[&str], next: Option<&str>, prev: Option<&str>) -> Result<DirectoryPage, String> {
         Ok(DirectoryPage {
             rooms: ids.iter().map(|id| room(id)).collect(),
             next: next.map(str::to_owned),
+            prev: prev.map(str::to_owned),
         })
     }
 
-    fn ids(list: &DirectoryList) -> Vec<&str> {
-        list.rooms()
-            .iter()
-            .map(|room| room.room_id.as_str())
-            .collect()
-    }
-
     #[test]
-    fn pages_follow_the_token_to_the_end() {
-        let mut list = DirectoryList::default();
-        let first = list.search(" matrix.org ", " rust ");
+    fn a_server_page_goes_back_and_forth() {
+        let mut page_state = ServerPage::default();
+        let first = page_state.open(" matrix.org ");
         assert_eq!(first.query.server, "matrix.org");
-        assert_eq!(first.query.term, "rust");
+        assert_eq!(first.query.limit, DEFAULT_LIMIT);
         assert_eq!(first.query.since, None);
-        assert_eq!(*list.status(), ListStatus::Loading);
-        // One request at a time.
-        assert_eq!(list.load_more(), None);
+        assert!(page_state.apply(first.generation, page(&["!a"], Some("n1"), None)));
+        assert_eq!(*page_state.status(), PageStatus::Loaded);
+        assert!(page_state.has_next() && !page_state.has_prev());
+        assert_eq!(page_state.prev_page(), None);
 
-        assert!(list.apply(first.generation, page(&["!a", "!b"], Some("t1"))));
-        assert_eq!(*list.status(), ListStatus::More);
-        let second = list.load_more().unwrap();
-        assert_eq!(second.query.since.as_deref(), Some("t1"));
-        assert_eq!(second.query.term, "rust");
-
-        // A room listed on both pages appears once.
-        assert!(list.apply(second.generation, page(&["!b", "!c"], None)));
-        assert_eq!(ids(&list), ["!a", "!b", "!c"]);
-        assert_eq!(*list.status(), ListStatus::End);
-        assert_eq!(list.load_more(), None);
+        let second = page_state.next_page().unwrap();
+        assert_eq!(second.query.since.as_deref(), Some("n1"));
+        // The page shown is gone until the next one arrives.
+        assert!(page_state.rooms().is_empty());
+        assert!(page_state.apply(second.generation, page(&["!b"], None, Some("p1"))));
+        let back = page_state.prev_page().unwrap();
+        assert_eq!(back.query.since.as_deref(), Some("p1"));
     }
 
     #[test]
-    fn answers_to_an_old_search_are_dropped() {
-        let mut list = DirectoryList::default();
-        let old = list.search("", "a");
-        let new = list.search("", "b");
-        assert!(!list.apply(old.generation, page(&["!old"], None)));
-        assert!(list.rooms().is_empty());
-        assert_eq!(*list.status(), ListStatus::Loading);
-        assert!(list.apply(new.generation, page(&["!new"], None)));
-        assert_eq!(ids(&list), ["!new"]);
-        // And a second answer to the same request.
-        assert!(!list.apply(new.generation, page(&["!again"], None)));
+    fn filters_start_from_the_first_page_and_late_answers_are_dropped() {
+        let mut page_state = ServerPage::default();
+        let first = page_state.open("matrix.org");
+        page_state.apply(first.generation, page(&["!a"], Some("n1"), None));
+        page_state.next_page();
+        let spaces = page_state.set_room_type(DirectoryRoomType::Spaces);
+        assert_eq!(spaces.query.since, None);
+        assert_eq!(spaces.query.room_type, DirectoryRoomType::Spaces);
+        assert!(!page_state.apply(first.generation, page(&["!old"], None, None)));
+        assert_eq!(page_state.search("  "), None);
+        let search = page_state.search(" rust ").unwrap();
+        assert_eq!(search.query.term, "rust");
+        assert_eq!(search.query.room_type, DirectoryRoomType::Spaces);
+        let bigger = page_state.set_limit(96);
+        assert_eq!(bigger.query.limit, 96);
+        assert_eq!(bigger.query.term, "rust");
+        assert!(page_state.apply(bigger.generation, Err("offline".into())));
+        assert_eq!(*page_state.status(), PageStatus::Failed("offline".into()));
+        let again = page_state.retry().unwrap();
+        assert_eq!(again.query, bigger.query);
+        let cleared = page_state.clear_search();
+        assert_eq!(cleared.query.term, "");
+        // Another server starts over.
+        let other = page_state.open("mozilla.org");
+        assert_eq!(other.query.room_type, DirectoryRoomType::All);
+        assert_eq!(other.query.limit, DEFAULT_LIMIT);
     }
 
     #[test]
-    fn a_failed_page_can_be_asked_for_again() {
-        let mut list = DirectoryList::default();
-        let first = list.search("", "");
-        list.apply(first.generation, page(&["!a"], Some("t1")));
-        let second = list.load_more().unwrap();
-        list.apply(second.generation, Err("offline".into()));
-        assert_eq!(*list.status(), ListStatus::Failed("offline".into()));
-        // Scrolling does not retry by itself.
-        assert!(!list.wants_more(1));
-        assert_eq!(list.load_more(), None);
-        assert_eq!(list.retry(), Some(second));
-        assert_eq!(ids(&list), ["!a"]);
+    fn servers_are_listed_once_without_the_own_one() {
+        let added = vec!["Example.com".to_owned(), "matrix.org".to_owned()];
+        let list = server_list("matrix.org", &added);
+        let names: Vec<&str> = list.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "matrixrooms.info",
+                "mozilla.org",
+                "unredacted.org",
+                "Example.com"
+            ]
+        );
+        assert!(!list[0].removable && list[3].removable);
+
+        assert_eq!(
+            with_server(&[], "mozilla.org", "own.org"),
+            Vec::<String>::new()
+        );
+        assert_eq!(with_server(&[], "own.org", "own.org"), Vec::<String>::new());
+        assert_eq!(with_server(&[], "new.org", "own.org"), ["new.org"]);
+        assert_eq!(with_server(&added, "EXAMPLE.com", "own.org"), added);
+        assert_eq!(without_server(&added, "example.COM"), ["matrix.org"]);
     }
 
     #[test]
-    fn a_server_going_in_circles_is_not_followed() {
-        let mut list = DirectoryList::default();
-        let first = list.search("", "");
-        list.apply(first.generation, page(&["!a"], Some("t1")));
-        let second = list.load_more().unwrap();
-        list.apply(second.generation, page(&["!b"], Some("t1")));
-        assert_eq!(*list.status(), ListStatus::End);
-
-        let mut request = list.search("", "");
-        for token in 0.. {
-            list.apply(request.generation, page(&[], Some(&format!("t{token}"))));
-            match list.load_more() {
-                Some(next) => request = next,
-                None => {
-                    assert_eq!(token, MAX_EMPTY_PAGES - 1);
-                    break;
-                }
-            }
-        }
-        assert_eq!(*list.status(), ListStatus::End);
+    fn server_names_are_cleaned() {
+        assert_eq!(
+            server_input(" https://matrix.org/ "),
+            Ok("matrix.org".into())
+        );
+        assert_eq!(server_input("localhost:8448"), Ok("localhost:8448".into()));
+        assert!(server_input("").is_err());
+        assert!(server_input("not a server").is_err());
+        assert!(server_input("@me:matrix.org").is_err());
+        assert!(server_input("matrix.org/path").is_err());
     }
 
     #[test]
-    fn more_is_wanted_near_the_end_only() {
-        let mut list = DirectoryList::default();
-        let first = list.search("", "");
-        let many: Vec<String> = (0..30).map(|n| format!("!{n}")).collect();
-        let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        list.apply(first.generation, page(&many, Some("t1")));
-        assert!(!list.wants_more(8));
-        assert!(list.wants_more(20));
-        assert!(list.wants_more(31));
+    fn wording_and_layout() {
+        assert_eq!(results_title(""), "Popular Communities");
+        assert_eq!(results_title("rust"), "Results for \"rust\"");
+        assert_eq!(page_limit_label(48), "Page Limit: 48");
+        let labels: Vec<&str> = ROOM_TYPES.iter().map(|t| room_type_label(*t)).collect();
+        assert_eq!(labels, ["All", "Spaces", "Rooms"]);
+        assert_eq!(grid_columns(400.), 1);
+        assert_eq!(grid_columns(498.), 1);
+        assert_eq!(grid_columns(600.), 2);
+        assert_eq!(grid_columns(900.), 3);
+        assert_eq!(fallback_name("#cinny:matrix.org"), "cinny");
+        assert_eq!(fallback_name("!abc:x.org"), "abc");
+        assert_eq!(fallback_name("#:x.org"), "#:x.org");
+    }
+
+    #[test]
+    fn counts_are_shortened_like_millify() {
+        assert_eq!(millify(0), "0");
+        assert_eq!(millify(999), "999");
+        assert_eq!(millify(1000), "1K");
+        assert_eq!(millify(1234), "1.2K");
+        assert_eq!(millify(10_500), "10.5K");
+        assert_eq!(millify(999_960), "1M");
+        assert_eq!(millify(2_500_000), "2.5M");
+        assert_eq!(members_label(1234), "1.2K Members");
     }
 
     #[test]

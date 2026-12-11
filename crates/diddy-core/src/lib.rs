@@ -81,7 +81,7 @@ pub use diddy_call::{
     VideoFrame, VideoSource, VideoStream,
 };
 pub use diddy_rooms::DiddyRoom;
-pub use directory::{DirectoryPage, DirectoryQuery, PublicRoom};
+pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
 pub use encryption::{
     BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
     LogoutCheck, PasswordRequired, QrImage, RecoveryStatus, VerificationFlow, VerificationStage,

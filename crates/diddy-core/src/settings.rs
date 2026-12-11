@@ -315,6 +315,8 @@ pub struct Settings {
     /// Spaces with "Auto-Join Rooms" on, each with the rooms auto-join has
     /// seen in it so far (see `space_join::unseen`).
     pub auto_join_spaces: std::collections::BTreeMap<String, Vec<String>>,
+    /// Servers the user added to Explore's "Servers" list, as typed.
+    pub explore_servers: Vec<String>,
 
     // Developer and updates
     pub developer_tools: bool,
@@ -385,6 +387,7 @@ impl Default for Settings {
             watch_together_sponsorblock: false,
             call_devices: CallDevicePreferences::default(),
             auto_join_spaces: Default::default(),
+            explore_servers: Vec::new(),
             developer_tools: false,
             check_updates_at_start: true,
             sync_settings: false,
