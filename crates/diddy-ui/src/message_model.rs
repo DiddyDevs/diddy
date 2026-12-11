@@ -2,8 +2,9 @@
 //! from GPUI so it can be unit-tested.
 
 use diddy_core::{
-    EventContent, EventItem, ItemKind, ReactionGroup, RoomPermissions, SendState, ThreadSummary,
-    TimelineItem, can_delete_message, media_summary, strip_reply_fallback,
+    EventContent, EventItem, ItemKind, MessageStyle, ReactionGroup, ReplyState, RoomPermissions,
+    SendState, ThreadSummary, TimelineItem, can_delete_message, media_summary,
+    strip_reply_fallback,
 };
 
 /// Offered in the hover bar of every message.
@@ -306,10 +307,52 @@ pub fn outgoing_text(input: &str, original: Option<&str>) -> Option<String> {
     Some(text.to_owned())
 }
 
+/// What a message's text is parsed from: its HTML or plain body, and for an
+/// emote the sender's name in front. When it changes, the text is parsed again.
+pub fn body_source(event: &EventItem) -> Option<String> {
+    let EventContent::Message {
+        style,
+        body,
+        formatted_html,
+        ..
+    } = &event.content
+    else {
+        return None;
+    };
+    let source = formatted_html.as_ref().unwrap_or(body);
+    Some(match style {
+        MessageStyle::Emote => format!("emote:{}\n{source}", event.sender.name),
+        _ => source.clone(),
+    })
+}
+
+/// The name `user_id` goes by in the loaded timeline: that of their newest message.
+pub fn sender_name_in<'a>(items: &'a [TimelineItem], user_id: &str) -> Option<&'a str> {
+    items.iter().rev().find_map(|item| match &item.kind {
+        ItemKind::Event(event) if event.sender.id == user_id => Some(event.sender.name.as_str()),
+        _ => None,
+    })
+}
+
+/// Whether a message is for the reader: someone else mentions them (in
+/// `m.mentions` or with a pill, `pills_me`) or replies to one of their messages.
+/// Such rows get the primary tint, like the previous client.
+pub fn is_for_me(event: &EventItem, own_user: Option<&str>, pills_me: bool) -> bool {
+    if event.is_own {
+        return false;
+    }
+    let replies_to_me = matches!(
+        (&event.relations.in_reply_to, own_user),
+        (Some(reply), Some(own))
+            if matches!(&reply.state, ReplyState::Ready { sender_id, .. } if sender_id == own)
+    );
+    event.mentions_me || pills_me || replies_to_me
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diddy_core::{MessageRelations, MessageStyle, SendState, UserRef};
+    use diddy_core::{MessageRelations, ReplyPreview, SendState, UserRef};
 
     fn event(id: &str, own: bool, editable: bool) -> TimelineItem {
         TimelineItem {
@@ -333,6 +376,7 @@ mod tests {
                     edited: false,
                 },
                 category: Default::default(),
+                mentions_me: false,
                 card: None,
                 card_action: false,
                 relations: MessageRelations {
@@ -351,6 +395,67 @@ mod tests {
             senders: names.iter().map(|n| (*n).into()).collect(),
             sender_ids: names.iter().map(|n| format!("@{n}:x.org")).collect(),
         }
+    }
+
+    fn event_of(item: TimelineItem) -> EventItem {
+        match item.kind {
+            ItemKind::Event(event) => event,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn emotes_are_parsed_again_when_the_name_changes() {
+        let mut event = event_of(event("a", false, false));
+        assert_eq!(body_source(&event).as_deref(), Some("a"));
+        if let EventContent::Message { style, .. } = &mut event.content {
+            *style = MessageStyle::Emote;
+        }
+        let before = body_source(&event);
+        event.sender.name = "Ava".into();
+        assert_ne!(body_source(&event), before);
+        event.content = EventContent::Redacted { reason: None };
+        assert_eq!(body_source(&event), None);
+    }
+
+    #[test]
+    fn senders_are_named_by_their_newest_message() {
+        let mut older = event("a", false, false);
+        let mut newer = event("b", false, false);
+        if let ItemKind::Event(e) = &mut older.kind {
+            e.sender.name = "Old".into();
+        }
+        if let ItemKind::Event(e) = &mut newer.kind {
+            e.sender.name = "New".into();
+        }
+        let items = vec![older, newer];
+        assert_eq!(sender_name_in(&items, "@a:example.org"), Some("New"));
+        assert_eq!(sender_name_in(&items, "@b:example.org"), None);
+    }
+
+    #[test]
+    fn rows_for_me_are_mentions_and_replies_by_others() {
+        let me = Some("@me:example.org");
+        let mut message = event_of(event("a", false, false));
+        assert!(!is_for_me(&message, me, false));
+        assert!(is_for_me(&message, me, true));
+        message.mentions_me = true;
+        assert!(is_for_me(&message, me, false));
+        message.mentions_me = false;
+        message.relations.in_reply_to = Some(ReplyPreview {
+            event_id: "$x".into(),
+            state: ReplyState::Ready {
+                sender: "Me".into(),
+                sender_id: "@me:example.org".into(),
+                snippet: "hi".into(),
+            },
+        });
+        assert!(is_for_me(&message, me, false));
+        assert!(!is_for_me(&message, Some("@other:example.org"), false));
+        // Our own messages are never tinted.
+        message.is_own = true;
+        message.mentions_me = true;
+        assert!(!is_for_me(&message, me, true));
     }
 
     #[test]

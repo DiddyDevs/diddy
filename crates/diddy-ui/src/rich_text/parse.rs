@@ -30,12 +30,23 @@ pub enum LinkTarget {
     Mention(Mention),
 }
 
+/// An `<img>` with an `mxc://` source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineImage {
+    pub mxc: String,
+    /// `data-mx-emoticon`: a custom emoji, drawn at text height.
+    pub emoticon: bool,
+    /// The sender's `width` and `height` attributes, in pixels.
+    pub size: Option<(u32, u32)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineRun {
+    /// The text of the run; the alt text of an image, shown while it loads or when it fails.
     pub text: String,
     pub style: RunStyle,
     pub link: Option<LinkTarget>,
-    pub spoiler_revealed: bool,
+    pub image: Option<InlineImage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +64,8 @@ pub enum Block {
     List {
         ordered: bool,
         start: u64,
-        items: Vec<Vec<InlineRun>>,
+        /// The blocks of each item; nested lists are blocks of their item.
+        items: Vec<Vec<Block>>,
     },
     HorizontalRule,
     Table(Vec<Vec<Vec<InlineRun>>>),
@@ -68,7 +80,6 @@ pub struct Document {
 #[derive(Clone, Copy, Debug, Default)]
 struct Inherited {
     style: StyleFlags,
-    spoiler_revealed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -215,13 +226,20 @@ fn parse_list(node: &Handle) -> Block {
         .borrow()
         .iter()
         .filter(|n| tag(n).as_deref() == Some("li"))
-        .map(|n| parse_inlines(n, Inherited::default()))
+        .map(parse_list_item)
         .collect();
     Block::List {
         ordered,
         start,
         items,
     }
+}
+
+/// The blocks of a list item: its text, then any nested lists.
+fn parse_list_item(node: &Handle) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    parse_block_children(node, &mut blocks);
+    blocks
 }
 
 fn parse_table(node: &Handle) -> Block {
@@ -296,7 +314,6 @@ fn parse_inline_node(
                 "code" | "pre" => inherited.style.code = true,
                 "span" if attr(node, "data-mx-spoiler").is_some() => {
                     inherited.style.spoiler = true;
-                    inherited.spoiler_revealed = false;
                 }
                 _ => {}
             }
@@ -321,7 +338,7 @@ fn parse_inline_node(
                     text: "\n".into(),
                     style: inherited.run_style(fg, bg),
                     link: None,
-                    spoiler_revealed: inherited.spoiler_revealed,
+                    image: None,
                 });
                 return;
             }
@@ -329,12 +346,22 @@ fn parse_inline_node(
                 if let Some(src) = attr(node, "src").filter(|s| s.starts_with("mxc://")) {
                     let alt = attr(node, "alt")
                         .filter(|a| !a.is_empty())
+                        .or_else(|| attr(node, "title").filter(|a| !a.is_empty()))
                         .unwrap_or_else(|| "[image]".into());
+                    let dimension = |name: &str| {
+                        attr(node, name)
+                            .and_then(|value| value.trim().parse::<u32>().ok())
+                            .filter(|value| *value > 0)
+                    };
                     out.push(InlineRun {
                         text: alt,
                         style: inherited.run_style(fg, bg),
-                        link: Some(LinkTarget::Url(src)),
-                        spoiler_revealed: inherited.spoiler_revealed,
+                        link: None,
+                        image: Some(InlineImage {
+                            mxc: src,
+                            emoticon: attr(node, "data-mx-emoticon").is_some(),
+                            size: dimension("width").zip(dimension("height")),
+                        }),
                     });
                 }
                 return;
@@ -460,7 +487,7 @@ fn linkify(text: &str, inherited: Inherited) -> Vec<InlineRun> {
             text: text[range.clone()].to_owned(),
             style: inherited.run_style(None, None),
             link: Some(target),
-            spoiler_revealed: inherited.spoiler_revealed,
+            image: None,
         });
         cursor = range.end;
     }
@@ -475,7 +502,7 @@ fn run(text: &str, i: Inherited) -> InlineRun {
         text: text.to_owned(),
         style: i.run_style(None, None),
         link: None,
-        spoiler_revealed: i.spoiler_revealed,
+        image: None,
     }
 }
 
@@ -583,7 +610,11 @@ fn blocks_text(blocks: &[Block]) -> String {
             }
             Block::CodeBlock { text, .. } => text.clone(),
             Block::BlockQuote(b) => blocks_text(b),
-            Block::List { items, .. } => items.iter().flatten().map(|r| r.text.as_str()).collect(),
+            Block::List { items, .. } => items
+                .iter()
+                .map(|item| blocks_text(item))
+                .collect::<Vec<_>>()
+                .join(" "),
             Block::HorizontalRule => String::new(),
             Block::Table(rows) => rows
                 .iter()
@@ -660,7 +691,9 @@ mod tests {
         for block in blocks {
             match block {
                 Block::Paragraph(r) | Block::Heading { content: r, .. } => out.extend(r),
-                Block::List { items, .. } => out.extend(items.iter().flatten()),
+                Block::List { items, .. } => {
+                    out.extend(items.iter().flat_map(|item| all_runs(item)))
+                }
                 Block::BlockQuote(b) => out.extend(all_runs(b)),
                 Block::Table(rows) => out.extend(rows.iter().flatten().flatten()),
                 _ => {}
@@ -729,10 +762,49 @@ mod tests {
         let runs = all_runs(&d.blocks);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].text, "local");
+        assert_eq!(runs[0].link, None);
         assert_eq!(
-            runs[0].link,
-            Some(LinkTarget::Url("mxc://server/id".into()))
+            runs[0].image,
+            Some(InlineImage {
+                mxc: "mxc://server/id".into(),
+                emoticon: false,
+                size: None,
+            })
         );
+    }
+
+    #[test]
+    fn emoticons_keep_their_alt_text_and_size() {
+        let d = from_html(
+            "<p>hi <img data-mx-emoticon src='mxc://s/party' alt=':party:' title='Party' height='32' width='32'> <img src='mxc://s/pic' title='A picture' width='640' height='480'></p>",
+        );
+        let runs = all_runs(&d.blocks);
+        let images: Vec<_> = runs.iter().filter(|run| run.image.is_some()).collect();
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].text, ":party:");
+        let emoticon = images[0].image.as_ref().expect("an image");
+        assert!(emoticon.emoticon);
+        assert_eq!(emoticon.size, Some((32, 32)));
+        assert_eq!(images[1].text, "A picture");
+        assert!(!images[1].image.as_ref().expect("an image").emoticon);
+        assert_eq!(
+            images[1].image.as_ref().expect("an image").size,
+            Some((640, 480))
+        );
+    }
+
+    #[test]
+    fn nested_lists_stay_inside_their_item() {
+        let d = from_html("<ul><li>one<ul><li>inner</li></ul></li><li>two</li></ul>");
+        let [Block::List { items, .. }] = d.blocks.as_slice() else {
+            panic!("expected one list, got {:?}", d.blocks);
+        };
+        assert_eq!(items.len(), 2);
+        assert!(matches!(
+            items[0].as_slice(),
+            [Block::Paragraph(_), Block::List { items: inner, .. }] if inner.len() == 1
+        ));
+        assert!(matches!(items[1].as_slice(), [Block::Paragraph(_)]));
     }
 
     #[test]

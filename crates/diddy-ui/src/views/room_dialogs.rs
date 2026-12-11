@@ -135,6 +135,14 @@ impl RoomDialogs {
         self.show(Dialog::Join { address }, cx);
     }
 
+    /// The join dialog with `address` filled in, e.g. for a room someone mentioned.
+    pub fn open_join_at(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input(JOIN_EXAMPLES[0], window, cx);
+        input.update(cx, |input, cx| input.set_value(address, window, cx));
+        input.focus_handle(cx).focus(window, cx);
+        self.show(Dialog::Join { address: input }, cx);
+    }
+
     pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.input("Name", window, cx);
         let topic = self.input("Topic (optional)", window, cx);

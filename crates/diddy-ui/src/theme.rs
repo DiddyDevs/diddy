@@ -57,6 +57,15 @@ pub const fn ui_font() -> &'static str {
     }
 }
 
+/// Colour emoji fonts to fall back to, like the end of the previous client's font
+/// stack. Missing ones are skipped, so each platform finds its own.
+pub const EMOJI_FONTS: [&str; 3] = ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"];
+
+/// [`EMOJI_FONTS`] as the text system's fallback list.
+pub fn emoji_fallbacks() -> gpui::FontFallbacks {
+    gpui::FontFallbacks::from_fonts(EMOJI_FONTS.iter().map(|font| (*font).to_owned()).collect())
+}
+
 /// Radii of the previous client (`--diddy-radius-*` in its `index.css`).
 pub mod radius {
     use gpui::{Pixels, px};
@@ -145,6 +154,10 @@ pub struct Theme {
     pub surface_variant: Hsla,
     /// Its line colour (`ContainerLine`): borders of code, chips.
     pub surface_variant_line: Hsla,
+    /// `SurfaceVariant.ContainerActive` (spoiler boxes).
+    pub surface_variant_active: Hsla,
+    /// `SurfaceVariant.OnContainer` (text on code chips and mention pills).
+    pub surface_variant_on: Hsla,
     /// Secondary buttons (`Secondary.Container` and its states).
     pub secondary: Hsla,
     pub secondary_hover: Hsla,
@@ -284,6 +297,8 @@ impl Theme {
             list_active,
             surface_variant: t(VARIANT),
             surface_variant_line: t(VARIANT + 3),
+            surface_variant_active: t(VARIANT + 2),
+            surface_variant_on: t(VARIANT + 4),
             secondary: t(SECONDARY + 5),
             secondary_hover: t(SECONDARY + 6),
             secondary_active: t(SECONDARY + 7),

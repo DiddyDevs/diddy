@@ -75,7 +75,7 @@ fn render_caption<V: 'static>(caption: &Caption, cx: &mut Context<V>) -> AnyElem
         None => RichText::from_plain(&caption.body),
     };
     div()
-        .child(rich_text_element(&rich, &theme, |_| {}))
+        .child(rich_text_element(&rich, &theme, |_, _, _| {}))
         .into_any_element()
 }
 

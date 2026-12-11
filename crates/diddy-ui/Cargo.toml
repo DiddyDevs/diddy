@@ -22,6 +22,8 @@ anyhow.workspace = true
 tracing.workspace = true
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
+# Syntax highlighting in code blocks, with the pure-Rust regex engine (no Oniguruma to build).
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 async-channel.workspace = true
 emojis = "0.9.1"
 serde.workspace = true

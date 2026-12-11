@@ -162,6 +162,8 @@ pub struct EventItem {
     pub read_receipts: Vec<UserRef>,
     pub content: EventContent,
     pub category: EventCategory,
+    /// The message mentions the signed-in user or the whole room (`m.mentions`).
+    pub mentions_me: bool,
     /// A card drawn in place of the message's text (bot and music cards).
     pub card: Option<Arc<MessageCard>>,
     /// A command a bot card's button sent (`!pause`): hidden in the timeline,
@@ -505,6 +507,7 @@ impl NameCache {
             } else {
                 category_of(event.content())
             },
+            mentions_me: mentions_me(event.content(), &self.own_user_id),
             card: card.map(Arc::new),
             card_action,
             relations: message_actions::map_relations(event, &self.own_user_id, &|user| {
@@ -512,6 +515,28 @@ impl NameCache {
             }),
         }
     }
+}
+
+/// Whether a message's `m.mentions` names the signed-in user or the whole room.
+fn mentions_me(content: &TimelineItemContent, own_user_id: &UserId) -> bool {
+    let TimelineItemContent::MsgLike(msg) = content else {
+        return false;
+    };
+    let MsgLikeKind::Message(message) = &msg.kind else {
+        return false;
+    };
+    message.mentions().is_some_and(|mentions| {
+        names_user(
+            mentions.user_ids.iter().map(|id| id.as_str()),
+            mentions.room,
+            own_user_id.as_str(),
+        )
+    })
+}
+
+/// Whether mentions of `users` (and of the whole room if `room`) include `own`.
+fn names_user<'a>(mut users: impl Iterator<Item = &'a str>, room: bool, own: &str) -> bool {
+    room || users.any(|user| user == own)
 }
 
 /// Most recent receipt first; receipts without a timestamp go last. Ties keep
@@ -782,6 +807,15 @@ mod tests {
     }
 
     #[test]
+    fn mentions_name_the_user_or_the_room() {
+        let me = "@me:example.org";
+        assert!(names_user(["@a:x", me].into_iter(), false, me));
+        assert!(names_user(std::iter::empty(), true, me));
+        assert!(!names_user(["@a:x"].into_iter(), false, me));
+        assert!(!names_user(std::iter::empty(), false, me));
+    }
+
+    #[test]
     fn plain_text_maps_to_message() {
         let msgtype = message_type(RoomMessageEventContent::text_plain("hello"));
         assert_eq!(
@@ -890,6 +924,7 @@ mod tests {
             read_receipts: Vec::new(),
             content,
             category,
+            mentions_me: false,
             card: None,
             card_action: false,
             relations: Default::default(),

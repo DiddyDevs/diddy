@@ -555,6 +555,7 @@ mod tests {
                     edited: false,
                 },
                 category: Default::default(),
+                mentions_me: false,
                 card: None,
                 card_action: false,
                 relations: Default::default(),

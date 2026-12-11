@@ -2,12 +2,11 @@
 //! into the thread. Opened from a message's "reply in thread" action or its
 //! thread summary; the room's timeline never shows thread replies itself.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use diddy_core::{
-    Core, CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, Outgoing, RoomPermissions,
-    RoomSenders, SendState, TimelineItem, TimelineUpdate,
+    Core, CoreEvent, EventContent, EventItem, ItemKind, Outgoing, RoomPermissions, RoomSenders,
+    SendState, TimelineItem, TimelineUpdate,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -20,6 +19,7 @@ use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::message_body::{Bodies, mention_context, message_body};
 use super::message_cards;
 use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::message_menu;
@@ -31,12 +31,12 @@ use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, 
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
-    Available, ComposerMode, index_of_event, last_editable, message_text, newest_reply,
+    Available, ComposerMode, index_of_event, is_for_me, last_editable, message_text, newest_reply,
     outgoing_text, thread_panel_reply_count, thread_reply_count_label,
 };
-use crate::rich_text::{EDITED_NOTE, RichText, rich_text_element, text_with_note};
+use crate::rich_text::{Mention, RichText};
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{self as model, RowChange, apply_diff, is_group_start, neighbours};
 
 const PANEL_WIDTH: Pixels = px(400.);
@@ -78,7 +78,7 @@ pub struct ThreadPanel {
     /// The reaction viewer, while open.
     viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
-    rich: HashMap<String, (String, Rc<RichText>)>,
+    rich: Bodies,
 }
 
 impl EventEmitter<ThreadPanelEvent> for ThreadPanel {}
@@ -189,7 +189,7 @@ impl ThreadPanel {
             menu_recents: Vec::new(),
             viewer: None,
             picker: None,
-            rich: HashMap::new(),
+            rich: Bodies::default(),
         };
         panel.load_senders(cx);
         panel
@@ -551,31 +551,7 @@ impl ThreadPanel {
     }
 
     fn rich_text_for(&mut self, id: &str, event: &EventItem) -> Option<Rc<RichText>> {
-        let EventContent::Message {
-            style,
-            body,
-            formatted_html,
-            ..
-        } = &event.content
-        else {
-            return None;
-        };
-        if *style == MessageStyle::Emote {
-            return None;
-        }
-        let source = formatted_html.as_ref().unwrap_or(body);
-        if let Some((cached, rich)) = self.rich.get(id)
-            && cached == source
-        {
-            return Some(rich.clone());
-        }
-        let rich = Rc::new(match formatted_html {
-            Some(html) => RichText::from_html(html),
-            None => RichText::from_plain(body),
-        });
-        self.rich
-            .insert(id.to_owned(), (source.clone(), rich.clone()));
-        Some(rich)
+        self.rich.get(id, event)
     }
 
     fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -654,43 +630,13 @@ impl ThreadPanel {
             )
         } else {
             match &event.content {
-                EventContent::Message {
-                    style,
-                    body,
-                    edited,
-                    ..
-                } => {
-                    let text = match rich {
-                        Some(rich) => div()
-                            .child(if *edited {
-                                rich_text_element(
-                                    &(*rich).clone().with_note(EDITED_NOTE),
-                                    &theme,
-                                    |_| {},
-                                )
-                                .into_any_element()
-                            } else {
-                                rich_text_element(&rich, &theme, |_| {}).into_any_element()
-                            })
-                            .into_any_element(),
-                        None => {
-                            let plain = match style {
-                                MessageStyle::Emote => format!("* {} {body}", event.sender.name),
-                                _ => body.clone(),
-                            };
-                            if *edited {
-                                text_with_note(&plain, EDITED_NOTE, muted)
-                            } else {
-                                plain.into_any_element()
-                            }
-                        }
-                    };
-                    div()
-                        .when(*style == MessageStyle::Notice, |el| el.text_color(muted))
-                        .when(*style == MessageStyle::Emote, |el| el.italic())
-                        .child(text)
-                        .into_any_element()
-                }
+                EventContent::Message { body, .. } => match &rich {
+                    Some(rich) => {
+                        let mentions = mention_context(rich, &self.items, Some(&self.room_id), cx);
+                        message_body(event, rich, mentions, &theme, cx)
+                    }
+                    None => body.clone().into_any_element(),
+                },
                 EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),
                 EventContent::Poll(poll) => PollCard {
                     id: ElementId::named_usize("thread-poll", ix),
@@ -767,6 +713,16 @@ impl ThreadPanel {
             _ => None,
         };
         let context_event = event.clone();
+        let pills_me = rich.as_ref().is_some_and(|rich| {
+            let own = AppState::global(cx)
+                .read(cx)
+                .own_user_id()
+                .map(str::to_owned);
+            rich.mentions()
+                .iter()
+                .any(|m| matches!(m, Mention::User(id) if Some(id) == own.as_ref()))
+        });
+        let for_me = is_for_me(event, AppState::global(cx).read(cx).own_user_id(), pills_me);
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
             let event = event.clone();
@@ -813,6 +769,10 @@ impl ThreadPanel {
             .w_full()
             .px_3()
             .pt(if group_start { px(8.) } else { px(0.) })
+            // Mentions of us and replies to us, tinted like in the timeline.
+            .when(for_me, |row| {
+                row.rounded(radius::ROW).bg(theme.primary.opacity(0.08))
+            })
             .when(event.send_state == SendState::Sending, |row| {
                 row.opacity(0.6)
             })

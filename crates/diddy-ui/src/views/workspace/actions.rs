@@ -133,6 +133,7 @@ impl Workspace {
                 self.open_thread(root_event_id.clone(), window, cx)
             }
             MessageIntent::OpenProfile(user) => self.open_profile_card(user.clone(), window, cx),
+            MessageIntent::OpenRoom(room) => self.open_mentioned_room(room, window, cx),
             MessageIntent::InviteToRoom(room_id) => {
                 let room_id = room_id.clone();
                 self.membership
