@@ -44,6 +44,7 @@ pub mod room_settings;
 mod room_state;
 pub mod scheduled;
 pub mod search;
+pub mod senders;
 pub mod server_acl;
 mod service;
 mod session;
@@ -120,6 +121,7 @@ pub use scheduled::{
     Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledMention, ScheduledReply, ScheduledRow,
 };
 pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
+pub use senders::{PowerTag, RoomSenders};
 pub use service::{
     BackgroundAccount, Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest,
     PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand, RegistrationPolicy,
