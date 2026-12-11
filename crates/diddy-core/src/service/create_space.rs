@@ -38,7 +38,8 @@ impl Core {
             {
                 bail!("You are not allowed to add spaces to this space.");
             }
-            let mut request = create_space_request(&space)?;
+            let mut request =
+                create_space_request(&space, request.parent_id.as_deref(), &request.options)?;
             if let Some(parent) = &parent {
                 let mut content = SpaceParentEventContent::new(vec![server.clone()]);
                 content.canonical = true;

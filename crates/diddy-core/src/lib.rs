@@ -9,6 +9,7 @@ pub mod bot_commands;
 mod call;
 mod call_permissions;
 pub mod child_order;
+pub mod create_options;
 pub mod create_space;
 pub mod diddy_rooms;
 pub mod direct;
@@ -79,6 +80,7 @@ pub mod window_state;
 
 pub use accounts::ConnectionProfile;
 pub use child_order::SpaceMove;
+pub use create_options::{CreateOptions, RoomAccess, RoomVersions};
 pub use create_space::{CreateSpaceRequest, check_space_request};
 pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{

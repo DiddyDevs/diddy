@@ -17,12 +17,18 @@ use matrix_sdk::ruma::events::room::power_levels::UserPowerLevel;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::events::space::parent::SpaceParentEventContent;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedServerName, OwnedUserId, RoomId, RoomOrAliasId, UserId, assign};
+use matrix_sdk::ruma::{
+    OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, RoomVersionId, UserId, assign,
+};
 use matrix_sdk::{Client, Room, RoomMemberships, RoomState};
+use serde_json::json;
 use tracing::warn;
 
 use super::{Core, CoreFuture};
 use crate::call_permissions::new_room_event_levels;
+use crate::create_options::{
+    RoomAccess, RoomVersions, creation_content, join_rules, sort_versions,
+};
 use crate::membership::{
     CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning, NewRoom,
     OtherMember, alias_local_part, leave_warning, rate_limited_message,
@@ -218,6 +224,42 @@ impl Core {
         })
     }
 
+    /// The room versions the server offers for new rooms.
+    pub fn room_versions(&self) -> CoreFuture<RoomVersions> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let versions = client
+                .homeserver_capabilities()
+                .room_versions()
+                .await
+                .context("Could not ask for the room versions")?;
+            let mut available: Vec<String> =
+                versions.available.keys().map(ToString::to_string).collect();
+            sort_versions(&mut available);
+            Ok(RoomVersions {
+                default: versions.default.to_string(),
+                available,
+            })
+        })
+    }
+
+    /// Whether `#local_part:server` on the own server is still free.
+    pub fn alias_available(&self, local_part: String) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let server = client.user_id().context("not logged in")?.server_name();
+            let local =
+                alias_local_part(&local_part, server.as_str()).map_err(|err| anyhow!(err))?;
+            let alias = RoomAliasId::parse(format!("#{local}:{server}"))?;
+            client
+                .is_room_alias_available(&alias)
+                .await
+                .context("Could not check the address")
+        })
+    }
+
     pub fn create_room(&self, new: NewRoom) -> CoreFuture<CreatedRoom> {
         let core = self.clone();
         self.run(async move {
@@ -231,11 +273,20 @@ impl Core {
             if name.is_empty() {
                 bail!("Give the room a name.");
             }
-            let alias = if new.public {
-                Some(alias_local_part(&new.alias, server.as_str()).map_err(|err| anyhow!(err))?)
+            let public = new.access == RoomAccess::Public;
+            let typed = new.alias.trim().replace(' ', "-");
+            let alias = if public && !typed.trim_start_matches('#').is_empty() {
+                Some(alias_local_part(&typed, server.as_str()).map_err(|err| anyhow!(err))?)
             } else {
                 None
             };
+            let version = new
+                .options
+                .version
+                .as_deref()
+                .map(RoomVersionId::try_from)
+                .transpose()
+                .context("That is not a room version.")?;
             let space = match &new.space_id {
                 Some(id) => Some(find_room(&client, id)?),
                 None => None,
@@ -250,7 +301,7 @@ impl Core {
             };
 
             let mut initial_state = Vec::new();
-            if !new.public && new.encrypted {
+            if !public && new.encrypted {
                 initial_state.push(
                     InitialStateEvent::with_empty_state_key(
                         RoomEncryptionEventContent::with_recommended_defaults(),
@@ -267,7 +318,16 @@ impl Core {
                 initial_state
                     .push(InitialStateEvent::new(space.room_id().to_owned(), parent).to_raw_any());
             }
-            let preset = if new.public {
+            let rules = join_rules(new.access, new.space_id.as_deref(), new.options.knock);
+            initial_state.push(
+                Raw::new(&json!({
+                    "type": "m.room.join_rules",
+                    "state_key": "",
+                    "content": rules,
+                }))?
+                .cast_unchecked(),
+            );
+            let preset = if public {
                 create_room::v3::RoomPreset::PublicChat
             } else {
                 create_room::v3::RoomPreset::PrivateChat
@@ -281,12 +341,15 @@ impl Core {
                 initial_state: initial_state,
                 // In a room made for calls everybody may call.
                 power_level_content_override: Some(
-                    call_power_levels(&client, new.public && !new.voice).await?,
+                    call_power_levels(&client, public && !new.voice, version.as_ref()).await?,
                 ),
-                creation_content: new
-                    .voice
-                    .then(crate::voice_room::creation_content)
-                    .transpose()?,
+                creation_content: creation_content(
+                    new.voice.then_some(crate::room_state::CALL_ROOM_TYPE),
+                    &new.options,
+                )
+                .map(|content| Raw::new(&content).map(Raw::cast_unchecked))
+                .transpose()?,
+                room_version: version,
             });
             let room = match client.create_room(request).await {
                 Ok(room) => room,
@@ -378,15 +441,19 @@ impl Core {
 async fn call_power_levels(
     client: &Client,
     public: bool,
+    chosen: Option<&RoomVersionId>,
 ) -> Result<Raw<RoomPowerLevelsContentOverride>> {
     // Not knowing the version only matters for who may upgrade the room.
-    let version = client
-        .homeserver_capabilities()
-        .room_versions()
-        .await
-        .inspect_err(|err| warn!("reading the default room version failed: {err}"))
-        .ok()
-        .map(|versions| versions.default);
+    let version = match chosen {
+        Some(version) => Some(version.clone()),
+        None => client
+            .homeserver_capabilities()
+            .room_versions()
+            .await
+            .inspect_err(|err| warn!("reading the default room version failed: {err}"))
+            .ok()
+            .map(|versions| versions.default),
+    };
     let levels = assign!(RoomPowerLevelsContentOverride::new(), {
         events: new_room_event_levels(public, version.as_ref()),
     });
@@ -409,7 +476,7 @@ pub(super) async fn create_dm(
         is_direct: true,
         preset: Some(create_room::v3::RoomPreset::TrustedPrivateChat),
         initial_state: if encrypted { vec![encryption] } else { Vec::new() },
-        power_level_content_override: Some(call_power_levels(client, false).await?),
+        power_level_content_override: Some(call_power_levels(client, false, None).await?),
     });
     client.create_room(request).await.map_err(|err| {
         if let Some(ErrorKind::LimitExceeded(data)) = err.client_api_error_kind() {
