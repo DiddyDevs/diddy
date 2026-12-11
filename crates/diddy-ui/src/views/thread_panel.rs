@@ -902,7 +902,8 @@ impl Render for ThreadPanel {
                 ..
             } => Some(actions::ComposerChip::Reply {
                 name: sender.clone(),
-                color: theme.user_color(sender_id),
+                color: sender::name_colour(sender_id, &self.senders, cx, &theme)
+                    .unwrap_or(theme.foreground),
                 text: snippet.clone(),
                 in_thread: true,
             }),

@@ -198,6 +198,9 @@ pub struct RoomSenders {
     bots: HashSet<String>,
     /// Servers to put after `?via=` in a link to this room, best first.
     pub via: Vec<String>,
+    /// A direct chat: the previous client colours names there by the user ID
+    /// (`legacyUsernameColor || direct`), not by power tag.
+    pub direct: bool,
 }
 
 impl RoomSenders {
@@ -233,6 +236,7 @@ impl RoomSenders {
             tags,
             bots,
             via,
+            direct: false,
         }
     }
 

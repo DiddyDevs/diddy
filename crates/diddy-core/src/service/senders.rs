@@ -74,5 +74,7 @@ async fn load_senders(room: &Room) -> RoomSenders {
         .map(|members| members.iter().map(|m| m.user_id().to_string()).collect())
         .unwrap_or_default();
     let via = via_servers(&levels, &creators, create["sender"].as_str(), &members);
-    RoomSenders::new(&levels, &tags, creators, bots, via)
+    let mut senders = RoomSenders::new(&levels, &tags, creators, bots, via);
+    senders.direct = room.is_direct().await.unwrap_or(false);
+    senders
 }
