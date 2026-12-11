@@ -26,6 +26,7 @@ pub mod media;
 pub mod media_message;
 pub mod membership;
 pub mod message_actions;
+mod message_preview;
 pub mod moderation;
 pub mod music_card;
 mod notifications;
@@ -98,6 +99,7 @@ pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
     ThreadSummary, can_delete_message, is_pinned, quote_snippet, strip_reply_fallback,
 };
+pub use message_preview::MessagePreview;
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
 pub use onboarding::Onboarding;

@@ -23,7 +23,7 @@ use crate::search_model::SearchScope;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
-/// Closes the room menu.
+/// Closes the room menu, or another action of it with the same shape.
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Rendered by the workspace as one of its last children, so its dialogs lie
@@ -406,7 +406,7 @@ fn group_items(
     groups: &[&[RoomEntry]],
     target: MenuTarget<'_>,
     switcher_open: bool,
-    toggle_switcher: Rc<dyn Fn(&mut Window, &mut App)>,
+    toggle_switcher: Dismiss,
     dismiss: Dismiss,
     cx: &App,
 ) -> ContextMenu {

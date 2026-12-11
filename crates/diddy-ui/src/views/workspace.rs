@@ -33,6 +33,7 @@ mod formatting;
 mod header;
 mod membership;
 mod pages;
+mod pin_menu;
 mod seen_by;
 pub(crate) use seen_by::{Readers, latest_readers};
 mod profiles;
@@ -119,8 +120,10 @@ pub struct Workspace {
     onboarding: Entity<OnboardingGuide>,
     /// The quick switcher (Ctrl/⌘+K), while open.
     quick_search: Option<Entity<super::quick_search::QuickSearch>>,
-    /// The room header's topic viewer, "⋮" menu and pinned messages.
+    /// The room header's topic viewer and "⋮" menu.
     header: header::HeaderUi,
+    /// The selected room's pinned messages and their pop-out.
+    pins: pin_menu::Pins,
 }
 
 impl Workspace {
@@ -143,6 +146,7 @@ impl Workspace {
             this.stop_typing_outside_selected_room(cx);
             this.sync_message_room(window, cx);
             this.sync_member_panel(window, cx);
+            this.sync_pins(cx);
             let selected = this.state.read(cx).selected_room.clone();
             this.voice
                 .update(cx, |voice, cx| voice.room_changed(selected.as_deref(), cx));
@@ -339,10 +343,12 @@ impl Workspace {
             onboarding: cx.new(|cx| OnboardingGuide::new(window, cx)),
             quick_search: None,
             header: header::HeaderUi::default(),
+            pins: pin_menu::Pins::default(),
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
         this.sync_member_panel(window, cx);
+        this.sync_pins(cx);
         this.sync_pages(window, cx);
         this.init_send_later(window, cx);
         this.sync_room_bars(cx);
@@ -610,6 +616,7 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap(px(4.))
+                    .children(self.render_pin_button(&room.id, &theme, cx))
                     .child(self.render_threads_button(cx))
                     .child(
                         header::header_button(
@@ -1092,6 +1099,7 @@ impl Render for Workspace {
             .children(self.render_source_dialog(cx))
             .children(self.send_later_dialog())
             .children(self.render_topic_viewer(cx))
+            .children(self.render_pin_menu(cx))
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
             .children(self.quick_search_view())
