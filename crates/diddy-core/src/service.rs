@@ -54,6 +54,7 @@ mod members;
 mod membership;
 mod message_actions;
 mod oauth;
+mod room_intro;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
 

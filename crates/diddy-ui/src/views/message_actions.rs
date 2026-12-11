@@ -70,6 +70,8 @@ pub enum MessageIntent {
     },
     /// A sender's name or avatar was clicked.
     OpenProfile(UserRef),
+    /// "Invite Member" in the room intro.
+    InviteToRoom(String),
     /// The JSON of an event; `thread_root` if it is in the thread panel.
     ViewSource {
         event_id: String,
