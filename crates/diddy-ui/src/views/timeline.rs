@@ -42,7 +42,6 @@ use crate::components::{
     Avatar, Button, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, v_flex,
 };
 use crate::emoji;
-use crate::icons::Icon;
 use crate::rich_text::{MentionContext, RichText};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
