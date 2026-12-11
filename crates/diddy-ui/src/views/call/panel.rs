@@ -8,32 +8,70 @@ use gpui::{AnyElement, Entity, FontWeight, Hsla, div, linear_gradient, px};
 
 use super::run_command;
 use super::widgets::{Tone, soft};
+use crate::call_state::{self, CallLock};
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
-/// The three signal bars. There is no ping measurement yet, so they show the
-/// state of the connection: all lit when connected, one when reconnecting.
-fn signal_bars(status: &CallStatus, theme: &Theme) -> impl IntoElement + use<> {
-    let (lit, color) = match status {
-        CallStatus::Connected => (3, theme.success),
-        CallStatus::Reconnecting => (1, theme.warning),
-        _ => (0, theme.success),
+/// The three signal bars and the ping to the call server next to them.
+fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
+    let signal = call_state::call_signal(&session.status, session.ping_ms);
+    let color = if signal.poor {
+        theme.warning
+    } else {
+        theme.success
+    };
+    let tip = call_state::ping_label(session.ping_ms);
+    h_flex()
+        .id("call-panel-ping")
+        .flex_none()
+        .gap(px(4.))
+        .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
+        .child(
+            h_flex()
+                .items_end()
+                .gap(px(2.))
+                .h(px(20.))
+                .pb(px(3.))
+                .children((1..=3).map(move |bar| {
+                    div()
+                        .w(px(3.))
+                        .h(px(5. + 4.5 * (bar - 1) as f32))
+                        .rounded(px(1.2))
+                        .bg(color)
+                        .opacity(if signal.bars >= bar { 1. } else { 0.3 })
+                })),
+        )
+        .children(session.ping_ms.map(|ms| {
+            div()
+                .text_size(px(font_size::CAPTION2))
+                .text_color(color)
+                .child(format!("{ms} ms"))
+        }))
+}
+
+/// Whether the call is encrypted and everyone's key is there; orange with the
+/// number of missing keys.
+fn encryption_lock(session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
+    let lock = CallLock::of(session);
+    let (glyph, color, missing) = match lock {
+        CallLock::NotEncrypted => (Icon::Warning, theme.foreground.opacity(0.6), None),
+        CallLock::Encrypted => (Icon::Lock, theme.success, None),
+        CallLock::KeysMissing(count) => (Icon::Lock, theme.warning, Some(count)),
     };
     h_flex()
+        .id("call-panel-lock")
         .flex_none()
-        .items_end()
         .gap(px(2.))
-        .h(px(20.))
-        .pb(px(3.))
-        .children((1..=3).map(move |bar| {
+        .text_color(color)
+        .tooltip(move |_, cx| Tooltip::explained(lock.title(), lock.explanation(), cx))
+        .child(icon(glyph, px(16.)).filled(true))
+        .children(missing.map(|count| {
             div()
-                .w(px(3.))
-                .h(px(5. + 4.5 * (bar - 1) as f32))
-                .rounded(px(1.2))
-                .bg(color)
-                .opacity(if lit >= bar { 1. } else { 0.3 })
+                .text_size(px(font_size::CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(count.to_string())
         }))
 }
 
@@ -101,7 +139,7 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
             .child(
                 h_flex()
                     .gap(px(8.))
-                    .child(signal_bars(&session.status, &theme))
+                    .child(signal_bars(&session, &theme))
                     .child(
                         v_flex()
                             .id("call-panel-room")
@@ -141,26 +179,7 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                                     .child(format!("Connected to {room_name}")),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(if session.encrypted {
-                                theme.success
-                            } else {
-                                theme.foreground.opacity(0.6)
-                            })
-                            .child(
-                                icon(
-                                    if session.encrypted {
-                                        Icon::Lock
-                                    } else {
-                                        Icon::Warning
-                                    },
-                                    px(16.),
-                                )
-                                .filled(true),
-                            ),
-                    )
+                    .child(encryption_lock(&session, &theme))
                     .child(
                         h_flex()
                             .flex_none()
