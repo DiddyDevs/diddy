@@ -7,43 +7,10 @@ use crate::{APP_ID, AppState, show_main_window};
 
 pub(crate) fn init(cx: &mut App) {
     cx.set_app_identity(APP_ID, "Diddy");
+    #[cfg(target_os = "linux")]
+    crate::linux_notifications::init(open_from_notification, cx);
     cx.on_system_notification_response(|response, cx| {
-        let state = AppState::global(cx);
-        let (account, target) = parse_tag(response.tag.as_ref());
-        if let Some(account) = account
-            && account != state.read(cx).core().account_id()
-        {
-            // An account in the background: open it there (#67).
-            let running = state
-                .read(cx)
-                .background_accounts()
-                .iter()
-                .any(|running| running.account_id() == account);
-            if running {
-                let room_id = (target != INVITES_TAG).then(|| target.to_owned());
-                let account = account.to_owned();
-                state.update(cx, |state, cx| state.open_account_at(account, room_id, cx));
-                show_main_window(cx);
-            }
-            return;
-        }
-        if target == INVITES_TAG {
-            let app = state.read(cx);
-            if matches!(app.session, SessionState::LoggedIn { .. }) {
-                state.update(cx, |state, cx| state.open_inbox(Some(Page::Invites), cx));
-            }
-            show_main_window(cx);
-            return;
-        }
-        let room_id = target.to_owned();
-        let app = state.read(cx);
-        if matches!(app.session, SessionState::LoggedIn { .. })
-            && !app.session_expired
-            && app.rooms.iter().any(|room| room.id == room_id)
-        {
-            state.update(cx, |state, cx| state.select_room(room_id, cx));
-            show_main_window(cx);
-        }
+        open_from_notification(response.tag.as_ref(), cx);
     });
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
@@ -51,6 +18,63 @@ pub(crate) fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// A click on the notification with `tag`: opens what it is about.
+fn open_from_notification(tag: &str, cx: &mut App) {
+    let state = AppState::global(cx);
+    let (account, target) = parse_tag(tag);
+    if let Some(account) = account
+        && account != state.read(cx).core().account_id()
+    {
+        // An account in the background: open it there (#67).
+        let running = state
+            .read(cx)
+            .background_accounts()
+            .iter()
+            .any(|running| running.account_id() == account);
+        if running {
+            let room_id = (target != INVITES_TAG).then(|| target.to_owned());
+            let account = account.to_owned();
+            state.update(cx, |state, cx| state.open_account_at(account, room_id, cx));
+            show_main_window(cx);
+        }
+        return;
+    }
+    if target == INVITES_TAG {
+        let app = state.read(cx);
+        if matches!(app.session, SessionState::LoggedIn { .. }) {
+            state.update(cx, |state, cx| state.open_inbox(Some(Page::Invites), cx));
+        }
+        show_main_window(cx);
+        return;
+    }
+    let room_id = target.to_owned();
+    let app = state.read(cx);
+    if matches!(app.session, SessionState::LoggedIn { .. })
+        && !app.session_expired
+        && app.rooms.iter().any(|room| room.id == room_id)
+    {
+        state.update(cx, |state, cx| state.select_room(room_id, cx));
+        show_main_window(cx);
+    }
+}
+
+/// Hands a notification to the system.
+fn post(notification: SystemNotification, cx: &App) {
+    // GPUI cannot withdraw on Linux, so those are posted here.
+    #[cfg(target_os = "linux")]
+    crate::linux_notifications::show("Diddy", notification, cx);
+    #[cfg(not(target_os = "linux"))]
+    cx.show_system_notification(notification);
+}
+
+/// Takes back the system notification with `tag`, if it is still there.
+pub(crate) fn withdraw_notification(tag: &str, cx: &App) {
+    #[cfg(target_os = "linux")]
+    crate::linux_notifications::withdraw(tag, cx);
+    #[cfg(not(target_os = "linux"))]
+    cx.dismiss_system_notification(tag).detach();
 }
 
 /// The tag of a notification about `target` (a room id or [`INVITES_TAG`])
@@ -89,8 +113,8 @@ pub(crate) fn show_notification(
         .replace('<', "&lt;")
         .replace('>', "&gt;");
 
-    cx.show_system_notification(SystemNotification {
-        // Where supported, replace the previous notification for this room.
+    let notification = SystemNotification {
+        // Replaces the previous notification for this room.
         tag: notification_tag(account_id, &room_id).into(),
         title: title.into(),
         body: body.into(),
@@ -98,7 +122,8 @@ pub(crate) fn show_notification(
             id: "open-room".into(),
             label: "Open room".into(),
         }],
-    });
+    };
+    post(notification, cx);
 }
 
 /// Target of the notification about new invitations; room ids start with
@@ -108,17 +133,17 @@ const INVITES_TAG: &str = "invites";
 /// Tells about new invitations of the account `account_id`; clicking it
 /// opens them. A newer one replaces it, as in the previous client.
 pub(crate) fn show_invite_notification(account_id: &str, title: String, body: String, cx: &App) {
-    cx.show_system_notification(SystemNotification {
+    let notification = SystemNotification {
         tag: notification_tag(account_id, INVITES_TAG).into(),
         title: title.into(),
         body: body.into(),
         actions: Vec::new(),
-    });
+    };
+    post(notification, cx);
 }
 
 pub(crate) fn dismiss_invite_notification(account_id: &str, cx: &App) {
-    cx.dismiss_system_notification(&notification_tag(account_id, INVITES_TAG))
-        .detach();
+    withdraw_notification(&notification_tag(account_id, INVITES_TAG), cx);
 }
 
 pub(crate) fn unread_total(rooms: &[RoomSummary]) -> u64 {
