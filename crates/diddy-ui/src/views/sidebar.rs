@@ -1274,7 +1274,7 @@ impl Render for Sidebar {
             .w(px(LIST_WIDTH))
             .h_full()
             .flex_none()
-            .bg(theme.sidebar)
+            .bg(theme.side_panel)
             .text_color(theme.sidebar_foreground)
             .child(if self.state.read(cx).page == Some(Page::Explore) {
                 self.explore_nav.clone().into_any_element()

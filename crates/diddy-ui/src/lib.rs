@@ -5,6 +5,7 @@ pub mod assets;
 pub mod audio;
 mod audio_model;
 pub mod avatar_motion_model;
+pub mod background_model;
 mod call_state;
 mod call_volume_model;
 pub mod components;
@@ -16,6 +17,7 @@ pub mod icons;
 mod idle;
 mod images;
 pub mod inbox_model;
+pub mod jump_to_time_model;
 mod licenses;
 mod link_cache;
 mod link_card_model;
@@ -195,6 +197,7 @@ pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::setting
     );
     core.set_update_checks(settings.check_updates_at_start);
     core.set_show_options_rooms(settings.developer_tools);
+    core.set_call_voice_settings(settings.voice());
 }
 
 fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {

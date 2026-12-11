@@ -43,12 +43,12 @@ pub struct QuickPick {
     pub at_ms: u64,
 }
 
-fn local<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<NaiveDateTime> {
+pub(crate) fn local<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<NaiveDateTime> {
     let ms = i64::try_from(ms).ok()?;
     Some(tz.timestamp_millis_opt(ms).single()?.naive_local())
 }
 
-fn to_ms<Tz: TimeZone>(local: NaiveDateTime, tz: &Tz) -> Option<u64> {
+pub(crate) fn to_ms<Tz: TimeZone>(local: NaiveDateTime, tz: &Tz) -> Option<u64> {
     // A time that does not exist (the hour skipped by daylight saving) is
     // taken an hour later; an ambiguous one is the earlier of the two.
     let time = tz.from_local_datetime(&local).earliest().or_else(|| {

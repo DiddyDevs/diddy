@@ -22,6 +22,7 @@ pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
 mod invite_details;
+pub mod jump_to_time;
 pub mod key_export;
 mod keychain;
 pub mod link_preview;
@@ -86,7 +87,7 @@ pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent,
     CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, ShareSource,
-    VideoFrame, VideoSource, VideoStream,
+    VideoFrame, VideoSource, VideoStream, VoiceSettings,
 };
 pub use diddy_rooms::DiddyRoom;
 pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};

@@ -12,6 +12,7 @@ use gpui::{
 
 use super::SettingsView;
 use super::kit::{self, Tone, button, card, fs, row, row_with, section, switch_row};
+use crate::background_model::file_hint;
 use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
@@ -92,42 +93,42 @@ impl SettingsView {
         });
         sections.push(section(
             "Background",
-            vec![
-                card(
-                    cx,
-                    vec![
-                        switch_row(
-                            cx,
-                            "gradient-background",
-                            "Gradient Background",
-                            None,
-                            settings.gradient_background,
-                            |value, _, cx| prefs::edit(cx, |s| s.gradient_background = value),
-                        ),
-                        row(
-                            cx,
-                            "Image, GIF or Video",
-                            Some(file_name.unwrap_or_else(|| "No file chosen.".into()).into()),
-                            Some(if file.is_some() {
-                                h_flex()
-                                    .gap(px(8.))
-                                    .child(button(
-                                        cx,
-                                        "background-clear",
-                                        "Remove",
-                                        Tone::Quiet,
-                                        |_, _, cx| prefs::edit(cx, |s| s.background_file = None),
-                                    ))
-                                    .child(choose)
-                                    .into_any_element()
-                            } else {
-                                choose.into_any_element()
-                            }),
-                        ),
-                    ],
-                ),
-                kit::not_applied(cx, "The background is"),
-            ],
+            vec![card(
+                cx,
+                vec![
+                    switch_row(
+                        cx,
+                        "gradient-background",
+                        "Gradient Background",
+                        None,
+                        settings.gradient_background,
+                        |value, _, cx| prefs::edit(cx, |s| s.gradient_background = value),
+                    ),
+                    row(
+                        cx,
+                        "Image, GIF or Video",
+                        Some(file_name.unwrap_or_else(|| "No file chosen.".into()).into()),
+                        Some(if file.is_some() {
+                            h_flex()
+                                .gap(px(8.))
+                                .child(button(
+                                    cx,
+                                    "background-clear",
+                                    "Remove",
+                                    Tone::Quiet,
+                                    |_, _, cx| prefs::edit(cx, |s| s.background_file = None),
+                                ))
+                                .child(choose)
+                                .into_any_element()
+                        } else {
+                            choose.into_any_element()
+                        }),
+                    ),
+                ],
+            )]
+            .into_iter()
+            .chain(file_hint(file.as_deref()).map(|hint| kit::hint(cx, hint)))
+            .collect(),
         ));
 
         // Display.
