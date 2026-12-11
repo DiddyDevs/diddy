@@ -98,6 +98,16 @@ pub fn header_glyph(room: &RoomSummary) -> Icon {
     }
 }
 
+/// Widest window of the previous client's "Tablet" layout (`TABLET_BREAKPOINT`):
+/// only a wider window has the members button and drawer.
+pub const TABLET_MAX_WIDTH: f32 = 1124.;
+
+/// Whether a window `width` px wide shows the members button and the
+/// members drawer, as the previous client's desktop layout does.
+pub fn members_fit(width: f32) -> bool {
+    width > TABLET_MAX_WIDTH
+}
+
 /// The tooltip of the members button.
 pub fn members_tooltip(open: bool) -> &'static str {
     if open { "Hide Members" } else { "Show Members" }
@@ -306,6 +316,14 @@ mod tests {
             ..dm
         };
         assert_eq!(dm_avatar_seed(&group), None);
+    }
+
+    #[test]
+    fn members_need_the_desktop_width() {
+        assert!(!members_fit(955.));
+        assert!(!members_fit(1124.));
+        assert!(members_fit(1125.));
+        assert!(members_fit(1920.));
     }
 
     #[test]
