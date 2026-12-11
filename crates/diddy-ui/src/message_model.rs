@@ -377,6 +377,8 @@ mod tests {
                 },
                 category: Default::default(),
                 mentions_me: false,
+                card: None,
+                card_action: false,
                 relations: MessageRelations {
                     can_edit: editable,
                     ..MessageRelations::default()
@@ -508,6 +510,7 @@ mod tests {
             animated: false,
             upload: None,
             spoiler: None,
+            voice: None,
         }));
         let Some(ComposerMode::Reply { snippet, .. }) = ComposerMode::reply_to(&file) else {
             panic!("expected a reply");

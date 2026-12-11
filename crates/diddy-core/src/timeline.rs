@@ -129,8 +129,13 @@ impl TimelineFilter {
     }
 
     /// Whether `event` is drawn, like the previous client: deleted messages
-    /// and events without a renderer only with "Show Hidden Events".
+    /// and events without a renderer only with "Show Hidden Events", and the
+    /// commands of bot card buttons never.
     pub fn shows(&self, event: &EventItem) -> bool {
+        // A command a bot card's button typed; the card shows what it did.
+        if event.card_action {
+            return false;
+        }
         if matches!(event.content, EventContent::Redacted { .. }) {
             return self.show_hidden;
         }
@@ -159,8 +164,63 @@ pub struct EventItem {
     pub category: EventCategory,
     /// The message mentions the signed-in user or the whole room (`m.mentions`).
     pub mentions_me: bool,
+    /// A card drawn in place of the message's text (bot and music cards).
+    pub card: Option<Arc<MessageCard>>,
+    /// A command a bot card's button sent (`!pause`): hidden in the timeline,
+    /// the card itself changes instead.
+    pub card_action: bool,
     /// Reactions, the quoted message and thread information.
     pub relations: MessageRelations,
+}
+
+/// A card that stands in for a message's text; every other client shows the
+/// plain `body`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MessageCard {
+    /// `dev.diddy.card`, sent by bots.
+    Bot(crate::bot_card::BotCard),
+    /// `app.diddy.music`, a song shared from a phone.
+    Music(crate::music_card::MusicCard),
+}
+
+// The parsers only let finite numbers through, so equality is total.
+impl Eq for MessageCard {}
+
+/// What a text message's content adds beyond its text: a card, and whether
+/// it is a hidden card command. `content` is the event's content JSON, or the
+/// `m.new_content` of its latest edit.
+pub fn message_extras(content: &serde_json::Value) -> (Option<MessageCard>, bool) {
+    let msgtype = content.get("msgtype").and_then(serde_json::Value::as_str);
+    let card = match msgtype {
+        Some("m.text" | "m.notice") => crate::bot_card::parse_bot_card(content)
+            .map(MessageCard::Bot)
+            .or_else(|| {
+                (msgtype == Some("m.text"))
+                    .then(|| crate::music_card::parse_music_card(content))
+                    .flatten()
+                    .map(MessageCard::Music)
+            }),
+        _ => None,
+    };
+    (card, crate::bot_card::is_card_action_message(content))
+}
+
+/// The content of the latest version of an event: the `m.new_content` of an
+/// edit, or the event's own content. `None` unless it can carry a card.
+fn latest_content(raw: &str) -> Option<serde_json::Value> {
+    // Most messages have neither key; skip parsing them.
+    if !raw.contains(crate::bot_card::CARD_KEY)
+        && !raw.contains(crate::bot_card::CARD_ACTION_KEY)
+        && !raw.contains(crate::music_card::MUSIC_KEY)
+    {
+        return None;
+    }
+    let mut event: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let content = event.get_mut("content")?.take();
+    Some(match content.get("m.new_content") {
+        Some(new) if new.is_object() => new.clone(),
+        _ => content,
+    })
 }
 
 // Events dominate the list, so boxing them would add an allocation to the common case.
@@ -403,6 +463,13 @@ impl NameCache {
                     .then(Default::default),
             };
         }
+        let (card, card_action) = match &content {
+            EventContent::Message { .. } => event
+                .latest_json()
+                .and_then(|raw| latest_content(raw.json().get()))
+                .map_or((None, false), |content| message_extras(&content)),
+            _ => (None, false),
+        };
         if let Some(EventSendState::NotSentYet {
             progress: Some(progress),
         }) = event.send_state()
@@ -433,6 +500,8 @@ impl NameCache {
                 category_of(event.content())
             },
             mentions_me: mentions_me(event.content(), &self.own_user_id),
+            card: card.map(Arc::new),
+            card_action,
             relations: message_actions::map_relations(event, &self.own_user_id, &|user| {
                 self.cached(user).name
             }),
@@ -848,6 +917,8 @@ mod tests {
             content,
             category,
             mentions_me: false,
+            card: None,
+            card_action: false,
             relations: Default::default(),
         };
         let state = |category| event(category, EventContent::State(state_text::call_started("x")));
@@ -875,6 +946,15 @@ mod tests {
             EventCategory::Message,
             EventContent::Redacted { reason: None }
         )));
+        // The commands of bot card buttons are never drawn.
+        let command = EventItem {
+            card_action: true,
+            ..event(
+                EventCategory::Message,
+                EventContent::State(state_text::call_started("x")),
+            )
+        };
+        assert!(!all.shows(&command));
         let no_members = TimelineFilter {
             hide_membership: true,
             ..all
@@ -971,5 +1051,48 @@ mod tests {
         order_receipts(&mut receipts);
         let names: Vec<_> = receipts.iter().map(|(_, u)| u.name.as_str()).collect();
         assert_eq!(names, ["new", "old", "none"]);
+    }
+
+    #[test]
+    fn cards_come_from_the_latest_content() {
+        let event = |content: serde_json::Value| {
+            serde_json::json!({"type": "m.room.message", "content": content}).to_string()
+        };
+        let note = serde_json::json!({"v": 1, "kind": "note", "text": "Queue is full"});
+        // A plain message is not even parsed.
+        assert_eq!(
+            latest_content(&event(
+                serde_json::json!({"msgtype": "m.text", "body": "hi"})
+            )),
+            None
+        );
+        let content = latest_content(&event(serde_json::json!({
+            "msgtype": "m.notice", "body": "x", "dev.diddy.card": note
+        })))
+        .expect("content");
+        assert!(matches!(
+            message_extras(&content),
+            (Some(MessageCard::Bot(_)), false)
+        ));
+        // An edit carries the new card in `m.new_content`.
+        let edit = latest_content(&event(serde_json::json!({
+            "msgtype": "m.notice",
+            "body": "* x",
+            "m.new_content": {"msgtype": "m.notice", "body": "y", "dev.diddy.card": note},
+        })))
+        .expect("content");
+        assert_eq!(edit["body"], "y");
+        // Emotes never become cards.
+        let emote = serde_json::json!({"msgtype": "m.emote", "body": "x", "dev.diddy.card": note});
+        assert_eq!(message_extras(&emote), (None, false));
+        let music = serde_json::json!({"msgtype": "m.text", "body": "x", "app.diddy.music": {
+            "v": 1, "title": "S", "url": "https://open.spotify.com/track/1"
+        }});
+        assert!(matches!(
+            message_extras(&music),
+            (Some(MessageCard::Music(_)), false)
+        ));
+        let action = crate::bot_card::card_action_content("!skip");
+        assert_eq!(message_extras(&action), (None, true));
     }
 }

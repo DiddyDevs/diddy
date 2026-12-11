@@ -556,6 +556,8 @@ mod tests {
                 },
                 category: Default::default(),
                 mentions_me: false,
+                card: None,
+                card_action: false,
                 relations: Default::default(),
             }),
         }
@@ -739,6 +741,21 @@ mod tests {
         assert!(!is_group_start(&items, 1, ALL));
         assert!(is_group_start(&items, 2, ALL));
         assert!(is_group_start(&items, 3, ALL));
+    }
+
+    #[test]
+    fn hidden_card_commands_do_not_split_groups() {
+        let mut command = text("c", "bob", 1_500);
+        if let ItemKind::Event(event) = &mut command.kind {
+            event.card_action = true;
+        }
+        let items = vec![
+            text("a", "alice", 1_000),
+            command,
+            text("b", "alice", 2_000),
+        ];
+        assert!(!is_shown(&items, 1, ALL));
+        assert!(!is_group_start(&items, 2, ALL));
     }
 
     #[test]

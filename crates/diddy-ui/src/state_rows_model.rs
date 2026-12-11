@@ -234,6 +234,8 @@ mod tests {
             content,
             category: Default::default(),
             mentions_me: false,
+            card: None,
+            card_action: false,
             relations: Default::default(),
         }
     }

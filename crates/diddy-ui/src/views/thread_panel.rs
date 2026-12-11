@@ -20,6 +20,7 @@ use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
 use super::message_body::{Bodies, mention_context, message_body};
+use super::message_cards;
 use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::message_menu;
 use super::poll_card::PollCard;
@@ -559,6 +560,8 @@ impl ThreadPanel {
         };
         let theme = cx.theme().clone();
         match &item.kind {
+            // A command a card's button typed for you; the card shows its effect.
+            ItemKind::Event(event) if event.card_action => div().into_any_element(),
             ItemKind::Event(event) => {
                 let event = event.clone();
                 let id = item.id.clone();
@@ -617,37 +620,47 @@ impl ThreadPanel {
         let group = SharedString::from(format!("thread-message-{ix}"));
         let time = model::local_message_time_label(event.timestamp_ms);
 
-        let content: AnyElement = match &event.content {
-            EventContent::Message { body, .. } => match &rich {
-                Some(rich) => {
-                    let mentions = mention_context(rich, &self.items, Some(&self.room_id), cx);
-                    message_body(event, rich, mentions, &theme, cx)
+        let content: AnyElement = if let Some(card) = &event.card {
+            message_cards::render(
+                &message_cards::card_key(ix, event),
+                card,
+                Some(&self.room_id),
+                MEDIA_WIDTH,
+                cx,
+            )
+        } else {
+            match &event.content {
+                EventContent::Message { body, .. } => match &rich {
+                    Some(rich) => {
+                        let mentions = mention_context(rich, &self.items, Some(&self.room_id), cx);
+                        message_body(event, rich, mentions, &theme, cx)
+                    }
+                    None => body.clone().into_any_element(),
+                },
+                EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),
+                EventContent::Poll(poll) => PollCard {
+                    id: ElementId::named_usize("thread-poll", ix),
+                    poll,
+                    me: crate::state::AppState::global(cx).read(cx).own_user_id(),
+                    can_vote: false,
+                    failed: false,
                 }
-                None => body.clone().into_any_element(),
-            },
-            EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),
-            EventContent::Poll(poll) => PollCard {
-                id: ElementId::named_usize("thread-poll", ix),
-                poll,
-                me: crate::state::AppState::global(cx).read(cx).own_user_id(),
-                can_vote: false,
-                failed: false,
+                .render(&theme, handler.clone()),
+                EventContent::Placeholder(text) => div()
+                    .italic()
+                    .text_color(muted)
+                    .child(text.clone())
+                    .into_any_element(),
+                EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
+                content @ (EventContent::Redacted { .. }
+                | EventContent::UnableToDecrypt { .. }
+                | EventContent::Unsupported) => {
+                    fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
+                }
+                EventContent::State(text) => div()
+                    .child(SharedString::from(text.to_plain()))
+                    .into_any_element(),
             }
-            .render(&theme, handler.clone()),
-            EventContent::Placeholder(text) => div()
-                .italic()
-                .text_color(muted)
-                .child(text.clone())
-                .into_any_element(),
-            EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
-            content @ (EventContent::Redacted { .. }
-            | EventContent::UnableToDecrypt { .. }
-            | EventContent::Unsupported) => {
-                fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
-            }
-            EventContent::State(text) => div()
-                .child(SharedString::from(text.to_plain()))
-                .into_any_element(),
         };
 
         let quote = event

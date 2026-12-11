@@ -22,15 +22,16 @@ pub(super) mod dividers;
 mod floats;
 pub(super) mod sender;
 
+use super::link_cards;
 use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::message_cards::{self, card_key};
 use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::message_menu;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
-use crate::icons::Icon;
 use crate::media_model::IMAGE_MAX;
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
@@ -42,6 +43,7 @@ use crate::components::{
     Avatar, Button, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, v_flex,
 };
 use crate::emoji;
+use crate::icons::Icon;
 use crate::rich_text::{MentionContext, RichText};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -1340,6 +1342,11 @@ impl TimelineView {
 
         let receipts =
             (!event.read_receipts.is_empty()).then(|| render_receipts(&event.read_receipts, cx));
+        // A card replaces the text, links and all.
+        let link_cards = match event.card {
+            Some(_) => None,
+            None => link_cards::for_event(event, IMAGE_MAX.0, cx),
+        };
 
         let editor = self
             .editing
@@ -1434,9 +1441,16 @@ impl TimelineView {
                         .flex_1()
                         .min_w_0()
                         .children(header)
-                        .child(match (editor, &event.content) {
-                            (Some(editor), _) => editor,
-                            (None, EventContent::Poll(poll)) => PollCard {
+                        .child(match (editor, &event.card, &event.content) {
+                            (Some(editor), _, _) => editor,
+                            (None, Some(card), _) => message_cards::render(
+                                &card_key(ix, event),
+                                card,
+                                self.room_id.as_deref(),
+                                IMAGE_MAX.0,
+                                cx,
+                            ),
+                            (None, None, EventContent::Poll(poll)) => PollCard {
                                 id: ElementId::named_usize("poll", ix),
                                 poll,
                                 me: self.state.read(cx).own_user_id(),
@@ -1447,8 +1461,9 @@ impl TimelineView {
                                     .is_some_and(|id| self.failed_votes.contains(id)),
                             }
                             .render(&theme, handler.clone()),
-                            (None, _) => render_content(event, rich.zip(mentions), cx),
+                            (None, _, _) => render_content(event, rich.zip(mentions), cx),
                         })
+                        .children(link_cards)
                         .children(chips)
                         .children(thread)
                         .children(actions)
