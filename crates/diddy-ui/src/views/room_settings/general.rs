@@ -1,9 +1,12 @@
 //! The "General" page: the room's picture, name and topic under "Profile",
-//! joining, history, encryption and calls under "Options", then the address
-//! and the room ID. Controls the user may not use stay visible, disabled,
-//! with the reason below.
+//! how it notifies under "Notifications", joining, history, encryption, the
+//! directory and calls under "Options", then the address and the room ID.
+//! Controls the user may not use stay visible, disabled, with the reason
+//! below.
 
-use diddy_core::{HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings};
+use diddy_core::{
+    HistorySetting, JoinRuleSetting, NotificationLevel, RoomChange, RoomSetting, RoomSettings,
+};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FontWeight, PathPromptOptions, SharedString,
@@ -11,8 +14,9 @@ use gpui::{
 };
 
 use super::RoomSettingsDialog;
-use crate::components::{InputEvent, Modal, TextInput, h_flex, v_flex};
+use crate::components::{InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
 use crate::theme::ActiveTheme as _;
+use crate::views::room_menu::mode_label;
 use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
 
 /// What the page keeps between renders.
@@ -26,6 +30,18 @@ pub(super) struct GeneralState {
     /// Encryption cannot be undone, so it takes a second click, in a dialog.
     pub(super) confirm_encryption: bool,
     copied: bool,
+    directory: DirectoryListing,
+    /// Whether a new notification mode is being sent.
+    changing_notifications: bool,
+}
+
+/// Whether the public directory lists the room, which the server is asked
+/// when the sheet opens.
+#[derive(Clone)]
+enum DirectoryListing {
+    Loading,
+    Known(bool),
+    Failed(SharedString),
 }
 
 impl GeneralState {
@@ -37,6 +53,8 @@ impl GeneralState {
             saving: Vec::new(),
             confirm_encryption: false,
             copied: false,
+            directory: DirectoryListing::Loading,
+            changing_notifications: false,
         }
     }
 
@@ -118,10 +136,16 @@ impl RoomSettingsDialog {
             self.text_row(settings, RoomSetting::Name, "Name", None, cx),
             self.text_row(settings, RoomSetting::Topic, "Topic", None, cx),
         ];
+        // A space has no messages of its own to be notified about.
+        let notifications = (!is_space).then(|| {
+            let row = self.notifications_row(window, cx);
+            kit::section("Notifications", vec![kit::card(cx, vec![row])])
+        });
         let options = vec![
             self.join_rule_row(settings, is_space, window, cx),
             self.history_row(settings, window, cx),
             self.encryption_row(settings, cx),
+            self.directory_row(settings, is_space, cx),
             self.calls_row(settings, cx),
         ];
         let address = self.text_row(
@@ -132,12 +156,158 @@ impl RoomSettingsDialog {
             cx,
         );
         let id = self.id_row(settings, cx);
-        vec![
-            kit::section("Profile", vec![kit::card(cx, profile)]),
+        let mut sections = vec![kit::section("Profile", vec![kit::card(cx, profile)])];
+        sections.extend(notifications);
+        sections.extend([
             kit::section("Options", vec![kit::card(cx, options)]),
             kit::section("Addresses", vec![kit::card(cx, vec![address])]),
             kit::section("Advanced Options", vec![kit::card(cx, vec![id])]),
-        ]
+        ]);
+        sections
+    }
+
+    pub(super) fn load_directory_listing(&mut self, cx: &mut Context<Self>) {
+        self.general.directory = DirectoryListing::Loading;
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .directory_listing(self.room_id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.general.directory = match result {
+                    Ok(listed) => DirectoryListing::Known(listed),
+                    Err(err) => DirectoryListing::Failed(format!("{err:#}").into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_notification_level(&mut self, level: NotificationLevel, cx: &mut Context<Self>) {
+        self.general.changing_notifications = true;
+        self.error = None;
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .set_room_notification_level(self.room_id.clone(), level);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.general.changing_notifications = false;
+                if let Err(err) = result {
+                    this.error = Some(format!("{err:#}").into());
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn notifications_row(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let current = self
+            .state
+            .read(cx)
+            .rooms
+            .iter()
+            .find(|room| room.id == self.room_id)
+            .map(|room| room.notification_level)
+            .unwrap_or_default();
+        let control = if self.general.changing_notifications {
+            disabled_button(cx, "room-notifications", "Saving…", Tone::Secondary).into_any_element()
+        } else {
+            let labels: Vec<SharedString> = NotificationLevel::ALL
+                .into_iter()
+                .map(|level| mode_label(level).into())
+                .collect();
+            let selected = NotificationLevel::ALL
+                .iter()
+                .position(|level| *level == current)
+                .unwrap_or(0);
+            let handler = Self::index_handler(cx, move |this, index, cx| {
+                let level = NotificationLevel::ALL[index];
+                if level != current {
+                    this.set_notification_level(level, cx);
+                }
+            });
+            kit::select(cx, window, "room-notifications", &labels, selected, handler)
+        };
+        kit::row(
+            cx,
+            "Notifications",
+            Some("Choose how you are notified for messages in this room.".into()),
+            Some(control),
+        )
+    }
+
+    fn directory_row(
+        &self,
+        settings: &RoomSettings,
+        is_space: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let denial = settings.access.denial(RoomSetting::Directory);
+        let mut note = None;
+        let mut failure = None;
+        let control = match &self.general.directory {
+            DirectoryListing::Loading => Some(Spinner::new().into_any_element()),
+            DirectoryListing::Known(listed) => {
+                let listed = *listed;
+                note = directory_note(settings.listable, listed);
+                let locked = denial.is_some() || note.is_some() || self.busy.is_some();
+                Some(if locked {
+                    div()
+                        .opacity(0.45)
+                        .child(kit::switch(cx, "room-directory", listed, |_, _, _| {}))
+                        .into_any_element()
+                } else {
+                    let view = cx.weak_entity();
+                    kit::switch(cx, "room-directory", listed, move |list, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.change_then(
+                                RoomChange::Directory(list),
+                                move |this| {
+                                    this.general.directory = DirectoryListing::Known(list);
+                                },
+                                cx,
+                            )
+                        })
+                        .ok();
+                    })
+                })
+            }
+            DirectoryListing::Failed(error) => {
+                failure = Some(error.clone());
+                Some(
+                    button(
+                        cx,
+                        "room-directory-retry",
+                        "Retry",
+                        Tone::Secondary,
+                        cx.listener(|this, _, _, cx| {
+                            this.load_directory_listing(cx);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                )
+            }
+        };
+        kit::row(
+            cx,
+            "Publish to Directory",
+            describe(
+                Some(directory_description(is_space)),
+                failure.as_deref().into_iter().chain(note).chain(denial),
+            ),
+            control,
+        )
     }
 
     /// A handler for `kit::select` that runs `change` on this view.
@@ -606,6 +776,20 @@ fn join_note(rule: JoinRuleSetting) -> Option<&'static str> {
     }
 }
 
+fn directory_description(is_space: bool) -> &'static str {
+    if is_space {
+        "List the space in the public directory to make it discoverable by others."
+    } else {
+        "List the room in the public directory to make it discoverable by others."
+    }
+}
+
+/// Why the room cannot be published as it is. A listed one can always be
+/// taken out again.
+fn directory_note(listable: bool, listed: bool) -> Option<&'static str> {
+    (!listable && !listed).then_some("Set access to Public or Knock & Invite to publish it.")
+}
+
 /// The history settings to choose from, in the previous client's order. An
 /// unknown one is listed while it is the current one.
 fn history_options(current: HistorySetting) -> Vec<HistorySetting> {
@@ -704,6 +888,16 @@ mod tests {
         );
         assert_eq!(join_wording(false).0, "Room Access");
         assert_eq!(join_wording(true).0, "Space Access");
+    }
+
+    #[test]
+    fn publishing_needs_a_rule_strangers_can_use() {
+        assert!(directory_note(false, false).is_some());
+        // Taking a listed room out always works.
+        assert_eq!(directory_note(false, true), None);
+        assert_eq!(directory_note(true, false), None);
+        assert!(directory_description(true).contains("space"));
+        assert!(directory_description(false).contains("room"));
     }
 
     #[test]
