@@ -19,6 +19,19 @@ pub enum CardLayout {
 }
 
 impl CardLayout {
+    /// The four layouts in the order of the editor.
+    pub const ALL: [Self; 4] = [Self::Compact, Self::Standard, Self::Expanded, Self::Tabs];
+
+    /// The word stored in the profile.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Standard => "standard",
+            Self::Expanded => "expanded",
+            Self::Tabs => "tabs",
+        }
+    }
+
     fn parse(value: &str) -> Option<Self> {
         Some(match value {
             "compact" => Self::Compact,
@@ -42,7 +55,7 @@ pub enum CardModule {
 }
 
 impl CardModule {
-    const ALL: [Self; 6] = [
+    pub const ALL: [Self; 6] = [
         Self::About,
         Self::Bio,
         Self::Activity,
@@ -50,6 +63,18 @@ impl CardModule {
         Self::Links,
         Self::SharedRooms,
     ];
+
+    /// The word stored in the profile.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::About => "about",
+            Self::Bio => "bio",
+            Self::Activity => "activity",
+            Self::Interests => "interests",
+            Self::Links => "links",
+            Self::SharedRooms => "sharedRooms",
+        }
+    }
 
     fn parse(value: &str) -> Option<Self> {
         Some(match value {
@@ -213,6 +238,126 @@ pub fn visible_modules(settings: &CardLayoutSettings, layout: CardLayout) -> Vec
         )
         .filter(|module| !settings.hidden.contains(module))
         .collect()
+}
+
+/// The modules of `layout` in the order they show, hidden ones included: the
+/// owner's order first, the rest in the layout's order. This is the list the
+/// editor reorders.
+pub fn ordered_modules(settings: &CardLayoutSettings, layout: CardLayout) -> Vec<CardModule> {
+    let allowed = layout_modules(layout);
+    settings
+        .order
+        .iter()
+        .copied()
+        .filter(|module| allowed.contains(module))
+        .chain(
+            allowed
+                .iter()
+                .copied()
+                .filter(|module| !settings.order.contains(module)),
+        )
+        .collect()
+}
+
+/// `settings` with the module at `index` of the shown order moved one place
+/// up (`-1`) or down (`1`); unchanged at the ends. The whole shown order is
+/// kept as the owner's order.
+pub fn move_module(settings: &CardLayoutSettings, index: usize, by: isize) -> CardLayoutSettings {
+    let mut order = ordered_modules(settings, settings.layout);
+    let target = index as isize + by;
+    if index < order.len() && (0..order.len() as isize).contains(&target) {
+        order.swap(index, target as usize);
+    }
+    CardLayoutSettings {
+        order,
+        ..settings.clone()
+    }
+}
+
+/// `settings` with `module` shown or hidden.
+pub fn set_module_shown(
+    settings: &CardLayoutSettings,
+    module: CardModule,
+    shown: bool,
+) -> CardLayoutSettings {
+    let mut hidden = settings.hidden.clone();
+    hidden.retain(|other| *other != module);
+    if !shown {
+        hidden.push(module);
+    }
+    CardLayoutSettings {
+        hidden,
+        ..settings.clone()
+    }
+}
+
+/// The `cardLayout` value to store for `settings`, written like the previous
+/// client does: parts at their default are left out, and `None` when nothing
+/// is left.
+pub fn card_layout_json(settings: &CardLayoutSettings) -> Option<Value> {
+    let ids = |modules: &[CardModule]| -> Vec<&'static str> {
+        modules.iter().map(|module| module.id()).collect()
+    };
+    let mut out = serde_json::Map::new();
+    if settings.layout != CardLayout::Standard {
+        out.insert("layout".into(), settings.layout.id().into());
+    }
+    if !settings.hidden.is_empty() {
+        out.insert("hidden".into(), ids(&settings.hidden).into());
+    }
+    if !settings.order.is_empty() {
+        out.insert("order".into(), ids(&settings.order).into());
+    }
+    match settings.theme {
+        CardTheme::Auto => {}
+        CardTheme::Light => {
+            out.insert("theme".into(), "light".into());
+        }
+        CardTheme::Dark => {
+            out.insert("theme".into(), "dark".into());
+        }
+    }
+    if settings.glass {
+        out.insert("glass".into(), true.into());
+    }
+    if settings.calm {
+        out.insert("calm".into(), true.into());
+    }
+    let mut big = serde_json::Map::new();
+    if settings.big.layout != CardLayout::Expanded {
+        big.insert("layout".into(), settings.big.layout.id().into());
+    }
+    match settings.big.banner {
+        BigBanner::Tall => {}
+        BigBanner::Normal => {
+            big.insert("banner".into(), "normal".into());
+        }
+        BigBanner::Hero => {
+            big.insert("banner".into(), "hero".into());
+        }
+    }
+    if !settings.big.large_avatar {
+        big.insert("avatar".into(), "normal".into());
+    }
+    if !big.is_empty() {
+        out.insert("big".into(), Value::Object(big));
+    }
+    (!out.is_empty()).then(|| Value::Object(out))
+}
+
+impl DiddyProfile {
+    /// Stores `settings` as the card layout, or removes it when it is all
+    /// defaults.
+    pub fn set_card_layout(&mut self, settings: &CardLayoutSettings) {
+        match card_layout_json(settings) {
+            Some(value) => {
+                self.extra.insert("cardLayout".into(), value);
+            }
+            None => {
+                self.extra.remove("cardLayout");
+            }
+        }
+    }
 }
 
 /// A tab of the tabs layout.
@@ -480,5 +625,76 @@ mod tests {
             "example.org"
         );
         assert_eq!(link_display_name("web", "https://"), "Website");
+    }
+
+    #[test]
+    fn layout_settings_round_trip_through_the_stored_form() {
+        let settings = CardLayoutSettings {
+            layout: CardLayout::Tabs,
+            hidden: vec![Links],
+            order: vec![Interests, Bio],
+            theme: CardTheme::Light,
+            glass: true,
+            calm: true,
+            big: BigProfile {
+                layout: CardLayout::Tabs,
+                banner: BigBanner::Hero,
+                large_avatar: false,
+            },
+        };
+        let json = card_layout_json(&settings).unwrap();
+        assert_eq!(parse_card_layout(&json), settings);
+        assert_eq!(json["big"]["avatar"], "normal");
+        assert_eq!(json["order"], json!(["interests", "bio"]));
+    }
+
+    #[test]
+    fn defaults_are_not_stored() {
+        assert_eq!(card_layout_json(&CardLayoutSettings::default()), None);
+        let mut profile = DiddyProfile::default();
+        profile.set_card_layout(&CardLayoutSettings {
+            glass: true,
+            ..CardLayoutSettings::default()
+        });
+        assert_eq!(profile.extra["cardLayout"], json!({"glass": true}));
+        profile.set_card_layout(&CardLayoutSettings::default());
+        assert!(!profile.extra.contains_key("cardLayout"));
+        assert_eq!(
+            card_layout_json(&CardLayoutSettings {
+                layout: CardLayout::Compact,
+                ..CardLayoutSettings::default()
+            }),
+            Some(json!({"layout": "compact"}))
+        );
+    }
+
+    #[test]
+    fn modules_move_and_hide() {
+        let settings = CardLayoutSettings::default();
+        // Standard shows bio, about, links, shared rooms.
+        let moved = move_module(&settings, 1, -1);
+        assert_eq!(moved.order, [About, Bio, Links, SharedRooms]);
+        assert_eq!(
+            visible_modules(&moved, CardLayout::Standard),
+            [About, Bio, Links, SharedRooms]
+        );
+        // The ends stay where they are.
+        assert_eq!(
+            move_module(&settings, 0, -1).order,
+            ordered_modules(&settings, CardLayout::Standard)
+        );
+        assert_eq!(
+            move_module(&settings, 3, 1).order,
+            ordered_modules(&settings, CardLayout::Standard)
+        );
+        let hidden = set_module_shown(&moved, Bio, false);
+        assert_eq!(hidden.hidden, [Bio]);
+        assert_eq!(
+            visible_modules(&hidden, CardLayout::Standard),
+            [About, Links, SharedRooms]
+        );
+        assert!(set_module_shown(&hidden, Bio, true).hidden.is_empty());
+        // Hiding twice does not pile up.
+        assert_eq!(set_module_shown(&hidden, Bio, false).hidden, [Bio]);
     }
 }

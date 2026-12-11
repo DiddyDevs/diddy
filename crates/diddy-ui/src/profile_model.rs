@@ -1,13 +1,15 @@
 //! Pure logic behind profiles in the UI: the colour of a name, the presence a
 //! profile card shows and what saving the profile editor changes.
 
-use diddy_core::profile::{MAX_LINKS, MAX_SHOWN_BADGES, safe_color};
+use diddy_core::profile::{Gradient, MAX_LINKS, MAX_SHOWN_BADGES, NameStyle, safe_color};
+use diddy_core::profile_layout::{CardLayoutSettings, card_layout};
 use diddy_core::{
     AvatarUpdate, DiddyProfile, ImageUpload, Link, Presence, ProfileStatus, ProfileUpdate,
     UserProfile,
 };
 use gpui::{Hsla, Rgba, rgb};
 
+use crate::onboarding_profile_model::NAME_FONTS;
 use crate::theme::Theme;
 
 /// WCAG AA for normal text. A chosen name colour is adjusted until it has it.
@@ -122,8 +124,133 @@ pub struct ProfileForm {
     pub links: Vec<String>,
     /// Ids of the badges shown next to the name, in order.
     pub shown_badges: Vec<String>,
+    /// The card layout, look and modules of the Layout tab.
+    pub layout: CardLayoutSettings,
+    pub style: StyleForm,
     pub avatar: PictureEdit,
     pub banner: PictureEdit,
+}
+
+/// The name effects in the previous client's order and words.
+pub const NAME_EFFECTS: [(&str, &str); 4] = [
+    ("none", "None"),
+    ("glow", "Glow"),
+    ("shadow", "Shadow"),
+    ("outline", "Outline"),
+];
+/// Where a gradient starts when it is switched on.
+pub const GRADIENT_FROM: &str = "#7aa2f7";
+pub const GRADIENT_TO: &str = "#c084fc";
+const GRADIENT_ANGLE: &str = "90";
+
+/// The name style fields of the profile editor: font, effect, weight, slant
+/// and a two-stop gradient (the solid colour is [`ProfileForm::color`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleForm {
+    /// One of the ids of [`crate::onboarding_profile_model::NAME_FONTS`].
+    pub font: String,
+    /// One of the ids of [`NAME_EFFECTS`].
+    pub effect: String,
+    pub bold: bool,
+    pub italic: bool,
+    /// A gradient fill instead of the solid colour.
+    pub gradient: bool,
+    pub from: String,
+    pub to: String,
+    /// Degrees, as typed.
+    pub angle: String,
+}
+
+impl Default for StyleForm {
+    fn default() -> Self {
+        Self {
+            font: "default".into(),
+            effect: "none".into(),
+            bold: false,
+            italic: false,
+            gradient: false,
+            from: GRADIENT_FROM.into(),
+            to: GRADIENT_TO.into(),
+            angle: GRADIENT_ANGLE.into(),
+        }
+    }
+}
+
+impl StyleForm {
+    /// The fields as the editor shows the stored profile.
+    pub fn from_profile(profile: &UserProfile) -> Self {
+        Self::from_diddy(profile.diddy.as_ref())
+    }
+
+    /// The fields for the name style of a Diddy profile, or the defaults.
+    pub fn from_diddy(diddy: Option<&DiddyProfile>) -> Self {
+        let Some(style) = diddy.and_then(|d| d.name_style.as_ref()) else {
+            return Self::default();
+        };
+        let fallback = Self::default();
+        let gradient = style.gradient.as_ref();
+        Self {
+            font: style.font.clone().unwrap_or(fallback.font),
+            effect: style.effect.clone().unwrap_or(fallback.effect),
+            bold: style.bold.unwrap_or(false),
+            italic: style.italic.unwrap_or(false),
+            gradient: gradient.is_some(),
+            from: gradient.map_or(fallback.from, |g| g.from.clone()),
+            to: gradient.map_or(fallback.to, |g| g.to.clone()),
+            angle: gradient
+                .and_then(|g| g.angle)
+                .map_or(fallback.angle, format_angle),
+        }
+    }
+
+    /// Writes the fields into the profile's name style, leaving its solid
+    /// colour alone; `Err` says what to correct. A style left with nothing is
+    /// removed.
+    pub fn apply(&self, diddy: &mut DiddyProfile) -> Result<(), String> {
+        let font_known = NAME_FONTS.iter().any(|(id, _)| *id == self.font);
+        let effect_known = NAME_EFFECTS.iter().any(|(id, _)| *id == self.effect);
+        if !font_known || !effect_known {
+            return Err("Choose one of the listed fonts and effects.".into());
+        }
+        let gradient = if self.gradient {
+            let (Some(from), Some(to)) = (safe_color(&self.from), safe_color(&self.to)) else {
+                return Err("Enter gradient colours like #7aa2f7.".into());
+            };
+            let angle = self
+                .angle
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|angle| angle.is_finite() && (0. ..=360.).contains(angle))
+                .ok_or("Enter an angle between 0 and 360.")?;
+            Some(Gradient {
+                from,
+                to,
+                angle: Some(angle),
+            })
+        } else {
+            None
+        };
+        let style = diddy.name_style.get_or_insert_with(NameStyle::default);
+        style.font = (self.font != "default").then(|| self.font.clone());
+        style.effect = (self.effect != "none").then(|| self.effect.clone());
+        style.bold = self.bold.then_some(true);
+        style.italic = self.italic.then_some(true);
+        style.gradient = gradient;
+        if style.is_empty() {
+            diddy.name_style = None;
+        }
+        Ok(())
+    }
+}
+
+/// 90.0 as `90`, 12.5 as `12.5`.
+fn format_angle(angle: f64) -> String {
+    if angle.fract() == 0. {
+        format!("{}", angle as i64)
+    } else {
+        format!("{angle}")
+    }
 }
 
 /// The inputs are single-line, so line breaks (the old client allows them in
@@ -148,6 +275,8 @@ impl ProfileForm {
                 .map(|d| d.links.iter().map(|link| link.url.clone()).collect())
                 .unwrap_or_default(),
             shown_badges: diddy.map(|d| d.shown_badges.clone()).unwrap_or_default(),
+            layout: card_layout(diddy),
+            style: StyleForm::from_profile(profile),
             avatar: PictureEdit::Keep,
             banner: PictureEdit::Keep,
         }
@@ -194,8 +323,12 @@ pub fn profile_update(
 
     let before = stored.diddy.clone().unwrap_or_default();
     let mut diddy = before.clone();
+    if form.style != initial.style {
+        form.style.apply(&mut diddy)?;
+    }
     let color = form.color.trim();
-    if !color.eq_ignore_ascii_case(&initial.color) {
+    // With a gradient the solid colour field is out of play.
+    if !form.style.gradient && !color.eq_ignore_ascii_case(&initial.color) {
         if !color.is_empty() && safe_color(color).is_none() {
             return Err("Enter a colour like #e5517c, or leave it empty.".into());
         }
@@ -212,6 +345,9 @@ pub fn profile_update(
     }
     if form.shown_badges != initial.shown_badges {
         diddy.shown_badges = form.shown_badges.clone();
+    }
+    if form.layout != initial.layout {
+        diddy.set_card_layout(&form.layout);
     }
     let banner = match &form.banner {
         PictureEdit::Keep => None,
@@ -252,8 +388,16 @@ pub fn preview_profile(stored: &UserProfile, form: &ProfileForm) -> UserProfile 
     let name = form.name.trim();
     profile.display_name = (!name.is_empty()).then(|| name.to_owned());
     let mut diddy = profile.diddy.take().unwrap_or_default();
+    let initial = ProfileForm::from_profile(stored);
+    // A half-typed gradient or angle is left out until it is valid.
+    if form.style != initial.style {
+        let mut styled = diddy.clone();
+        if form.style.apply(&mut styled).is_ok() {
+            diddy = styled;
+        }
+    }
     let color = form.color.trim();
-    if !color.eq_ignore_ascii_case(&ProfileForm::from_profile(stored).color) {
+    if !form.style.gradient && !color.eq_ignore_ascii_case(&initial.color) {
         diddy.set_name_color((!color.is_empty()).then_some(color));
     }
     diddy.set_bio(&form.bio);
@@ -265,6 +409,7 @@ pub fn preview_profile(stored: &UserProfile, form: &ProfileForm) -> UserProfile 
         .filter_map(|url| Link::from_url(url))
         .collect();
     diddy.shown_badges = form.shown_badges.clone();
+    diddy.set_card_layout(&form.layout);
     if matches!(form.banner, PictureEdit::Remove) {
         diddy.set_banner(None);
     }
@@ -359,9 +504,12 @@ impl ProfileForm {
             .unwrap_or_default();
         self.links = profile.links.iter().map(|link| link.url.clone()).collect();
         self.shown_badges = profile.shown_badges.clone();
+        self.style = StyleForm::from_diddy(Some(profile));
+        self.layout = card_layout(Some(profile));
     }
 
-    /// "Reset to default": no colour, bio, pronouns, links or shown badges.
+    /// "Reset to default": no colour, name style, card layout, bio, pronouns,
+    /// links or shown badges.
     pub fn reset_customisation(&mut self) {
         self.apply_import(&DiddyProfile::default());
     }
@@ -373,6 +521,8 @@ impl ProfileForm {
             && self.pronouns.trim().is_empty()
             && filled(&self.links).is_empty()
             && self.shown_badges.is_empty()
+            && self.style == StyleForm::default()
+            && self.layout == CardLayoutSettings::default()
     }
 }
 
@@ -682,6 +832,127 @@ mod tests {
         assert_eq!(diddy.banner_mxc(), None);
     }
 
+    fn styled(font: &str) -> UserProfile {
+        let mut profile = with_color("#e5517c");
+        let style = profile.diddy.as_mut().unwrap().name_style.as_mut().unwrap();
+        style.font = (font != "default").then(|| font.to_owned());
+        profile
+    }
+
+    #[test]
+    fn the_style_fields_show_the_stored_style_or_the_defaults() {
+        assert_eq!(
+            StyleForm::from_profile(&UserProfile::default()),
+            StyleForm::default()
+        );
+        let mut stored = styled("serif");
+        let style = stored.diddy.as_mut().unwrap().name_style.as_mut().unwrap();
+        style.effect = Some("glow".into());
+        style.bold = Some(true);
+        style.gradient = Some(Gradient {
+            from: "#112233".into(),
+            to: "#445566".into(),
+            angle: Some(45.),
+        });
+        let form = StyleForm::from_profile(&stored);
+        assert_eq!(
+            (
+                form.font.as_str(),
+                form.effect.as_str(),
+                form.bold,
+                form.italic
+            ),
+            ("serif", "glow", true, false)
+        );
+        assert!(form.gradient);
+        assert_eq!(
+            (form.from.as_str(), form.to.as_str(), form.angle.as_str()),
+            ("#112233", "#445566", "45")
+        );
+    }
+
+    #[test]
+    fn changing_the_font_keeps_the_colour_and_saves_a_style() {
+        let stored = with_color("#e5517c");
+        let mut form = ProfileForm::from_profile(&stored);
+        form.style.font = "mono".into();
+        form.style.bold = true;
+        let update = profile_update(&stored, &form, Presence::Online)
+            .unwrap()
+            .unwrap();
+        let diddy = update.diddy.unwrap();
+        let style = diddy.name_style.unwrap();
+        assert_eq!(style.font.as_deref(), Some("mono"));
+        assert_eq!(style.bold, Some(true));
+        assert_eq!(style.color.as_deref(), Some("#e5517c"));
+        assert!(update.display_name.is_none());
+    }
+
+    #[test]
+    fn a_gradient_replaces_the_solid_fill_and_back() {
+        let stored = with_color("#e5517c");
+        let mut form = ProfileForm::from_profile(&stored);
+        form.style.gradient = true;
+        form.style.from = "#F00".into();
+        form.style.angle = "270".into();
+        let diddy = profile_update(&stored, &form, Presence::Online)
+            .unwrap()
+            .unwrap()
+            .diddy
+            .unwrap();
+        let gradient = diddy.name_style.as_ref().unwrap().gradient.clone().unwrap();
+        assert_eq!(gradient.from, "#ff0000");
+        assert_eq!(gradient.to, GRADIENT_TO);
+        assert_eq!(gradient.angle, Some(270.));
+
+        // Back to a solid colour: the gradient goes, the colour field applies.
+        let stored = UserProfile {
+            diddy: Some(diddy),
+            ..stored
+        };
+        let mut form = ProfileForm::from_profile(&stored);
+        form.style.gradient = false;
+        form.color = "#00ff00".into();
+        let diddy = profile_update(&stored, &form, Presence::Online)
+            .unwrap()
+            .unwrap()
+            .diddy
+            .unwrap();
+        let style = diddy.name_style.unwrap();
+        assert_eq!(style.gradient, None);
+        assert_eq!(style.color.as_deref(), Some("#00ff00"));
+    }
+
+    #[test]
+    fn bad_style_values_are_refused_with_a_reason() {
+        let stored = with_color("#e5517c");
+        let edit = |change: fn(&mut StyleForm)| {
+            let mut form = ProfileForm::from_profile(&stored);
+            change(&mut form.style);
+            profile_update(&stored, &form, Presence::Online).unwrap_err()
+        };
+        assert!(edit(|s| s.font = "comic".into()).contains("listed fonts"));
+        assert!(edit(|s| s.effect = "sparkle".into()).contains("listed fonts"));
+        assert!(
+            edit(|s| {
+                s.gradient = true;
+                s.to = "blue".into();
+            })
+            .contains("gradient colours")
+        );
+        for angle in ["", "abc", "361", "-1", "NaN"] {
+            let mut form = ProfileForm::from_profile(&stored);
+            form.style.gradient = true;
+            form.style.angle = angle.into();
+            assert!(
+                profile_update(&stored, &form, Presence::Online)
+                    .unwrap_err()
+                    .contains("angle"),
+                "{angle}"
+            );
+        }
+    }
+
     fn customised() -> UserProfile {
         let mut diddy = DiddyProfile::default();
         diddy.set_name_color(Some("#e5517c"));
@@ -697,6 +968,49 @@ mod tests {
             diddy: Some(diddy),
             ..UserProfile::default()
         }
+    }
+
+    #[test]
+    fn clearing_every_style_field_removes_the_style() {
+        let mut stored = styled("serif");
+        stored
+            .diddy
+            .as_mut()
+            .unwrap()
+            .name_style
+            .as_mut()
+            .unwrap()
+            .color = None;
+        let mut form = ProfileForm::from_profile(&stored);
+        form.style = StyleForm::default();
+        let diddy = profile_update(&stored, &form, Presence::Online)
+            .unwrap()
+            .unwrap()
+            .diddy
+            .unwrap();
+        assert_eq!(diddy.name_style, None);
+    }
+
+    #[test]
+    fn an_untouched_style_saves_nothing_and_the_preview_follows_the_fields() {
+        let stored = styled("serif");
+        let mut form = ProfileForm::from_profile(&stored);
+        assert!(
+            profile_update(&stored, &form, Presence::Online)
+                .unwrap()
+                .is_none()
+        );
+        form.style.italic = true;
+        let preview = preview_profile(&stored, &form);
+        assert_eq!(
+            preview.diddy.unwrap().name_style.unwrap().italic,
+            Some(true)
+        );
+        // A half-typed angle does not break the preview.
+        form.style.gradient = true;
+        form.style.angle = "9".repeat(4);
+        let preview = preview_profile(&stored, &form);
+        assert_eq!(preview.diddy.unwrap().name_style.unwrap().gradient, None);
     }
 
     #[test]
@@ -804,6 +1118,74 @@ mod tests {
         assert!(form.is_default());
         assert_eq!(form.name, "Alice");
         form.links = vec!["  ".into()];
+        assert!(form.is_default());
+    }
+
+    #[test]
+    fn a_layout_change_is_saved_and_shown_in_the_preview() {
+        use diddy_core::profile_layout::{CardLayout, CardTheme};
+        let stored = with_color("#e5517c");
+        let mut form = ProfileForm::from_profile(&stored);
+        assert!(
+            profile_update(&stored, &form, Presence::Online)
+                .unwrap()
+                .is_none()
+        );
+        form.layout.layout = CardLayout::Compact;
+        form.layout.theme = CardTheme::Dark;
+        let preview = preview_profile(&stored, &form);
+        assert_eq!(
+            card_layout(preview.diddy.as_ref()).layout,
+            CardLayout::Compact
+        );
+        let diddy = profile_update(&stored, &form, Presence::Online)
+            .unwrap()
+            .unwrap()
+            .diddy
+            .unwrap();
+        assert_eq!(card_layout(Some(&diddy)).theme, CardTheme::Dark);
+        // The rest of the profile stays.
+        assert_eq!(diddy.name_color(), Some("#e5517c"));
+        // Back to all defaults removes the stored layout.
+        let stored = UserProfile {
+            diddy: Some(diddy),
+            ..stored
+        };
+        let mut form = ProfileForm::from_profile(&stored);
+        form.layout = CardLayoutSettings::default();
+        let diddy = profile_update(&stored, &form, Presence::Online)
+            .unwrap()
+            .unwrap()
+            .diddy
+            .unwrap();
+        assert!(!diddy.extra.contains_key("cardLayout"));
+    }
+
+    #[test]
+    fn the_name_style_travels_with_an_export_and_is_reset() {
+        let stored = styled("serif");
+        let text = export_profile(&stored, &ProfileForm::from_profile(&stored));
+        let mut form = ProfileForm::from_profile(&UserProfile::default());
+        form.apply_import(&import_profile(&text).unwrap());
+        assert_eq!(form.style.font, "serif");
+        assert!(!form.is_default());
+        form.reset_customisation();
+        assert_eq!(form.style, StyleForm::default());
+        assert!(form.is_default());
+    }
+
+    #[test]
+    fn the_card_layout_travels_with_an_export_and_is_reset() {
+        use diddy_core::profile_layout::CardLayout;
+        let stored = with_color("#e5517c");
+        let mut form = ProfileForm::from_profile(&stored);
+        form.layout.layout = CardLayout::Compact;
+        let text = export_profile(&stored, &form);
+        let mut form = ProfileForm::from_profile(&UserProfile::default());
+        form.apply_import(&import_profile(&text).unwrap());
+        assert_eq!(form.layout.layout, CardLayout::Compact);
+        form.reset_customisation();
+        assert_eq!(form.layout, CardLayoutSettings::default());
         assert!(form.is_default());
     }
 }

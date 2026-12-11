@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use diddy_core::accounts::keep_in_background;
 use diddy_core::profile::PROFILE_TTL;
@@ -21,6 +21,7 @@ use crate::desktop;
 use crate::idle;
 use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::search_model::SearchScope;
+use crate::toast_model::{self, TOAST_DURATION, Toast};
 use crate::views::update_banner::Updates;
 
 /// A page shown in place of the selected room.
@@ -112,6 +113,12 @@ pub struct AppState {
     /// Closed flows; late events for them must not reopen the dialog.
     dismissed_verifications: HashSet<String>,
     window_focused: bool,
+    /// The in-app notification toasts, the newest first; see
+    /// [`crate::toast_model`].
+    pub toasts: Vec<Toast>,
+    /// The pointer is on the toast stack: no toast closes meanwhile.
+    toasts_hovered: bool,
+    next_toast_stamp: u64,
     idle: IdleTracker,
     pub(crate) updates: Updates,
     pub calls: CallUiState,
@@ -276,6 +283,9 @@ impl AppState {
             verifications: Vec::new(),
             dismissed_verifications: HashSet::new(),
             window_focused: false,
+            toasts: Vec::new(),
+            toasts_hovered: false,
+            next_toast_stamp: 0,
             idle: IdleTracker::new(idle::idle_after(), Instant::now()),
             updates: Updates::default(),
             calls: CallUiState::default(),
@@ -1088,6 +1098,73 @@ impl AppState {
         }
     }
 
+    /// Shows `toast` in front of the others and closes it after
+    /// [`TOAST_DURATION`], unless the pointer is on the stack by then.
+    fn push_toast(&mut self, mut toast: Toast, cx: &mut Context<Self>) {
+        self.next_toast_stamp += 1;
+        toast.stamp = self.next_toast_stamp;
+        let (key, stamp) = (toast.key.clone(), toast.stamp);
+        self.toasts = toast_model::upsert(&self.toasts, toast);
+        self.expire_toast_later(key, stamp, TOAST_DURATION, cx);
+        cx.notify();
+    }
+
+    fn expire_toast_later(&self, key: String, stamp: u64, after: Duration, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            this.update(cx, |state, cx| {
+                if !toast_model::is_current(&state.toasts, &key, stamp) {
+                    return;
+                }
+                if state.toasts_hovered {
+                    // Looked at: it stays, and is asked again shortly.
+                    state.expire_toast_later(key, stamp, Duration::from_secs(1), cx);
+                } else {
+                    state.dismiss_toast(&key, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn dismiss_toast(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.toasts.iter().any(|toast| toast.key == key) {
+            self.toasts = toast_model::remove(&self.toasts, key);
+            if self.toasts.is_empty() {
+                self.toasts_hovered = false;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn toasts_hovered(&self) -> bool {
+        self.toasts_hovered
+    }
+
+    pub fn set_toasts_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.toasts_hovered != hovered {
+            self.toasts_hovered = hovered;
+            cx.notify();
+        }
+    }
+
+    /// A click on a toast: opens its room, or the invitations, and closes it.
+    pub fn open_toast(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(toast) = self.toasts.iter().find(|toast| toast.key == key).cloned() else {
+            return;
+        };
+        match toast.room_id {
+            Some(room_id) => self.select_room(room_id, cx),
+            None => {
+                if !self.invites.is_empty() {
+                    self.open_inbox(Some(Page::Invites), cx);
+                }
+            }
+        }
+        self.dismiss_toast(key, cx);
+    }
+
     pub(crate) fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
         self.update_focused_room();
@@ -1144,6 +1221,7 @@ impl AppState {
                     self.selected_room = None;
                     self.update_focused_room();
                     self.sync = SyncState::Idle;
+                    self.toasts.clear();
                     self.spaces.clear();
                     self.rail = RailSelection::default();
                     self.rail_views.clear();
@@ -1216,13 +1294,28 @@ impl AppState {
                     && self.core.call_alerts_allowed()
                 {
                     let (title, body) = invite_notification(new);
-                    desktop::show_invite_notification(&self.core.account_id(), title, body, cx);
+                    if self.window_focused {
+                        self.push_toast(
+                            Toast {
+                                key: toast_model::INVITES_KEY.to_owned(),
+                                room_id: None,
+                                title,
+                                body,
+                                highlight: false,
+                                stamp: 0,
+                            },
+                            cx,
+                        );
+                    } else {
+                        desktop::show_invite_notification(&self.core.account_id(), title, body, cx);
+                    }
                     if let Some(audio) = cx.try_global::<Audio>() {
                         audio.player.play(AppSound::Invitation);
                     }
                 } else if invites.len() < self.invites.len() {
                     // Accepted or declined, here or elsewhere: the notice is stale.
                     desktop::dismiss_invite_notification(&self.core.account_id(), cx);
+                    self.dismiss_toast(toast_model::INVITES_KEY, cx);
                 }
                 self.invites_loaded = true;
                 self.invites = invites;
@@ -1312,7 +1405,28 @@ impl AppState {
                 ..
             } => {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
-                    desktop::show_notification(&self.core.account_id(), room_id, title, body, cx);
+                    if self.window_focused {
+                        // Looking at the app: a card inside it, not the system's.
+                        self.push_toast(
+                            Toast {
+                                key: room_id.clone(),
+                                room_id: Some(room_id),
+                                title,
+                                body,
+                                highlight: is_highlight,
+                                stamp: 0,
+                            },
+                            cx,
+                        );
+                    } else {
+                        desktop::show_notification(
+                            &self.core.account_id(),
+                            room_id,
+                            title,
+                            body,
+                            cx,
+                        );
+                    }
                     play_message_sound(is_highlight, cx);
                 }
                 return;
