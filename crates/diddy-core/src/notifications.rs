@@ -3,14 +3,20 @@ use std::sync::{Arc, Mutex};
 
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedTimelineEvent;
 use matrix_sdk::ruma::{
-    MilliSecondsSinceUnixEpoch, OwnedEventId,
-    events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent},
+    MilliSecondsSinceUnixEpoch, OwnedEventId, UserId,
+    events::{
+        AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+        receipt::{ReceiptEventContent, ReceiptThread, ReceiptType, SyncReceiptEvent},
+        room::message::{OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent},
+    },
     push::Action,
 };
-use matrix_sdk::{Client, RoomState};
+use matrix_sdk::{Client, Room, RoomState};
+use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::CoreEvent;
+use crate::events::{ReadMark, ReadThread};
 
 const RECENT_EVENTS: usize = 512;
 pub(crate) const NAME_LIMIT: usize = 60;
@@ -68,6 +74,7 @@ impl Notifications {
         client: &Client,
         events: async_channel::Sender<CoreEvent>,
     ) {
+        watch_seen(client, events.clone());
         let notifications = self.clone();
         let recent = Arc::new(Mutex::new(VecDeque::new()));
         // Sliding sync evaluates push rules on the decrypted event when keys
@@ -90,6 +97,8 @@ impl Notifications {
                     let Ok(event) = raw.deserialize() else {
                         return;
                     };
+                    let content = raw.get_field::<Value>("content").ok().flatten();
+                    let thread_root = content.as_ref().and_then(thread_root);
                     let Some(preview) = message_preview(&event) else {
                         return;
                     };
@@ -127,6 +136,8 @@ impl Notifications {
                         let _ = events.try_send(CoreEvent::Notification {
                             room_id: room_id.to_owned(),
                             event_id: event.event_id().to_string(),
+                            thread_root,
+                            sent_ts_ms: event.origin_server_ts().get().into(),
                             title,
                             body,
                             is_highlight: notification.actions.iter().any(Action::is_highlight),
@@ -136,6 +147,84 @@ impl Notifications {
             })
             .await;
     }
+}
+
+/// Reports what shows that the user has seen a room: their own read receipts
+/// and the messages they send, from this or any other device. They withdraw
+/// the notifications about it.
+fn watch_seen(client: &Client, events: async_channel::Sender<CoreEvent>) {
+    let receipts = events.clone();
+    client.add_event_handler(move |event: SyncReceiptEvent, room: Room| {
+        for mark in own_receipts(&event.content, room.own_user_id()) {
+            let _ = receipts.try_send(CoreEvent::Seen {
+                room_id: room.room_id().to_string(),
+                mark,
+            });
+        }
+        async {}
+    });
+    client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, room: Room| {
+        let own = event.sender == room.own_user_id();
+        let sent_ts_ms = event.origin_server_ts.get().into();
+        if let Some(mark) = own.then(|| own_reply(&event.content, sent_ts_ms)).flatten() {
+            let _ = events.try_send(CoreEvent::Seen {
+                room_id: room.room_id().to_string(),
+                mark,
+            });
+        }
+        async {}
+    });
+}
+
+/// The read receipts of the user `me` in a receipt event, public and private.
+fn own_receipts(content: &ReceiptEventContent, me: &UserId) -> Vec<ReadMark> {
+    let mut marks = Vec::new();
+    for (event_id, by_type) in &content.0 {
+        for (kind, by_user) in by_type {
+            if !matches!(kind, ReceiptType::Read | ReceiptType::ReadPrivate) {
+                continue;
+            }
+            let Some(receipt) = by_user.get(me) else {
+                continue;
+            };
+            let thread = match &receipt.thread {
+                ReceiptThread::Unthreaded => ReadThread::All,
+                ReceiptThread::Main => ReadThread::Main,
+                ReceiptThread::Thread(root) => ReadThread::Thread(root.to_string()),
+                _ => continue,
+            };
+            marks.push(ReadMark::Receipt {
+                event_id: event_id.to_string(),
+                thread,
+                ts_ms: receipt.ts.map(|ts| ts.get().into()),
+            });
+        }
+    }
+    marks
+}
+
+/// What a message of the user's own shows. An edit of an old message says
+/// nothing about the newer ones.
+fn own_reply(content: &RoomMessageEventContent, sent_ts_ms: u64) -> Option<ReadMark> {
+    let thread_root = match &content.relates_to {
+        Some(Relation::Replacement(_)) => return None,
+        Some(Relation::Thread(thread)) => Some(thread.event_id.to_string()),
+        _ => None,
+    };
+    Some(ReadMark::Reply {
+        thread_root,
+        ts_ms: sent_ts_ms,
+    })
+}
+
+/// The root of the thread an event's content puts it in. Encrypted events say
+/// so in the clear.
+fn thread_root(content: &Value) -> Option<String> {
+    let relation = content.get("m.relates_to")?;
+    if relation.get("rel_type")?.as_str()? != "m.thread" {
+        return None;
+    }
+    Some(relation.get("event_id")?.as_str()?.to_owned())
 }
 
 fn should_notify(actions: &[Action]) -> bool {
@@ -262,6 +351,76 @@ mod tests {
         assert!(remember(&recent, event_id!("$first").to_owned()));
         assert!(remember(&recent, event_id!("$second").to_owned()));
         assert!(!remember(&recent, event_id!("$first").to_owned()));
+    }
+
+    #[test]
+    fn only_the_users_own_read_receipts_are_taken() {
+        let content: ReceiptEventContent = serde_json::from_value(serde_json::json!({
+            "$one": {
+                "m.read": {
+                    "@me:example.org": { "ts": 5 },
+                    "@bob:example.org": { "ts": 6 },
+                },
+            },
+            "$two": {
+                "m.read.private": { "@me:example.org": { "ts": 7, "thread_id": "main" } },
+            },
+            "$three": {
+                "m.read": { "@me:example.org": { "thread_id": "$root" } },
+            },
+            "$four": { "m.read": { "@bob:example.org": { "ts": 8 } } },
+        }))
+        .unwrap();
+        let receipt = |event: &str, thread, ts_ms| ReadMark::Receipt {
+            event_id: event.into(),
+            thread,
+            ts_ms,
+        };
+        let marks = own_receipts(&content, &UserId::parse(ME).unwrap());
+        assert_eq!(marks.len(), 3);
+        for expected in [
+            receipt("$one", ReadThread::All, Some(5)),
+            receipt("$two", ReadThread::Main, Some(7)),
+            receipt("$three", ReadThread::Thread("$root".into()), None),
+        ] {
+            assert!(marks.contains(&expected), "{expected:?}");
+        }
+    }
+
+    #[test]
+    fn an_own_message_is_a_reply_where_it_is_unless_it_edits() {
+        let content = |relates_to: Value| -> RoomMessageEventContent {
+            let mut json = serde_json::json!({ "msgtype": "m.text", "body": "ok" });
+            if !relates_to.is_null() {
+                json["m.relates_to"] = relates_to;
+                json["m.new_content"] = serde_json::json!({ "msgtype": "m.text", "body": "ok" });
+            }
+            serde_json::from_value(json).unwrap()
+        };
+        let reply = |thread_root: Option<&str>| {
+            Some(ReadMark::Reply {
+                thread_root: thread_root.map(str::to_owned),
+                ts_ms: 9,
+            })
+        };
+        assert_eq!(own_reply(&content(Value::Null), 9), reply(None));
+        let thread = serde_json::json!({ "rel_type": "m.thread", "event_id": "$root" });
+        assert_eq!(own_reply(&content(thread), 9), reply(Some("$root")));
+        let edit = serde_json::json!({ "rel_type": "m.replace", "event_id": "$old" });
+        assert_eq!(own_reply(&content(edit), 9), None);
+    }
+
+    #[test]
+    fn the_thread_of_an_event_is_read_from_its_content() {
+        let in_thread = serde_json::json!({
+            "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" },
+        });
+        assert_eq!(thread_root(&in_thread).as_deref(), Some("$root"));
+        let reaction = serde_json::json!({
+            "m.relates_to": { "rel_type": "m.annotation", "event_id": "$x" },
+        });
+        assert_eq!(thread_root(&reaction), None);
+        assert_eq!(thread_root(&serde_json::json!({ "body": "hi" })), None);
     }
 
     #[test]

@@ -101,7 +101,10 @@ pub use encryption::{
     format_recovery_key, is_password_required, looks_like_recovery_key,
 };
 pub use encryption_service::SetupRecovery;
-pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use events::{
+    CoreEvent, ReadMark, ReadThread, RoomSummary, SessionState, SpaceSummary, SyncState,
+    UserPresence,
+};
 pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use invite_details::InviteDetails;
