@@ -96,6 +96,10 @@ impl LobbyView {
         let (name, topic, _) = self.hero_text(cx);
         Some(
             Modal::new("lobby-topic", name)
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.topic_open = false;
+                    cx.notify();
+                }))
                 .child(
                     v_flex()
                         .id("lobby-topic-text")
