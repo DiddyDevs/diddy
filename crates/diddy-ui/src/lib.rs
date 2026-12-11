@@ -24,6 +24,7 @@ pub mod message_model;
 pub mod profile_model;
 pub mod rail;
 pub mod rich_text;
+pub mod search_model;
 pub mod send_later_model;
 mod sender_model;
 pub mod settings;
@@ -71,6 +72,21 @@ pub fn init(
     theme::init(cx);
     components::init(cx);
     views::bind_composer_keys(cx);
+    cx.bind_keys(key_bindings());
+    // With nothing focused, a key goes to the window's outermost element
+    // only, which is not the one with the root's action listeners.
+    cx.on_action(|_: &views::ToggleQuickSearch, cx| {
+        let window = cx
+            .active_window()
+            .or_else(|| cx.windows().first().copied())
+            .and_then(|window| window.downcast::<views::DiddyRoot>());
+        if let Some(window) = window {
+            // The window is busy with this key event until it returns.
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |root, window, cx| root.toggle_quick_search(window, cx));
+            });
+        }
+    });
     apply_settings_to_core(&core, &settings::current(cx));
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
@@ -93,6 +109,22 @@ pub fn init(
     desktop::init(cx);
     idle::init(cx);
     leave_call_on_quit(cx);
+}
+
+/// The app's own shortcuts. GPUI's `secondary-` modifier only parses with an
+/// explicit OS, so the platform modifier is spelled out here.
+fn key_bindings() -> Vec<gpui::KeyBinding> {
+    // Anywhere in the app, like the previous client's Mod+K.
+    let quick_search = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    vec![gpui::KeyBinding::new(
+        quick_search,
+        views::ToggleQuickSearch,
+        None,
+    )]
 }
 
 /// Removes our call membership right away on quit instead of letting it expire.
@@ -152,5 +184,25 @@ pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::setting
 fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {
     if let Some(audio) = cx.try_global::<audio::Audio>() {
         audio.player.set_config(audio::config_for(settings));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_bindings_parse() {
+        // `KeyBinding::new` panics on a keystroke GPUI cannot parse.
+        let bindings = key_bindings();
+        assert_eq!(bindings.len(), 1);
+        let keystroke = &bindings[0].keystrokes()[0];
+        assert_eq!(keystroke.key(), "k");
+        let modifiers = keystroke.modifiers();
+        if cfg!(target_os = "macos") {
+            assert!(modifiers.platform && !modifiers.control);
+        } else {
+            assert!(modifiers.control && !modifiers.platform);
+        }
     }
 }

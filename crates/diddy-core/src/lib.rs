@@ -124,7 +124,7 @@ pub use room_settings::{
 pub use scheduled::{
     Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledMention, ScheduledReply, ScheduledRow,
 };
-pub use search::{SearchHit, SearchResults};
+pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
 pub use senders::{PowerTag, RoomSenders};
 pub use service::{
     BackgroundAccount, Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest,
