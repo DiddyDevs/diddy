@@ -9,6 +9,7 @@ pub mod bot_commands;
 mod call;
 mod call_permissions;
 pub mod child_order;
+pub mod closed_dms;
 pub mod create_options;
 pub mod create_space;
 pub mod diddy_rooms;

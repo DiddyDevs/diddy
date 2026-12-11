@@ -75,6 +75,8 @@ pub(crate) async fn load(
                 room.room_type().map(|kind| kind.to_string()).as_deref(),
             ),
             is_favourite: room.is_favourite(),
+            // Set by the core, which keeps the closed direct chats.
+            is_closed: false,
         });
     }
 

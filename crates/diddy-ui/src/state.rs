@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 use diddy_core::accounts::keep_in_background;
 use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
-    ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
-    InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary,
-    RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, UserProfile,
-    VerificationFlow, VerificationStage,
+    ConnectionProfile, Core, CoreEvent, CoreFuture, EncryptionStatus, IncomingCall,
+    IncomingCallKind, InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings,
+    RoomSummary, RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence,
+    UserProfile, VerificationFlow, VerificationStage,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task};
@@ -859,10 +859,49 @@ impl AppState {
         {
             self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
         }
+        self.reopen_if_closed(&room_id, cx);
         self.selected_room = Some(room_id);
         self.page = None;
         self.update_focused_room();
         cx.notify();
+    }
+
+    /// "Close DM" (#501): takes a direct chat off the list at once, without
+    /// leaving it, and stops showing it. The returned request keeps it
+    /// closed on all of the user's devices; the next room list from the core
+    /// corrects this one if it fails.
+    pub fn close_dm(&mut self, room_id: String, cx: &mut Context<Self>) -> CoreFuture<()> {
+        if let Some(room) = self.rooms.iter_mut().find(|room| room.id == room_id) {
+            room.is_closed = true;
+        }
+        let shown = RailView::Room(room_id.clone());
+        self.rail_views.retain(|_, view| *view != shown);
+        if self.selected_room.as_ref() == Some(&room_id) {
+            self.selected_room = None;
+            self.update_focused_room();
+        }
+        cx.notify();
+        self.core.close_dm(room_id)
+    }
+
+    /// Opening a closed direct chat puts it back on the list, with its
+    /// history, as a new message would.
+    fn reopen_if_closed(&mut self, room_id: &str, cx: &mut Context<Self>) {
+        let Some(room) = self
+            .rooms
+            .iter_mut()
+            .find(|room| room.id == room_id && room.is_closed)
+        else {
+            return;
+        };
+        room.is_closed = false;
+        let request = self.core.reopen_dm(room_id.to_owned());
+        cx.background_spawn(async move {
+            if let Err(err) = request.await {
+                tracing::warn!("opening a closed direct chat again failed: {err:#}");
+            }
+        })
+        .detach();
     }
 
     /// Selects `room_id` and has the timeline scroll to `event_id` and

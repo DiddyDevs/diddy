@@ -679,6 +679,7 @@ mod tests {
             is_public: false,
             is_favourite: false,
             is_call_room: false,
+            is_closed: false,
         }
     }
 
