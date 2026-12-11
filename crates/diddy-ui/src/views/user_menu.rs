@@ -1,13 +1,13 @@
 //! The right-click menu of a person, as the previous client draws it
 //! (`components/CallUserMenu.tsx`): their name, then Profile and Message,
 //! then Copy Name and Copy User ID. Opened from the member panel and the call
-//! tiles; the volume row of calls comes with #88.
+//! tiles, where the name is followed by the person's volume (#88).
 
 use diddy_core::UserRef;
 use gpui::prelude::*;
-use gpui::{App, ClipboardItem, Pixels, Point, Window, div, px};
+use gpui::{AnyElement, App, ClipboardItem, Pixels, Point, Window, div, px};
 
-use crate::components::ContextMenu;
+use crate::components::{ContextMenu, v_flex};
 use crate::rail::RailSelection;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size};
@@ -52,11 +52,14 @@ pub fn user_menu_items(is_me: bool) -> Vec<UserMenuItem> {
     items
 }
 
-/// The menu for `user` at `position`. `on_profile` opens their profile card
-/// wherever the caller shows it; Message opens the direct chat with them.
+/// The menu for `user` at `position`. `volume` goes under their name, split
+/// from it by a hairline (the call's volume slider). `on_profile` opens their
+/// profile card wherever the caller shows it; Message opens the direct chat
+/// with them.
 pub fn user_menu(
     position: Point<Pixels>,
     user: UserRef,
+    volume: Option<AnyElement>,
     cx: &App,
     on_profile: impl Fn(&mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
@@ -73,6 +76,11 @@ pub fn user_menu(
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.foreground)
         .child(user.name.clone());
+    let header = v_flex().child(header).children(volume.map(|volume| {
+        v_flex()
+            .child(div().my(px(4.)).h(px(1.)).bg(theme.border))
+            .child(volume)
+    }));
     let on_profile = std::rc::Rc::new(on_profile);
     let mut menu = ContextMenu::new(position, on_dismiss).header(header);
     for item in user_menu_items(is_me) {

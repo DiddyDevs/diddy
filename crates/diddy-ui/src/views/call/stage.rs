@@ -7,14 +7,17 @@ use std::sync::Arc;
 use diddy_core::{CallSessionView, CallStatus, UserRef, VideoSource};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, BoxShadow, FontWeight, ImageSource, MouseButton, MouseDownEvent, ObjectFit,
-    RenderImage, Window, div, img, point, px, rgb, rgba,
+    AnyElement, BoxShadow, DispatchPhase, FontWeight, ImageSource, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ObjectFit, Pixels, RenderImage, Window, canvas, div, img, point, px, relative,
+    rgb, rgba,
 };
 
 use super::widgets::shadow;
-use super::{CallView, CallViewEvent};
+use super::{CallView, CallViewEvent, run_command};
+use crate::audio_model::seek_fraction;
+use crate::call_volume_model::MemberVolume;
 use crate::components::ContextMenu;
-use crate::components::{Avatar, h_flex, icon, v_flex};
+use crate::components::{Avatar, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
 use crate::views::user_menu::user_menu;
@@ -127,14 +130,18 @@ impl CallView {
         tiles
     }
 
-    /// The right-click menu of the person whose tile was right-clicked.
+    /// The right-click menu of the person whose tile was right-clicked, with
+    /// their volume for everybody but us.
     pub(super) fn participant_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let (position, user) = self.user_menu.clone()?;
+        let (position, user, member_id) = self.user_menu.clone()?;
+        let is_me = self.state.read(cx).own_user_id() == Some(user.id.as_str());
+        let volume = (!is_me).then(|| self.volume_row(&member_id, cx));
         let (profile_view, dismiss_view) = (cx.weak_entity(), cx.weak_entity());
         let profile_user = user.clone();
         Some(user_menu(
             position,
             user,
+            volume,
             cx,
             move |_, cx| {
                 let user = profile_user.clone();
@@ -157,15 +164,179 @@ impl CallView {
         ))
     }
 
+    /// Changes how loud `member_id` plays for us and tells the call.
+    fn change_volume(
+        &mut self,
+        member_id: &str,
+        change: impl FnOnce(MemberVolume) -> MemberVolume,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.volumes.get(member_id).copied().unwrap_or_default();
+        let after = change(before);
+        if after == before {
+            return;
+        }
+        self.volumes.insert(member_id.to_owned(), after);
+        if after.effective() != before.effective() {
+            let member_id = member_id.to_owned();
+            let state = self.state.clone();
+            run_command(&state, cx, move |core| {
+                core.set_call_participant_volume(member_id, false, after.effective())
+            });
+        }
+        cx.notify();
+    }
+
+    /// "Volume" with the level, the "Mute for me" button and the slider, like
+    /// the previous client's `StreamVolume` block.
+    fn volume_row(&self, member_id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let volume = self.volumes.get(member_id).copied().unwrap_or_default();
+        let silent = volume.is_silent();
+        let (mute_member, slide_member) = (member_id.to_owned(), member_id.to_owned());
+        let view = cx.weak_entity();
+        let (hover, muted_bg) = (theme.list_hover, theme.danger.opacity(0.12));
+        let mute = div()
+            .id("call-volume-mute")
+            .flex_none()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(silent, |el| el.bg(muted_bg))
+            .hover(move |el| el.bg(hover))
+            .tooltip(move |_, cx| Tooltip::text(volume.mute_button_label(), cx))
+            .child(
+                icon(
+                    if silent {
+                        Icon::VolumeMute
+                    } else {
+                        Icon::VolumeHigh
+                    },
+                    px(16.),
+                )
+                .color(if silent {
+                    theme.danger
+                } else {
+                    theme.foreground
+                }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.change_volume(&mute_member, MemberVolume::toggled, cx);
+            }));
+        let fill = volume.effective();
+        let track = div()
+            .relative()
+            .w_full()
+            .h(px(4.))
+            .rounded(px(2.))
+            .bg(theme.border)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .h_full()
+                    .w(relative(fill))
+                    .rounded(px(2.))
+                    .bg(theme.primary),
+            );
+        let slider = div()
+            .id("call-volume-slider")
+            .relative()
+            .flex_1()
+            .min_w(px(120.))
+            .h(px(16.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(track)
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |bounds, _, window, _| {
+                        let at = move |x: Pixels| {
+                            seek_fraction(x.into(), bounds.left().into(), bounds.size.width.into())
+                        };
+                        let (down_view, down_member) = (view.clone(), slide_member.clone());
+                        window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble
+                                && event.button == MouseButton::Left
+                                && bounds.contains(&event.position)
+                            {
+                                let level = at(event.position.x);
+                                down_view
+                                    .update(cx, |this, cx| {
+                                        this.change_volume(
+                                            &down_member,
+                                            |v| v.with_level(level),
+                                            cx,
+                                        )
+                                    })
+                                    .ok();
+                            }
+                        });
+                        let (drag_view, drag_member) = (view.clone(), slide_member.clone());
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Bubble
+                                && event.pressed_button == Some(MouseButton::Left)
+                                && bounds.contains(&event.position)
+                            {
+                                let level = at(event.position.x);
+                                drag_view
+                                    .update(cx, |this, cx| {
+                                        this.change_volume(
+                                            &drag_member,
+                                            |v| v.with_level(level),
+                                            cx,
+                                        )
+                                    })
+                                    .ok();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        v_flex()
+            .gap(px(4.))
+            .px(px(8.))
+            .pb(px(4.))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(div().text_size(px(font_size::BODY)).child("Volume"))
+                    .child(
+                        div()
+                            .text_size(px(font_size::CAPTION))
+                            .text_color(theme.muted_foreground)
+                            .child(volume.label()),
+                    ),
+            )
+            .child(h_flex().gap(px(8.)).child(mute).child(slider))
+            .into_any_element()
+    }
+
     fn tile(&self, tile: Tile, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let key = tile.key.clone();
         // People have a menu; streams and the person still being called do not.
-        let menu_user = (!tile.share && !tile.waiting).then(|| UserRef {
-            id: tile.user_id.clone(),
-            name: tile.name.clone(),
-            avatar_url: tile.avatar_url.clone(),
-        });
+        let menu_user = (!tile.share && !tile.waiting)
+            .then(|| key.strip_prefix("p:"))
+            .flatten()
+            .map(|member_id| {
+                let user = UserRef {
+                    id: tile.user_id.clone(),
+                    name: tile.name.clone(),
+                    avatar_url: tile.avatar_url.clone(),
+                };
+                (user, member_id.to_owned())
+            });
         let bg = if tile.share {
             theme.window.blend(gpui::black().opacity(0.55))
         } else {
@@ -306,11 +477,11 @@ impl CallView {
                 };
                 cx.notify();
             }))
-            .when_some(menu_user, |el, user| {
+            .when_some(menu_user, |el, (user, member_id)| {
                 el.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.user_menu = Some((event.position, user.clone()));
+                        this.user_menu = Some((event.position, user.clone(), member_id.clone()));
                         cx.stop_propagation();
                         cx.notify();
                     }),

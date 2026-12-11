@@ -291,6 +291,7 @@ impl MemberPanel {
                 user_menu(
                     *position,
                     user.clone(),
+                    None,
                     cx,
                     move |_, cx| {
                         let user = profile_user.clone();
