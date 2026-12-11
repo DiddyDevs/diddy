@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use diddy_core::settings::CallDeviceKind;
-use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary};
+use diddy_core::{Presence, RoomSummary, SessionState};
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
@@ -671,21 +671,34 @@ impl Sidebar {
             RailSelection::Home => self.render_left_rooms(cx),
             _ => Vec::new(),
         };
+        let root = match &selection {
+            RailSelection::Space(id) => id.as_str(),
+            _ => "",
+        };
         let rows: Vec<_> = entries
             .iter()
-            .map(|entry| match entry {
-                ListEntry::Room { room, depth } => {
+            .enumerate()
+            .map(|(index, entry)| match entry {
+                ListEntry::Room { room } => {
                     let active = selected.as_deref() == Some(room.id.as_str());
-                    self.render_room_item(room, *depth, active, cx)
-                        .into_any_element()
+                    self.render_room_item(room, active, cx).into_any_element()
                 }
+                // As in the previous client, a category below another one is
+                // set 16 px apart from it.
                 ListEntry::Header {
                     space,
-                    depth,
                     category,
                     collapsed,
-                } => self
-                    .render_space_header(space, *depth, category, *collapsed, &theme, cx)
+                } => v_flex()
+                    .flex_none()
+                    .when(index > 0, |el| el.pt(px(16.)))
+                    .child(self.render_space_header(
+                        rail::category_title(space, root),
+                        category,
+                        *collapsed,
+                        &theme,
+                        cx,
+                    ))
                     .into_any_element(),
             })
             .collect();
@@ -749,7 +762,7 @@ impl Sidebar {
                     ))
                     .children(favourites.iter().map(|room| {
                         let active = selected.as_deref() == Some(room.id.as_str());
-                        self.render_room_item(room, 0, active, cx)
+                        self.render_room_item(room, active, cx)
                     }))
                 })
                 .when(shows_rooms, |el| {
@@ -780,7 +793,7 @@ impl Sidebar {
                 ))
                 .children(direct.into_iter().map(|room| {
                     let active = selected.as_deref() == Some(room.id.as_str());
-                    self.render_room_item(room, 0, active, cx)
+                    self.render_room_item(room, active, cx)
                 }))
         });
 
@@ -989,11 +1002,11 @@ impl Sidebar {
             .child(v_flex().gap(px(8.)).children(buttons))
     }
 
-    /// A sub-space as a category; nested ones move in like their rooms.
+    /// A category of a space's room list: its own rooms or a sub-space, all
+    /// at the same level like the previous client.
     fn render_space_header(
         &self,
-        space: &SpaceSummary,
-        depth: usize,
+        title: &str,
         category: &str,
         collapsed: bool,
         theme: &Theme,
@@ -1002,9 +1015,9 @@ impl Sidebar {
         let toggle = category.to_owned();
         self.category_header(
             format!("space-{category}").into(),
-            space.name.clone().into(),
+            SharedString::from(title.to_owned()),
             collapsed,
-            depth as f32 * 12.,
+            0.,
             theme,
             cx.listener(move |this, _, _, cx| this.toggle_category(&toggle, cx)),
         )
@@ -1019,7 +1032,6 @@ impl Sidebar {
     fn render_room_item(
         &self,
         room: &RoomSummary,
-        depth: usize,
         active: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1087,7 +1099,7 @@ impl Sidebar {
             .id(ElementId::Name(SharedString::from(room.id.clone())))
             .h(px(36.))
             .flex_none()
-            .pl(px(8. + depth as f32 * 12.))
+            .pl(px(8.))
             .pr(px(12.))
             .gap(px(8.))
             .rounded(radius::ROW)
