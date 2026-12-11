@@ -9,7 +9,7 @@ use diddy_core::{
     ConnectionProfile, Core, CoreEvent, CoreFuture, EncryptionStatus, IncomingCall,
     IncomingCallKind, InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings,
     RoomSummary, RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence,
-    UserProfile, VerificationFlow, VerificationStage,
+    UserProfile, VerificationFlow,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task};
@@ -1467,8 +1467,9 @@ impl AppState {
                 if self.dismissed_verifications.contains(&flow.flow_id) {
                     return;
                 }
-                // Declining or aborting needs no further dialog.
-                if matches!(flow.stage, VerificationStage::Cancelled { by_us: true, .. }) {
+                // Declining, aborting or a request taken by another session
+                // needs no further dialog; a mismatch or timeout does.
+                if flow.stage.is_quiet_end() {
                     self.dismiss_verification(&flow.flow_id, cx);
                     return;
                 }
