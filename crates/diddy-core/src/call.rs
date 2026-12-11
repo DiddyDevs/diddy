@@ -226,7 +226,7 @@ impl Core {
         if let Some(call) = self.calls().current()
             && let Err(err) = call.set_voice_settings(voice)
         {
-            debug!("changing the microphone processing failed: {err:#}");
+            tracing::debug!("changing the microphone processing failed: {err:#}");
         }
     }
 
