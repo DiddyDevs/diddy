@@ -441,6 +441,7 @@ impl CallView {
                 el.child(
                     Avatar::new(tile.name.clone())
                         .seed(tile.user_id.clone())
+                        .place(crate::avatar_motion_model::AvatarPlace::Calls)
                         .image(tile.avatar_url.clone())
                         .size(px(if small { 52. } else { 104. })),
                 )
@@ -580,6 +581,7 @@ impl CallView {
                     .child(
                         Avatar::new(person.name.clone())
                             .seed(user_id)
+                            .place(crate::avatar_motion_model::AvatarPlace::Calls)
                             .image(person.avatar_url)
                             .size(px(28.)),
                     )

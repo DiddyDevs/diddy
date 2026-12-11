@@ -146,6 +146,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
                 .or_else(|| data.fallback_avatar.map(str::to_owned));
             let mut avatar = Avatar::new(name.clone())
                 .seed(data.user_id.to_owned())
+                .place(crate::avatar_motion_model::AvatarPlace::ProfileCard)
                 .image(url)
                 .size(px(avatar_size));
             if let Some(presence) = data.presence {

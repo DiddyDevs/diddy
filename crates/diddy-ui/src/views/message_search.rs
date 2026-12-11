@@ -438,6 +438,7 @@ impl MessageSearchView {
                             .child(
                                 Avatar::new(hit.sender_name.clone())
                                     .seed(hit.sender_id.clone())
+                                    .place(crate::avatar_motion_model::AvatarPlace::Chat)
                                     .image(
                                         state
                                             .profile(&hit.sender_id)

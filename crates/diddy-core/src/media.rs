@@ -86,6 +86,31 @@ impl Core {
             )),
         )
     }
+
+    /// [`Core::fetch_thumbnail`], but moving where the picture does: a GIF or
+    /// animated WebP comes back animated from servers that support it
+    /// (Matrix 1.11, `animated=true`), a still one from the others.
+    pub fn fetch_animated_thumbnail(
+        &self,
+        mxc_uri: String,
+        width: u32,
+        height: u32,
+    ) -> CoreFuture<Arc<Vec<u8>>> {
+        let width = rounded_thumbnail_size(width);
+        let height = rounded_thumbnail_size(height);
+        let mut settings = MediaThumbnailSettings::with_method(
+            Method::Crop,
+            UInt::new(u64::from(width)).unwrap_or(UInt::MAX),
+            UInt::new(u64::from(height)).unwrap_or(UInt::MAX),
+        );
+        settings.animated = true;
+        self.fetch_cached(
+            mxc_uri,
+            format!("thumb:{width}x{height}:animated"),
+            MediaFormat::Thumbnail(settings),
+        )
+    }
+
     /// Fetches a downscaled copy that keeps the aspect ratio, for wide
     /// pictures such as profile banners. Not rounded like square thumbnails;
     /// pass one of the sizes servers pre-generate (e.g. 800x600).

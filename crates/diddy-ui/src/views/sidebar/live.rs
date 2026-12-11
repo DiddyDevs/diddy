@@ -184,6 +184,7 @@ impl Sidebar {
             .child(
                 Avatar::new(user.name.clone())
                     .seed(user.id.clone())
+                    .place(crate::avatar_motion_model::AvatarPlace::Calls)
                     .image(user.avatar_url.clone())
                     .person()
                     .size(px(24.)),

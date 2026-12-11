@@ -74,6 +74,28 @@ impl ScheduledState {
     pub(super) fn clear(&self) {
         *self.data() = Data::default();
     }
+
+    /// What the server was found to support, if it has been asked. One lock
+    /// for both fields: the mutex is not reentrant, and a second lock on the
+    /// same thread blocks it for good.
+    fn known_support(&self) -> Option<ServerSupport> {
+        let data = self.data();
+        data.support
+            .map(|support| with_learned_limit(support, data.learned_max_delay_ms))
+    }
+
+    /// Remembers what the server answered and returns it with the limit a
+    /// refusal has named, if the answer has none.
+    fn remember_support(&self, support: ServerSupport) -> ServerSupport {
+        let mut data = self.data();
+        data.support = Some(support);
+        with_learned_limit(support, data.learned_max_delay_ms)
+    }
+}
+
+fn with_learned_limit(mut support: ServerSupport, learned: Option<u64>) -> ServerSupport {
+    support.max_delay_ms = support.max_delay_ms.or(learned);
+    support
 }
 
 /// What the dialog shows before anything is scheduled.
@@ -157,8 +179,8 @@ impl Core {
     /// Whether the homeserver has delayed events and how far ahead it lets
     /// them be, asked once. A failed question is not remembered.
     async fn server_support(&self, client: &Client) -> ServerSupport {
-        if let Some(support) = self.inner.scheduled.data().support {
-            return self.with_learned_limit(support);
+        if let Some(support) = self.inner.scheduled.known_support() {
+            return support;
         }
         let Ok(features) = client.unstable_features().await else {
             return ServerSupport::default();
@@ -174,19 +196,10 @@ impl Core {
             }
             max_delay_ms = max_delay_from_capabilities(&Value::Object(named));
         }
-        let support = ServerSupport {
+        self.inner.scheduled.remember_support(ServerSupport {
             supported,
             max_delay_ms,
-        };
-        self.inner.scheduled.data().support = Some(support);
-        self.with_learned_limit(support)
-    }
-
-    fn with_learned_limit(&self, mut support: ServerSupport) -> ServerSupport {
-        if support.max_delay_ms.is_none() {
-            support.max_delay_ms = self.inner.scheduled.data().learned_max_delay_ms;
-        }
-        support
+        })
     }
 
     /// Which way a message for `room_id` at `send_at_ms` would take, for the
@@ -599,5 +612,43 @@ fn error_body(err: &matrix_sdk::Error) -> Option<Value> {
         ErrorBody::Standard(body) => serde_json::to_value(body).ok(),
         ErrorBody::Json(value) => Some(value.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asked a second time, this used to lock the mutex twice and hang every
+    /// worker of the runtime that came to the scheduled messages.
+    #[test]
+    fn known_support_can_be_asked_again_and_again() {
+        let state = ScheduledState::default();
+        assert_eq!(state.known_support(), None);
+        // A server that names no limit, the usual case.
+        let unlimited = ServerSupport {
+            supported: false,
+            max_delay_ms: None,
+        };
+        assert_eq!(state.remember_support(unlimited), unlimited);
+        assert_eq!(state.known_support(), Some(unlimited));
+        assert_eq!(state.known_support(), Some(unlimited));
+    }
+
+    #[test]
+    fn a_limit_learned_from_a_refusal_fills_in_a_missing_one() {
+        let state = ScheduledState::default();
+        state.data().learned_max_delay_ms = Some(1000);
+        let support = |max_delay_ms| ServerSupport {
+            supported: true,
+            max_delay_ms,
+        };
+        assert_eq!(state.remember_support(support(None)), support(Some(1000)));
+        assert_eq!(state.known_support(), Some(support(Some(1000))));
+        // What the server states wins.
+        assert_eq!(
+            state.remember_support(support(Some(5000))),
+            support(Some(5000))
+        );
     }
 }
