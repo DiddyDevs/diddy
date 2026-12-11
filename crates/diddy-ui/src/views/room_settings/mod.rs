@@ -52,6 +52,8 @@ impl RoomSettingsDialog {
             }
         })
         .detach();
+        // The notification mode comes with the room list.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
 
         let general = general::GeneralState::new(window, cx);
         // The sheet takes the keyboard, so Escape closes it.
@@ -59,7 +61,7 @@ impl RoomSettingsDialog {
         focus.focus(window, cx);
 
         let watch = state.read(cx).core().watch_room_settings(room_id.clone());
-        Self {
+        let mut this = Self {
             state,
             room_id,
             settings: None,
@@ -69,7 +71,9 @@ impl RoomSettingsDialog {
             error: None,
             general,
             _watch: watch,
-        }
+        };
+        this.load_directory_listing(cx);
+        this
     }
 
     pub fn room_id(&self) -> &str {
@@ -85,6 +89,17 @@ impl RoomSettingsDialog {
     }
 
     fn change(&mut self, change: RoomChange, cx: &mut Context<Self>) {
+        self.change_then(change, |_| {}, cx);
+    }
+
+    /// Like [`Self::change`], with something to do once the server took it,
+    /// for values that do not come back with sync.
+    fn change_then(
+        &mut self,
+        change: RoomChange,
+        done: impl FnOnce(&mut Self) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy.is_some() {
             return;
         }
@@ -100,9 +115,12 @@ impl RoomSettingsDialog {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.busy = None;
-                if let Err(err) = result {
-                    this.general.change_failed(setting);
-                    this.error = Some(format!("{err:#}").into());
+                match result {
+                    Ok(()) => done(this),
+                    Err(err) => {
+                        this.general.change_failed(setting);
+                        this.error = Some(format!("{err:#}").into());
+                    }
                 }
                 cx.notify();
             })

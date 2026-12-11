@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
     OwnedRoomAliasId, RoomAliasId, RoomId, UInt, UserId,
-    api::client::state::get_state_event_for_key,
+    api::client::{room::Visibility, state::get_state_event_for_key},
     events::{
         StateEventType,
         room::{
@@ -40,10 +40,12 @@ pub enum RoomSetting {
     HistoryVisibility,
     /// Whether everybody may start and join calls, part of the power levels.
     Calls,
+    /// Whether the server's public room directory lists the room.
+    Directory,
 }
 
 impl RoomSetting {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Name,
         Self::Topic,
         Self::Avatar,
@@ -52,15 +54,18 @@ impl RoomSetting {
         Self::JoinRule,
         Self::HistoryVisibility,
         Self::Calls,
+        Self::Directory,
     ];
 
     /// The state event a change sends, which is what power levels govern.
+    /// The directory is not room state; like the previous client, whoever
+    /// may set the address may list the room.
     fn state_event(self) -> StateEventType {
         match self {
             Self::Name => StateEventType::RoomName,
             Self::Topic => StateEventType::RoomTopic,
             Self::Avatar => StateEventType::RoomAvatar,
-            Self::CanonicalAlias => StateEventType::RoomCanonicalAlias,
+            Self::CanonicalAlias | Self::Directory => StateEventType::RoomCanonicalAlias,
             Self::Encryption => StateEventType::RoomEncryption,
             Self::JoinRule => StateEventType::RoomJoinRules,
             Self::HistoryVisibility => StateEventType::RoomHistoryVisibility,
@@ -79,6 +84,7 @@ impl RoomSetting {
             Self::JoinRule => "change who can join",
             Self::HistoryVisibility => "change who can read the history",
             Self::Calls => "change who can call",
+            Self::Directory => "change the directory listing",
         }
     }
 }
@@ -166,6 +172,23 @@ impl JoinRuleSetting {
     }
 }
 
+/// Only a room that strangers can join, or ask to join, belongs in the
+/// public directory.
+fn can_list_in_directory(rule: Option<&JoinRule>) -> bool {
+    matches!(
+        rule,
+        Some(JoinRule::Public | JoinRule::Knock | JoinRule::KnockRestricted(_))
+    )
+}
+
+fn visibility_for(listed: bool) -> Visibility {
+    if listed {
+        Visibility::Public
+    } else {
+        Visibility::Private
+    }
+}
+
 /// Which messages newcomers can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistorySetting {
@@ -221,6 +244,8 @@ pub struct RoomSettings {
     pub join_rule: JoinRuleSetting,
     /// Whether the room's version supports asking to join.
     pub knock_supported: bool,
+    /// Whether the join rule lets the room be published in the directory.
+    pub listable: bool,
     pub history: HistorySetting,
     /// Whether members without any special level can start and join calls.
     pub everybody_may_call: bool,
@@ -244,6 +269,8 @@ pub enum RoomChange {
     History(HistorySetting),
     /// Let everybody call, or go back to the room's defaults.
     EverybodyMayCall(bool),
+    /// List the room in the server's public directory, or take it out.
+    Directory(bool),
 }
 
 impl RoomChange {
@@ -257,6 +284,7 @@ impl RoomChange {
             Self::JoinRule(_) => RoomSetting::JoinRule,
             Self::History(_) => RoomSetting::HistoryVisibility,
             Self::EverybodyMayCall(_) => RoomSetting::Calls,
+            Self::Directory(_) => RoomSetting::Directory,
         }
     }
 }
@@ -334,6 +362,7 @@ async fn load(room: &Room) -> RoomSettings {
             .room_version_rules_or_default()
             .authorization
             .knocking,
+        listable: can_list_in_directory(room.join_rule().as_ref()),
         history: HistorySetting::from_sdk(&room.history_visibility_or_default()),
         everybody_may_call: everybody_may_call(&levels),
         access: settings_access(&levels, room.own_user_id()),
@@ -448,6 +477,22 @@ impl Core {
         }
     }
 
+    /// Whether the server's public room directory lists the room. Not part
+    /// of the room's state, so it is asked for and does not come with sync.
+    pub fn directory_listing(&self, room_id: String) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = joined_room(&client, &room_id)?;
+            let visibility = room
+                .privacy_settings()
+                .get_room_visibility()
+                .await
+                .context("Could not read the directory listing.")?;
+            Ok(visibility == Visibility::Public)
+        })
+    }
+
     /// Applies one change. The new value arrives with the next sync.
     pub fn change_room(&self, room_id: String, change: RoomChange) -> CoreFuture<()> {
         let core = self.clone();
@@ -502,6 +547,12 @@ impl Core {
                 }
                 RoomChange::EverybodyMayCall(allow) => {
                     set_everybody_may_call(&client, &room, allow).await?;
+                }
+                RoomChange::Directory(listed) => {
+                    room.privacy_settings()
+                        .update_room_visibility(visibility_for(listed))
+                        .await
+                        .context(failed)?;
                 }
             }
             Ok(())
@@ -566,6 +617,7 @@ mod tests {
                 RoomSetting::CanonicalAlias,
                 RoomSetting::HistoryVisibility,
                 RoomSetting::Calls,
+                RoomSetting::Directory,
             ]
         );
         assert_eq!(
@@ -580,8 +632,46 @@ mod tests {
         for open in RoomSetting::ALL {
             let mut levels = levels();
             levels.events.insert(open.state_event().into(), int!(0));
-            assert_eq!(allowed(&settings_access(&levels, me)), [open]);
+            let sharing: Vec<RoomSetting> = RoomSetting::ALL
+                .into_iter()
+                .filter(|setting| setting.state_event() == open.state_event())
+                .collect();
+            assert_eq!(allowed(&settings_access(&levels, me)), sharing);
         }
+    }
+
+    #[test]
+    fn whoever_may_set_the_address_may_list_the_room() {
+        let me = user_id!("@me:example.org");
+        let mut levels = levels();
+        levels
+            .events
+            .insert(StateEventType::RoomCanonicalAlias.into(), int!(0));
+        assert_eq!(
+            allowed(&settings_access(&levels, me)),
+            [RoomSetting::CanonicalAlias, RoomSetting::Directory]
+        );
+    }
+
+    #[test]
+    fn only_rooms_strangers_can_reach_may_be_listed() {
+        use matrix_sdk::ruma::events::room::join_rules::Restricted;
+        for rule in [
+            JoinRule::Public,
+            JoinRule::Knock,
+            JoinRule::KnockRestricted(Restricted::new(Vec::new())),
+        ] {
+            assert!(can_list_in_directory(Some(&rule)), "{rule:?}");
+        }
+        for rule in [
+            JoinRule::Invite,
+            JoinRule::Restricted(Restricted::new(Vec::new())),
+        ] {
+            assert!(!can_list_in_directory(Some(&rule)), "{rule:?}");
+        }
+        assert!(!can_list_in_directory(None));
+        assert_eq!(visibility_for(true), Visibility::Public);
+        assert_eq!(visibility_for(false), Visibility::Private);
     }
 
     #[test]
