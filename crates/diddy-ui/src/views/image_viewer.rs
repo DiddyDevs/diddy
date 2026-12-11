@@ -115,6 +115,14 @@ impl ImageViewer {
 
 /// A round 32 px icon button on the dark material.
 fn control(id: &'static str, glyph: Icon, active: bool) -> Stateful<gpui::Div> {
+    round_button(id, glyph)
+        .when(active, |el| el.bg(hsla(0., 0., 1., 0.14)))
+        .hover(|el| el.bg(hsla(0., 0., 1., 0.14)))
+}
+
+/// [`control`] without a hover style, which GPUI lets an element have only
+/// once.
+fn round_button(id: &'static str, glyph: Icon) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .size(px(32.))
@@ -125,8 +133,6 @@ fn control(id: &'static str, glyph: Icon, active: bool) -> Stateful<gpui::Div> {
         .rounded_full()
         .text_color(ON_DARK)
         .cursor_pointer()
-        .when(active, |el| el.bg(hsla(0., 0., 1., 0.14)))
-        .hover(|el| el.bg(hsla(0., 0., 1., 0.14)))
         .child(icon(glyph, px(16.)))
 }
 
@@ -295,7 +301,7 @@ impl Render for ImageViewer {
                         gpui::linear_color_stop(hsla(0., 0., 0., 0.), 1.),
                     ))
                     .child(
-                        control("viewer-close", Icon::Cross, false)
+                        round_button("viewer-close", Icon::Cross)
                             .size(px(36.))
                             .bg(hsla(0., 0., 0.12, 0.6))
                             .hover(|el| el.bg(hsla(0., 0., 0.24, 0.8)))
