@@ -106,14 +106,13 @@ pub fn card_theme(profile: Option<&UserProfile>, cx: &App) -> Theme {
     }
 }
 
-/// The card's surface colour: translucent when the owner chose glass.
-pub fn card_surface(profile: Option<&UserProfile>, theme: &Theme) -> Hsla {
-    let glass = card_layout(profile.and_then(|p| p.diddy.as_ref())).glass;
-    if glass {
-        theme.popover.opacity(0.7)
-    } else {
-        theme.popover
-    }
+/// The card's surface colour, solid even when the owner chose glass: the
+/// previous client draws glass at 70 % with a backdrop blur, and GPUI cannot
+/// blur what lies behind an element, so without it the timeline reads
+/// through the card. The `glass` flag stays in the profile for clients that
+/// can blur.
+pub fn card_surface(theme: &Theme) -> Hsla {
+    theme.popover
 }
 
 /// The card without the surface around it.
@@ -201,7 +200,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
         .flex_none()
         .p(px(AVATAR_RING))
         .rounded_full()
-        .bg(card_surface(data.profile, &theme))
+        .bg(card_surface(&theme))
         .child(avatar)
         .when_some(parts.on_avatar, |el, on_avatar| {
             el.cursor_pointer()
@@ -855,7 +854,7 @@ impl Render for ProfileCard {
             )
         };
         let card_theme = card_theme(profile.as_deref(), cx);
-        let surface = card_surface(profile.as_deref(), &card_theme);
+        let surface = card_surface(&card_theme);
         let settings = card_layout(profile.as_deref().and_then(|p| p.diddy.as_ref()));
         let layout = shown_layout(&settings, self.large);
         let show = meta_chips(layout, &visible_modules(&settings, layout));
