@@ -1,38 +1,45 @@
 //! Replies, edits, deletions and the thread panel as seen from the
 //! workspace, which owns the room composer and the dialogs.
 
-use diddy_core::{EventItem, Outgoing, RoomPermissions, quote_snippet};
+use diddy_core::{EventItem, Outgoing, RoomPermissions};
 use gpui::prelude::*;
-use gpui::{AnyElement, Entity, Focusable, Window, div};
+use gpui::{AnyElement, Entity, Focusable, FontWeight, Window, div};
 
 use super::Workspace;
 use crate::components::{Button, InputEvent, Modal, TextInput, v_flex};
 use crate::emoji;
-use crate::message_model::{ComposerMode, message_text, outgoing_text, preview_text};
+use crate::message_model::{ComposerMode, outgoing_text};
 use crate::theme::ActiveTheme as _;
 use crate::views::media_message::OpenViewer;
 use crate::views::message_actions::{self as bars, MessageIntent};
+use crate::views::message_dialogs::{
+    DELETE_FAILED, DELETE_TITLE, DELETE_WARNING, delete_button_label,
+};
 use crate::views::thread_list::ThreadList;
 use crate::views::thread_panel::{ThreadPanel, ThreadPanelEvent};
 
 /// A message the user is about to delete, waiting for confirmation.
 pub(super) struct PendingDelete {
     event_id: String,
-    /// Shown in the dialog so the user sees what goes.
-    preview: String,
     thread_root: Option<String>,
     reason: Entity<TextInput>,
+    /// The request is in flight: the button says "Deleting...".
+    deleting: bool,
+    /// The last attempt failed; the dialog stays open to try again.
+    failed: bool,
 }
 
 #[derive(Default)]
 pub(super) struct MessageUi {
-    mode: ComposerMode,
+    pub(super) mode: ComposerMode,
     /// The room the mode, thread panel and dialog belong to.
-    room: Option<String>,
+    pub(super) room: Option<String>,
     thread: Option<Entity<ThreadPanel>>,
     /// Shown in the same place as the thread panel, never along with it.
     pub(super) thread_list: Option<Entity<ThreadList>>,
     delete: Option<PendingDelete>,
+    pub(super) report: Option<super::report_source::PendingReport>,
+    pub(super) source: Option<super::report_source::SourceView>,
 }
 
 impl Workspace {
@@ -71,7 +78,8 @@ impl Workspace {
                 if self.message_ui.mode.is_send() && self.composer.read(cx).value().is_empty() {
                     let last = self.timeline.read(cx).last_own_editable();
                     if let Some(event) = last {
-                        self.begin_edit(&event, window, cx);
+                        self.timeline
+                            .update(cx, |timeline, cx| timeline.begin_edit(&event, window, cx));
                     }
                 }
             }
@@ -88,7 +96,6 @@ impl Workspace {
     ) {
         match intent {
             MessageIntent::Reply(event) => self.begin_reply(event, window, cx),
-            MessageIntent::Edit(event) => self.begin_edit(event, window, cx),
             MessageIntent::Delete { event, thread_root } => {
                 self.ask_delete(event, thread_root.clone(), window, cx)
             }
@@ -96,6 +103,11 @@ impl Workspace {
                 self.open_thread(root_event_id.clone(), window, cx)
             }
             MessageIntent::OpenProfile(user) => self.open_profile_card(user.clone(), window, cx),
+            MessageIntent::ViewSource {
+                event_id,
+                thread_root,
+            } => self.open_source(event_id.clone(), thread_root.clone(), window, cx),
+            MessageIntent::Report { event_id } => self.ask_report(event_id.clone(), window, cx),
         }
     }
 
@@ -109,17 +121,6 @@ impl Workspace {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.message_ui.mode = mode;
-        self.composer.focus_handle(cx).focus(window, cx);
-        cx.notify();
-    }
-
-    fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(mode), Some(text)) = (ComposerMode::edit(event), message_text(event)) else {
-            return;
-        };
-        self.message_ui.mode = mode;
-        self.composer
-            .update(cx, |input, cx| input.set_value(&text, window, cx));
         self.composer.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -228,26 +229,24 @@ impl Workspace {
         let Some(event_id) = event.event_id.clone() else {
             return;
         };
-        let reason = cx.new(|cx| TextInput::new(window, cx).placeholder("Reason (optional)"));
+        let reason = cx.new(|cx| TextInput::new(window, cx));
         cx.subscribe_in(
             &reason,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.confirm_delete(window, cx),
+                InputEvent::PressEnter { .. } => this.confirm_delete(cx),
                 InputEvent::PressEscape => this.close_delete(window, cx),
                 _ => {}
             },
         )
         .detach();
         reason.focus_handle(cx).focus(window, cx);
-        let preview = preview_text(event)
-            .map(|text| quote_snippet(&text, 200))
-            .unwrap_or_default();
         self.message_ui.delete = Some(PendingDelete {
             event_id,
-            preview,
             thread_root,
             reason,
+            deleting: false,
+            failed: false,
         });
         cx.notify();
     }
@@ -258,26 +257,47 @@ impl Workspace {
         cx.notify();
     }
 
-    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(pending), Some(room_id)) =
-            (self.message_ui.delete.take(), self.message_ui.room.clone())
-        else {
+    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.message_ui.room.clone() else {
             return;
         };
+        let Some(pending) = self.message_ui.delete.as_mut() else {
+            return;
+        };
+        // A second press while the request is in flight does nothing.
+        if pending.deleting {
+            return;
+        }
+        pending.deleting = true;
+        pending.failed = false;
         let reason = pending.reason.read(cx).value().trim().to_owned();
         let request = self.state.read(cx).core().redact_message(
             room_id,
-            pending.thread_root,
-            pending.event_id,
+            pending.thread_root.clone(),
+            pending.event_id.clone(),
             Some(reason).filter(|reason| !reason.is_empty()),
         );
-        cx.background_spawn(async move {
-            if let Err(err) = request.await {
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            if let Err(err) = &result {
                 tracing::warn!("deleting the message failed: {err:#}");
             }
+            this.update(cx, |this, cx| this.finish_delete(result.is_ok(), cx))
+                .ok();
         })
         .detach();
-        self.close_delete(window, cx);
+    }
+
+    /// Closes the dialog after a successful delete, or shows the error in it.
+    fn finish_delete(&mut self, deleted: bool, cx: &mut Context<Self>) {
+        if deleted {
+            self.message_ui.delete = None;
+        } else if let Some(pending) = self.message_ui.delete.as_mut() {
+            pending.deleting = false;
+            pending.failed = true;
+        }
+        cx.notify();
     }
 
     pub(super) fn open_thread(
@@ -383,26 +403,29 @@ impl Workspace {
         let cancel = Button::new("delete-cancel", "Cancel")
             .ghost()
             .on_click(cx.listener(|this, _, window, cx| this.close_delete(window, cx)));
-        let confirm = Button::new("delete-confirm", "Delete")
-            .primary()
-            .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)));
+        let confirm = Button::new("delete-confirm", delete_button_label(pending.deleting))
+            .danger()
+            .loading(pending.deleting)
+            .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(cx)));
         Some(
-            Modal::new("delete-message", "Delete message?")
+            Modal::new("delete-message", DELETE_TITLE)
                 .child(
                     v_flex()
                         .gap_2()
-                        .child("This removes the message for everyone in the room.")
-                        .when(!pending.preview.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .pl_2()
-                                    .border_l_2()
-                                    .border_color(theme.border)
-                                    .text_color(theme.muted_foreground)
-                                    .child(pending.preview.clone()),
-                            )
-                        })
-                        .child(pending.reason.clone()),
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(DELETE_WARNING),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Reason (optional)"),
+                        )
+                        .child(pending.reason.clone())
+                        .when(pending.failed, |el| {
+                            el.child(div().text_color(theme.danger).child(DELETE_FAILED))
+                        }),
                 )
                 .footer(cancel)
                 .footer(confirm)

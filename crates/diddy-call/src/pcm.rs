@@ -128,6 +128,8 @@ impl Chunker {
 #[derive(Debug, Default)]
 pub struct Mixer {
     queues: HashMap<String, VecDeque<f32>>,
+    /// Volume per member for this device only, 0 to 1; 1 where unset.
+    gains: HashMap<String, f32>,
     deafened: bool,
 }
 
@@ -147,6 +149,17 @@ impl Mixer {
         self.queues.remove(member);
     }
 
+    /// Plays `member` at `gain` (0 mutes, 1 is as sent), for us only. Kept
+    /// while the member's stream comes and goes.
+    pub fn set_gain(&mut self, member: &str, gain: f32) {
+        let gain = clamp_volume(gain);
+        if gain >= 1. {
+            self.gains.remove(member);
+        } else {
+            self.gains.insert(member.to_owned(), gain);
+        }
+    }
+
     /// Deafening drops what is queued and ignores new audio.
     pub fn set_deafened(&mut self, deafened: bool) {
         self.deafened = deafened;
@@ -158,10 +171,11 @@ impl Mixer {
     /// Fills `out` with the sum of all queues; silence where they ran dry.
     pub fn mix(&mut self, out: &mut [f32]) {
         out.fill(0.);
-        for queue in self.queues.values_mut() {
+        for (member, queue) in &mut self.queues {
+            let gain = self.gains.get(member).copied().unwrap_or(1.);
             for slot in out.iter_mut() {
                 match queue.pop_front() {
-                    Some(sample) => *slot += sample,
+                    Some(sample) => *slot += sample * gain,
                     None => break,
                 }
             }
@@ -172,9 +186,48 @@ impl Mixer {
     }
 }
 
+/// A volume from the UI as a gain: 0 to 1, 1 for anything not a number.
+pub fn clamp_volume(volume: f32) -> f32 {
+    if volume.is_nan() {
+        1.
+    } else {
+        volume.clamp(0., 1.)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_members_volume_scales_only_their_voice() {
+        let mut mixer = Mixer::default();
+        mixer.set_gain("@a", 0.5);
+        mixer.set_gain("@muted", 0.);
+        mixer.push("@a", &[0.4, 0.4]);
+        mixer.push("@b", &[0.2, 0.2]);
+        mixer.push("@muted", &[0.9, 0.9]);
+        let mut out = [0.; 2];
+        mixer.mix(&mut out);
+        assert!(out.iter().all(|s| (s - 0.4).abs() < 1e-6), "{out:?}");
+
+        // The volume outlives the stream, and full volume clears it.
+        mixer.remove("@a");
+        mixer.push("@a", &[0.4]);
+        let mut out = [0.; 1];
+        mixer.mix(&mut out);
+        assert!((out[0] - 0.2).abs() < 1e-6);
+        mixer.set_gain("@a", 1.);
+        assert!(!mixer.gains.contains_key("@a"));
+    }
+
+    #[test]
+    fn volumes_are_clamped() {
+        assert_eq!(clamp_volume(2.), 1.);
+        assert_eq!(clamp_volume(-1.), 0.);
+        assert_eq!(clamp_volume(f32::NAN), 1.);
+        assert_eq!(clamp_volume(0.3), 0.3);
+    }
 
     #[test]
     fn sample_conversion_clamps_and_round_trips() {

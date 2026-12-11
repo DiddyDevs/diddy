@@ -6,6 +6,7 @@ use gpui::{AnyElement, Entity, Window};
 
 use super::Workspace;
 use crate::state::Page;
+use crate::views::create_chat::CreateChatView;
 use crate::views::explore::ExploreView;
 use crate::views::lobby::LobbyView;
 
@@ -15,6 +16,8 @@ pub(super) struct Pages {
     explore: Option<Entity<ExploreView>>,
     /// The lobby of the last space opened; another space starts afresh.
     lobby: Option<Entity<LobbyView>>,
+    /// Kept while hidden, so a half-typed user ID survives a look elsewhere.
+    create_chat: Option<Entity<CreateChatView>>,
 }
 
 impl Workspace {
@@ -30,6 +33,10 @@ impl Workspace {
         let core = state.core().clone();
         if page == Some(Page::Explore) && self.pages.explore.is_none() {
             self.pages.explore = Some(cx.new(|cx| ExploreView::new(window, cx)));
+            cx.notify();
+        }
+        if page == Some(Page::CreateChat) && self.pages.create_chat.is_none() {
+            self.pages.create_chat = Some(cx.new(|cx| CreateChatView::new(window, cx)));
             cx.notify();
         }
         if let Some(Page::Lobby(space_id)) = &page {
@@ -56,7 +63,15 @@ impl Workspace {
                 .explore
                 .clone()
                 .map(IntoElement::into_any_element),
+            Page::CreateChat => self
+                .pages
+                .create_chat
+                .clone()
+                .map(IntoElement::into_any_element),
             Page::Lobby(_) => self.pages.lobby.clone().map(IntoElement::into_any_element),
+            page @ (Page::Notifications | Page::Invites | Page::Saved) => {
+                crate::views::inbox::placeholder_page(page, cx)
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Log setup: the default filter and the one event the SDK logs that is not an error.
+//! Log setup: stderr and the log file, the default filter, panics, and the one event the SDK logs that is not an error.
 //!
 //! matrix-sdk logs every failed request at ERROR from `matrix_sdk::http_client`
 //! (`Error while sending request: …`), including requests whose failure it
@@ -10,11 +10,17 @@
 //! timeouts, connection failures, 5xx and unexpected 4xx, so [`ExpectedNotFound`]
 //! drops just the events of requests that [`is_expected_not_found`] accepts.
 
+use std::sync::Mutex;
+
+use diddy_core::log_file::RotatingLog;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Record};
 use tracing::{Event, Id, Metadata, Subscriber};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::field::RecordFields;
 use tracing_subscriber::filter::FilterExt;
+use tracing_subscriber::fmt::format::{DefaultFields, Format, Writer};
+use tracing_subscriber::fmt::{FormatFields, MakeWriter};
 use tracing_subscriber::layer::{Context, Filter, Layer, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -125,9 +131,14 @@ where
             return;
         }
         if let Some(span) = cx.span(id) {
-            let mut request = Request::default();
-            attrs.record(&mut request);
-            span.extensions_mut().insert(request);
+            // Each output has its own filter, and all of them share the span:
+            // only the first one stores the request.
+            let mut extensions = span.extensions_mut();
+            if extensions.get_mut::<Request>().is_none() {
+                let mut request = Request::default();
+                attrs.record(&mut request);
+                extensions.insert(request);
+            }
         }
     }
 
@@ -156,18 +167,90 @@ where
     }
 }
 
-/// Installs the global subscriber. `DIDDY_LOG` replaces the default filter
+/// The filter of one output. `DIDDY_LOG` replaces the default filter
 /// entirely, including the 404 filtering: whoever sets it asked to see
 /// everything it lets through.
-pub fn init() {
+fn filter<S>() -> impl Filter<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
     let (env, custom) = match EnvFilter::try_from_env("DIDDY_LOG") {
         Ok(env) => (env, true),
         Err(_) => (EnvFilter::new(DEFAULT_LOG_FILTER), false),
     };
-    let filter = env.and((!custom).then_some(ExpectedNotFound));
+    env.and((!custom).then_some(ExpectedNotFound))
+}
+
+/// Installs the global subscriber: stderr, and the log file of
+/// [`diddy_core::log_file`] (a packaged app has no terminal), with the same
+/// filter. Panics go to the log too.
+pub fn init() {
+    let file = match RotatingLog::open() {
+        Ok(file) => Some(file),
+        Err(err) => {
+            eprintln!("Diddy cannot write its log file: {err}");
+            None
+        }
+    };
+    let file_layer = file.map(|file| file_layer(Mutex::new(file)).with_filter(filter()));
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_filter(filter))
+        .with(tracing_subscriber::fmt::layer().with_filter(filter()))
+        .with(file_layer)
         .init();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH,
+        "---- Diddy started ----"
+    );
+    log_panics();
+}
+
+/// The log file's output: plain text, and its own [`PlainFields`].
+fn file_layer<S, W>(writer: W) -> tracing_subscriber::fmt::Layer<S, PlainFields, Format, W>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'w> MakeWriter<'w> + 'static,
+{
+    tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .fmt_fields(PlainFields::default())
+        .with_writer(writer)
+}
+
+/// [`DefaultFields`] under another type. A fmt layer keeps a span's formatted
+/// fields in the span, keyed by the field formatter's type; with the same type
+/// the file would get stderr's colour codes, and each field twice.
+#[derive(Default)]
+struct PlainFields(DefaultFields);
+
+impl<'w> FormatFields<'w> for PlainFields {
+    fn format_fields<R: RecordFields>(&self, writer: Writer<'w>, fields: R) -> std::fmt::Result {
+        self.0.format_fields(writer, fields)
+    }
+}
+
+/// Logs panics (place and message) before the default hook prints them, so
+/// they end up in the log file.
+fn log_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let place = info.location().map_or_else(
+            || "unknown".to_owned(),
+            |l| format!("{}:{}", l.file(), l.line()),
+        );
+        tracing::error!("PANIC at {place}: {}", panic_message(info.payload()));
+        previous(info);
+    }));
+}
+
+/// The text a panic was raised with.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("(no message)")
 }
 
 #[cfg(test)]
@@ -243,6 +326,13 @@ mod tests {
     }
 
     #[test]
+    fn panic_messages_are_read_from_either_payload() {
+        assert_eq!(panic_message(&"static"), "static");
+        assert_eq!(panic_message(&String::from("formatted")), "formatted");
+        assert_eq!(panic_message(&42), "(no message)");
+    }
+
+    #[test]
     fn default_log_filter_parses() {
         EnvFilter::try_new(DEFAULT_LOG_FILTER).expect("the default filter is valid");
     }
@@ -277,14 +367,24 @@ mod tests {
         path: &str,
         status: Option<u16>,
     ) -> String {
+        // Two outputs with their own filters, as stderr and the log file.
         let buffer = Buffer::default();
-        let filter = EnvFilter::new(filter).and(active.then_some(ExpectedNotFound));
-        let subscriber = tracing_subscriber::registry().with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(buffer.clone())
-                .with_ansi(false)
-                .with_filter(filter),
-        );
+        let file = Buffer::default();
+        // A function, not a closure: each output's filter has its own subscriber type.
+        fn output_filter<S>(spec: &str, active: bool) -> impl Filter<S> + use<S>
+        where
+            S: Subscriber + for<'a> LookupSpan<'a>,
+        {
+            EnvFilter::new(spec).and(active.then_some(ExpectedNotFound))
+        }
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(buffer.clone())
+                    .with_ansi(false)
+                    .with_filter(output_filter(filter, active)),
+            )
+            .with(file_layer(file.clone()).with_filter(output_filter(filter, active)));
         tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!(
                 target: "matrix_sdk::http_client",
@@ -304,7 +404,20 @@ mod tests {
             tracing::error!(target: "diddy_core", "unrelated");
         });
         let bytes = buffer.0.lock().unwrap().clone();
-        String::from_utf8(bytes).unwrap()
+        let log = String::from_utf8(bytes).unwrap();
+        let file = String::from_utf8(file.0.lock().unwrap().clone()).unwrap();
+        // Same lines; the timestamps may differ.
+        let strip = |log: &str| -> Vec<String> {
+            log.lines()
+                .map(|line| {
+                    line.split_once(' ')
+                        .map_or(line, |(_, rest)| rest)
+                        .to_owned()
+                })
+                .collect()
+        };
+        assert_eq!(strip(&log), strip(&file), "both outputs log the same");
+        log
     }
 
     const KEY: &str = "/user/@a:hs.example/account_data/m.secret_storage.default_key";

@@ -30,6 +30,8 @@ enum Dialog {
     Leave {
         room_id: String,
         name: String,
+        /// Leaving a space, with its own wording.
+        space: bool,
         check: LeaveCheck,
     },
     Forget {
@@ -194,11 +196,27 @@ impl RoomDialogs {
     }
 
     pub fn open_leave(&mut self, room_id: String, name: String, cx: &mut Context<Self>) {
+        self.open_leave_dialog(room_id, name, false, cx);
+    }
+
+    /// "Leave Space" of a space's menu.
+    pub fn open_leave_space(&mut self, space_id: String, name: String, cx: &mut Context<Self>) {
+        self.open_leave_dialog(space_id, name, true, cx);
+    }
+
+    fn open_leave_dialog(
+        &mut self,
+        room_id: String,
+        name: String,
+        space: bool,
+        cx: &mut Context<Self>,
+    ) {
         let request = self.state.read(cx).core().leave_check(room_id.clone());
         self.show(
             Dialog::Leave {
                 room_id,
                 name,
+                space,
                 check: LeaveCheck::Pending,
             },
             cx,
@@ -231,13 +249,20 @@ impl RoomDialogs {
     }
 
     pub fn open_invite(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self
-            .state
-            .read(cx)
+        let state = self.state.read(cx);
+        let name = state
             .rooms
             .iter()
             .find(|room| room.id == room_id)
-            .map_or_else(|| "this room".to_owned(), |room| room.title().to_owned());
+            .map(|room| room.title().to_owned())
+            .or_else(|| {
+                state
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == room_id)
+                    .map(|space| space.name.clone())
+            })
+            .unwrap_or_else(|| "this room".to_owned());
         let user = self.input("@user:example.org", window, cx);
         user.focus_handle(cx).focus(window, cx);
         self.show(
@@ -688,21 +713,26 @@ impl Render for RoomDialogs {
             }
             Dialog::Create(form) => self.render_create(form, cx),
             Dialog::CreateSpace(form) => self.render_create_space(form, cx),
-            Dialog::Leave { name, check, .. } => {
+            Dialog::Leave {
+                name, space, check, ..
+            } => {
+                let wording = leave_wording(*space);
                 let warning = match check {
-                    LeaveCheck::Pending => {
-                        Some(muted("Checking who else is in the room…", &theme).into_any_element())
-                    }
+                    LeaveCheck::Pending => Some(muted(wording.checking, &theme).into_any_element()),
                     LeaveCheck::Done(Some(warning)) => Some(
                         div()
                             .when(warning.is_severe(), |el| el.text_color(theme.danger))
-                            .child(warning.message())
+                            .child(if *space {
+                                warning.space_message()
+                            } else {
+                                warning.message().to_owned()
+                            })
                             .into_any_element(),
                     ),
                     LeaveCheck::Done(None) | LeaveCheck::Failed => None,
                 };
                 self.modal(format!("Leave {name}?"), "Leave", cx)
-                    .child("You will stop receiving messages from this room.")
+                    .child(wording.consequence)
                     .children(warning)
                     .children(self.render_error(&theme))
                     .into_any_element()
@@ -732,9 +762,45 @@ impl Render for RoomDialogs {
     }
 }
 
+/// What the leave dialog says while it checks and what leaving does, for a
+/// room or, as the previous client's `LeaveSpacePrompt` asks, a space.
+struct LeaveWording {
+    checking: &'static str,
+    consequence: &'static str,
+}
+
+fn leave_wording(space: bool) -> LeaveWording {
+    if space {
+        LeaveWording {
+            checking: "Checking who else is in the space…",
+            consequence: "Are you sure you want to leave this space?",
+        }
+    } else {
+        LeaveWording {
+            checking: "Checking who else is in the room…",
+            consequence: "You will stop receiving messages from this room.",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_a_space_asks_like_the_previous_client() {
+        let space = leave_wording(true);
+        assert_eq!(
+            space.consequence,
+            "Are you sure you want to leave this space?"
+        );
+        assert!(space.checking.contains("space"));
+        let room = leave_wording(false);
+        assert_eq!(
+            room.consequence,
+            "You will stop receiving messages from this room."
+        );
+    }
 
     #[test]
     fn join_shows_the_old_message_for_every_mistake() {

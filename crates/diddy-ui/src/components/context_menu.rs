@@ -47,6 +47,8 @@ struct Item {
     checked: bool,
     tone: Tone,
     disabled: bool,
+    /// A click runs the handler and leaves the menu open.
+    keeps_open: bool,
     handler: Handler,
 }
 
@@ -71,6 +73,8 @@ pub struct ContextMenu {
     /// The menu's corner at `position`: top left, or bottom left for a menu
     /// that opens upwards.
     above: bool,
+    /// `position` is the menu's right corner instead of its left one.
+    align_end: bool,
 }
 
 impl ContextMenu {
@@ -85,6 +89,7 @@ impl ContextMenu {
             entries: Vec::new(),
             on_dismiss: Rc::new(on_dismiss),
             above: false,
+            align_end: false,
         }
     }
 
@@ -103,6 +108,7 @@ impl ContextMenu {
             checked: false,
             tone: Tone::Default,
             disabled,
+            keeps_open: false,
             handler: Rc::new(handler),
         }));
         self
@@ -123,6 +129,7 @@ impl ContextMenu {
             checked: false,
             tone: Tone::Default,
             disabled: false,
+            keeps_open: false,
             handler: Rc::new(handler),
         }));
         self
@@ -144,6 +151,12 @@ impl ContextMenu {
         self.with_last(|item| item.checked = checked)
     }
 
+    /// A click on the last row leaves the menu open, for rows that show what
+    /// they did ("Join All Rooms") or switch something ("Auto-Join Rooms").
+    pub fn keep_open(self) -> Self {
+        self.with_last(|item| item.keeps_open = true)
+    }
+
     /// Greys out the last row; it ignores clicks.
     pub fn disabled(self, disabled: bool) -> Self {
         self.with_last(|item| item.disabled = disabled)
@@ -153,6 +166,13 @@ impl ContextMenu {
     /// Opens upwards from `position`, as menus above the composer do.
     pub fn above(mut self) -> Self {
         self.above = true;
+        self
+    }
+
+    /// Ends at `position` instead of starting there, as menus under a button
+    /// at the end of a header do.
+    pub fn align_end(mut self) -> Self {
+        self.align_end = true;
         self
     }
 
@@ -217,6 +237,7 @@ fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyEle
         item.icon
     };
     let handler = item.handler;
+    let keeps_open = item.keeps_open;
     h_flex()
         .id(("context-menu-item", ix))
         .h(ITEM_HEIGHT)
@@ -233,7 +254,9 @@ fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyEle
                 .on_click(move |event, window, cx| {
                     cx.stop_propagation();
                     handler(event, window, cx);
-                    dismiss(window, cx);
+                    if !keeps_open {
+                        dismiss(window, cx);
+                    }
                 })
         })
         .child(div().flex_1().min_w_0().truncate().child(item.label))
@@ -290,10 +313,11 @@ impl RenderOnce for ContextMenu {
 
         deferred(
             anchored()
-                .anchor(if self.above {
-                    gpui::Anchor::BottomLeft
-                } else {
-                    gpui::Anchor::TopLeft
+                .anchor(match (self.above, self.align_end) {
+                    (false, false) => gpui::Anchor::TopLeft,
+                    (false, true) => gpui::Anchor::TopRight,
+                    (true, false) => gpui::Anchor::BottomLeft,
+                    (true, true) => gpui::Anchor::BottomRight,
                 })
                 .position(self.position)
                 .snap_to_window_with_margin(px(8.))

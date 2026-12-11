@@ -23,9 +23,13 @@ impl MenuItem {
             Self::ReplyInThread => MessageAction::ReplyInThread,
             Self::EndPoll => MessageAction::EndPoll,
             Self::Edit => MessageAction::Edit,
+            Self::ViewSource => MessageAction::ViewSource,
             Self::CopyText => MessageAction::Copy,
             Self::CopyLink => MessageAction::CopyLink,
+            Self::Pin => MessageAction::Pin(true),
+            Self::Unpin => MessageAction::Pin(false),
             Self::Delete => MessageAction::Delete,
+            Self::Report => MessageAction::Report,
         }
     }
 }
@@ -68,7 +72,7 @@ pub fn message_menu(
                 Some(icon) => menu.item_with_icon(item.label(), icon, on_click),
                 None => menu.item(item.label(), None, false, on_click),
             };
-            if item == MenuItem::Delete {
+            if item.is_danger() {
                 menu = menu.danger();
             }
         }

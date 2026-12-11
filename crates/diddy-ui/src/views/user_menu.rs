@@ -1,7 +1,7 @@
 //! The right-click menu of a person, as the previous client draws it
 //! (`components/CallUserMenu.tsx`): their name, then Profile and Message,
-//! then Copy Name and Copy User ID. Opened from the member panel now; call
-//! tiles get it later, with the volume row (#88).
+//! then Copy Name and Copy User ID. Opened from the member panel and the call
+//! tiles; the volume row of calls comes with #88.
 
 use diddy_core::UserRef;
 use gpui::prelude::*;
@@ -115,7 +115,7 @@ fn message_user(user_id: String, cx: &mut App) {
     let start = state.read(cx).core().start_dm(user_id);
     cx.spawn(async move |cx| match start.await {
         Ok(room_id) => state.update(cx, |state, cx| {
-            state.select_rail(RailSelection::DirectMessages, cx);
+            state.select_rail(RailSelection::Home, cx);
             state.select_room_when_available(room_id, cx);
         }),
         Err(err) => tracing::warn!("opening the direct chat failed: {err:#}"),

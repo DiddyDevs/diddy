@@ -13,7 +13,7 @@ use diddy_core::ConnectionProfile;
 use gpui::prelude::*;
 use gpui::{Entity, EventEmitter, FontWeight, SharedString, Window, actions, div, px};
 
-use crate::components::{Button, InputEvent, Modal, TextInput, h_flex, v_flex};
+use crate::components::{Button, InputEvent, Modal, TextInput, h_flex, unread_badge, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
@@ -93,7 +93,7 @@ impl ConnectionsView {
             return;
         }
         self.start(cx);
-        let switch = AppState::global(cx).read(cx).core().switch_account(id);
+        let switch = AppState::global(cx).update(cx, |state, cx| state.open_account(id, cx));
         cx.spawn(async move |this, cx| {
             let result = switch.await;
             this.update(cx, |this, cx| this.finish_switch(result, cx))
@@ -110,10 +110,15 @@ impl ConnectionsView {
             return;
         }
         self.start(cx);
-        let core = AppState::global(cx).read(cx).core().clone();
+        let state = AppState::global(cx);
+        let add = state.read(cx).core().add_account(server);
         cx.spawn(async move |this, cx| {
-            let result = match core.add_account(server).await {
-                Ok(profile) => core.switch_account(profile.id).await,
+            let result = match add.await {
+                Ok(profile) => {
+                    state
+                        .update(cx, |state, cx| state.open_account(profile.id, cx))
+                        .await
+                }
                 Err(err) => Err(err),
             };
             this.update(cx, |this, cx| this.finish_switch(result, cx))
@@ -134,7 +139,7 @@ impl ConnectionsView {
             return;
         }
         self.start(cx);
-        let remove = AppState::global(cx).read(cx).core().remove_account(id);
+        let remove = AppState::global(cx).update(cx, |state, cx| state.remove_account(id, cx));
         cx.spawn(async move |this, cx| {
             let result = remove.await;
             this.update(cx, |this, cx| {
@@ -159,17 +164,10 @@ impl ConnectionsView {
         cx.notify();
     }
 
-    fn finish_switch(
-        &mut self,
-        result: anyhow::Result<diddy_core::SwitchedAccount>,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish_switch(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         self.busy = false;
         match result {
-            Ok(switched) => {
-                AppState::global(cx).update(cx, |state, cx| state.switch_account(switched, cx));
-                cx.emit(ConnectionsEvent::Close);
-            }
+            Ok(()) => cx.emit(ConnectionsEvent::Close),
             Err(err) => {
                 self.error = Some(format!("{err:#}").into());
                 self.reload(cx);
@@ -181,6 +179,11 @@ impl ConnectionsView {
     fn render_row(&self, profile: &ConnectionProfile, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let hint = row_hint(profile);
+        // Accounts in the background count their unread here (#67).
+        let unread = AppState::global(cx)
+            .read(cx)
+            .account_unread(&profile.id)
+            .filter(|unread| !profile.current && !unread.is_empty());
         let open_id = profile.id.clone();
         let open = Button::new(
             SharedString::from(format!("connection-open-{}", profile.id)),
@@ -217,10 +220,21 @@ impl ConnectionsView {
                     .min_w_0()
                     .gap_1()
                     .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(profile.name.clone()),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(profile.name.clone()),
+                            )
+                            .children(unread.map(|unread| {
+                                unread_badge(
+                                    Some(unread.notifications.to_string().into()),
+                                    unread.highlights > 0,
+                                    &theme,
+                                )
+                            })),
                     )
                     .child(
                         div()

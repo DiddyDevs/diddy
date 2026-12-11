@@ -17,6 +17,7 @@ mod incoming_call;
 mod incoming_call_service;
 pub mod key_export;
 mod keychain;
+pub mod log_file;
 pub mod media;
 pub mod media_message;
 pub mod membership;
@@ -24,6 +25,7 @@ pub mod message_actions;
 mod notifications;
 pub mod notify_modes;
 pub mod oauth;
+pub mod onboarding;
 pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
@@ -31,16 +33,19 @@ pub mod planned;
 pub mod polls;
 pub mod presence;
 pub mod profile;
+pub mod room_access;
 pub mod room_address;
 pub mod room_notifications;
 pub mod room_settings;
 mod room_state;
+pub mod scheduled;
 pub mod search;
 pub mod senders;
 mod service;
 mod session;
 pub mod settings;
 pub mod space_hierarchy;
+pub mod space_join;
 mod spaces;
 pub mod stickers;
 mod sync_state;
@@ -71,8 +76,8 @@ pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
-    MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
-    format_size, kind_for_mime, kind_label, media_summary,
+    MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
+    format_size, image_blurhash, kind_for_mime, kind_label, media_summary,
 };
 pub use membership::{
     CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
@@ -80,10 +85,11 @@ pub use membership::{
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
-    ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
+    ThreadSummary, can_delete_message, is_pinned, quote_snippet, strip_reply_fallback,
 };
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
+pub use onboarding::Onboarding;
 pub use outgoing::{Mention, Outgoing, TextKind, link_mentions};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
@@ -94,6 +100,7 @@ pub use profile::{
     AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,
     SaveOutcome, UserProfile,
 };
+pub use room_access::{ComposerAccess, ComposerSlot, Tombstone, composer_slot};
 pub use room_address::{AddressError, RoomAddress, parse_room_address};
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
@@ -102,15 +109,21 @@ pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
 };
+pub use scheduled::{
+    Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledMention, ScheduledReply, ScheduledRow,
+};
 pub use search::{SearchHit, SearchResults};
 pub use senders::{PowerTag, RoomSenders};
 pub use service::{
-    Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
-    RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
-    RegistrationRequest, RegistrationStep, RegistrationVerification, SwitchedAccount,
+    BackgroundAccount, Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest,
+    PAGINATION_BATCH, RegistrationAction, RegistrationCommand, RegistrationPolicy,
+    RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,
+    RoutePreview, ScheduleOutcome, ScheduleRequest, SwitchedAccount,
     normalize_registration_username,
 };
+pub use service::{DeviceAccountAction, device_account_url};
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
+pub use space_join::{JoinAll, JoinOutcome};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};
 pub use threads::{
     RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,

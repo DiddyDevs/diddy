@@ -126,6 +126,8 @@ pub struct RoomPermissions {
     pub can_redact_own: bool,
     pub can_redact_other: bool,
     pub can_send_message: bool,
+    /// May change `m.room.pinned_events`, so "Pin Message" is offered.
+    pub can_pin: bool,
 }
 
 /// Whether the delete action is offered: own messages need the permission to
@@ -136,6 +138,12 @@ pub fn can_delete_message(is_own: bool, permissions: RoomPermissions) -> bool {
     } else {
         permissions.can_redact_other
     }
+}
+
+/// Whether `event_id` is among the room's pinned events, which decides
+/// between "Pin Message" and "Unpin Message".
+pub fn is_pinned(event_id: Option<&str>, pinned: &[String]) -> bool {
+    event_id.is_some_and(|id| pinned.iter().any(|pinned| pinned == id))
 }
 
 /// The kinds of message an edit can replace. Edits are sent as plain text, so
@@ -151,6 +159,33 @@ pub enum Editable {
 /// messages the server has an id for (a local echo has nothing to replace yet).
 pub fn can_edit_message(is_own: bool, has_event_id: bool, kind: Editable) -> bool {
     is_own && has_event_id && kind == Editable::Text
+}
+
+/// The reason sent with a report: the user's text, or the previous client's
+/// fallback when it is blank.
+pub fn report_reason(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        "No reason provided".to_owned()
+    } else {
+        reason.to_owned()
+    }
+}
+
+/// One event as "View Source" shows it: the JSON the client works with
+/// (decrypted, for an encrypted event) and, for an encrypted event, the event
+/// as the server sent it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventSource {
+    pub decrypted: String,
+    pub original: Option<String>,
+}
+
+/// A message and its edits, oldest edit first, for "View Source".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageSource {
+    pub main: EventSource,
+    pub edits: Vec<EventSource>,
 }
 
 /// Removes the legacy reply fallback (`> <@alice:example.org> quoted`, then a
@@ -217,6 +252,8 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
                         quote_snippet(&media_summary(&media), SNIPPET_CHARS)
                     }
                     EventContent::Placeholder(text) => text,
+                    EventContent::Location { .. } => "Location".to_owned(),
+                    EventContent::Unsupported => "Unsupported message".to_owned(),
                     _ => String::new(),
                 }
             }
@@ -227,7 +264,8 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
             MsgLikeKind::Poll(poll) => {
                 quote_snippet(&format!("📊 {}", poll.results().question), SNIPPET_CHARS)
             }
-            MsgLikeKind::Other(_) | MsgLikeKind::LiveLocation(_) => "[Unsupported message]".into(),
+            MsgLikeKind::LiveLocation(_) => "Live location".to_owned(),
+            MsgLikeKind::Other(_) => "Unsupported message".into(),
         },
         _ => String::new(),
     }
@@ -461,11 +499,21 @@ mod tests {
     }
 
     #[test]
+    fn pinned_needs_an_event_id_in_the_list() {
+        let pinned = vec!["$a".to_owned(), "$b".to_owned()];
+        assert!(is_pinned(Some("$b"), &pinned));
+        assert!(!is_pinned(Some("$c"), &pinned));
+        assert!(!is_pinned(None, &pinned));
+        assert!(!is_pinned(Some("$a"), &[]));
+    }
+
+    #[test]
     fn delete_follows_power_levels() {
         let member = RoomPermissions {
             can_redact_own: true,
             can_redact_other: false,
             can_send_message: true,
+            can_pin: false,
         };
         let moderator = RoomPermissions {
             can_redact_other: true,
@@ -476,5 +524,12 @@ mod tests {
         assert!(can_delete_message(false, moderator));
         let muted = RoomPermissions::default();
         assert!(!can_delete_message(true, muted));
+    }
+
+    #[test]
+    fn report_reasons_fall_back_when_blank() {
+        assert_eq!(report_reason("  spam  "), "spam");
+        assert_eq!(report_reason("   "), "No reason provided");
+        assert_eq!(report_reason(""), "No reason provided");
     }
 }

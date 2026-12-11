@@ -40,10 +40,16 @@ pub enum MessageAction {
     Edit,
     Delete,
     Copy,
+    /// Pin the message (`true`) or unpin it (`false`).
+    Pin(bool),
     /// Scroll to the replied-to message with this event id, if it is loaded.
     ScrollTo(String),
     /// Open the thread that this message started.
     OpenThread,
+    /// Show the event's JSON (Developer Tools).
+    ViewSource,
+    /// Report the message to the server.
+    Report,
     /// Vote for these answers of the poll; an empty list withdraws the vote.
     Vote(Vec<String>),
     /// End the poll.
@@ -60,7 +66,6 @@ pub type ActionHandler = Rc<dyn Fn(MessageAction, &mut Window, &mut App)>;
 #[derive(Clone, Debug)]
 pub enum MessageIntent {
     Reply(Box<EventItem>),
-    Edit(Box<EventItem>),
     Delete {
         event: Box<EventItem>,
         /// Set if the message is in the thread panel.
@@ -71,6 +76,15 @@ pub enum MessageIntent {
     },
     /// A sender's name or avatar was clicked.
     OpenProfile(UserRef),
+    /// The JSON of an event; `thread_root` if it is in the thread panel.
+    ViewSource {
+        event_id: String,
+        thread_root: Option<String>,
+    },
+    /// Report a message; the reason is asked for in the dialog.
+    Report {
+        event_id: String,
+    },
 }
 
 /// Something that stands for a sender (their avatar or name): clicking it
@@ -258,10 +272,11 @@ pub fn reaction_chips(
         let viewer_key = group.key.clone();
         let viewer = handler.clone();
         // Quiet grey chips; ours in the primary container (previous client).
-        let (fill, fill_hover, border, text) = if group.own {
+        let (fill, fill_hover, fill_active, border, text) = if group.own {
             (
                 theme.primary_container,
                 theme.primary_container.opacity(0.85),
+                theme.primary_container.opacity(0.75),
                 theme.primary.opacity(0.45),
                 theme.primary_on_container,
             )
@@ -269,6 +284,7 @@ pub fn reaction_chips(
             (
                 theme.foreground.opacity(0.06),
                 theme.foreground.opacity(0.11),
+                theme.foreground.opacity(0.15),
                 theme.foreground.opacity(0.10),
                 theme.foreground,
             )
@@ -278,7 +294,8 @@ pub fn reaction_chips(
                 "reaction".into(),
                 (row * 100 + ix) as u64,
             ))
-            .gap(px(4.))
+            // 8 px between the emoji and its count, the count one size smaller.
+            .gap(px(8.))
             .min_h(px(26.))
             .pl(px(8.))
             .pr(px(10.))
@@ -288,10 +305,13 @@ pub fn reaction_chips(
             .border_color(border)
             .bg(fill)
             .text_color(text)
-            .text_size(px(font_size::BODY))
+            .text_size(px(font_size::CALLOUT))
             .when(interactive, |el| {
                 el.cursor_pointer()
                     .hover(move |style| style.bg(fill_hover))
+                    // The previous client also shrinks the chip to 96 % while
+                    // pressed; GPUI elements have no scale transform.
+                    .active(move |style| style.bg(fill_active))
                     .on_click(move |_, window, cx| {
                         handler(MessageAction::React(key.clone()), window, cx)
                     })
@@ -307,14 +327,19 @@ pub fn reaction_chips(
                 )
             })
             .child(reaction_key_element(&group.key, cx))
-            .child(group.count.to_string())
+            .child(
+                div()
+                    .text_size(px(font_size::BODY))
+                    .child(group.count.to_string()),
+            )
             .into_any_element()
     });
+    // 8 px between chips and 8 px above the row, as the previous client.
     Some(
         h_flex()
             .flex_wrap()
-            .gap_1()
-            .pt_1()
+            .gap_2()
+            .pt_2()
             .children(chips)
             .into_any_element(),
     )
