@@ -25,6 +25,9 @@ impl Sidebar {
             return None;
         };
         let (lobby, search) = (space_id.clone(), space_id.clone());
+        let page = self.state.read(cx).page.clone();
+        let lobby_open = page == Some(Page::Lobby(space_id.clone()));
+        let search_open = page == Some(Page::MessageSearch(SearchScope::Space(space_id.clone())));
         Some(
             v_flex()
                 .flex_none()
@@ -33,6 +36,7 @@ impl Sidebar {
                     "space-lobby",
                     Icon::Flag,
                     "Lobby",
+                    lobby_open,
                     theme,
                     cx.listener(move |this, _, _, cx| {
                         let page = Page::Lobby(lobby.clone());
@@ -43,6 +47,7 @@ impl Sidebar {
                     "space-search",
                     Icon::Search,
                     "Search",
+                    search_open,
                     theme,
                     cx.listener(move |this, _, _, cx| {
                         let page = Page::MessageSearch(SearchScope::Space(search.clone()));

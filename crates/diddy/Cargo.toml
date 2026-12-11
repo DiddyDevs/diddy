@@ -56,7 +56,7 @@ winresource = "0.1"
 # target directory.
 #
 # Both packages ship the license and the third-party notices; write the latter first with
-# `cargo xtask notices` (the release workflow downloads them from notices.yml).
+# `cargo xtask notices` (the release workflows download them from release-inputs.yml).
 [package.metadata.deb]
 maintainer = "Lndr2501 <lndr2501@users.noreply.github.com>"
 extended-description = "Diddy is a Matrix client written in pure Rust with a native GPUI front end. It connects to your homeserver, keeps a room list with unread counts and lets you chat with Markdown formatting."

@@ -32,7 +32,6 @@ pub mod issue {
     pub const AGENT_WATCH: u32 = 83;
     pub const PUSH_TO_TALK: u32 = 84;
     pub const SETTINGS_SYNC: u32 = 85;
-    pub const CLEAR_CACHE: u32 = 86;
     pub const CALL_REACTIONS: u32 = 87;
     /// The backend is in; the right-click menu that sets it is #290.
     pub const CALL_VOLUMES: u32 = 88;
@@ -74,25 +73,6 @@ pub struct ThirdPartyId {
 }
 
 impl Core {
-    /// The account's devices, the current one included (#75).
-    pub fn devices(&self) -> CoreFuture<Vec<DeviceInfo>> {
-        planned("The device list", issue::DEVICES)
-    }
-
-    pub fn rename_device(&self, _device_id: String, _name: String) -> CoreFuture<()> {
-        planned("Renaming a device", issue::DEVICES)
-    }
-
-    /// Signs the devices out. Needs the account password, or the issuer's
-    /// account page for OAuth sessions (#75).
-    pub fn delete_devices(
-        &self,
-        _device_ids: Vec<String>,
-        _password: Option<String>,
-    ) -> CoreFuture<()> {
-        planned("Signing out devices", issue::DEVICES)
-    }
-
     /// The account's email addresses and phone numbers (#77).
     pub fn third_party_ids(&self) -> CoreFuture<Vec<ThirdPartyId>> {
         planned("Contact information", issue::CONTACT_INFO)
@@ -156,11 +136,6 @@ impl Core {
     /// Loads a translated language file; returns the language's name (#82).
     pub fn load_language_file(&self, _path: std::path::PathBuf) -> CoreFuture<String> {
         planned("Translating the interface", issue::TRANSLATIONS)
-    }
-
-    /// Deletes the local copy of the account's data and syncs again (#86).
-    pub fn clear_cache(&self) -> CoreFuture<()> {
-        planned("Clearing the cache", issue::CLEAR_CACHE)
     }
 
     /// Stores the shared settings in account data (#85).
