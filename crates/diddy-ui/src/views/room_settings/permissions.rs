@@ -1,12 +1,15 @@
 //! The "Permissions" page: the room's founders, its power levels as named
-//! roles with a form for a new one, and the power everybody has by default.
-//! The rules are [`diddy_core::room_permissions`].
+//! roles with a form for a new one, the power everybody has by default, and
+//! the level each action needs. Changed levels are held back until "Apply
+//! Changes" in the bar below the page writes them in one go. The rules are
+//! [`diddy_core::room_permissions`].
 
 use diddy_core::{
-    Permission, ROLE_COLORS, Role, RoomChange, RoomSetting, RoomSettings, check_new_role,
+    PendingPermissions, Permission, ROLE_COLORS, Role, RoomChange, RoomSetting, RoomSettings,
+    check_new_role, permission_groups,
 };
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, SharedString, Window, div, px};
+use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, px};
 
 use super::RoomSettingsDialog;
 use crate::components::{InputEvent, TextInput, h_flex, v_flex};
@@ -14,8 +17,35 @@ use crate::profile_model::parse_color;
 use crate::theme::ActiveTheme as _;
 use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
 
-/// What the page keeps between renders: the "New Power Level" form.
+/// A row of the page with a level to pick.
+#[derive(Clone, Copy)]
+enum PickerRow {
+    /// The level members have: any role, not a threshold.
+    DefaultPower,
+    /// The level something needs.
+    Action(&'static str, Permission),
+}
+
+impl PickerRow {
+    fn title(self) -> &'static str {
+        match self {
+            Self::DefaultPower => "Default Power",
+            Self::Action(name, _) => name,
+        }
+    }
+
+    fn permission(self) -> Permission {
+        match self {
+            Self::DefaultPower => Permission::UsersDefault,
+            Self::Action(_, permission) => permission,
+        }
+    }
+}
+
+/// What the page keeps between renders: the levels waiting to be applied and
+/// the "New Power Level" form.
 pub(super) struct PermissionsState {
+    pub(super) pending: PendingPermissions,
     creating: bool,
     name: Entity<TextInput>,
     power: Entity<TextInput>,
@@ -27,6 +57,7 @@ pub(super) struct PermissionsState {
 impl PermissionsState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
         Self {
+            pending: PendingPermissions::default(),
             creating: false,
             name: input("Bot", window, cx),
             power: input("75", window, cx),
@@ -63,6 +94,7 @@ impl RoomSettingsDialog {
     pub(super) fn permissions_page(
         &mut self,
         settings: &RoomSettings,
+        is_space: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -74,14 +106,189 @@ impl RoomSettingsDialog {
             roles_row(&settings.roles.roles, cx),
             self.new_role_row(settings, cx),
         ];
-        let default_power = self.default_power_row(settings, window, cx);
-        founders
-            .into_iter()
-            .chain([
-                kit::section("Power Levels", vec![kit::card(cx, roles)]),
-                kit::section("Users", vec![kit::card(cx, vec![default_power])]),
-            ])
-            .collect()
+        let default_power = self.permission_row(
+            settings,
+            PickerRow::DefaultPower,
+            "room-default-power".into(),
+            window,
+            cx,
+        );
+        // Said once, not on every row.
+        let denial = settings
+            .access
+            .denial(RoomSetting::Permissions)
+            .map(|denial| kit::hint(cx, denial.to_owned()));
+        let mut sections: Vec<AnyElement> = denial.into_iter().chain(founders).collect();
+        sections.push(kit::section("Power Levels", vec![kit::card(cx, roles)]));
+        sections.push(kit::section(
+            "Users",
+            vec![kit::card(cx, vec![default_power])],
+        ));
+        for (group_index, group) in permission_groups(is_space).iter().enumerate() {
+            let mut rows = Vec::new();
+            for (index, item) in group.items.iter().enumerate() {
+                let id = format!("room-permission-{group_index}-{index}");
+                let row = PickerRow::Action(item.name, item.permission);
+                rows.push(self.permission_row(settings, row, id.into(), window, cx));
+            }
+            sections.push(kit::section(group.name, vec![kit::card(cx, rows)]));
+        }
+        sections
+    }
+
+    fn apply_permissions(&mut self, cx: &mut Context<Self>) {
+        let changes = self.permissions.pending.changes();
+        let sent = changes.clone();
+        self.change_then(
+            RoomChange::Permissions(changes),
+            move |this| {
+                // Sync brings them too, a moment later.
+                if let Some(settings) = &mut this.settings {
+                    settings.roles.apply(&sent);
+                }
+                this.permissions.pending.clear();
+            },
+            cx,
+        );
+    }
+
+    /// "Unsaved permission changes. Apply when ready.", while there are any.
+    pub(super) fn apply_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.permissions.pending.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let reset = if self.busy.is_some() {
+            disabled_button(cx, "room-permissions-reset", "Reset", Tone::Secondary)
+        } else {
+            button(
+                cx,
+                "room-permissions-reset",
+                "Reset",
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| {
+                    this.permissions.pending.clear();
+                    this.error = None;
+                    cx.notify();
+                }),
+            )
+        };
+        let apply = if self.busy.is_some() {
+            let label = if self.busy == Some(RoomSetting::Permissions) {
+                "Applying…"
+            } else {
+                "Apply Changes"
+            };
+            disabled_button(cx, "room-permissions-apply", label, Tone::Primary)
+        } else {
+            button(
+                cx,
+                "room-permissions-apply",
+                "Apply Changes",
+                Tone::Primary,
+                cx.listener(|this, _, _, cx| this.apply_permissions(cx)),
+            )
+        };
+        let bar = h_flex()
+            .w(px(kit::COLUMN_WIDTH))
+            .max_w_full()
+            .px(px(16.))
+            .py(px(10.))
+            .gap(px(8.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.success.opacity(0.5))
+            .bg(theme.success.opacity(0.12))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(fs(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Unsaved permission changes. Apply when ready."),
+            )
+            .child(reset)
+            .child(apply);
+        Some(
+            h_flex()
+                .flex_none()
+                .justify_center()
+                .px(px(24.))
+                .py(px(12.))
+                .border_t_1()
+                .border_color(theme.border)
+                .child(bar)
+                .into_any_element(),
+        )
+    }
+
+    /// A row with the picker of the level a permission needs.
+    fn permission_row(
+        &self,
+        settings: &RoomSettings,
+        row: PickerRow,
+        id: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let permission = row.permission();
+        let roles = &settings.roles;
+        let current = roles.level(permission);
+        let value = self.permissions.pending.get(permission).unwrap_or(current);
+        let may_edit = settings.access.denial(RoomSetting::Permissions).is_none();
+        // Why this one cannot be changed, if the others can.
+        let locked = roles.locked(current).filter(|_| may_edit);
+        let label = |level: i64| match row {
+            PickerRow::DefaultPower => {
+                let name = roles.tag(level).name;
+                format!("{name} ({level})")
+            }
+            PickerRow::Action(..) => roles.threshold_label(level),
+        };
+        let control = if !may_edit || locked.is_some() || self.busy.is_some() {
+            disabled_button(cx, id, label(value), Tone::Secondary).into_any_element()
+        } else {
+            let levels: Vec<i64> = roles.assignable().iter().map(|role| role.level).collect();
+            let labels: Vec<SharedString> =
+                levels.iter().map(|level| label(*level).into()).collect();
+            let selected = levels.iter().position(|level| *level == value).unwrap_or(0);
+            let view = cx.weak_entity();
+            kit::select(cx, window, id, &labels, selected, move |index, _, cx| {
+                let level = levels[index];
+                view.update(cx, |this, cx| {
+                    this.permissions.pending.set(permission, level, current);
+                    cx.notify();
+                })
+                .ok();
+            })
+        };
+        // A frame marks what is not applied yet.
+        let control = div()
+            .rounded(px(8.))
+            .border_2()
+            .border_color(if value != current {
+                cx.theme().success
+            } else {
+                gpui::transparent_black()
+            })
+            .child(control)
+            .into_any_element();
+        let description = match row {
+            PickerRow::DefaultPower => {
+                let base = "Default power level for all users.".to_owned();
+                Some(match locked {
+                    Some(locked) => format!("{base} {locked}"),
+                    None => base,
+                })
+            }
+            PickerRow::Action(..) => locked,
+        };
+        kit::row(
+            cx,
+            row.title(),
+            description.map(SharedString::from),
+            Some(control),
+        )
     }
 
     fn open_role_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -242,57 +449,6 @@ impl RoomSettingsDialog {
                     .map(|error| kit::error_line(cx, error)),
             )
             .into_any_element()
-    }
-
-    fn default_power_row(
-        &self,
-        settings: &RoomSettings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let current = settings.roles.level(Permission::UsersDefault);
-        let denial = settings
-            .access
-            .denial(RoomSetting::Permissions)
-            .map(str::to_owned)
-            .or_else(|| settings.roles.locked(current));
-        let control = if denial.is_some() || self.busy.is_some() {
-            let label = settings.roles.tag(current).name;
-            disabled_button(cx, "room-default-power", label, Tone::Secondary).into_any_element()
-        } else {
-            let choices = settings.roles.assignable();
-            let labels: Vec<SharedString> =
-                choices.iter().map(|role| role_label(role).into()).collect();
-            let levels: Vec<i64> = choices.iter().map(|role| role.level).collect();
-            let selected = levels
-                .iter()
-                .position(|level| *level == current)
-                .unwrap_or(0);
-            let view = cx.weak_entity();
-            kit::select(
-                cx,
-                window,
-                "room-default-power",
-                &labels,
-                selected,
-                move |index, _, cx| {
-                    let level = levels[index];
-                    if level != current {
-                        view.update(cx, |this, cx| {
-                            let change = vec![(Permission::UsersDefault, level)];
-                            this.change(RoomChange::Permissions(change), cx);
-                        })
-                        .ok();
-                    }
-                },
-            )
-        };
-        let description = "Default power level for all users.";
-        let description = match denial {
-            Some(denial) => format!("{description} {denial}"),
-            None => description.to_owned(),
-        };
-        kit::row(cx, "Default Power", Some(description.into()), Some(control))
     }
 }
 

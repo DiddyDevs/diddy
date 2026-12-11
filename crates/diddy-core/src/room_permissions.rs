@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::senders::{PowerTag, parse_tags, power_tag};
+use crate::call_permissions::CallEventType;
+use crate::senders::{POWER_LEVEL_TAGS_EVENT, PowerTag, parse_tags, power_tag};
 
 /// The largest integer Matrix events may carry (and its negative).
 const MAX_LEVEL: i64 = (1 << 53) - 1;
@@ -25,22 +26,305 @@ pub const ROLE_COLORS: [&str; 7] = [
 pub enum Permission {
     /// The level of everybody who is not listed.
     UsersDefault,
+    /// Sending a message event of this type.
+    Message(&'static str),
+    /// Sending a state event of this type.
+    State(&'static str),
+    /// Sending message events that have no level of their own.
+    OtherMessages,
+    /// Sending state events that have no level of their own.
+    OtherSettings,
+    Invite,
+    Kick,
+    Ban,
+    /// Deleting other people's messages.
+    Redact,
+    /// Notifying everybody with `@room`.
+    PingRoom,
+    /// Starting and joining calls: all the events a call needs.
+    Calls,
 }
 
 impl Permission {
     /// The level it has in `content`, or the specification's default.
     pub fn level_in(self, content: &Value) -> i64 {
+        let top = |key: &str, default| content[key].as_i64().unwrap_or(default);
+        let event = |kind: &str, fallback: Self| {
+            content["events"][kind]
+                .as_i64()
+                .unwrap_or_else(|| fallback.level_in(content))
+        };
         match self {
-            Self::UsersDefault => content["users_default"].as_i64().unwrap_or(0),
+            Self::UsersDefault => top("users_default", 0),
+            Self::OtherMessages => top("events_default", 0),
+            Self::OtherSettings => top("state_default", 50),
+            Self::Invite => top("invite", 0),
+            Self::Kick => top("kick", 50),
+            Self::Ban => top("ban", 50),
+            Self::Redact => top("redact", 50),
+            Self::PingRoom => content["notifications"]["room"].as_i64().unwrap_or(50),
+            Self::Message(kind) => event(kind, Self::OtherMessages),
+            Self::State(kind) => event(kind, Self::OtherSettings),
+            // A call needs every one of them, so the highest counts.
+            Self::Calls => call_events()
+                .map(|part| part.level_in(content))
+                .into_iter()
+                .max()
+                .unwrap_or_default(),
         }
     }
 
     fn write(self, content: &mut Map<String, Value>, level: i64) {
-        match self {
-            Self::UsersDefault => {
-                content.insert("users_default".to_owned(), json!(level));
+        let (parent, key) = match self {
+            Self::UsersDefault => (None, "users_default"),
+            Self::OtherMessages => (None, "events_default"),
+            Self::OtherSettings => (None, "state_default"),
+            Self::Invite => (None, "invite"),
+            Self::Kick => (None, "kick"),
+            Self::Ban => (None, "ban"),
+            Self::Redact => (None, "redact"),
+            Self::PingRoom => (Some("notifications"), "room"),
+            Self::Message(kind) | Self::State(kind) => (Some("events"), kind),
+            Self::Calls => {
+                for part in call_events() {
+                    part.write(content, level);
+                }
+                return;
             }
+        };
+        let target = match parent {
+            None => content,
+            Some(parent) => {
+                let entry = content.entry(parent).or_insert_with(|| json!({}));
+                if !entry.is_object() {
+                    *entry = json!({});
+                }
+                entry.as_object_mut().expect("just made an object")
+            }
+        };
+        target.insert(key.to_owned(), json!(level));
+    }
+
+    /// Whether it has no entry of its own and takes its level from `default`.
+    fn follows(self, content: &Value, default: Self) -> bool {
+        let missing = |kind: &str| content["events"][kind].as_i64().is_none();
+        match self {
+            Self::Message(kind) => default == Self::OtherMessages && missing(kind),
+            Self::State(kind) => default == Self::OtherSettings && missing(kind),
+            Self::Calls => call_events()
+                .into_iter()
+                .any(|part| part.follows(content, default)),
+            _ => false,
         }
+    }
+}
+
+/// The events a call needs, in both formats.
+fn call_events() -> [Permission; 3] {
+    [
+        Permission::State(CallEventType::LegacyMember.name()),
+        Permission::State(CallEventType::Slot.name()),
+        Permission::Message(CallEventType::Member.name()),
+    ]
+}
+
+/// One row of the "Permissions" page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PermissionItem {
+    pub name: &'static str,
+    pub permission: Permission,
+}
+
+/// Rows under one title.
+#[derive(Clone, Copy, Debug)]
+pub struct PermissionGroup {
+    pub name: &'static str,
+    pub items: &'static [PermissionItem],
+}
+
+const fn item(name: &'static str, permission: Permission) -> PermissionItem {
+    PermissionItem { name, permission }
+}
+
+const OTHER_MESSAGES: PermissionItem = item("Other Message Events", Permission::OtherMessages);
+const OTHER_SETTINGS: PermissionItem = item("Other Settings", Permission::OtherSettings);
+const INVITE: PermissionItem = item("Invite", Permission::Invite);
+const KICK: PermissionItem = item("Kick", Permission::Kick);
+const BAN: PermissionItem = item("Ban", Permission::Ban);
+const PUBLISH_ADDRESS: PermissionItem = item(
+    "Publish Address",
+    Permission::State("m.room.canonical_alias"),
+);
+const CHANGE_PERMISSIONS: PermissionItem = item(
+    "Change All Permission",
+    Permission::State("m.room.power_levels"),
+);
+const EDIT_ROLES: PermissionItem = item(
+    "Edit Power Levels",
+    Permission::State(POWER_LEVEL_TAGS_EVENT),
+);
+const EMOJIS: PermissionItem = item(
+    "Manage Emojis & Stickers",
+    Permission::State("im.ponies.room_emotes"),
+);
+const SERVER_ACLS: PermissionItem =
+    item("Change Server ACLs", Permission::State("m.room.server_acl"));
+
+/// The previous client's groups for a room, in its order.
+const ROOM_GROUPS: &[PermissionGroup] = &[
+    PermissionGroup {
+        name: "Messages",
+        items: &[
+            item("Send Messages", Permission::Message("m.room.message")),
+            item("Send Stickers", Permission::Message("m.sticker")),
+            item("Send Reactions", Permission::Message("m.reaction")),
+            item("Ping @room", Permission::PingRoom),
+            item("Pin Messages", Permission::State("m.room.pinned_events")),
+            OTHER_MESSAGES,
+        ],
+    },
+    PermissionGroup {
+        name: "Calls",
+        items: &[item("Start or Join Call", Permission::Calls)],
+    },
+    PermissionGroup {
+        name: "Moderation",
+        items: &[
+            INVITE,
+            KICK,
+            BAN,
+            item("Delete Others Messages", Permission::Redact),
+            item(
+                "Delete Self Messages",
+                Permission::Message("m.room.redaction"),
+            ),
+        ],
+    },
+    PermissionGroup {
+        name: "Room Overview",
+        items: &[
+            item("Room Avatar", Permission::State("m.room.avatar")),
+            item("Room Name", Permission::State("m.room.name")),
+            item("Room Topic", Permission::State("m.room.topic")),
+        ],
+    },
+    PermissionGroup {
+        name: "Settings",
+        items: &[
+            item("Change Room Access", Permission::State("m.room.join_rules")),
+            PUBLISH_ADDRESS,
+            CHANGE_PERMISSIONS,
+            EDIT_ROLES,
+            item("Enable Encryption", Permission::State("m.room.encryption")),
+            item(
+                "History Visibility",
+                Permission::State("m.room.history_visibility"),
+            ),
+            item(
+                "Delete Messages Automatically",
+                Permission::State("m.room.retention"),
+            ),
+            item("Upgrade Room", Permission::State("m.room.tombstone")),
+            OTHER_SETTINGS,
+        ],
+    },
+    PermissionGroup {
+        name: "Other",
+        items: &[
+            EMOJIS,
+            SERVER_ACLS,
+            item(
+                "Modify Widgets",
+                Permission::State("im.vector.modular.widgets"),
+            ),
+        ],
+    },
+];
+
+/// The shorter list of a space.
+const SPACE_GROUPS: &[PermissionGroup] = &[
+    PermissionGroup {
+        name: "Manage",
+        items: &[
+            item("Manage space rooms", Permission::State("m.space.child")),
+            item("Message Events", Permission::OtherMessages),
+        ],
+    },
+    PermissionGroup {
+        name: "Moderation",
+        items: &[INVITE, KICK, BAN],
+    },
+    PermissionGroup {
+        name: "Space Overview",
+        items: &[
+            item("Space Avatar", Permission::State("m.room.avatar")),
+            item("Space Name", Permission::State("m.room.name")),
+            item("Space Topic", Permission::State("m.room.topic")),
+        ],
+    },
+    PermissionGroup {
+        name: "Settings",
+        items: &[
+            item(
+                "Change Space Access",
+                Permission::State("m.room.join_rules"),
+            ),
+            PUBLISH_ADDRESS,
+            CHANGE_PERMISSIONS,
+            EDIT_ROLES,
+            item("Upgrade Space", Permission::State("m.room.tombstone")),
+            OTHER_SETTINGS,
+        ],
+    },
+    PermissionGroup {
+        name: "Other",
+        items: &[EMOJIS, SERVER_ACLS],
+    },
+];
+
+pub fn permission_groups(is_space: bool) -> &'static [PermissionGroup] {
+    if is_space { SPACE_GROUPS } else { ROOM_GROUPS }
+}
+
+/// Changes made on the page and not applied yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingPermissions(BTreeMap<Permission, i64>);
+
+impl PendingPermissions {
+    /// Chooses `level` for a permission that is at `current`; choosing what
+    /// it is already leaves nothing to apply.
+    pub fn set(&mut self, permission: Permission, level: i64, current: i64) {
+        if level == current {
+            self.0.remove(&permission);
+        } else {
+            self.0.insert(permission, level);
+        }
+    }
+
+    pub fn get(&self, permission: Permission) -> Option<i64> {
+        self.0.get(&permission).copied()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn changes(&self) -> Vec<(Permission, i64)> {
+        self.0
+            .iter()
+            .map(|(permission, level)| (*permission, *level))
+            .collect()
+    }
+
+    /// Forgets what the room already has, for example because somebody else
+    /// made the same change.
+    pub fn drop_applied(&mut self, room: &RoomRoles) {
+        self.0
+            .retain(|permission, level| room.level(*permission) != *level);
     }
 }
 
@@ -118,6 +402,23 @@ impl RoomRoles {
         let own = self.own_level?;
         (current > own)
             .then(|| format!("You need power level {current} to change this; yours is {own}."))
+    }
+
+    /// What a permission's picker says for `level`: the role, and that those
+    /// above it may too.
+    pub fn threshold_label(&self, level: i64) -> String {
+        let name = self.tag(level).name;
+        match self.roles.first() {
+            Some(highest) if level < highest.level => format!("{name} & Above"),
+            _ => name,
+        }
+    }
+
+    /// Takes over changes the server has accepted, before sync brings them.
+    pub fn apply(&mut self, changes: &[(Permission, i64)]) {
+        if let Ok(levels) = with_permissions(&self.levels, changes, None) {
+            self.levels = levels;
+        }
     }
 
     /// The highest level a new role may have, if there is a limit.
@@ -221,6 +522,34 @@ pub(crate) fn with_permissions(
     own_level: Option<i64>,
 ) -> Result<Value, String> {
     let mut next = content.as_object().cloned().unwrap_or_default();
+    // Changing a default must not change the rows that only follow it, so
+    // they get the old level written down, as the previous client does.
+    for &(default, level) in changes {
+        let old = default.level_in(content);
+        if old == level {
+            continue;
+        }
+        for row in ROOM_GROUPS
+            .iter()
+            .chain(SPACE_GROUPS)
+            .flat_map(|group| group.items)
+        {
+            let permission = row.permission;
+            if permission.follows(content, default)
+                && !changes.iter().any(|(changed, _)| *changed == permission)
+            {
+                let parts = match permission {
+                    Permission::Calls => call_events().to_vec(),
+                    other => vec![other],
+                };
+                for part in parts {
+                    if part.follows(content, default) {
+                        part.write(&mut next, old);
+                    }
+                }
+            }
+        }
+    }
     for &(permission, level) in changes {
         let current = permission.level_in(content);
         if !(-MAX_LEVEL..=MAX_LEVEL).contains(&level) {
@@ -371,6 +700,149 @@ mod tests {
             with_role(&Value::Null, &role),
             json!({"75": {"name": "Bot"}})
         );
+    }
+
+    #[test]
+    fn permissions_fall_back_to_the_specification_and_the_defaults() {
+        let empty = json!({});
+        let levels = |content: &Value| {
+            [
+                Permission::UsersDefault,
+                Permission::OtherMessages,
+                Permission::OtherSettings,
+                Permission::Invite,
+                Permission::Kick,
+                Permission::Ban,
+                Permission::Redact,
+                Permission::PingRoom,
+                Permission::Message("m.room.message"),
+                Permission::State("m.room.name"),
+            ]
+            .map(|permission| permission.level_in(content))
+        };
+        assert_eq!(levels(&empty), [0, 0, 50, 0, 50, 50, 50, 50, 0, 50]);
+        let set = json!({
+            "events_default": 10, "state_default": 20,
+            "events": {"m.room.name": 30},
+        });
+        assert_eq!(Permission::Message("m.room.message").level_in(&set), 10);
+        assert_eq!(Permission::State("m.room.topic").level_in(&set), 20);
+        assert_eq!(Permission::State("m.room.name").level_in(&set), 30);
+    }
+
+    #[test]
+    fn every_permission_is_written_where_it_is_read() {
+        for is_space in [false, true] {
+            for row in permission_groups(is_space)
+                .iter()
+                .flat_map(|group| group.items)
+            {
+                let next = with_permissions(&json!({}), &[(row.permission, 73)], None).unwrap();
+                assert_eq!(row.permission.level_in(&next), 73, "{}", row.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_needs_all_of_its_events() {
+        let slot = CallEventType::Slot.name();
+        let content = json!({"events": {slot: 100}, "state_default": 50});
+        assert_eq!(Permission::Calls.level_in(&content), 100);
+        let next = with_permissions(&content, &[(Permission::Calls, 0)], None).unwrap();
+        for part in call_events() {
+            assert_eq!(part.level_in(&next), 0, "{part:?}");
+        }
+    }
+
+    #[test]
+    fn changing_a_default_leaves_the_other_rows_as_they_were() {
+        let content = json!({"state_default": 50, "events": {"m.room.name": 20}});
+        let next =
+            with_permissions(&content, &[(Permission::OtherSettings, 100)], Some(100)).unwrap();
+        assert_eq!(Permission::OtherSettings.level_in(&next), 100);
+        assert_eq!(Permission::State("m.room.topic").level_in(&next), 50);
+        assert_eq!(Permission::State("m.room.name").level_in(&next), 20);
+        assert_eq!(Permission::State("m.space.child").level_in(&next), 50);
+        // Messages follow the other default, which did not change.
+        assert!(next["events"]["m.room.message"].is_null());
+        // A row changed in the same go gets its new level, not the old one.
+        let both = [
+            (Permission::OtherSettings, 100),
+            (Permission::State("m.room.topic"), 0),
+        ];
+        let next = with_permissions(&content, &both, Some(100)).unwrap();
+        assert_eq!(Permission::State("m.room.topic").level_in(&next), 0);
+    }
+
+    #[test]
+    fn the_rows_are_the_previous_clients() {
+        let names = |is_space| -> Vec<&str> {
+            permission_groups(is_space)
+                .iter()
+                .map(|group| group.name)
+                .collect()
+        };
+        assert_eq!(
+            names(false),
+            [
+                "Messages",
+                "Calls",
+                "Moderation",
+                "Room Overview",
+                "Settings",
+                "Other"
+            ]
+        );
+        assert_eq!(
+            names(true),
+            [
+                "Manage",
+                "Moderation",
+                "Space Overview",
+                "Settings",
+                "Other"
+            ]
+        );
+        for is_space in [false, true] {
+            let mut seen = BTreeSet::new();
+            for row in permission_groups(is_space)
+                .iter()
+                .flat_map(|group| group.items)
+            {
+                assert!(seen.insert(row.permission), "{} twice", row.name);
+            }
+        }
+    }
+
+    #[test]
+    fn pending_changes_hold_only_what_differs() {
+        let room = room(json!({"ban": 50, "kick": 50}), Value::Null);
+        let mut pending = PendingPermissions::default();
+        pending.set(Permission::Ban, 100, 50);
+        pending.set(Permission::Kick, 0, 50);
+        assert_eq!(
+            pending.changes(),
+            [(Permission::Kick, 0), (Permission::Ban, 100)]
+        );
+        // Back to what it was.
+        pending.set(Permission::Kick, 50, 50);
+        assert_eq!(pending.get(Permission::Kick), None);
+        assert!(!pending.is_empty());
+
+        let mut changed = room.clone();
+        changed.apply(&pending.changes());
+        pending.drop_applied(&room);
+        assert!(!pending.is_empty());
+        pending.drop_applied(&changed);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn pickers_say_whether_higher_roles_may_too() {
+        let room = room(Value::Null, Value::Null);
+        assert_eq!(room.threshold_label(50), "Moderator & Above");
+        assert_eq!(room.threshold_label(0), "Member & Above");
+        assert_eq!(room.threshold_label(100), "Admin");
     }
 
     #[test]

@@ -134,7 +134,10 @@ pub use room_intro::RoomIntroInfo;
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
 };
-pub use room_permissions::{NewRole, Permission, ROLE_COLORS, Role, RoomRoles, check_new_role};
+pub use room_permissions::{
+    NewRole, PendingPermissions, Permission, PermissionGroup, PermissionItem, ROLE_COLORS, Role,
+    RoomRoles, check_new_role, permission_groups,
+};
 pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
