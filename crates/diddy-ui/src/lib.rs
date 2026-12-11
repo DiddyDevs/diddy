@@ -24,6 +24,7 @@ mod link_card_model;
 #[cfg(target_os = "linux")]
 mod linux_notifications;
 pub mod list_menu;
+mod load_more_model;
 pub mod lobby_model;
 mod media_cache;
 pub mod media_model;
