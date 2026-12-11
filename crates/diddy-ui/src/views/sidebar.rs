@@ -64,6 +64,9 @@ pub struct Sidebar {
     /// An anchor for actions dispatched from here: with nothing focused they
     /// would never reach the handlers on the window's root view.
     focus_handle: FocusHandle,
+    /// Explore's "Explore Community" column, shown in place of the room
+    /// list while Explore is open.
+    explore_nav: Entity<super::explore_nav::ExploreNav>,
 }
 
 impl Sidebar {
@@ -90,6 +93,7 @@ impl Sidebar {
             room_menu,
             hovered_room: None,
             focus_handle: cx.focus_handle(),
+            explore_nav: cx.new(super::explore_nav::ExploreNav::new),
         }
     }
 
@@ -1454,7 +1458,11 @@ impl Render for Sidebar {
             .flex_none()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .child(self.render_list(cx))
+            .child(if self.state.read(cx).page == Some(Page::Explore) {
+                self.explore_nav.clone().into_any_element()
+            } else {
+                self.render_list(cx).into_any_element()
+            })
             .child(self.render_footer(cx))
             .children(self.render_menu(cx))
     }
