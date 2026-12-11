@@ -58,6 +58,8 @@ pub(super) enum Menu {
     RailHome,
     /// A right click on a space's tile in the rail.
     RailSpace(String),
+    /// The ⋮ of a space's lobby.
+    Lobby(String),
     Room {
         room_id: String,
         name: String,
@@ -121,7 +123,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         match &menu {
-            Menu::Space(space_id) | Menu::RailSpace(space_id) => {
+            Menu::Space(space_id) | Menu::RailSpace(space_id) | Menu::Lobby(space_id) => {
                 self.load_can_invite(space_id.clone(), cx)
             }
             Menu::Room { room_id, .. } => {
@@ -137,7 +139,22 @@ impl Sidebar {
         cx.notify();
     }
 
-    pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
+    /// The lobby header's ⋮, whose menu hangs below `button`. The lobby asks
+    /// here because the entries are those of the space's menu.
+    pub(in crate::views) fn open_lobby_menu(
+        &mut self,
+        space_id: String,
+        button: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu_below(button, Menu::Lobby(space_id), cx);
+    }
+
+    pub(in crate::views) fn lobby_menu_open(&self) -> bool {
+        matches!(self.membership.menu, Some((_, Menu::Lobby(_))))
+    }
+
+    pub(in crate::views) fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.membership.menu = None;
         cx.notify();
     }
@@ -212,7 +229,8 @@ impl Sidebar {
             this.update(cx, |this, cx| {
                 if matches!(
                     &this.membership.menu,
-                    Some((_, Menu::Space(id) | Menu::RailSpace(id))) if *id == space_id
+                    Some((_, Menu::Space(id) | Menu::RailSpace(id) | Menu::Lobby(id)))
+                        if *id == space_id
                 ) {
                     this.membership.can_invite = Some(can);
                     cx.notify();
@@ -528,6 +546,9 @@ impl Sidebar {
                 let groups = list_menu::space_menu(prefs::current(cx).developer_tools);
                 self.render_space_menu(context, space_id, groups, cx)
                     .align_end()
+            }
+            Menu::Lobby(space_id) => {
+                self.render_space_menu(context, space_id, list_menu::lobby_menu(), cx)
             }
             Menu::RailSpace(space_id) => {
                 let pinned = space_order::offers_unpin(&space_id, &self.state.read(cx).spaces);

@@ -2,27 +2,29 @@
 //! everything the space lists, joined or not, grouped by sub-space. The
 //! grouping is [`SpaceTree`]'s; this view only pages it in and draws it.
 
+mod header;
 mod hero;
 mod rows;
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use diddy_core::SpaceChild;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Entity, FontWeight, ListAlignment, ListState, Pixels, SharedString, Window,
-    div, list, px,
+    AnyElement, App, Bounds, Entity, ListAlignment, ListState, Pixels, SharedString, Window, div,
+    list, px,
 };
 
-use super::sidebar::HEADER_HEIGHT;
-use crate::components::{Avatar, h_flex, icon, v_flex};
-use crate::icons::Icon;
+use super::sidebar::Sidebar;
+use crate::components::{h_flex, v_flex};
 use crate::rail::RailSelection;
 use crate::space_model::{
     LevelRequest, LobbyRow, SpaceTree, changed_rows, fold_key, lobby_rows, row_key, section_open,
 };
 use crate::state::{AppState, Page};
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size};
 
 /// The previous client's content column.
 const CONTENT_WIDTH: Pixels = px(964.);
@@ -41,10 +43,22 @@ pub struct LobbyView {
     join_error: Option<SharedString>,
     /// The hero's topic is shown in full.
     topic_open: bool,
+    /// Draws the header's ⋮ menu.
+    sidebar: Entity<Sidebar>,
+    /// Where the ⋮ was drawn last; its menu hangs below it.
+    menu_button: Rc<Cell<Bounds<Pixels>>>,
+    /// The menu was open when the ⋮ that opened it was pressed: the click
+    /// closes it.
+    menu_was_open: bool,
 }
 
 impl LobbyView {
-    pub fn new(space_id: String, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        space_id: String,
+        sidebar: Entity<Sidebar>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = AppState::global(cx);
         // Join buttons turn into "Open" when the room list changes, and a
         // joined or opened sub-space has rooms to load.
@@ -53,6 +67,8 @@ impl LobbyView {
             cx.notify();
         })
         .detach();
+        // The ⋮ is pressed while the sidebar shows its menu.
+        cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
         let (tree, first) = SpaceTree::new(space_id.clone());
         let mut this = Self {
             state,
@@ -63,6 +79,9 @@ impl LobbyView {
             joining: HashSet::new(),
             join_error: None,
             topic_open: false,
+            sidebar,
+            menu_button: Rc::default(),
+            menu_was_open: false,
         };
         this.send(first, cx);
         this
@@ -215,64 +234,6 @@ impl LobbyView {
             self.list.splice(range, count);
             self.row_keys = keys;
         }
-    }
-
-    /// The bar above the lobby.
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let space = self
-            .state
-            .read(cx)
-            .spaces
-            .iter()
-            .find(|space| space.id == self.space_id)
-            .cloned();
-        let name = space
-            .as_ref()
-            .map_or_else(|| "Space".to_owned(), |space| space.name.clone());
-        let avatar_url = space.and_then(|space| space.avatar_url);
-        h_flex()
-            .h(px(HEADER_HEIGHT))
-            .flex_none()
-            .pl(px(16.))
-            .pr(px(8.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                Avatar::new(name.clone())
-                    .seed(self.space_id.clone())
-                    .image(avatar_url)
-                    .tinted()
-                    .radius(radius::CONTROL)
-                    .size(px(28.)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(font_size::CALLOUT))
-                    .line_height(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("lobby-close")
-                    .size(px(36.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius::CONTROL)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.list_hover))
-                    .child(icon(Icon::Cross, px(20.)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.update(cx, |state, cx| state.close_page(cx))
-                    })),
-            )
-            .into_any_element()
     }
 }
 

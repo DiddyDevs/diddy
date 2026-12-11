@@ -1266,6 +1266,11 @@ impl AppState {
                 if !rail::is_valid(&self.rail, &spaces) {
                     self.rail = RailSelection::default();
                 }
+                // The lobby of a space that was just left has nothing to show.
+                if rail::left_lobby(self.page.as_ref(), &self.spaces, &spaces) {
+                    self.page = None;
+                    self.update_focused_room();
+                }
                 self.spaces = spaces;
                 if let Some(room) = self.space_room.take() {
                     match self.spaces.iter().find(|space| space.id == room.id) {

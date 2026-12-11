@@ -22,7 +22,7 @@ use crate::components::{
 };
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
-use crate::state::AppState;
+use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
@@ -1065,6 +1065,8 @@ impl Render for Workspace {
             .chain(expired)
             .chain(super::update_banner::render(&self.state, cx));
         let page = self.page_view(cx);
+        // A lobby has the members drawer beside it, like a room.
+        let on_lobby = matches!(self.state.read(cx).page, Some(Page::Lobby(_)));
         v_flex()
             .size_full()
             .relative()
@@ -1107,7 +1109,9 @@ impl Render for Workspace {
                             .shadow(theme.shadow_2())
                             .child(self.sidebar.clone())
                             .map(|row| match page {
-                                Some(page) => row.child(page),
+                                Some(page) => row
+                                    .child(page)
+                                    .children(on_lobby.then(|| self.member_panel()).flatten()),
                                 None => row
                                     .child(self.render_room(window, cx))
                                     .children(self.thread_panel())
