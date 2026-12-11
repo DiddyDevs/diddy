@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
+use matrix_sdk::deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent};
 use matrix_sdk::ruma::{
     RoomId, UInt, UserId,
     api::client::{room::Visibility, state::get_state_event_for_key},
@@ -19,6 +19,7 @@ use matrix_sdk::ruma::{
         },
     },
 };
+use matrix_sdk::sync::RoomUpdate;
 use matrix_sdk::{Client, Room, RoomState};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -405,18 +406,27 @@ async fn founders(room: &Room) -> Vec<String> {
     founders
 }
 
-async fn load_roles(room: &Room) -> RoomRoles {
+/// Whether a sync update carries a new version of the role names.
+fn brings_role_tags(timeline: &[TimelineEvent]) -> bool {
+    timeline.iter().any(|event| {
+        let kind = event.raw().get_field::<String>("type");
+        kind.ok().flatten().as_deref() == Some(POWER_LEVEL_TAGS_EVENT)
+    })
+}
+
+/// `tags` is the content of the role names' event, which the store does not
+/// have: see [`Core::watch_room_settings`].
+async fn load_roles(room: &Room, tags: &Value) -> RoomRoles {
     let levels = state_content(room, POWER_LEVELS_EVENT).await;
-    let tags = state_content(room, POWER_LEVEL_TAGS_EVENT).await;
     RoomRoles::new(
         levels,
-        &tags,
+        tags,
         founders(room).await,
         room.own_user_id().as_str(),
     )
 }
 
-async fn load(room: &Room) -> RoomSettings {
+async fn load(room: &Room, role_tags: &Value) -> RoomSettings {
     let display_name = match room.display_name().await {
         Ok(name) => name.to_string(),
         Err(_) => room.room_id().to_string(),
@@ -446,7 +456,7 @@ async fn load(room: &Room) -> RoomSettings {
         listable: can_list_in_directory(room.join_rule().as_ref()),
         history: HistorySetting::from_sdk(&room.history_visibility_or_default()),
         everybody_may_call: everybody_may_call(&levels),
-        roles: Box::new(load_roles(room).await),
+        roles: Box::new(load_roles(room, role_tags).await),
         access: settings_access(&levels, room.own_user_id()),
     }
 }
@@ -563,14 +573,40 @@ impl Core {
         // Subscribed before the first read, so no change falls in between.
         let mut updates = client.subscribe_to_room_updates(room.room_id());
         let mut last = None;
+        // Sliding sync never puts the role names into the store: their event
+        // is not among the state it asks for, and it takes no state from the
+        // timeline. So the server is asked, now and whenever a new version
+        // comes by.
+        let mut role_tags = state_content(&room, POWER_LEVEL_TAGS_EVENT).await;
+        let mut role_tags_current = false;
         loop {
-            let settings = load(&room).await;
+            let settings = load(&room, &role_tags).await;
             if last.as_ref() != Some(&settings) {
                 last = Some(settings.clone());
                 self.emit(CoreEvent::RoomSettings(settings));
             }
-            if let Err(RecvError::Closed) = updates.recv().await {
-                break;
+            // Asked after the settings are out, so a slow answer holds
+            // nothing up.
+            if !role_tags_current {
+                match server_content(&client, &room, POWER_LEVEL_TAGS_EVENT).await {
+                    Ok(content) => {
+                        role_tags = content;
+                        role_tags_current = true;
+                        continue;
+                    }
+                    Err(err) => warn!("loading the role names failed: {err:#}"),
+                }
+            }
+            match updates.recv().await {
+                Ok(RoomUpdate::Joined { updates, .. })
+                    if brings_role_tags(&updates.timeline.events) =>
+                {
+                    role_tags_current = false;
+                }
+                Ok(_) => {}
+                // A new version may have been among the missed ones.
+                Err(RecvError::Lagged(_)) => role_tags_current = false,
+                Err(RecvError::Closed) => break,
             }
         }
     }
@@ -836,6 +872,24 @@ mod tests {
         let text = dir.path().join("notes.png");
         std::fs::write(&text, "not a picture").unwrap();
         assert!(read_avatar(&text, None).is_err());
+    }
+
+    #[test]
+    fn new_role_names_are_noticed_in_the_timeline() {
+        use matrix_sdk::ruma::serde::Raw;
+        let event = |kind: &str| {
+            let json = format!(r#"{{"type":"{kind}","state_key":"","content":{{}}}}"#);
+            TimelineEvent::from_plaintext(Raw::from_json_string(json).unwrap())
+        };
+        assert!(brings_role_tags(&[
+            event("m.room.message"),
+            event(POWER_LEVEL_TAGS_EVENT)
+        ]));
+        assert!(!brings_role_tags(&[
+            event("m.room.message"),
+            event("m.room.power_levels")
+        ]));
+        assert!(!brings_role_tags(&[]));
     }
 
     #[test]
