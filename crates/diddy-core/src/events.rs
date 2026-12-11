@@ -235,6 +235,8 @@ pub enum CoreEvent {
     /// Sync brought a new list of the soundboard's sounds
     /// (`app.diddy.soundboard`).
     SoundboardChanged,
+    /// Sync brought new shared settings (`app.diddy.settings`).
+    SyncedSettingsChanged,
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
     /// badges). Sent in answer to `Core::request_profile`.
     Profile {
