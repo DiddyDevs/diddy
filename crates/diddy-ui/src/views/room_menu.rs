@@ -1,16 +1,29 @@
 //! What the menu of a room offers about favourites, notifications and
-//! settings, and the dialogs those entries open. The sidebar and the room
-//! header build their menus with [`favourite_item`], [`notification_items`]
-//! and [`settings_item`].
+//! settings, and the dialogs those entries open. The room list builds its
+//! menu with [`room_items`], the previous client's room menu
+//! (`features/room-nav/RoomNavItem.tsx`); the room header with
+//! [`notification_items`] and [`settings_item`].
+
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use diddy_core::NotificationLevel;
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, SharedString, Window, div};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, Entity, FontWeight, Pixels, Point, SharedString, Window,
+    div, point, px,
+};
 
+use super::room_dialogs::RoomDialogs;
 use super::room_settings::{RoomSettingsDialog, RoomSettingsEvent};
-use crate::components::{Button, ContextMenu, Modal};
+use crate::components::{Button, ContextMenu, Modal, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::rail::Unread;
 use crate::state::AppState;
+use crate::theme::{ActiveTheme as _, font_size, radius};
+
+/// Closes the room menu.
+type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Rendered by the workspace as one of its last children, so its dialogs lie
 /// above everything else.
@@ -19,6 +32,9 @@ pub struct RoomMenu {
     settings: Option<Entity<RoomSettingsDialog>>,
     /// What failed last, and why.
     error: Option<(&'static str, SharedString)>,
+    /// Whether the user may invite to a room, by room ID, as last read when
+    /// its menu opened.
+    can_invite: HashMap<String, bool>,
 }
 
 impl RoomMenu {
@@ -42,7 +58,48 @@ impl RoomMenu {
             state,
             settings: None,
             error: None,
+            can_invite: HashMap::new(),
         }
+    }
+
+    /// Reads again what the room's menu shows from the room's state: whether
+    /// "Invite" is enabled. Call when the menu opens.
+    pub fn refresh(&mut self, room_id: String, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().can_invite(room_id.clone());
+        cx.spawn(async move |this, cx| {
+            let allowed = request.await.unwrap_or_else(|err| {
+                tracing::warn!("Could not read the invite permission: {err:#}");
+                false
+            });
+            this.update(cx, |this, cx| {
+                if this.can_invite.insert(room_id, allowed) != Some(allowed) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn mark_read(&mut self, room_id: String, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().mark_rooms_read(vec![room_id]);
+        self.report_failure(request, "Could not mark the room as read", cx);
+    }
+
+    fn copy_link(&mut self, room_id: String, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().room_link(room_id);
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(link) => cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(link))),
+            Err(err) => {
+                tracing::warn!("Could not copy the room link: {err:#}");
+                this.update(cx, |this, cx| {
+                    this.error = Some(("Could not copy the link", format!("{err:#}").into()));
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Opens the settings dialog of a room, or of a space ("Space Settings").
@@ -133,31 +190,6 @@ pub fn favourite_label(is_favourite: bool) -> &'static str {
     }
 }
 
-/// Appends the star entry that adds the room to Favourites or takes it out.
-pub fn favourite_item(
-    menu: ContextMenu,
-    view: &Entity<RoomMenu>,
-    room_id: &str,
-    cx: &App,
-) -> ContextMenu {
-    let is_favourite = AppState::global(cx)
-        .read(cx)
-        .rooms
-        .iter()
-        .any(|room| room.id == room_id && room.is_favourite);
-    let view = view.clone();
-    let room_id = room_id.to_owned();
-    menu.item_with_icon(
-        favourite_label(is_favourite),
-        Icon::Star,
-        move |_, _, cx| {
-            view.update(cx, |view, cx| {
-                view.set_favourite(room_id.clone(), !is_favourite, cx)
-            });
-        },
-    )
-}
-
 /// Appends a "Notifications" heading and the four levels, the room's current
 /// one checked.
 pub fn notification_items(
@@ -196,9 +228,328 @@ pub fn settings_item(menu: ContextMenu, view: &Entity<RoomMenu>, room_id: &str) 
     })
 }
 
+/// An entry of the room list's room menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomEntry {
+    Favourite,
+    MarkAsRead,
+    Notifications,
+    Invite,
+    CopyLink,
+    Settings,
+    Leave,
+}
+
+/// What the entries of a room's menu depend on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomFacts {
+    pub is_favourite: bool,
+    pub has_unread: bool,
+    pub can_invite: bool,
+    pub level: NotificationLevel,
+}
+
+impl RoomEntry {
+    /// The previous client's groups of the room menu, in order.
+    pub const GROUPS: [&'static [Self]; 3] = [
+        &[Self::Favourite, Self::MarkAsRead, Self::Notifications],
+        &[Self::Invite, Self::CopyLink, Self::Settings],
+        &[Self::Leave],
+    ];
+
+    /// Its wording in the previous client (`nav.navItem` in `locales/en.json`).
+    pub fn label(self, facts: &RoomFacts) -> &'static str {
+        match self {
+            Self::Favourite => favourite_label(facts.is_favourite),
+            Self::MarkAsRead => "Mark as Read",
+            Self::Notifications => "Notifications",
+            Self::Invite => "Invite",
+            Self::CopyLink => "Copy Link",
+            Self::Settings => "Room Settings",
+            Self::Leave => "Leave Room",
+        }
+    }
+
+    /// The icon at the end of the row; "Notifications" shows the bell of the
+    /// room's current mode.
+    pub fn icon(self, facts: &RoomFacts) -> Icon {
+        match self {
+            Self::Favourite => Icon::Star,
+            Self::MarkAsRead => Icon::CheckTwice,
+            Self::Notifications => mode_icon(facts.level),
+            Self::Invite => Icon::UserPlus,
+            Self::CopyLink => Icon::Link,
+            Self::Settings => Icon::Setting,
+            Self::Leave => Icon::ArrowGoLeft,
+        }
+    }
+
+    /// Greyed out: nothing to mark as read, or no permission to invite.
+    pub fn disabled(self, facts: &RoomFacts) -> bool {
+        match self {
+            Self::MarkAsRead => !facts.has_unread,
+            Self::Invite => !facts.can_invite,
+            _ => false,
+        }
+    }
+}
+
+/// Where the top right corner of a room's menu goes when its "⋮" button
+/// opens it: 10 px below the button and 5 px past its right edge (folds
+/// `PopOut position="Bottom" align="End" alignOffset={-5}`, default offset
+/// 10).
+pub fn corner_below(button: Bounds<Pixels>) -> Point<Pixels> {
+    point(button.right() + px(5.), button.bottom() + px(10.))
+}
+
+/// The previous client's names of the notification modes
+/// (`components/RoomNotificationSwitcher.tsx`).
+pub fn mode_label(level: NotificationLevel) -> &'static str {
+    match level {
+        NotificationLevel::Default => "Default",
+        NotificationLevel::AllMessages => "All Messages",
+        NotificationLevel::MentionsOnly => "Mention & Keywords",
+        NotificationLevel::Mute => "Mute",
+    }
+}
+
+/// The bell of a notification mode (`getRoomNotificationModeIcon`).
+pub fn mode_icon(level: NotificationLevel) -> Icon {
+    match level {
+        NotificationLevel::Default => Icon::Bell,
+        NotificationLevel::AllMessages => Icon::BellRing,
+        NotificationLevel::MentionsOnly => Icon::BellPing,
+        NotificationLevel::Mute => Icon::BellMute,
+    }
+}
+
+/// What the room's menu depends on, from the room list and what
+/// [`RoomMenu::refresh`] read.
+pub fn room_facts(view: &Entity<RoomMenu>, room_id: &str, cx: &App) -> RoomFacts {
+    let room = AppState::global(cx)
+        .read(cx)
+        .rooms
+        .iter()
+        .find(|room| room.id == room_id);
+    RoomFacts {
+        is_favourite: room.is_some_and(|room| room.is_favourite),
+        has_unread: room.is_some_and(|room| Unread::of(room).notifications > 0),
+        can_invite: view.read(cx).can_invite.get(room_id) == Some(&true),
+        level: room.map(|room| room.notification_level).unwrap_or_default(),
+    }
+}
+
+/// The previous client's room menu: favourite, "Mark as Read" and
+/// "Notifications"; "Invite", "Copy Link" and "Room Settings"; "Leave Room".
+/// "Notifications" opens the mode switcher beside it while
+/// `switcher_open`; `toggle_switcher` opens and closes it, `dismiss` closes
+/// the whole menu.
+#[allow(clippy::too_many_arguments)]
+pub fn room_items(
+    mut menu: ContextMenu,
+    view: &Entity<RoomMenu>,
+    dialogs: &Entity<RoomDialogs>,
+    room_id: &str,
+    name: &str,
+    switcher_open: bool,
+    toggle_switcher: impl Fn(&mut Window, &mut App) + 'static,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> ContextMenu {
+    let facts = room_facts(view, room_id, cx);
+    let toggle_switcher = Rc::new(toggle_switcher);
+    let dismiss: Dismiss = Rc::new(dismiss);
+    for (ix, group) in RoomEntry::GROUPS.iter().enumerate() {
+        if ix > 0 {
+            menu = menu.separator();
+        }
+        for &entry in *group {
+            let handler_view = view.clone();
+            let dialogs = dialogs.clone();
+            let handler_room = room_id.to_owned();
+            let name = name.to_owned();
+            let toggle_switcher = toggle_switcher.clone();
+            let is_favourite = facts.is_favourite;
+            menu = menu
+                .item_with_icon(
+                    entry.label(&facts),
+                    entry.icon(&facts),
+                    move |_, window, cx| match entry {
+                        RoomEntry::Favourite => handler_view.update(cx, |view, cx| {
+                            view.set_favourite(handler_room.clone(), !is_favourite, cx)
+                        }),
+                        RoomEntry::MarkAsRead => handler_view
+                            .update(cx, |view, cx| view.mark_read(handler_room.clone(), cx)),
+                        RoomEntry::Notifications => toggle_switcher(window, cx),
+                        RoomEntry::Invite => dialogs.update(cx, |dialogs, cx| {
+                            dialogs.open_invite(handler_room.clone(), window, cx)
+                        }),
+                        RoomEntry::CopyLink => handler_view
+                            .update(cx, |view, cx| view.copy_link(handler_room.clone(), cx)),
+                        RoomEntry::Settings => handler_view.update(cx, |view, cx| {
+                            view.open_settings(handler_room.clone(), window, cx)
+                        }),
+                        RoomEntry::Leave => dialogs.update(cx, |dialogs, cx| {
+                            dialogs.open_leave(handler_room.clone(), name.clone(), cx)
+                        }),
+                    },
+                )
+                .disabled(entry.disabled(&facts));
+            menu = match entry {
+                RoomEntry::Notifications => {
+                    let menu = menu.keep_open().pressed(switcher_open);
+                    if switcher_open {
+                        menu.submenu(notification_switcher(
+                            view.clone(),
+                            room_id.to_owned(),
+                            facts.level,
+                            dismiss.clone(),
+                            cx,
+                        ))
+                    } else {
+                        menu
+                    }
+                }
+                RoomEntry::Favourite => menu.filled(facts.is_favourite),
+                RoomEntry::Invite => menu.accent(),
+                RoomEntry::Leave => menu.danger(),
+                _ => menu,
+            };
+        }
+    }
+    menu
+}
+
+/// The previous client's notification mode switcher: the four modes with
+/// their bells, the current one filled and bold. Picking one closes the
+/// room menu too.
+fn notification_switcher(
+    view: Entity<RoomMenu>,
+    room_id: String,
+    current: NotificationLevel,
+    dismiss: Dismiss,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme().clone();
+    let rows = NotificationLevel::ALL.into_iter().map(|level| {
+        let selected = level == current;
+        let (view, room_id, dismiss) = (view.clone(), room_id.clone(), dismiss.clone());
+        let (accent, on_accent) = (theme.primary, theme.primary_foreground);
+        h_flex()
+            .id(SharedString::from(format!(
+                "room-mode-{}",
+                mode_label(level)
+            )))
+            .min_h(px(30.))
+            .flex_none()
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(selected, |el| el.bg(theme.primary.opacity(0.18)))
+            .hover(move |el| el.bg(accent).text_color(on_accent))
+            .child(icon(mode_icon(level), px(18.)).filled(selected))
+            .child(
+                div()
+                    .when(selected, |el| el.font_weight(FontWeight::BOLD))
+                    .child(mode_label(level)),
+            )
+            // The room menu closes on any press outside it, this menu
+            // included, so the mode is taken on the press.
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                view.update(cx, |view, cx| view.set_level(room_id.clone(), level, cx));
+                dismiss(window, cx);
+            })
+    });
+    v_flex()
+        .id("room-mode-switcher")
+        .occlude()
+        .p(px(4.))
+        .gap(px(4.))
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(theme.rim)
+        .bg(theme.menu)
+        .text_color(theme.foreground)
+        .text_size(px(font_size::BODY))
+        .shadow(theme.shadow_2())
+        .children(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_menu_has_the_old_entries_in_the_old_order() {
+        let facts = RoomFacts::default();
+        let labels: Vec<Vec<&str>> = RoomEntry::GROUPS
+            .iter()
+            .map(|group| group.iter().map(|entry| entry.label(&facts)).collect())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                vec!["Add to Favourites", "Mark as Read", "Notifications"],
+                vec!["Invite", "Copy Link", "Room Settings"],
+                vec!["Leave Room"],
+            ]
+        );
+    }
+
+    #[test]
+    fn mark_as_read_and_invite_are_disabled_when_they_do_nothing() {
+        let idle = RoomFacts::default();
+        assert!(RoomEntry::MarkAsRead.disabled(&idle));
+        assert!(RoomEntry::Invite.disabled(&idle));
+        let busy = RoomFacts {
+            has_unread: true,
+            can_invite: true,
+            ..idle
+        };
+        assert!(!RoomEntry::MarkAsRead.disabled(&busy));
+        assert!(!RoomEntry::Invite.disabled(&busy));
+        for group in RoomEntry::GROUPS {
+            for entry in group {
+                if !matches!(entry, RoomEntry::MarkAsRead | RoomEntry::Invite) {
+                    assert!(!entry.disabled(&idle), "{entry:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn notifications_show_the_bell_of_the_current_mode() {
+        let icons: Vec<Icon> = NotificationLevel::ALL
+            .into_iter()
+            .map(|level| {
+                RoomEntry::Notifications.icon(&RoomFacts {
+                    level,
+                    ..RoomFacts::default()
+                })
+            })
+            .collect();
+        assert_eq!(
+            icons,
+            [Icon::Bell, Icon::BellRing, Icon::BellPing, Icon::BellMute]
+        );
+    }
+
+    #[test]
+    fn the_button_menu_hangs_below_the_button() {
+        let button = Bounds::new(point(px(200.), px(100.)), gpui::size(px(24.), px(24.)));
+        assert_eq!(corner_below(button), point(px(229.), px(134.)));
+    }
+
+    #[test]
+    fn modes_use_the_old_names() {
+        let labels: Vec<&str> = NotificationLevel::ALL.into_iter().map(mode_label).collect();
+        assert_eq!(
+            labels,
+            ["Default", "All Messages", "Mention & Keywords", "Mute"]
+        );
+    }
 
     #[test]
     fn favourite_toggle_says_what_it_will_do() {

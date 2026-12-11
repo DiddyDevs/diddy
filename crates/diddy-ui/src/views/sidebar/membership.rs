@@ -33,8 +33,9 @@ pub(super) struct SidebarMembership {
     busy_invites: HashSet<String>,
     /// Where the header's ⋮ button was drawn last; its menu hangs below it.
     menu_button: Rc<Cell<Bounds<Pixels>>>,
-    /// The header's menu was open when its ⋮ was pressed: the click closes it.
-    menu_was_open: bool,
+    /// The menu was open when the ⋮ that opened it was pressed: the click
+    /// closes it.
+    pub(super) menu_was_open: bool,
     /// "Join All Rooms" of each space, while it runs and shows its result.
     join_all: HashMap<String, JoinAllState>,
     /// Whether the user may invite people to the space whose menu is open;
@@ -42,6 +43,11 @@ pub(super) struct SidebarMembership {
     can_invite: Option<bool>,
     /// Joins new rooms of the spaces that have "Auto-Join Rooms" on.
     _auto_join: Entity<SpaceAutoJoin>,
+    /// The menu's top right corner sits at its position, as below a row's
+    /// "⋮" button; otherwise its top left corner does.
+    menu_align_end: bool,
+    /// The room menu's notification mode switcher is open.
+    switcher_open: bool,
 }
 
 /// What the open context menu is about.
@@ -86,17 +92,61 @@ impl SidebarMembership {
             join_all: HashMap::new(),
             can_invite: None,
             _auto_join: auto_join,
+            menu_align_end: false,
+            switcher_open: false,
         }
     }
 }
 
 impl Sidebar {
     pub(super) fn open_menu(&mut self, at: Point<Pixels>, menu: Menu, cx: &mut Context<Self>) {
-        if let Menu::Space(space_id) = &menu {
-            self.load_can_invite(space_id.clone(), cx);
+        self.open_menu_at(at, false, menu, cx);
+    }
+
+    /// Opens a room's menu below its "⋮" button, as the previous client does.
+    pub(super) fn open_menu_below(
+        &mut self,
+        button: Bounds<Pixels>,
+        menu: Menu,
+        cx: &mut Context<Self>,
+    ) {
+        let at = room_menu::corner_below(button);
+        self.open_menu_at(at, true, menu, cx);
+    }
+
+    fn open_menu_at(
+        &mut self,
+        at: Point<Pixels>,
+        align_end: bool,
+        menu: Menu,
+        cx: &mut Context<Self>,
+    ) {
+        match &menu {
+            Menu::Space(space_id) => self.load_can_invite(space_id.clone(), cx),
+            Menu::Room { room_id, .. } => {
+                let room_id = room_id.clone();
+                self.room_menu
+                    .update(cx, |room_menu, cx| room_menu.refresh(room_id, cx));
+            }
+            _ => {}
         }
         self.membership.menu = Some((at, menu));
+        self.membership.menu_align_end = align_end;
+        self.membership.switcher_open = false;
         cx.notify();
+    }
+
+    pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.membership.menu = None;
+        cx.notify();
+    }
+
+    /// The room whose menu is open.
+    pub(super) fn room_menu_open(&self) -> Option<&str> {
+        match &self.membership.menu {
+            Some((_, Menu::Room { room_id, .. })) => Some(room_id),
+            _ => None,
+        }
     }
 
     /// The ⋮ at the end of the list's header. Its menu ends at the button's
@@ -591,7 +641,10 @@ impl Sidebar {
                 .ok();
             }
         };
-        let context = ContextMenu::new(position, dismiss);
+        let mut context = ContextMenu::new(position, dismiss.clone());
+        if self.membership.menu_align_end {
+            context = context.align_end();
+        }
         let dialogs = self.membership.dialogs.clone();
         Some(match menu {
             Menu::Home => {
@@ -612,26 +665,27 @@ impl Sidebar {
             }
             Menu::Space(space_id) => self.render_space_menu(context, space_id, cx).align_end(),
             Menu::Room { room_id, name } => {
-                let state = self.state.clone();
-                let members_of = room_id.clone();
-                let context =
-                    room_menu::favourite_item(context, &self.room_menu, &room_id, cx).separator();
-                let context = room_menu::notification_items(context, &self.room_menu, &room_id, cx)
-                    .separator()
-                    .item("Members", None, false, move |_, _, cx| {
-                        state.update(cx, |state, cx| {
-                            state.select_room(members_of.clone(), cx);
-                            state.set_show_members(true, cx);
-                        });
-                    });
-                room_menu::settings_item(context, &self.room_menu, &room_id)
-                    .separator()
-                    .item_with_icon("Leave room…", Icon::ArrowGoLeft, move |_, _, cx| {
-                        dialogs.update(cx, |dialogs, cx| {
-                            dialogs.open_leave(room_id.clone(), name.clone(), cx)
-                        });
-                    })
-                    .danger()
+                let toggle = {
+                    let view = view.clone();
+                    move |_: &mut gpui::Window, cx: &mut gpui::App| {
+                        view.update(cx, |this, cx| {
+                            this.membership.switcher_open = !this.membership.switcher_open;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                };
+                room_menu::room_items(
+                    context,
+                    &self.room_menu,
+                    &dialogs,
+                    &room_id,
+                    &name,
+                    self.membership.switcher_open,
+                    toggle,
+                    dismiss,
+                    cx,
+                )
             }
             Menu::Invite(invite) => {
                 let busy = self.membership.busy_invites.contains(&invite.room_id);
