@@ -188,6 +188,70 @@ pub fn view_key(key: &str) -> String {
     format!("view:{key}")
 }
 
+/// The most the text viewer opens: a bigger file is saved instead.
+pub const MAX_TEXT_BYTES: u64 = 512 * 1024;
+/// The most lines the text viewer draws; the rest stays in the file.
+pub const MAX_TEXT_LINES: usize = 5000;
+
+/// Application types the previous client opens in its text viewer, besides
+/// every `text/*` type.
+const READABLE_APPLICATION_TYPES: [&str; 6] = [
+    "application/json",
+    "application/x-sh",
+    "application/ecmascript",
+    "application/javascript",
+    "application/xhtml+xml",
+    "application/xml",
+];
+
+/// Whether "Open File" is offered: a text type, or a name ending in `.sql`
+/// (which senders often leave without a type).
+pub fn is_readable_text(mimetype: Option<&str>, filename: &str) -> bool {
+    let kind = mimetype
+        .and_then(|mimetype| mimetype.split(';').next())
+        .map(|kind| kind.trim().to_ascii_lowercase());
+    if kind
+        .as_deref()
+        .is_some_and(|kind| kind.starts_with("text/") || READABLE_APPLICATION_TYPES.contains(&kind))
+    {
+        return true;
+    }
+    filename
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("sql"))
+}
+
+/// What the text viewer shows of a file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TextPage {
+    pub lines: Vec<String>,
+    /// Lines of the file that are not in `lines`.
+    pub hidden_lines: usize,
+}
+
+/// The lines of a file's bytes for the viewer: invalid UTF-8 is replaced,
+/// line ends are normalised and tabs become four spaces. At most
+/// [`MAX_TEXT_LINES`] lines are kept.
+pub fn text_page(bytes: &[u8]) -> TextPage {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|line| line.replace('\t', "    "))
+        .collect();
+    let hidden_lines = lines.len().saturating_sub(MAX_TEXT_LINES);
+    lines.truncate(MAX_TEXT_LINES);
+    TextPage {
+        lines,
+        hidden_lines,
+    }
+}
+
+/// Why a file is too big for the viewer, if it is, going by the size the
+/// sender declared.
+pub fn text_too_big(size: Option<u64>) -> bool {
+    size.is_some_and(|size| size > MAX_TEXT_BYTES)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,5 +428,47 @@ mod tests {
     fn viewing_is_remembered_apart_from_the_spoiler() {
         assert_eq!(view_key("$e:mxc://a/b"), "view:$e:mxc://a/b");
         assert_ne!(view_key("k"), "k");
+    }
+
+    #[test]
+    fn text_types_open_in_the_viewer() {
+        assert!(is_readable_text(Some("text/plain"), "a.txt"));
+        assert!(is_readable_text(
+            Some("text/markdown; charset=utf-8"),
+            "a.md"
+        ));
+        assert!(is_readable_text(Some("Application/JSON"), "a.json"));
+        assert!(is_readable_text(Some("application/x-sh"), "run"));
+        assert!(is_readable_text(None, "dump.SQL"));
+        assert!(is_readable_text(Some("application/octet-stream"), "q.sql"));
+        assert!(!is_readable_text(Some("application/pdf"), "a.pdf"));
+        assert!(!is_readable_text(Some("application/octet-stream"), "a.bin"));
+        assert!(!is_readable_text(None, "sql"));
+        assert!(!is_readable_text(None, "notes"));
+    }
+
+    #[test]
+    fn text_is_shown_as_clean_lines() {
+        let page = text_page(b"one\r\n\ttwo\n\nthree");
+        assert_eq!(page.lines, ["one", "    two", "", "three"]);
+        assert_eq!(page.hidden_lines, 0);
+        assert_eq!(text_page(b"").lines, Vec::<String>::new());
+        // Bytes that are not UTF-8 do not stop the viewer.
+        assert_eq!(text_page(&[b'a', 0xff, b'b']).lines, ["a\u{fffd}b"]);
+    }
+
+    #[test]
+    fn a_long_file_shows_its_first_lines_and_counts_the_rest() {
+        let text = "x\n".repeat(MAX_TEXT_LINES + 7);
+        let page = text_page(text.as_bytes());
+        assert_eq!(page.lines.len(), MAX_TEXT_LINES);
+        assert_eq!(page.hidden_lines, 7);
+    }
+
+    #[test]
+    fn a_big_declared_size_is_refused_before_the_download() {
+        assert!(!text_too_big(None));
+        assert!(!text_too_big(Some(MAX_TEXT_BYTES)));
+        assert!(text_too_big(Some(MAX_TEXT_BYTES + 1)));
     }
 }

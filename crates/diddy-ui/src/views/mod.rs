@@ -46,6 +46,7 @@ pub mod settings;
 mod sidebar;
 pub mod styled_name;
 mod sync_banner;
+mod text_viewer;
 mod thread_list;
 mod thread_panel;
 mod timeline;

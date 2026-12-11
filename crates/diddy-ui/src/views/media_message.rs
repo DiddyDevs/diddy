@@ -21,8 +21,8 @@ use super::timeline::TimelineView;
 use crate::components::{Button, Spinner, Tooltip, h_flex, v_flex};
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
-    detail_line, file_badge, fit_within, inline_box, upload_fraction, upload_label, view_key,
-    waits_for_view,
+    detail_line, file_badge, fit_within, inline_box, is_readable_text, upload_fraction,
+    upload_label, view_key, waits_for_view,
 };
 use crate::rich_text::{RichText, rich_text_element};
 use crate::settings as prefs;
@@ -388,7 +388,7 @@ fn render_poster<V: 'static>(
 
 /// The file card: an extension badge, the name and a round download button
 /// on top, a "Download (size)" button below, as the previous client shows it.
-fn render_card<V: 'static>(
+fn render_card<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
     max_width: f32,
@@ -447,7 +447,7 @@ fn play_failure(play: Option<&PlayState>, theme: &crate::theme::Theme) -> Option
 /// Header with the badge and name (and, for video and audio, a round
 /// download button), then the download button, then the status of the save
 /// or upload. Like the previous client, a plain file has no round button.
-fn file_card_content<V: 'static>(
+fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
     cx: &mut Context<V>,
@@ -519,6 +519,25 @@ fn file_card_content<V: 'static>(
                         .child(media.filename.clone()),
                 )
                 .children(header_button),
+        )
+        .when(
+            media.kind == MediaKind::File
+                && !uploading
+                && is_readable_text(media.mimetype.as_deref(), &media.filename),
+            |el| {
+                let open = owned.clone();
+                el.child(
+                    div().px_3().pb_2().child(
+                        Button::new(
+                            ElementId::Name(SharedString::from(format!("open-file-{key}"))),
+                            "Open File",
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(OpenViewer(open.clone()));
+                        })),
+                    ),
+                )
+            },
         )
         .child(div().px_3().pb_3().child(download_button(
             key, owned, saving, failed, uploading, &theme,
