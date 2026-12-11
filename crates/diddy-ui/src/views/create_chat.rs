@@ -81,7 +81,7 @@ impl CreateChatView {
                         this.user_id
                             .update(cx, |input, cx| input.set_value("", window, cx));
                         this.state.update(cx, |state, cx| {
-                            state.select_rail(RailSelection::DirectMessages, cx);
+                            state.select_rail(RailSelection::Home, cx);
                             state.select_room_when_available(room_id, cx);
                         });
                     }

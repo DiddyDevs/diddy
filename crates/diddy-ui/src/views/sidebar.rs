@@ -261,24 +261,6 @@ impl Sidebar {
                     .update(cx, |state, cx| state.open_rail(RailSelection::Home, cx));
             }),
         );
-        let dms = self.rail_tile(
-            "rail-dms".into(),
-            "Direct messages".into(),
-            selection == Some(RailSelection::DirectMessages),
-            rail_badge(
-                rail::unread_for(&RailSelection::DirectMessages, &rooms, &spaces),
-                &theme,
-            ),
-            icon(Icon::Message, px(24.))
-                .filled(selection == Some(RailSelection::DirectMessages))
-                .into_any_element(),
-            &theme,
-            cx.listener(|this, _, _, cx| {
-                this.state.update(cx, |state, cx| {
-                    state.open_rail(RailSelection::DirectMessages, cx)
-                });
-            }),
-        );
         // Always there, right under Home, like the previous client's Inbox
         // (`app/pages/client/sidebar/InboxTab.tsx`).
         let in_inbox = selection == Some(RailSelection::Inbox);
@@ -380,7 +362,7 @@ impl Sidebar {
             .w(px(RAIL_WIDTH))
             .h_full()
             .flex_none()
-            .child(group().child(home).child(inbox).child(dms))
+            .child(group().child(home).child(inbox))
             .child(divider())
             .child(
                 v_flex()
@@ -651,7 +633,6 @@ impl Sidebar {
         let in_inbox = selection == RailSelection::Inbox;
         let empty_state = rail::empty_list(&selection, &rooms, &spaces);
         let in_home = selection == RailSelection::Home && empty_state.is_none();
-        let in_dms = selection == RailSelection::DirectMessages && empty_state.is_none();
         let rooms_folded = rail::is_folded(&toggled, rail::HOME_ROOMS);
         let favourites_folded = rail::is_folded(&toggled, rail::HOME_FAVOURITES);
         let shows_favourites = in_home && rail::shows_home_favourites(&rooms);
@@ -661,6 +642,12 @@ impl Sidebar {
             Vec::new()
         };
         let shows_rooms = rail::shows_home_rooms(&rooms, &spaces);
+        let direct_folded = rail::is_folded(&toggled, rail::HOME_DIRECT);
+        let direct = if in_home && rail::shows_home_direct(&rooms) {
+            Some(rail::home_direct_messages(&rooms, direct_folded, kept))
+        } else {
+            None
+        };
         let empty = (entries.is_empty()
             && !in_inbox
             && empty_state.is_none()
@@ -788,18 +775,27 @@ impl Sidebar {
                 })
         });
 
-        let space_actions = self.space_actions(&selection, &theme, cx);
-        // The previous client's "Create Chat" row above the direct chats.
-        let dm_actions = in_dms.then(|| {
-            v_flex().flex_none().pb(px(8.)).child(self.nav_row(
-                "dms-create-chat",
-                Icon::Plus,
-                "Create Chat",
-                creating_chat,
-                &theme,
-                cx.listener(|this, _, _, cx| this.open_create_chat(cx)),
-            ))
+        // Home's "Direct Messages" come after "Rooms". As in the previous
+        // client, a category below another one is set 16 px apart from it.
+        let direct_section = direct.map(|direct| {
+            v_flex()
+                .flex_none()
+                .when(shows_rooms || shows_favourites, |el| el.pt(px(16.)))
+                .child(self.category_header(
+                    "home-direct".into(),
+                    "Direct Messages".into(),
+                    direct_folded,
+                    0.,
+                    &theme,
+                    cx.listener(|this, _, _, cx| this.toggle_category(rail::HOME_DIRECT, cx)),
+                ))
+                .children(direct.into_iter().map(|room| {
+                    let active = selected.as_deref() == Some(room.id.as_str());
+                    self.render_room_item(room, 0, active, cx)
+                }))
         });
+
+        let space_actions = self.space_actions(&selection, &theme, cx);
 
         v_flex()
             .flex_1()
@@ -868,10 +864,10 @@ impl Sidebar {
                     .children(empty_state)
                     .children(inbox_nav)
                     .children(home_actions)
-                    .children(dm_actions)
                     .children(space_actions)
                     .children(empty)
                     .children(rows)
+                    .children(direct_section)
                     .children(membership_rows),
             )
     }
@@ -939,9 +935,9 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// The previous client's "No Rooms" / "No Direct Messages" page
-    /// (`HomeEmpty`, `DirectEmpty` and `NavEmptyLayout`): a centred icon,
-    /// title and line, and the buttons that get the user started.
+    /// The previous client's "No Rooms" page (`HomeEmpty` and
+    /// `NavEmptyLayout`): a centred icon, title and line, and the buttons
+    /// that get the user started.
     fn render_empty_state(
         &self,
         kind: rail::EmptyList,
@@ -950,11 +946,6 @@ impl Sidebar {
     ) -> impl IntoElement + use<> {
         let (glyph, title, line) = match kind {
             rail::EmptyList::Home => (Icon::Hash, "No Rooms", "You do not have any rooms yet."),
-            rail::EmptyList::DirectMessages => (
-                Icon::Mention,
-                "No Direct Messages",
-                "You do not have any direct messages yet.",
-            ),
         };
         let buttons = match kind {
             rail::EmptyList::Home => {
@@ -975,12 +966,6 @@ impl Sidebar {
                         .into_any_element(),
                 ]
             }
-            rail::EmptyList::DirectMessages => vec![
-                Button::new("empty-direct-message", "Direct Message")
-                    .secondary()
-                    .on_click(cx.listener(|this, _, _, cx| this.open_create_chat(cx)))
-                    .into_any_element(),
-            ],
         };
         v_flex()
             .flex_1()
