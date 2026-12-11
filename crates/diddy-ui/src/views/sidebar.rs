@@ -27,6 +27,7 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::list_menu;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
+use crate::search_model::SearchScope;
 use crate::space_auto_join::SpaceAutoJoin;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
@@ -221,24 +222,6 @@ impl Sidebar {
     fn open_create_chat(&mut self, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, cx| state.open_page(Page::CreateChat, cx));
-    }
-
-    /// Reports a planned feature whose backend is still open (`diddy_core::planned`).
-    fn show_not_implemented(
-        &mut self,
-        request: diddy_core::CoreFuture<impl Send + 'static>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = request.await {
-                this.update(cx, |this, cx| {
-                    this.notice = Some(format!("{err:#}").into());
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
     }
 
     fn render_rail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -624,6 +607,7 @@ impl Sidebar {
         let selected = rail::highlighted_room(state.selected_room.as_deref(), state.page.as_ref())
             .map(str::to_owned);
         let creating_chat = state.page == Some(Page::CreateChat);
+        let searching_home = state.page == Some(Page::MessageSearch(SearchScope::Home));
         let selection = state.rail.clone();
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
@@ -744,15 +728,11 @@ impl Sidebar {
                     "home-search",
                     Icon::Search,
                     "Message Search",
-                    false,
+                    searching_home,
                     &theme,
                     cx.listener(|this, _, _, cx| {
-                        let request =
-                            this.state
-                                .read(cx)
-                                .core()
-                                .search_messages(String::new(), None, None);
-                        this.show_not_implemented(request, cx);
+                        let page = Page::MessageSearch(SearchScope::Home);
+                        this.state.update(cx, |state, cx| state.open_page(page, cx));
                     }),
                 ))
                 .child(div().h(px(12.)).flex_none())

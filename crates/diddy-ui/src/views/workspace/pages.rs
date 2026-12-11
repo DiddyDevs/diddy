@@ -9,6 +9,7 @@ use crate::state::Page;
 use crate::views::create_chat::CreateChatView;
 use crate::views::explore::ExploreView;
 use crate::views::lobby::LobbyView;
+use crate::views::message_search::MessageSearchView;
 
 #[derive(Default)]
 pub(super) struct Pages {
@@ -16,6 +17,9 @@ pub(super) struct Pages {
     explore: Option<Entity<ExploreView>>,
     /// The lobby of the last space opened; another space starts afresh.
     lobby: Option<Entity<LobbyView>>,
+    /// Kept while hidden like Explore; opening it for another scope starts
+    /// afresh.
+    message_search: Option<Entity<MessageSearchView>>,
     /// Kept while hidden, so a half-typed user ID survives a look elsewhere.
     create_chat: Option<Entity<CreateChatView>>,
 }
@@ -53,6 +57,30 @@ impl Workspace {
                 cx.notify();
             }
         }
+        self.sync_message_search(page.as_ref(), window, cx);
+    }
+
+    /// Message search for `scope`, kept if it is already open for it.
+    fn sync_message_search(
+        &mut self,
+        page: Option<&Page>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Page::MessageSearch(scope)) = page else {
+            return;
+        };
+        let current = self
+            .pages
+            .message_search
+            .as_ref()
+            .is_some_and(|search| search.read(cx).scope() == scope);
+        if !current {
+            let scope = scope.clone();
+            self.pages.message_search =
+                Some(cx.new(|cx| MessageSearchView::new(scope, window, cx)));
+            cx.notify();
+        }
     }
 
     /// What to show instead of the selected room, if anything.
@@ -72,6 +100,11 @@ impl Workspace {
             page @ (Page::Notifications | Page::Invites | Page::Saved) => {
                 crate::views::inbox::placeholder_page(page, cx)
             }
+            Page::MessageSearch(_) => self
+                .pages
+                .message_search
+                .clone()
+                .map(IntoElement::into_any_element),
         }
     }
 }
