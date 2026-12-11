@@ -224,7 +224,8 @@ mod tests {
     #[test]
     fn each_field_marks_its_own_tab() {
         let stored = stored();
-        let cases: [(fn(&mut ProfileForm), EditorTab); 9] = [
+        type Change = fn(&mut ProfileForm);
+        let cases: [(Change, EditorTab); 9] = [
             (|f| f.name = "Alicia".into(), EditorTab::Identity),
             (|f| f.pronouns = "she/her".into(), EditorTab::Identity),
             (|f| f.color = "#e5517c".into(), EditorTab::Identity),
