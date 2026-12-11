@@ -540,14 +540,16 @@ impl Workspace {
     }
 
     /// The room header: icon tile, name with member count and topic, then the
-    /// members and menu buttons and the search field.
+    /// members (in a `wide` window) and menu buttons and the search field.
     fn render_header(
         &self,
         room: &diddy_core::RoomSummary,
+        wide: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let hover = theme.list_hover;
+        let search_hover = theme.foreground.opacity(0.11);
         let state = self.state.read(cx);
         // A direct chat shows its partner's presence and, without a room
         // picture, their avatar, as the previous client does.
@@ -589,7 +591,8 @@ impl Workspace {
             .pl(px(16.))
             .pr(px(8.))
             .gap(px(12.))
-            .bg(theme.background.opacity(0.78))
+            // `--diddy-material`, as in the previous client.
+            .bg(theme.material)
             .border_b_1()
             .border_color(theme.border)
             .child(tile)
@@ -645,16 +648,18 @@ impl Workspace {
                     .gap(px(4.))
                     .children(self.render_pin_button(&room.id, &theme, cx))
                     .child(self.render_threads_button(cx))
-                    .child(
-                        header::header_button(
-                            "room-members",
-                            Icon::User,
-                            header::members_tooltip(members_open),
-                            members_open,
-                            &theme,
+                    .when(wide, |el| {
+                        el.child(
+                            header::header_button(
+                                "room-members",
+                                Icon::User,
+                                header::members_tooltip(members_open),
+                                members_open,
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx))),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx))),
-                    )
+                    })
                     .child(self.render_room_menu_button(menu_open, &theme, cx)),
             )
             .child(
@@ -670,10 +675,12 @@ impl Workspace {
                     .gap(px(8.))
                     .rounded(radius::CONTROL)
                     .cursor_pointer()
-                    .bg(theme.foreground.opacity(0.043))
+                    // `--diddy-hover` with a 6 % ring, a step lighter under
+                    // the pointer, like the previous client's search field.
+                    .bg(hover)
                     .border_1()
                     .border_color(theme.foreground.opacity(0.06))
-                    .hover(move |el| el.bg(hover))
+                    .hover(move |el| el.bg(search_hover))
                     .child(icon(Icon::Search, px(16.)))
                     .child(
                         div()
@@ -689,7 +696,8 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .rounded(px(5.))
-                            .bg(theme.foreground.opacity(0.08))
+                            // 8 % under the keycap's 75 % opacity.
+                            .bg(theme.foreground.opacity(0.06))
                             .text_size(px(font_size::CAPTION2))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground.opacity(0.75))
@@ -947,7 +955,8 @@ impl Workspace {
             let shown = calls.shows_call_view(&room.id);
             (shown, shown && calls.chat_open)
         };
-        let header = self.render_header(&room, cx).into_any_element();
+        let wide = header::members_fit(window.viewport_size().width.into());
+        let header = self.render_header(&room, wide, cx).into_any_element();
         // The room's messages: the timeline and what is typed under it (the
         // composer holds the reply bar and the staged files).
         let composer = match self.render_room_bar(cx) {
@@ -1070,6 +1079,7 @@ impl Render for Workspace {
             .chain(expired)
             .chain(super::update_banner::render(&self.state, cx));
         let page = self.page_view(cx);
+        let members_fit = header::members_fit(window.viewport_size().width.into());
         // A lobby has the members drawer beside it, like a room.
         let on_lobby = matches!(self.state.read(cx).page, Some(Page::Lobby(_)));
         v_flex()
@@ -1121,7 +1131,9 @@ impl Render for Workspace {
                                     .child(self.render_room(window, cx))
                                     .children(self.thread_panel())
                                     .children(self.thread_list())
-                                    .children(self.member_panel()),
+                                    // Like the previous client, only a wide
+                                    // window has room for the members.
+                                    .children(members_fit.then(|| self.member_panel()).flatten()),
                             }),
                     ),
             )
