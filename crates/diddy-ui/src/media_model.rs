@@ -152,6 +152,8 @@ mod tests {
             preview: None,
             animated: false,
             upload: None,
+            spoiler: None,
+            voice: None,
         }
     }
 

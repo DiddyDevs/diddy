@@ -10,13 +10,19 @@ use std::sync::Arc;
 
 use crate::incoming_call::is_notification_event;
 use crate::message_actions::{self, MessageRelations};
+use crate::state_text;
 use matrix_sdk::Room;
-use matrix_sdk::ruma::events::StateEventContentChange;
-use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
+use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
+use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType, Relation};
+use matrix_sdk::ruma::events::{
+    AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, StateEventType,
+    SyncStateEvent,
+};
 use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
-    AnyOtherStateEventContentChange, EventSendState, EventTimelineItem, MembershipChange,
+    AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
     MsgLikeKind, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
     VirtualTimelineItem,
 };
@@ -50,13 +56,21 @@ pub enum EventContent {
     },
     /// An image, sticker, video, audio clip or file.
     Media(Box<crate::media_message::MediaContent>),
-    /// Message types we cannot show yet (polls, locations, …) as one line.
+    /// A poll and its votes (#105).
+    Poll(Box<crate::polls::PollContent>),
+    /// Message types we cannot show yet as one line.
     Placeholder(String),
-    Redacted,
-    /// Keys are missing; the SDK retries when they arrive.
-    UnableToDecrypt,
+    /// A message type or event this client does not know.
+    Unsupported,
+    /// A location, from `m.location` or a live location share.
+    Location { geo_uri: String, live: bool },
+    /// Deleted by its sender, with the reason if one was given.
+    Redacted { reason: Option<String> },
+    /// The event cannot be decrypted. `waiting_for_key` means the key may
+    /// still arrive; the SDK retries then.
+    UnableToDecrypt { waiting_for_key: bool },
     /// Membership and other state changes as one line, e.g. "Alice joined the room".
-    State(String),
+    State(crate::state_text::StateContent),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +82,70 @@ pub enum SendState {
     Failed {
         error: String,
     },
+}
+
+/// What kind of event an item is, for the timeline settings that hide some
+/// of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EventCategory {
+    /// Messages, stickers, polls and messages that could not be decrypted.
+    #[default]
+    Message,
+    /// Joins, leaves, invites, kicks and bans.
+    Membership,
+    /// Display name and avatar changes.
+    Profile,
+    /// The room's name, topic and avatar.
+    RoomDetails,
+    /// A call starting, and someone joining or leaving one.
+    Call,
+    /// Everything the previous client draws only with "Show Hidden Events":
+    /// other state (permissions, join rules, …) and unknown event types.
+    Hidden,
+}
+
+/// The settings that decide which timeline items are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimelineFilter {
+    pub hide_membership: bool,
+    pub hide_profile: bool,
+    pub show_hidden: bool,
+}
+
+impl TimelineFilter {
+    /// Draws every event, for views the settings do not apply to.
+    pub const SHOW_ALL: Self = Self {
+        hide_membership: false,
+        hide_profile: false,
+        show_hidden: true,
+    };
+
+    pub fn from_settings(settings: &crate::settings::Settings) -> Self {
+        Self {
+            hide_membership: settings.hide_membership_events,
+            hide_profile: settings.hide_profile_events,
+            show_hidden: settings.show_hidden_events,
+        }
+    }
+
+    /// Whether `event` is drawn, like the previous client: deleted messages
+    /// and events without a renderer only with "Show Hidden Events", and the
+    /// commands of bot card buttons never.
+    pub fn shows(&self, event: &EventItem) -> bool {
+        // A command a bot card's button typed; the card shows what it did.
+        if event.card_action {
+            return false;
+        }
+        if matches!(event.content, EventContent::Redacted { .. }) {
+            return self.show_hidden;
+        }
+        match event.category {
+            EventCategory::Membership => !self.hide_membership,
+            EventCategory::Profile => !self.hide_profile,
+            EventCategory::Hidden => self.show_hidden,
+            EventCategory::Message | EventCategory::RoomDetails | EventCategory::Call => true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,8 +161,66 @@ pub struct EventItem {
     /// Other users whose read receipt sits on this event, most recent first.
     pub read_receipts: Vec<UserRef>,
     pub content: EventContent,
+    pub category: EventCategory,
+    /// The message mentions the signed-in user or the whole room (`m.mentions`).
+    pub mentions_me: bool,
+    /// A card drawn in place of the message's text (bot and music cards).
+    pub card: Option<Arc<MessageCard>>,
+    /// A command a bot card's button sent (`!pause`): hidden in the timeline,
+    /// the card itself changes instead.
+    pub card_action: bool,
     /// Reactions, the quoted message and thread information.
     pub relations: MessageRelations,
+}
+
+/// A card that stands in for a message's text; every other client shows the
+/// plain `body`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MessageCard {
+    /// `dev.diddy.card`, sent by bots.
+    Bot(crate::bot_card::BotCard),
+    /// `app.diddy.music`, a song shared from a phone.
+    Music(crate::music_card::MusicCard),
+}
+
+// The parsers only let finite numbers through, so equality is total.
+impl Eq for MessageCard {}
+
+/// What a text message's content adds beyond its text: a card, and whether
+/// it is a hidden card command. `content` is the event's content JSON, or the
+/// `m.new_content` of its latest edit.
+pub fn message_extras(content: &serde_json::Value) -> (Option<MessageCard>, bool) {
+    let msgtype = content.get("msgtype").and_then(serde_json::Value::as_str);
+    let card = match msgtype {
+        Some("m.text" | "m.notice") => crate::bot_card::parse_bot_card(content)
+            .map(MessageCard::Bot)
+            .or_else(|| {
+                (msgtype == Some("m.text"))
+                    .then(|| crate::music_card::parse_music_card(content))
+                    .flatten()
+                    .map(MessageCard::Music)
+            }),
+        _ => None,
+    };
+    (card, crate::bot_card::is_card_action_message(content))
+}
+
+/// The content of the latest version of an event: the `m.new_content` of an
+/// edit, or the event's own content. `None` unless it can carry a card.
+fn latest_content(raw: &str) -> Option<serde_json::Value> {
+    // Most messages have neither key; skip parsing them.
+    if !raw.contains(crate::bot_card::CARD_KEY)
+        && !raw.contains(crate::bot_card::CARD_ACTION_KEY)
+        && !raw.contains(crate::music_card::MUSIC_KEY)
+    {
+        return None;
+    }
+    let mut event: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let content = event.get_mut("content")?.take();
+    Some(match content.get("m.new_content") {
+        Some(new) if new.is_object() => new.clone(),
+        _ => content,
+    })
 }
 
 // Events dominate the list, so boxing them would add an allocation to the common case.
@@ -141,6 +277,8 @@ pub(crate) struct NameCache {
     room: Room,
     own_user_id: OwnedUserId,
     names: HashMap<OwnedUserId, String>,
+    /// MXC avatars of those users, where they have one.
+    avatars: HashMap<OwnedUserId, String>,
     /// Events whose replied-to message still has to be fetched, and those that
     /// were already asked for, so each is requested once. An event leaves the
     /// second set when its quote has arrived, so it is requested again if the
@@ -155,6 +293,7 @@ impl NameCache {
             own_user_id: room.own_user_id().to_owned(),
             room,
             names: HashMap::new(),
+            avatars: HashMap::new(),
             wanted_replies: Vec::new(),
             requested_replies: HashSet::new(),
         }
@@ -171,10 +310,15 @@ impl NameCache {
             return name.clone();
         }
         let name = match self.room.get_member_no_sync(user_id).await {
-            Ok(Some(member)) => member
-                .display_name()
-                .map(str::to_owned)
-                .unwrap_or_else(|| fallback_name(user_id.as_str())),
+            Ok(Some(member)) => {
+                if let Some(avatar) = member.avatar_url() {
+                    self.avatars.insert(user_id.to_owned(), avatar.to_string());
+                }
+                member
+                    .display_name()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| fallback_name(user_id.as_str()))
+            }
             _ => fallback_name(user_id.as_str()),
         };
         self.names.insert(user_id.to_owned(), name.clone());
@@ -214,7 +358,7 @@ impl NameCache {
                 .get(user_id)
                 .cloned()
                 .unwrap_or_else(|| fallback_name(user_id.as_str())),
-            avatar_url: None,
+            avatar_url: self.avatars.get(user_id).cloned(),
         }
     }
 
@@ -306,7 +450,34 @@ impl NameCache {
             .collect();
         order_receipts(&mut receipts);
 
-        let mut content = map_content(event.content(), &sender_name);
+        let call_membership = call_membership_of(event);
+        let mut content = match call_membership {
+            Some(joined) => EventContent::State(state_text::call_membership(&sender_name, joined)),
+            None => map_content(event.content(), &sender_name),
+        };
+        if let EventContent::Redacted { reason } = &mut content {
+            *reason = non_blank(event.redaction_reason());
+        }
+        if let EventContent::Media(media) = &mut content {
+            media.spoiler = match event.original_json() {
+                Some(raw) => raw
+                    .get_field::<serde_json::Value>("content")
+                    .ok()
+                    .flatten()
+                    .and_then(|content| crate::media_message::spoiler_of(&content)),
+                None => event
+                    .transaction_id()
+                    .is_some_and(|txn| crate::media_message::is_spoiler_echo(txn.as_str()))
+                    .then(Default::default),
+            };
+        }
+        let (card, card_action) = match &content {
+            EventContent::Message { .. } => event
+                .latest_json()
+                .and_then(|raw| latest_content(raw.json().get()))
+                .map_or((None, false), |content| message_extras(&content)),
+            _ => (None, false),
+        };
         if let Some(EventSendState::NotSentYet {
             progress: Some(progress),
         }) = event.send_state()
@@ -331,11 +502,41 @@ impl NameCache {
             send_state: event.send_state().map_or(SendState::Sent, map_send_state),
             read_receipts: receipts.into_iter().map(|(_, user)| user).collect(),
             content,
+            category: if call_membership.is_some() {
+                EventCategory::Call
+            } else {
+                category_of(event.content())
+            },
+            mentions_me: mentions_me(event.content(), &self.own_user_id),
+            card: card.map(Arc::new),
+            card_action,
             relations: message_actions::map_relations(event, &self.own_user_id, &|user| {
                 self.cached(user).name
             }),
         }
     }
+}
+
+/// Whether a message's `m.mentions` names the signed-in user or the whole room.
+fn mentions_me(content: &TimelineItemContent, own_user_id: &UserId) -> bool {
+    let TimelineItemContent::MsgLike(msg) = content else {
+        return false;
+    };
+    let MsgLikeKind::Message(message) = &msg.kind else {
+        return false;
+    };
+    message.mentions().is_some_and(|mentions| {
+        names_user(
+            mentions.user_ids.iter().map(|id| id.as_str()),
+            mentions.room,
+            own_user_id.as_str(),
+        )
+    })
+}
+
+/// Whether mentions of `users` (and of the whole room if `room`) include `own`.
+fn names_user<'a>(mut users: impl Iterator<Item = &'a str>, room: bool, own: &str) -> bool {
+    room || users.any(|user| user == own)
 }
 
 /// Most recent receipt first; receipts without a timestamp go last. Ties keep
@@ -360,6 +561,38 @@ pub(crate) fn fallback_name(user_id: &str) -> String {
     id.split(':').next().unwrap_or(id).to_owned()
 }
 
+fn category_of(content: &TimelineItemContent) -> EventCategory {
+    match content {
+        TimelineItemContent::MsgLike(msg) => match &msg.kind {
+            MsgLikeKind::Other(_) | MsgLikeKind::LiveLocation(_) => EventCategory::Hidden,
+            _ => EventCategory::Message,
+        },
+        TimelineItemContent::MembershipChange(_) => EventCategory::Membership,
+        TimelineItemContent::ProfileChange(_) => EventCategory::Profile,
+        TimelineItemContent::OtherState(state) => other_state_category(state.content()),
+        TimelineItemContent::FailedToParseMessageLike { event_type, .. }
+            if is_notification_event(&event_type.to_string()) =>
+        {
+            EventCategory::Call
+        }
+        TimelineItemContent::FailedToParseMessageLike { .. }
+        | TimelineItemContent::FailedToParseState { .. } => EventCategory::Hidden,
+        TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
+            EventCategory::Call
+        }
+    }
+}
+
+/// The room's name, topic and avatar have their own line in the previous
+/// client; other state only shows with "Show Hidden Events".
+fn other_state_category(content: &AnyOtherStateEventContentChange) -> EventCategory {
+    use AnyOtherStateEventContentChange as C;
+    match content {
+        C::RoomName(_) | C::RoomTopic(_) | C::RoomAvatar(_) => EventCategory::RoomDetails,
+        _ => EventCategory::Hidden,
+    }
+}
+
 fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
     match content {
         TimelineItemContent::MsgLike(msg) => match &msg.kind {
@@ -374,17 +607,27 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
                     &content.source.clone().into(),
                 )
             }
-            MsgLikeKind::Poll(_) => EventContent::Placeholder("[Poll]".into()),
-            MsgLikeKind::Redacted => EventContent::Redacted,
-            MsgLikeKind::UnableToDecrypt(_) => EventContent::UnableToDecrypt,
-            MsgLikeKind::Other(_) => EventContent::Placeholder("[Unsupported message]".into()),
-            MsgLikeKind::LiveLocation(_) => EventContent::Placeholder("[Live location]".into()),
+            MsgLikeKind::Poll(poll) => EventContent::Poll(Box::new(
+                crate::polls::PollContent::from_result(poll.results()),
+            )),
+            MsgLikeKind::Redacted => EventContent::Redacted { reason: None },
+            MsgLikeKind::UnableToDecrypt(message) => EventContent::UnableToDecrypt {
+                waiting_for_key: undecryptable_waits_for_key(message),
+            },
+            MsgLikeKind::Other(_) => EventContent::Unsupported,
+            MsgLikeKind::LiveLocation(state) => state
+                .latest_location()
+                .map(|location| EventContent::Location {
+                    geo_uri: location.geo_uri().to_owned(),
+                    live: true,
+                })
+                .unwrap_or(EventContent::Unsupported),
         },
         TimelineItemContent::MembershipChange(change) => {
             let name = change
                 .display_name()
                 .unwrap_or_else(|| fallback_name(change.user_id().as_str()));
-            EventContent::State(describe_membership(change.change(), &name))
+            EventContent::State(state_text::membership(change.change(), sender, &name))
         }
         TimelineItemContent::ProfileChange(change) => {
             let name = fallback_name(change.user_id().as_str());
@@ -392,51 +635,126 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
                 .displayname_change()
                 .and_then(|c| c.old.clone())
                 .unwrap_or(name);
-            EventContent::State(describe_profile_change(
+            EventContent::State(state_text::profile_change(
                 &old_name,
                 change.displayname_change().map(|c| c.new.as_deref()),
-                change.avatar_url_change().is_some(),
+                change.avatar_url_change().map(|c| c.new.is_some()),
             ))
         }
         TimelineItemContent::OtherState(state) => {
-            EventContent::State(describe_other_state(state.content(), sender))
+            EventContent::State(state_text::other_state(state.content(), sender))
         }
         TimelineItemContent::FailedToParseMessageLike { event_type, .. } => {
             let event_type = event_type.to_string();
             if is_notification_event(&event_type) {
                 // The SDK cannot parse the current invitation format (it lacks
                 // `notification_type`), so it arrives here as a failure.
-                EventContent::State(call_started(sender))
+                EventContent::State(state_text::call_started(sender))
             } else {
-                EventContent::Placeholder(format!("[Unsupported event: {event_type}]"))
+                EventContent::Unsupported
             }
         }
-        TimelineItemContent::FailedToParseState { event_type, .. } => {
-            EventContent::Placeholder(format!("[Unsupported event: {event_type}]"))
-        }
+        TimelineItemContent::FailedToParseState { .. } => EventContent::Unsupported,
         TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
-            EventContent::State(call_started(sender))
+            EventContent::State(state_text::call_started(sender))
         }
     }
+}
+
+/// Whether a decryption failure may still be fixed by a key that is on its way.
+/// Keys that never come (a device we will not trust, history we cannot get)
+/// are a plain failure.
+pub(crate) fn undecryptable_waits_for_key(message: &EncryptedMessage) -> bool {
+    match message {
+        EncryptedMessage::MegolmV1AesSha2 { cause, .. } => utd_cause_waits_for_key(cause),
+        _ => false,
+    }
+}
+
+pub(crate) fn utd_cause_waits_for_key(cause: &UtdCause) -> bool {
+    matches!(
+        cause,
+        UtdCause::Unknown | UtdCause::UnknownDevice | UtdCause::SentBeforeWeJoined
+    )
+}
+
+/// A reason with text in it, trimmed; blank reasons count as none.
+pub(crate) fn non_blank(reason: Option<&str>) -> Option<String> {
+    reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned)
 }
 
 /// Slot the call opens in (`org.matrix.msc4143.rtc.slot`) and the membership
 /// of each participant (`org.matrix.msc3401.call.member`, pre-2026 format).
 /// Both are call plumbing, so the timeline drops them; a call shows up through
-/// its invitation instead.
+/// its invitation, and a membership only where it joins or leaves a call (see
+/// [`shows_in_timeline`]).
 const CALL_PLUMBING_EVENT_TYPES: [&str; 2] = [
     "org.matrix.msc4143.rtc.slot",
     "org.matrix.msc3401.call.member",
 ];
+
+/// A message whose type this client does not know, such as a custom
+/// `msgtype`. The SDK's default filter drops these; the previous client shows
+/// them as "Unsupported message", so the timelines let them through. Edits
+/// stay hidden, as for every other message.
+pub(crate) fn is_unknown_message_type(event: &AnySyncTimelineEvent) -> bool {
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) = event
+    else {
+        return false;
+    };
+    let Some(content) = message.as_original().map(|original| &original.content) else {
+        return false;
+    };
+    !matches!(content.relates_to, Some(Relation::Replacement(_)))
+        && matches!(content.msgtype, MessageType::_Custom(_))
+}
 
 /// Whether the timeline leaves this event out altogether.
 pub(crate) fn is_call_plumbing_event(event_type: &str) -> bool {
     CALL_PLUMBING_EVENT_TYPES.contains(&event_type)
 }
 
-/// The one line that stands in for a call invitation.
-pub(crate) fn call_started(sender: &str) -> String {
-    format!("{sender} started a call")
+/// Whether the timeline shows this event at all (on top of the SDK's default
+/// filter): call plumbing is dropped, except a membership that joins or leaves
+/// a call, which reads "Ava joined the call" / "Ava ended the call".
+pub(crate) fn shows_in_timeline(event: &AnySyncTimelineEvent) -> bool {
+    match event {
+        AnySyncTimelineEvent::State(AnySyncStateEvent::CallMember(member)) => {
+            call_membership_change(member).is_some()
+        }
+        _ => !is_call_plumbing_event(&event.event_type().to_string()),
+    }
+}
+
+/// `Some(true)` if this membership puts its sender in a call, `Some(false)` if
+/// it takes them out, `None` if it changes neither (or was deleted).
+fn call_membership_change(member: &SyncStateEvent<CallMemberEventContent>) -> Option<bool> {
+    let member = member.as_original()?;
+    let in_call = |content: &CallMemberEventContent| !content.memberships().is_empty();
+    state_text::call_membership_row(
+        in_call(&member.content),
+        member.unsigned.prev_content.as_ref().map(in_call),
+    )
+}
+
+/// The SDK keeps no content for call memberships, so this reads it from the
+/// event itself: `Some(joined)` for a membership the timeline shows.
+fn call_membership_of(event: &EventTimelineItem) -> Option<bool> {
+    let TimelineItemContent::OtherState(state) = event.content() else {
+        return None;
+    };
+    if state.content().event_type() != StateEventType::CallMember {
+        return None;
+    }
+    match event.original_json()?.deserialize().ok()? {
+        AnySyncTimelineEvent::State(AnySyncStateEvent::CallMember(member)) => {
+            call_membership_change(&member)
+        }
+        _ => None,
+    }
 }
 
 /// Text, notices and emotes keep their text, media becomes
@@ -460,8 +778,11 @@ pub(crate) fn map_message_type(msgtype: &MessageType, edited: bool) -> EventCont
             message(MessageStyle::Emote, &text.body, text.formatted.as_ref())
         }
         MessageType::ServerNotice(notice) => message(MessageStyle::Notice, &notice.body, None),
-        MessageType::Location(c) => EventContent::Placeholder(format!("[Location] {}", c.body)),
-        other => EventContent::Placeholder(format!("[Unsupported message] {}", other.body())),
+        MessageType::Location(c) => EventContent::Location {
+            geo_uri: c.geo_uri.clone(),
+            live: false,
+        },
+        _ => EventContent::Unsupported,
     }
 }
 
@@ -473,98 +794,25 @@ fn formatted_html(
         .map(|f| f.body.clone())
 }
 
-/// `name` is the member the change is about.
-pub(crate) fn describe_membership(change: Option<MembershipChange>, name: &str) -> String {
-    use MembershipChange::*;
-    match change {
-        Some(Joined) => format!("{name} joined the room"),
-        Some(Left) => format!("{name} left the room"),
-        Some(Banned) => format!("{name} was banned"),
-        Some(Unbanned) => format!("{name} was unbanned"),
-        Some(Kicked) => format!("{name} was removed"),
-        Some(KickedAndBanned) => format!("{name} was removed and banned"),
-        Some(Invited) => format!("{name} was invited"),
-        Some(InvitationAccepted) => format!("{name} accepted the invitation"),
-        Some(InvitationRejected) => format!("{name} declined the invitation"),
-        Some(InvitationRevoked) => format!("The invitation for {name} was withdrawn"),
-        Some(Knocked) => format!("{name} asked to join"),
-        Some(KnockAccepted) => format!("{name} was let in"),
-        Some(KnockRetracted) => format!("{name} withdrew the request to join"),
-        Some(KnockDenied) => format!("The request of {name} to join was declined"),
-        Some(None | Error | NotImplemented) | Option::None => {
-            format!("{name} changed their membership")
-        }
-    }
-}
-
-/// `old_name` is the name before the change; `new_name` is `Some(None)` if the
-/// display name was removed and `None` if it did not change.
-pub(crate) fn describe_profile_change(
-    old_name: &str,
-    new_name: Option<Option<&str>>,
-    avatar_changed: bool,
-) -> String {
-    match (new_name, avatar_changed) {
-        (Some(Some(new)), _) => format!("{old_name} changed their name to {new}"),
-        (Some(None), _) => format!("{old_name} removed their display name"),
-        (None, true) => format!("{old_name} changed their avatar"),
-        (None, false) => format!("{old_name} updated their profile"),
-    }
-}
-
-/// `actor` is whoever sent the state event.
-pub(crate) fn describe_other_state(
-    content: &AnyOtherStateEventContentChange,
-    actor: &str,
-) -> String {
-    use AnyOtherStateEventContentChange as C;
-    macro_rules! original {
-        ($change:expr) => {
-            match $change {
-                StateEventContentChange::Original { content, .. } => Some(content),
-                StateEventContentChange::Redacted(_) => None,
-            }
-        };
-    }
-    match content {
-        C::RoomName(change) => match original!(change) {
-            Some(c) if !c.name.is_empty() => format!("{actor} changed the room name to {}", c.name),
-            Some(_) => format!("{actor} removed the room name"),
-            None => format!("{actor} changed the room name"),
-        },
-        C::RoomTopic(change) => match original!(change) {
-            Some(c) if !c.topic.is_empty() => {
-                format!("{actor} changed the topic to {}", c.topic)
-            }
-            Some(_) => format!("{actor} removed the topic"),
-            None => format!("{actor} changed the topic"),
-        },
-        C::RoomAvatar(_) => format!("{actor} changed the room avatar"),
-        C::RoomCreate(_) => format!("{actor} created the room"),
-        C::RoomEncryption(_) => format!("{actor} turned on end-to-end encryption"),
-        C::RoomCanonicalAlias(_) => format!("{actor} changed the room address"),
-        C::RoomHistoryVisibility(_) => format!("{actor} changed who can read the history"),
-        C::RoomJoinRules(_) => format!("{actor} changed who can join the room"),
-        C::RoomGuestAccess(_) => format!("{actor} changed guest access"),
-        C::RoomPowerLevels(_) => format!("{actor} changed the permissions"),
-        C::RoomPinnedEvents(_) => format!("{actor} changed the pinned messages"),
-        C::RoomTombstone(_) => format!("{actor} upgraded this room"),
-        C::SpaceChild(_) | C::SpaceParent(_) => format!("{actor} changed the space structure"),
-        _ => format!("{actor} updated the room settings"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use matrix_sdk::ruma::events::room::message::{
         ImageMessageEventContent, RoomMessageEventContent,
     };
-    use matrix_sdk::ruma::events::room::name::RoomNameEventContent;
     use matrix_sdk::ruma::owned_mxc_uri;
 
     fn message_type(content: RoomMessageEventContent) -> MessageType {
         content.msgtype
+    }
+
+    #[test]
+    fn mentions_name_the_user_or_the_room() {
+        let me = "@me:example.org";
+        assert!(names_user(["@a:x", me].into_iter(), false, me));
+        assert!(names_user(std::iter::empty(), true, me));
+        assert!(!names_user(["@a:x"].into_iter(), false, me));
+        assert!(!names_user(std::iter::empty(), false, me));
     }
 
     #[test]
@@ -631,49 +879,96 @@ mod tests {
         assert_eq!(media.kind, crate::media_message::MediaKind::Image);
     }
 
-    #[test]
-    fn membership_sentences() {
-        assert_eq!(
-            describe_membership(Some(MembershipChange::Joined), "Alice"),
-            "Alice joined the room"
-        );
-        assert_eq!(
-            describe_membership(Some(MembershipChange::Kicked), "Bob"),
-            "Bob was removed"
-        );
-        assert_eq!(
-            describe_membership(None, "Eve"),
-            "Eve changed their membership"
-        );
+    fn sync_event(json: serde_json::Value) -> AnySyncTimelineEvent {
+        serde_json::from_value(json).unwrap()
     }
 
     #[test]
-    fn profile_change_sentences() {
-        assert_eq!(
-            describe_profile_change("Al", Some(Some("Alice")), false),
-            "Al changed their name to Alice"
-        );
-        assert_eq!(
-            describe_profile_change("Alice", Some(None), false),
-            "Alice removed their display name"
-        );
-        assert_eq!(
-            describe_profile_change("Alice", None, true),
-            "Alice changed their avatar"
-        );
+    fn unknown_message_types_are_let_through_but_not_their_edits() {
+        let message = |content: serde_json::Value| {
+            sync_event(serde_json::json!({
+                "type": "m.room.message",
+                "event_id": "$a",
+                "sender": "@a:example.org",
+                "origin_server_ts": 1,
+                "content": content,
+            }))
+        };
+        assert!(is_unknown_message_type(&message(
+            serde_json::json!({"msgtype": "org.example.custom", "body": "x"})
+        )));
+        assert!(!is_unknown_message_type(&message(
+            serde_json::json!({"msgtype": "m.text", "body": "x"})
+        )));
+        assert!(!is_unknown_message_type(&message(serde_json::json!({
+            "msgtype": "org.example.custom",
+            "body": "* x",
+            "m.new_content": {"msgtype": "org.example.custom", "body": "x"},
+            "m.relates_to": {"rel_type": "m.replace", "event_id": "$b"},
+        }))));
     }
 
     #[test]
-    fn room_name_change_sentence() {
-        let content =
-            AnyOtherStateEventContentChange::RoomName(StateEventContentChange::Original {
-                content: RoomNameEventContent::new("Lounge".into()),
-                prev_content: None,
-            });
-        assert_eq!(
-            describe_other_state(&content, "Alice"),
-            "Alice changed the room name to Lounge"
-        );
+    fn the_filter_follows_the_previous_clients_settings() {
+        let event = |category, content| EventItem {
+            event_id: None,
+            transaction_id: None,
+            sender: UserRef {
+                id: "@a:x".into(),
+                name: "a".into(),
+                avatar_url: None,
+            },
+            timestamp_ms: 0,
+            is_own: false,
+            send_state: SendState::Sent,
+            read_receipts: Vec::new(),
+            content,
+            category,
+            mentions_me: false,
+            card: None,
+            card_action: false,
+            relations: Default::default(),
+        };
+        let state = |category| event(category, EventContent::State(state_text::call_started("x")));
+        let defaults = TimelineFilter::from_settings(&crate::settings::Settings::default());
+        // Profile changes are hidden by default, like in the previous client.
+        assert!(defaults.shows(&state(EventCategory::Membership)));
+        assert!(!defaults.shows(&state(EventCategory::Profile)));
+        assert!(defaults.shows(&state(EventCategory::RoomDetails)));
+        assert!(defaults.shows(&state(EventCategory::Call)));
+        assert!(!defaults.shows(&state(EventCategory::Hidden)));
+        assert!(!defaults.shows(&event(
+            EventCategory::Message,
+            EventContent::Redacted { reason: None }
+        )));
+        assert!(defaults.shows(&event(
+            EventCategory::Message,
+            EventContent::UnableToDecrypt {
+                waiting_for_key: false
+            }
+        )));
+
+        let all = TimelineFilter::SHOW_ALL;
+        assert!(all.shows(&state(EventCategory::Hidden)));
+        assert!(all.shows(&event(
+            EventCategory::Message,
+            EventContent::Redacted { reason: None }
+        )));
+        // The commands of bot card buttons are never drawn.
+        let command = EventItem {
+            card_action: true,
+            ..event(
+                EventCategory::Message,
+                EventContent::State(state_text::call_started("x")),
+            )
+        };
+        assert!(!all.shows(&command));
+        let no_members = TimelineFilter {
+            hide_membership: true,
+            ..all
+        };
+        assert!(!no_members.shows(&state(EventCategory::Membership)));
+        assert!(no_members.shows(&state(EventCategory::Profile)));
     }
 
     #[test]
@@ -704,11 +999,11 @@ mod tests {
                 &failed_to_parse("org.matrix.msc4075.rtc.notification"),
                 "Alice"
             ),
-            EventContent::State("Alice started a call".into())
+            EventContent::State(state_text::call_started("Alice"))
         );
         assert_eq!(
             map_content(&failed_to_parse("m.rtc.notification"), "Alice"),
-            EventContent::State("Alice started a call".into())
+            EventContent::State(state_text::call_started("Alice"))
         );
     }
 
@@ -716,15 +1011,30 @@ mod tests {
     fn other_unparsable_events_stay_unsupported() {
         assert_eq!(
             map_content(&failed_to_parse("org.example.thing"), "Alice"),
-            EventContent::Placeholder("[Unsupported event: org.example.thing]".into())
+            EventContent::Unsupported
         );
+    }
+
+    #[test]
+    fn keys_that_may_still_arrive_are_waited_for() {
+        assert!(utd_cause_waits_for_key(&UtdCause::Unknown));
+        assert!(utd_cause_waits_for_key(&UtdCause::UnknownDevice));
+        assert!(!utd_cause_waits_for_key(&UtdCause::Malformed));
+        assert!(!utd_cause_waits_for_key(&UtdCause::VerificationViolation));
+    }
+
+    #[test]
+    fn blank_redaction_reasons_count_as_none() {
+        assert_eq!(non_blank(Some("  spam ")), Some("spam".to_owned()));
+        assert_eq!(non_blank(Some("   ")), None);
+        assert_eq!(non_blank(None), None);
     }
 
     #[test]
     fn legacy_call_invite_reads_as_a_call_start() {
         assert_eq!(
             map_content(&TimelineItemContent::CallInvite, "Bob"),
-            EventContent::State("Bob started a call".into())
+            EventContent::State(state_text::call_started("Bob"))
         );
     }
 
@@ -749,5 +1059,48 @@ mod tests {
         order_receipts(&mut receipts);
         let names: Vec<_> = receipts.iter().map(|(_, u)| u.name.as_str()).collect();
         assert_eq!(names, ["new", "old", "none"]);
+    }
+
+    #[test]
+    fn cards_come_from_the_latest_content() {
+        let event = |content: serde_json::Value| {
+            serde_json::json!({"type": "m.room.message", "content": content}).to_string()
+        };
+        let note = serde_json::json!({"v": 1, "kind": "note", "text": "Queue is full"});
+        // A plain message is not even parsed.
+        assert_eq!(
+            latest_content(&event(
+                serde_json::json!({"msgtype": "m.text", "body": "hi"})
+            )),
+            None
+        );
+        let content = latest_content(&event(serde_json::json!({
+            "msgtype": "m.notice", "body": "x", "dev.diddy.card": note
+        })))
+        .expect("content");
+        assert!(matches!(
+            message_extras(&content),
+            (Some(MessageCard::Bot(_)), false)
+        ));
+        // An edit carries the new card in `m.new_content`.
+        let edit = latest_content(&event(serde_json::json!({
+            "msgtype": "m.notice",
+            "body": "* x",
+            "m.new_content": {"msgtype": "m.notice", "body": "y", "dev.diddy.card": note},
+        })))
+        .expect("content");
+        assert_eq!(edit["body"], "y");
+        // Emotes never become cards.
+        let emote = serde_json::json!({"msgtype": "m.emote", "body": "x", "dev.diddy.card": note});
+        assert_eq!(message_extras(&emote), (None, false));
+        let music = serde_json::json!({"msgtype": "m.text", "body": "x", "app.diddy.music": {
+            "v": 1, "title": "S", "url": "https://open.spotify.com/track/1"
+        }});
+        assert!(matches!(
+            message_extras(&music),
+            (Some(MessageCard::Music(_)), false)
+        ));
+        let action = crate::bot_card::card_action_content("!skip");
+        assert_eq!(message_extras(&action), (None, true));
     }
 }

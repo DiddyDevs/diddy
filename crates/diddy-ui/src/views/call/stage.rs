@@ -4,18 +4,20 @@
 
 use std::sync::Arc;
 
-use diddy_core::{CallSessionView, CallStatus, VideoSource};
+use diddy_core::{CallSessionView, CallStatus, UserRef, VideoSource};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, BoxShadow, FontWeight, ImageSource, ObjectFit, RenderImage, Window, div, img,
-    point, px, rgb, rgba,
+    AnyElement, BoxShadow, FontWeight, ImageSource, MouseButton, MouseDownEvent, ObjectFit,
+    RenderImage, Window, div, img, point, px, rgb, rgba,
 };
 
-use super::CallView;
 use super::widgets::shadow;
+use super::{CallView, CallViewEvent};
+use crate::components::ContextMenu;
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::views::user_menu::user_menu;
 
 /// One tile of the stage: a person or a screen share.
 struct Tile {
@@ -125,9 +127,45 @@ impl CallView {
         tiles
     }
 
+    /// The right-click menu of the person whose tile was right-clicked.
+    pub(super) fn participant_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let (position, user) = self.user_menu.clone()?;
+        let (profile_view, dismiss_view) = (cx.weak_entity(), cx.weak_entity());
+        let profile_user = user.clone();
+        Some(user_menu(
+            position,
+            user,
+            cx,
+            move |_, cx| {
+                let user = profile_user.clone();
+                profile_view
+                    .update(cx, |this, cx| {
+                        this.user_menu = None;
+                        cx.emit(CallViewEvent::OpenProfile(user));
+                        cx.notify();
+                    })
+                    .ok();
+            },
+            move |_, cx| {
+                dismiss_view
+                    .update(cx, |this, cx| {
+                        this.user_menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+            },
+        ))
+    }
+
     fn tile(&self, tile: Tile, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let key = tile.key.clone();
+        // People have a menu; streams and the person still being called do not.
+        let menu_user = (!tile.share && !tile.waiting).then(|| UserRef {
+            id: tile.user_id.clone(),
+            name: tile.name.clone(),
+            avatar_url: tile.avatar_url.clone(),
+        });
         let bg = if tile.share {
             theme.window.blend(gpui::black().opacity(0.55))
         } else {
@@ -268,6 +306,16 @@ impl CallView {
                 };
                 cx.notify();
             }))
+            .when_some(menu_user, |el, user| {
+                el.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.user_menu = Some((event.position, user.clone()));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+            })
             .into_any_element()
     }
 

@@ -2,7 +2,10 @@
 //! changes that cannot be undone, the room to invite to) and the notices at
 //! its bottom (blocked, banned, kicked, invited).
 
-use diddy_core::{ModerationAction, PowerChange, moderation::reason_of};
+use diddy_core::PowerChange;
+use diddy_core::member_moderation::{button_label, confirm_text, confirm_title, reason_of};
+use diddy_core::moderation::ModerationAction;
+use diddy_core::slash_commands::Targets;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Entity, Focusable, FontWeight, Pixels, SharedString, Size, Window, anchored,
@@ -120,15 +123,25 @@ impl ProfileCard {
         action: ModerationAction,
         reason: Option<String>,
         cx: &Context<Self>,
-    ) -> Option<diddy_core::CoreFuture<()>> {
+    ) -> Option<impl Future<Output = anyhow::Result<()>> + use<>> {
         let room_id = self.room_id.clone()?;
-        let user_id = self.user.id.clone();
-        let core = self.state.read(cx).core();
-        Some(match action {
-            ModerationAction::Kick => core.kick_user(room_id, user_id, reason),
-            ModerationAction::Ban => core.ban_user(room_id, user_id, reason),
-            ModerationAction::Unban => core.unban_user(room_id, user_id, reason),
-            ModerationAction::CancelInvite => core.cancel_invite(room_id, user_id, reason),
+        let targets = Targets {
+            users: vec![self.user.id.clone()],
+            servers: Vec::new(),
+        };
+        let run = self
+            .state
+            .read(cx)
+            .core()
+            .moderate_users(room_id, action, targets, reason);
+        // The commands report per person; here there is one.
+        Some(async move {
+            let report = run.await?;
+            if report.failed.is_empty() {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!(report.summary(action)))
+            }
         })
     }
 
@@ -291,7 +304,7 @@ impl ProfileCard {
             };
             let action = notice.action.map(|action| {
                 let critical = !notice.positive;
-                Button::new("profile-notice-action", action.button())
+                Button::new("profile-notice-action", button_label(action))
                     .loading(self.notice_busy)
                     .map(|button| {
                         if critical {
@@ -352,13 +365,13 @@ impl ProfileCard {
                 error,
             } => {
                 let action = *action;
-                let confirm = Button::new("profile-dialog-confirm", action.button())
+                let confirm = Button::new("profile-dialog-confirm", button_label(action))
                     .primary()
                     .loading(*busy)
                     .on_click(cx.listener(|this, _, _, cx| this.confirm_moderation(cx)));
-                Modal::new("profile-moderation", action.title(&name))
+                Modal::new("profile-moderation", confirm_title(action, &name))
                     .width(px(400.))
-                    .child(div().child(action.explanation(&name, space)))
+                    .child(div().child(confirm_text(action, &name, space)))
                     .child(reason.clone())
                     .children(
                         error

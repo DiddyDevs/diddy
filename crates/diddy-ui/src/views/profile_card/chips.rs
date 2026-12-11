@@ -8,6 +8,8 @@ use gpui::{
 };
 
 use super::{CardMenu, Copied, Mutual, ProfileCard, ProfileCardEvent};
+use diddy_core::member_moderation::menu_label;
+
 use crate::components::{Avatar, Glyph, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::profile_card_model::{
@@ -382,8 +384,7 @@ impl ProfileCard {
     fn power_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let moderation = self.moderation.as_ref()?;
         let current = moderation.target_power;
-        let rows = moderation.tags.powers().into_iter().map(|power| {
-            let tag = moderation.tags.tag(power);
+        let rows = moderation.power_choices().into_iter().map(|(power, tag)| {
             let allowed = moderation.may_assign(power) && !self.power_busy;
             let selected = power == current;
             menu_row(
@@ -496,7 +497,7 @@ impl ProfileCard {
             .children(moderation.into_iter().map(|action| {
                 menu_item(
                     SharedString::from(format!("options-{action:?}")),
-                    action.menu_label(),
+                    menu_label(action),
                     true,
                     false,
                     theme,

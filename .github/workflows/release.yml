@@ -22,6 +22,10 @@ name: Release
 # Nothing is published unless every check and every installer build passed. The checks run
 # here only when CI has no passed run for the commit (`verified`, see checks_decision in
 # crates/xtask/src/gate.rs).
+#
+# Jobs: plan → inputs (versioned Cargo files, notices, Windows icon; release-inputs.yml) → the
+# platform builds (release-linux/-macos/-windows.yml) → publish. A run that failed only because
+# GitHub had no runner for a job is re-run by retry.yml, which keeps the finished builds.
 
 on:
   push:
@@ -54,10 +58,23 @@ on:
 # Nightlies and previews queue behind each other so two runs never build the same version or
 # publish out of order; stable (tag push or dispatch) has its own group so a nightly never
 # blocks it. Running publishers are never cancelled, and `queue: max` keeps every pending run
-# (the default keeps one and cancels the older). Queued automatic checks are harmless: the
-# gate is evaluated once the run starts.
+# (the default keeps one and cancels the older).
+#
+# Automatic runs whose plan job is skipped anyway (PAUSE_NIGHTLY, or a CI run that did not pass
+# on a push to main: the same conditions as `plan`'s `if`) get a group of their own and finish
+# at once, instead of waiting behind an hour-long build to do nothing.
 concurrency:
-  group: release-${{ (github.event_name == 'push' || inputs.channel == 'stable') && 'stable' || 'prerelease' }}
+  group: >-
+    release-${{
+      (github.event_name == 'push' || inputs.channel == 'stable') && 'stable' ||
+      ((github.event_name == 'schedule' || github.event_name == 'workflow_run') &&
+       (vars.PAUSE_NIGHTLY == 'true' ||
+        (github.event_name == 'workflow_run' &&
+         (github.event.workflow_run.event != 'push' ||
+          github.event.workflow_run.conclusion != 'success')))) &&
+        format('skipped-{0}', github.run_id) ||
+      'prerelease'
+    }}
   cancel-in-progress: false
   queue: max
 
@@ -139,32 +156,65 @@ jobs:
     with:
       ref: ${{ needs.plan.outputs.ref }}
 
-  linux:
-    name: Linux
+  # Made once and shared by every platform, so they all build the same version and ship the
+  # same notices.
+  inputs:
+    name: Inputs
     needs: plan
     if: needs.plan.outputs.release == 'true'
+    uses: ./.github/workflows/release-inputs.yml
+    with:
+      ref: ${{ needs.plan.outputs.ref }}
+      version: ${{ needs.plan.outputs.version }}
+
+  linux:
+    name: Linux
+    needs: [plan, inputs]
     uses: ./.github/workflows/release-linux.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
-      version: ${{ needs.plan.outputs.version }}
+      inputs-artifact: release-inputs
 
   macos:
     name: macOS
-    needs: plan
-    if: needs.plan.outputs.release == 'true'
+    needs: [plan, inputs]
     uses: ./.github/workflows/release-macos.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
-      version: ${{ needs.plan.outputs.version }}
+      inputs-artifact: release-inputs
 
   windows:
     name: Windows
-    needs: plan
-    if: needs.plan.outputs.release == 'true'
+    needs: [plan, inputs]
     uses: ./.github/workflows/release-windows.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
-      version: ${{ needs.plan.outputs.version }}
+      inputs-artifact: release-inputs
+
+  # The flake of every nightly and stable commit into the Cachix cache (#104), so Nix users of a
+  # release tag or the `release` branch download Diddy instead of compiling it. Needs the
+  # repository variable CACHIX_CACHE and the secret CACHIX_AUTH_TOKEN; without them it is
+  # skipped. Not an installer: the release does not wait for it.
+  nix:
+    name: Nix (Cachix)
+    needs: plan
+    if: >-
+      needs.plan.outputs.release == 'true' && needs.plan.outputs.channel != 'preview' &&
+      vars.CACHIX_CACHE != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: ${{ vars.CACHIX_CACHE }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Build
+        run: nix build --print-build-logs
 
   # Only after every check and every installer build passed. A skipped `checks` job counts
   # only when plan verified the commit. The explicit conditions are needed because a skipped
@@ -195,11 +245,13 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # The same notices that the installers contain; each platform workflow writes its own copy.
+      # The notices the installers contain. The artifact also holds the versioned Cargo files,
+      # which are no release assets.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: notices-linux
-          path: dist
+          name: release-inputs
+          path: inputs
+      - run: mv inputs/THIRD_PARTY_NOTICES.md dist/
 
       # A release without one of its installers is worse than none: the updater and the release
       # notes promise all of them.
@@ -208,7 +260,7 @@ jobs:
         run: |
           missing=0
           for pattern in '*_amd64.deb' '*.x86_64.rpm' '*-x86_64.AppImage' '*-x86_64.flatpak' \
-            '*-macos-universal.dmg' '*-windows-x64-setup.exe' 'THIRD_PARTY_NOTICES.md'; do
+            '*-macos-arm64.dmg' '*-windows-x64-setup.exe' 'THIRD_PARTY_NOTICES.md'; do
             if ! compgen -G "$pattern" > /dev/null; then
               echo "::error::No $pattern among the build artifacts."
               missing=1
@@ -246,7 +298,7 @@ jobs:
             cat > notes.md <<EOF
           ### Installers
 
-          \`.dmg\` (macOS, universal), \`-setup.exe\` (Windows), \`.deb\`, \`.rpm\`, \`.AppImage\` and
+          \`.dmg\` (macOS, Apple silicon), \`-setup.exe\` (Windows), \`.deb\`, \`.rpm\`, \`.AppImage\` and
           \`.flatpak\` (Linux, x86_64). Checksums are in \`SHA256SUMS\`.
 
           The installers are not code-signed. macOS: open Diddy once, then System Settings →
@@ -279,6 +331,18 @@ jobs:
           # gh uploads the assets to a draft first and publishes it once all are attached.
           gh release create "$TAG" dist/* "${args[@]}"
           gh release view "$TAG" --json url,isDraft,isPrerelease --jq '.'
+
+      # The `release` branch follows the latest stable release: a channel for the flake
+      # (`github:DiddyDevs/diddy/release`) and anyone who builds from source.
+      - name: Move the release branch
+        if: needs.plan.outputs.channel == 'stable' && needs.plan.outputs.latest == 'true'
+        run: |
+          if gh api "repos/$GH_REPO/git/ref/heads/release" --silent 2>/dev/null; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/heads/release" -f sha="$REF" -F force=true --silent
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref=refs/heads/release -f sha="$REF" --silent
+          fi
+          echo "release → $REF"
 
   # Stable only: Cargo.toml on main now names the released version, so the next nightlies
   # preview the patch after it.

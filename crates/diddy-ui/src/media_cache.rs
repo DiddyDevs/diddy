@@ -6,7 +6,7 @@
 //! picture arrives. Like [`crate::images`], but keyed by media source and
 //! format instead of an avatar URI and size.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -42,6 +42,8 @@ struct MediaUi {
     images: HashMap<(MediaSourceRef, FetchFormat), Entry>,
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
     saves: HashMap<MediaSourceRef, SaveState>,
+    /// Spoilers clicked open this session, by message and source.
+    revealed: HashSet<String>,
 }
 
 impl Global for MediaUi {}
@@ -125,6 +127,19 @@ pub fn blurhash_image(hash: &str, size: (f32, f32), cx: &mut App) -> Option<Arc<
         .blurs
         .insert(key, image.clone());
     image
+}
+
+/// Whether the spoiler picture under `key` was clicked open.
+pub fn is_revealed(key: &str, cx: &mut App) -> bool {
+    cx.default_global::<MediaUi>().revealed.contains(key)
+}
+
+/// Shows the spoiler picture under `key` from now on.
+pub fn reveal(key: &str, cx: &mut App) {
+    cx.default_global::<MediaUi>()
+        .revealed
+        .insert(key.to_owned());
+    cx.refresh_windows();
 }
 
 pub fn save_state(source: &MediaSourceRef, cx: &mut App) -> Option<SaveState> {

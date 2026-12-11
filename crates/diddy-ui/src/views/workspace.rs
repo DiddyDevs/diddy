@@ -9,12 +9,16 @@ use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
+use super::onboarding::OnboardingGuide;
+use super::poll_dialog::PollDialog;
 use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
-use super::{CallHeaderButton, CallView, SecurityCenter, Sidebar, SpaceRail};
-use crate::components::{Avatar, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex};
+use super::{CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SpaceRail};
+use crate::components::{
+    Avatar, ContextMenu, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex,
+};
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
 use crate::state::AppState;
@@ -23,10 +27,26 @@ use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
 mod autocomplete;
+mod commands;
+mod custom_emoji;
+mod drafts;
+mod drop_overlay;
+mod formatting;
 mod membership;
 mod pages;
+mod seen_by;
+pub(crate) use seen_by::{Readers, latest_readers};
 mod profiles;
+mod report_source;
+mod room_bars;
+mod search;
+mod send_later;
 mod threads;
+
+/// Binds the composer's formatting hotkeys; call once at startup.
+pub(crate) fn bind_composer_keys(cx: &mut gpui::App) {
+    formatting::bind_keys(cx);
+}
 
 pub struct Workspace {
     state: Entity<AppState>,
@@ -49,6 +69,10 @@ pub struct Workspace {
     message_ui: actions::MessageUi,
     /// Files waiting to be sent, shown above the composer.
     attachments: Entity<Attachments>,
+    /// The composer's add menu (file or poll), open at this position.
+    add_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// The "Create Poll" dialog.
+    poll_dialog: Entity<PollDialog>,
     /// The full-size picture overlay, open while the user looks at one.
     viewer: Option<Entity<ImageViewer>>,
     /// The member panel, the room header menu and the room dialogs.
@@ -59,6 +83,8 @@ pub struct Workspace {
     notice: Option<SharedString>,
     /// The formatting toolbar above the composer is open.
     toolbar_open: bool,
+    /// The toolbar's menu of the three heading levels is open.
+    heading_menu_open: bool,
     /// The composer's microphone button and the recording it runs.
     voice: Entity<VoiceRecorderButton>,
     /// The pages shown in place of the room.
@@ -68,10 +94,32 @@ pub struct Workspace {
     /// Members of the room, for `@`, once loaded.
     members: Option<(String, Vec<diddy_core::MemberSummary>)>,
     members_room: Option<String>,
+    /// Custom emoji of the room's packs, for `:`.
+    custom_emoji: Vec<custom_emoji::CustomEmoji>,
+    custom_emoji_room: Option<String>,
+    /// What the user may do in the room, for `@room`.
+    room_permissions: Option<(String, diddy_core::RoomPermissions)>,
     /// People and rooms inserted from the menu into the text being written.
     mentions: Vec<diddy_core::Mention>,
     /// The profile card of the user whose name was clicked.
     profile_card: Option<Entity<ProfileCard>>,
+    /// Text and replies left in each room's composer, kept across restarts.
+    drafts: drafts::Drafts,
+    drafts_generation: u64,
+    /// The "Seen by" dialog is open.
+    readers_open: bool,
+    /// Takes the keys no field wants, to start writing or mark the room read.
+    focus_handle: gpui::FocusHandle,
+    /// Slash commands that act on rooms, and the bot commands of the `!` menu.
+    slash: commands::SlashUi,
+    /// The Send Later menu and dialog, and the bar of scheduled messages.
+    send_later: send_later::SendLaterUi,
+    /// What stands in place of the composer in a replaced or read-only room.
+    room_bars: room_bars::RoomBars,
+    /// The "Welcome to Diddy" guide of a new account.
+    onboarding: Entity<OnboardingGuide>,
+    /// The quick switcher (Ctrl/⌘+K), while open.
+    quick_search: Option<Entity<super::quick_search::QuickSearch>>,
 }
 
 impl Workspace {
@@ -98,6 +146,8 @@ impl Workspace {
             this.voice
                 .update(cx, |voice, cx| voice.room_changed(selected.as_deref(), cx));
             this.sync_pages(window, cx);
+            this.sync_send_later(cx);
+            this.sync_room_bars(cx);
             cx.notify()
         })
         .detach();
@@ -106,6 +156,7 @@ impl Workspace {
             TextInput::new(window, cx)
                 .placeholder("Send a message...")
                 .bare(true)
+                .spell_check(true)
                 .multiline(true)
                 .text_size(15.)
                 .accepts_attachments(true)
@@ -114,9 +165,16 @@ impl Workspace {
             &composer,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => {
-                    if !this.accept_autocomplete(window, cx) {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => {
+                    if this.accept_autocomplete(window, cx) {
+                    } else if crate::settings::current(cx).enter_sends(*secondary) {
                         this.send(window, cx)
+                    } else {
+                        this.composer
+                            .update(cx, |input, cx| input.insert("\n", window, cx));
                     }
                 }
                 InputEvent::PressTab => {
@@ -133,6 +191,9 @@ impl Workspace {
                     this.board = None;
                     cx.notify();
                 }
+                // Like the previous client's editor, Escape first leaves the
+                // formatting at the cursor.
+                InputEvent::PressEscape if this.exit_formatting(window, cx) => {}
                 InputEvent::Change => {
                     if this.composer.read(cx).value().is_empty() {
                         this.mentions.clear();
@@ -150,7 +211,9 @@ impl Workspace {
         .detach();
 
         cx.observe_in(&composer, window, |this, _, window, cx| {
-            this.follow_cursor(window, cx)
+            this.follow_cursor(window, cx);
+            this.sync_draft(cx);
+            this.sync_pills(cx);
         })
         .detach();
 
@@ -159,18 +222,21 @@ impl Workspace {
         let timeline = cx.new(|cx| TimelineView::new(window, cx));
         let membership = membership::MembershipUi::new(cx);
         let room_menu = cx.new(RoomMenu::new);
-        let sidebar = cx.new(|cx| {
-            Sidebar::new(
-                security.clone(),
-                membership.dialogs.clone(),
-                room_menu.clone(),
-                window,
-                cx,
-            )
-        });
+        let sidebar =
+            cx.new(|cx| Sidebar::new(membership.dialogs.clone(), room_menu.clone(), window, cx));
 
         let rail = cx.new(|cx| SpaceRail::new(sidebar.clone(), cx));
         let call_view = cx.new(CallView::new);
+        cx.subscribe_in(
+            &call_view,
+            window,
+            |this, _, event: &CallViewEvent, window, cx| match event {
+                CallViewEvent::OpenProfile(user) => {
+                    this.open_profile_card(user.clone(), window, cx)
+                }
+            },
+        )
+        .detach();
         let call_button = cx.new(CallHeaderButton::new);
         cx.subscribe_in(
             &timeline,
@@ -225,6 +291,10 @@ impl Workspace {
         )
         .detach();
 
+        let drafts = Self::load_drafts(&state.read(cx).core().data_dir().join("drafts.json"));
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        let send_later = send_later::SendLaterUi::new(state.clone(), cx);
         let mut this = Self {
             state,
             composer,
@@ -240,23 +310,41 @@ impl Workspace {
             call_button,
             message_ui: Default::default(),
             attachments,
+            add_menu: None,
+            poll_dialog: cx.new(PollDialog::new),
             viewer: None,
             membership,
             room_menu,
             notice: None,
             toolbar_open: false,
+            heading_menu_open: false,
             voice,
             pages: Default::default(),
             autocomplete: None,
             members: None,
             members_room: None,
+            custom_emoji: Vec::new(),
+            custom_emoji_room: None,
+            room_permissions: None,
             mentions: Vec::new(),
             profile_card: None,
+            drafts,
+            drafts_generation: 0,
+            readers_open: false,
+            focus_handle,
+            slash: commands::SlashUi::default(),
+            send_later,
+            room_bars: Default::default(),
+            onboarding: cx.new(|cx| OnboardingGuide::new(window, cx)),
+            quick_search: None,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
         this.sync_member_panel(window, cx);
         this.sync_pages(window, cx);
+        this.init_send_later(window, cx);
+        this.sync_room_bars(cx);
+        this.init_room_bars(cx);
         this
     }
 
@@ -387,7 +475,10 @@ impl Workspace {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.send_attachments(window, cx) || self.send_in_mode(window, cx) {
+        if self.send_attachments(window, cx)
+            || self.run_slash_command(window, cx)
+            || self.send_in_mode(window, cx)
+        {
             return;
         }
         let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
@@ -397,7 +488,8 @@ impl Workspace {
         if body.is_empty() {
             return;
         }
-        let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions));
+        let markdown = crate::settings::current(cx).markdown_formatting;
+        let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions), markdown);
         let send = self.state.read(cx).core().send_message(room_id, message);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -595,21 +687,13 @@ impl Workspace {
                             .text_size(px(font_size::CAPTION2))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground.opacity(0.75))
-                            .child(if cfg!(target_os = "macos") {
-                                "⌘ K"
-                            } else {
-                                "Ctrl K"
-                            }),
+                            .child(crate::search_model::shortcut_label(cfg!(
+                                target_os = "macos"
+                            ))),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let room_id = this.state.read(cx).selected_room.clone();
-                        let request = this.state.read(cx).core().search_messages(
-                            String::new(),
-                            room_id,
-                            None,
-                        );
-                        this.show_notice_on_error(request, cx);
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
+                    ),
             )
     }
 
@@ -632,13 +716,18 @@ impl Workspace {
     }
 
     /// The composer card of the previous client: add, input, voice, formatting,
-    /// sticker, emoji and send.
-    fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// sticker, emoji and send, in a column of at most 900 px, with the "Seen
+    /// by" row under it.
+    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let hover = theme.list_hover;
         let has_text = !self.composer.read(cx).value().trim().is_empty()
             || self.attachments.read(cx).has_staged();
-        let button = |id: &'static str, glyph: Icon, tip: &'static str| {
+        let focused = self.composer.focus_handle(cx).contains_focused(window, cx);
+        let board_tab = self.board.as_ref().map(|board| board.read(cx).tab());
+        // The icon buttons of the previous client: quiet at 60 %, a round
+        // fill on hover and while their board or toolbar is open.
+        let button = |id: &'static str, glyph: Icon, tip: &'static str, active: bool| {
             div()
                 .id(id)
                 .size(px(32.))
@@ -649,107 +738,107 @@ impl Workspace {
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .text_color(theme.foreground.opacity(0.6))
+                .text_color(theme.foreground.opacity(if active { 1. } else { 0.6 }))
+                .when(active, |el| el.bg(hover))
                 .hover(move |el| el.bg(hover).text_color(theme.foreground))
                 .tooltip(move |_, cx| Tooltip::text(tip, cx))
-                .child(icon(glyph, px(24.)))
+                .child(icon(glyph, px(24.)).filled(active))
         };
-        let toolbar = self.toolbar_open.then(|| {
-            // Markdown helpers: each inserts a sample of its syntax at the cursor.
-            let samples: [(&'static str, &'static str, &'static str); 6] = [
-                ("fmt-bold", "B", "**bold**"),
-                ("fmt-italic", "I", "*italic*"),
-                ("fmt-strike", "S", "~~strike~~"),
-                ("fmt-code", "<>", "`code`"),
-                ("fmt-quote", "❝", "\n> quote\n"),
-                ("fmt-list", "•", "\n- item\n"),
-            ];
-            h_flex()
-                .gap(px(2.))
-                .mb(px(4.))
-                .children(samples.map(|(id, label, text)| {
-                    div()
-                        .id(id)
-                        .size(px(28.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(radius::CONTROL)
-                        .cursor_pointer()
-                        .text_size(px(font_size::BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .hover(move |el| el.bg(hover))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.composer
-                                .update(cx, |input, cx| input.insert(text, window, cx));
-                        }))
-                }))
-        });
-        v_flex()
-            .flex_none()
+        let toolbar = if self.toolbar_open {
+            Some(self.render_format_toolbar(cx))
+        } else {
+            None
+        };
+        let card = v_flex()
             .relative()
-            .px(px(32.))
-            // 28 px below: room for the "Seen by" line of the previous client.
-            .pb(px(28.))
-            .child(self.attachments.clone())
-            .children(self.render_autocomplete(cx))
-            .children(toolbar)
+            .rounded(radius::CARD)
+            .border_1()
+            .border_color(theme.foreground.opacity(if focused { 0.22 } else { 0.10 }))
+            .bg(theme.background.opacity(0.94))
+            .shadow(vec![gpui::BoxShadow {
+                color: theme.shadow,
+                offset: gpui::point(px(0.), px(4.)),
+                blur_radius: px(12.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .key_context(formatting::CONTEXT)
+            .children(self.render_mode_bar(cx))
             .child(
-                v_flex()
-                    .relative()
-                    .rounded(radius::CARD)
-                    .border_1()
-                    .border_color(theme.foreground.opacity(0.10))
-                    .bg(theme.background.opacity(0.94))
-                    .shadow(vec![gpui::BoxShadow {
-                        color: theme.shadow,
-                        offset: gpui::point(px(0.), px(4.)),
-                        blur_radius: px(12.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-                    .children(self.render_mode_bar(cx))
+                h_flex()
+                    .items_end()
+                    .min_h(px(48.))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .gap(px(4.))
                     .child(
-                        h_flex()
-                            .items_end()
-                            .min_h(px(48.))
-                            .pl(px(8.))
-                            .pr(px(4.))
-                            .gap(px(4.))
-                            .child(
-                                button("attach", Icon::PlusCircle, "Add attachment").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.attachments.update(cx, |attachments, cx| {
-                                            attachments.pick_files(cx)
-                                        });
-                                    }),
-                                ),
-                            )
-                            .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                            .child(div().mb(px(8.)).child(self.voice.clone()))
-                            .child(button("format", Icon::Alphabet, "Formatting").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.toolbar_open = !this.toolbar_open;
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(button("sticker", Icon::Sticker, "Sticker").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.toggle_board(BoardTab::Sticker, window, cx)
-                                }),
-                            ))
-                            .child(button("emoji", Icon::Smile, "Emoji").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_board(BoardTab::Emoji, window, cx)
-                                },
-                            )))
+                        button("attach", Icon::PlusCircle, "Add attachment or poll", false)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_menu = match this.add_menu {
+                                    Some(_) => None,
+                                    // 10 px above the pointer, opening
+                                    // upwards like the previous client's.
+                                    None => {
+                                        Some(window.mouse_position() - gpui::point(px(0.), px(16.)))
+                                    }
+                                };
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                    .child(div().mb(px(8.)).child(self.voice.clone()))
+                    .child(
+                        button(
+                            "format",
+                            if self.toolbar_open {
+                                Icon::AlphabetUnderline
+                            } else {
+                                Icon::Alphabet
+                            },
+                            "Formatting",
+                            self.toolbar_open,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toolbar_open = !this.toolbar_open;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        button(
+                            "sticker",
+                            Icon::Sticker,
+                            "Stickers",
+                            board_tab == Some(BoardTab::Sticker),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_board(BoardTab::Sticker, window, cx)
+                        })),
+                    )
+                    .child(
+                        button(
+                            "emoji",
+                            Icon::Smile,
+                            "Emoji",
+                            board_tab == Some(BoardTab::Emoji),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_board(BoardTab::Emoji, window, cx)
+                        })),
+                    )
+                    .child(
+                        // The button shrinks a little while pressed, like the
+                        // previous client's `scale(0.94)`.
+                        div()
+                            .size(px(32.))
+                            .flex_none()
+                            .mb(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .child(
                                 div()
                                     .id("send")
                                     .size(px(32.))
-                                    .flex_none()
-                                    .mb(px(8.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -765,47 +854,86 @@ impl Workspace {
                                     } else {
                                         theme.foreground.opacity(0.55)
                                     })
-                                    .tooltip(|_, cx| Tooltip::text("Send", cx))
+                                    .when(has_text, |el| {
+                                        el.hover(|el| el.bg(theme.primary_hover))
+                                            .active(|el| el.bg(theme.primary_active).size(px(30.)))
+                                            .shadow(vec![
+                                                gpui::BoxShadow {
+                                                    color: gpui::black().opacity(0.12),
+                                                    offset: gpui::point(px(0.), px(1.)),
+                                                    blur_radius: px(2.),
+                                                    spread_radius: px(0.),
+                                                    inset: false,
+                                                },
+                                                gpui::BoxShadow {
+                                                    color: theme.primary.opacity(0.30),
+                                                    offset: gpui::point(px(0.), px(2.)),
+                                                    blur_radius: px(8.),
+                                                    spread_radius: px(0.),
+                                                    inset: false,
+                                                },
+                                            ])
+                                    })
+                                    .tooltip(|_, cx| Tooltip::text(send_later::SEND_TOOLTIP, cx))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Right,
+                                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                            this.open_send_menu(event.position, cx)
+                                        }),
+                                    )
                                     .child(icon(Icon::Send, px(24.)))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.send(window, cx)),
                                     ),
                             ),
-                    )
-                    .children(
-                        self.board.clone().map(|board| {
-                            div().absolute().bottom(px(56.)).right(px(12.)).child(board)
-                        }),
                     ),
             )
-            .children(self.notice.clone().map(|notice| {
-                div()
-                    .id("composer-notice")
-                    .mt(px(4.))
-                    .text_size(px(font_size::CAPTION))
-                    .text_color(theme.danger)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notice = None;
-                        cx.notify();
-                    }))
-                    .child(notice)
-            }))
+            .children(toolbar)
+            .children(
+                self.board
+                    .clone()
+                    .map(|board| div().absolute().bottom(px(56.)).right(px(12.)).child(board)),
+            );
+        let card = self.format_actions(card, cx);
+        v_flex()
+            .flex_none()
+            .child(
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .max_w(px(900.))
+                    .mx_auto()
+                    .px(px(16.))
+                    .child(self.attachments.clone())
+                    .children(self.render_autocomplete(cx))
+                    .child(self.send_later.bar.clone())
+                    .child(card)
+                    .children(self.notice.clone().map(|notice| {
+                        div()
+                            .id("composer-notice")
+                            .mt(px(4.))
+                            .text_size(px(font_size::CAPTION))
+                            .text_color(if self.slash.is_success(&notice) {
+                                theme.muted_foreground
+                            } else {
+                                theme.danger
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notice = None;
+                                cx.notify();
+                            }))
+                            .child(notice)
+                    })),
+            )
+            // The "Seen by" line of the previous client, 28 px high.
+            .child(self.render_seen_by(cx))
     }
 
-    fn render_room(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_room(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(room) = self.state.read(cx).selected_room().cloned() else {
-            return v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Select a room."),
-                )
-                .into_any_element();
+            return super::welcome::welcome_page(cx);
         };
 
         let (call_view, chat) = {
@@ -816,7 +944,10 @@ impl Workspace {
         let header = self.render_header(&room, cx).into_any_element();
         // The room's messages: the timeline and what is typed under it (the
         // composer holds the reply bar and the staged files).
-        let composer = self.render_composer(cx).into_any_element();
+        let composer = match self.render_room_bar(cx) {
+            Some(bar) => bar,
+            None => self.render_composer(window, cx).into_any_element(),
+        };
         let mut messages = Some(
             v_flex()
                 .flex_1()
@@ -887,6 +1018,7 @@ impl Workspace {
                 )
                 .children(messages.take())
         });
+        let drop_overlay = drop_overlay::drop_overlay(room.title(), &theme);
         h_flex()
             .flex_1()
             // Without this the row grows to the widest line in it (a long
@@ -906,15 +1038,17 @@ impl Workspace {
                     attachments.stage_paths(paths.paths(), cx)
                 });
             }))
-            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().list_hover))
+            .relative()
+            .group("room-drop")
             .child(column)
             .children(chat_column)
+            .child(drop_overlay)
             .into_any_element()
     }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let expired = self.state.read(cx).session_expired.then(|| {
             div()
@@ -924,16 +1058,18 @@ impl Render for Workspace {
                 .text_color(theme.danger_foreground)
                 .child("Your session has expired. Sign out and sign in again.")
         });
-        let notices = expired
+        let sync = super::sync_banner::render(&self.state.read(cx).sync, cx);
+        let notices = sync
             .into_iter()
+            .chain(expired)
             .chain(super::update_banner::render(&self.state, cx));
-        let verify_banner = self.security.update(cx, |security, cx| security.banner(cx));
         let page = self.page_view(cx);
         v_flex()
             .size_full()
             .relative()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_workspace_key_down))
             .children(notices)
-            .children(verify_banner)
             .child(
                 h_flex()
                     .flex_1()
@@ -956,18 +1092,12 @@ impl Render for Workspace {
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.background)
-                            .shadow(vec![gpui::BoxShadow {
-                                color: theme.shadow,
-                                offset: gpui::point(px(0.), px(4.)),
-                                blur_radius: px(12.),
-                                spread_radius: px(0.),
-                                inset: false,
-                            }])
+                            .shadow(theme.shadow_2())
                             .child(self.sidebar.clone())
                             .map(|row| match page {
                                 Some(page) => row.child(page),
                                 None => row
-                                    .child(self.render_room(cx))
+                                    .child(self.render_room(window, cx))
                                     .children(self.thread_panel())
                                     .children(self.thread_list())
                                     .children(self.member_panel()),
@@ -977,17 +1107,61 @@ impl Render for Workspace {
             .children(super::incoming_call::render(&self.state, cx))
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))
+            .children(self.render_send_menu(cx))
             .children(self.room_dialogs(cx))
+            .children(self.render_add_menu(cx))
+            .child(self.poll_dialog.clone())
             .child(self.room_menu.clone())
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
+            .children(self.render_readers_dialog(cx))
+            .children(self.render_command_dialog(cx))
+            .children(self.render_report_dialog(cx))
+            .children(self.render_source_dialog(cx))
+            .children(self.send_later_dialog())
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
+            .children(self.quick_search_view())
+            // Over everything, like the previous client's guide; the settings
+            // it opens cover it until they close.
+            .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
     }
 }
 
 /// Sending and receiving media: attachments and the picture viewer.
 impl Workspace {
+    /// The previous client's add menu next to the composer: a file or a poll.
+    fn render_add_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let position = self.add_menu?;
+        let room_id = self.state.read(cx).selected_room.clone()?;
+        let close = |view: gpui::WeakEntity<Self>, cx: &mut gpui::App| {
+            view.update(cx, |this, cx| {
+                this.add_menu = None;
+                cx.notify();
+            })
+            .ok();
+        };
+        let view = cx.weak_entity();
+        let menu = ContextMenu::new(position, {
+            let view = view.clone();
+            move |_, cx| close(view.clone(), cx)
+        })
+        .above();
+        let attachments = self.attachments.clone();
+        let polls = self.poll_dialog.clone();
+        let file_view = view.clone();
+        Some(
+            menu.item("Attach file", None, false, move |_, _, cx| {
+                close(file_view.clone(), cx);
+                attachments.update(cx, |attachments, cx| attachments.pick_files(cx));
+            })
+            .item("📊 Poll", None, false, move |_, window, cx| {
+                close(view.clone(), cx);
+                polls.update(cx, |dialog, cx| dialog.open(room_id.clone(), window, cx));
+            }),
+        )
+    }
+
     /// Sends the staged files with the composer text as caption, as a reply
     /// if one is being written. Returns whether it did, in which case the text
     /// is not sent as a separate message. While a message is being edited,

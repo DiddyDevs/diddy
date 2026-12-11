@@ -544,7 +544,7 @@ impl ProfileCard {
                 match result {
                     Ok(room_id) => {
                         this.state.update(cx, |state, cx| {
-                            state.select_rail(RailSelection::DirectMessages, cx);
+                            state.select_rail(RailSelection::Home, cx);
                             state.select_room_when_available(room_id, cx);
                         });
                         cx.emit(ProfileCardEvent::Close);
@@ -604,7 +604,7 @@ impl ProfileCard {
                 this.calling = false;
                 let state = this.state.clone();
                 state.update(cx, |state, cx| {
-                    state.select_rail(RailSelection::DirectMessages, cx);
+                    state.select_rail(RailSelection::Home, cx);
                     state.select_room_when_available(room_id.clone(), cx);
                 });
                 if !state.read(cx).calls.in_call(&room_id) {

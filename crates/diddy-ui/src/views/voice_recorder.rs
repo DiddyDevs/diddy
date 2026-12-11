@@ -220,7 +220,7 @@ impl Render for VoiceRecorderButton {
         let (recorder, stopping) = match &self.phase {
             Phase::Idle | Phase::Starting => {
                 let starting = matches!(self.phase, Phase::Starting);
-                return round("voice", Icon::Mic, "Voice message")
+                return round("voice", Icon::Mic, "Record voice message")
                     .text_color(theme.foreground.opacity(if starting { 0.3 } else { 0.6 }))
                     .hover(move |el| el.bg(hover).text_color(theme.foreground))
                     .on_click(cx.listener(|this, _, _, cx| this.start(cx)))

@@ -8,12 +8,15 @@
 //! event cache and our receipts; the rules are in [`crate::threads`].
 //!
 //! The room's badge (see `room_state::select_counts`) is not made of these
-//! counts and they are not added to it. In rooms in the clear the server counts
-//! thread replies and drops them again with each thread's receipt. In encrypted
-//! rooms the SDK counts, and the watcher sends one more receipt once every
-//! thread is read, see [`Watch::clear_badge`]. The SDK's count starts at the
-//! newest read message of the main timeline, so there a reply older than that
-//! one no longer shows on the badge, only on its thread.
+//! counts and they are not added to it. The SDK counts thread replies on the
+//! badge and does not drop them for the receipts threads are read with, so the
+//! watcher sends one more receipt once every thread is read, see
+//! [`Watch::clear_badge`]. The SDK's count starts at the newest read message of
+//! the main timeline, so there a reply older than that one no longer shows on
+//! the badge, only on its thread. In rooms in the clear the badge also takes
+//! the server's counts, which tuwunel does not send again after a thread's
+//! receipt; the watcher marks them as out of date then (see
+//! `room_state::stale_after_reading`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -46,6 +49,7 @@ use tracing::warn;
 
 use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::{ThreadReply, content_snippet};
+use crate::room_state;
 use crate::threads::{
     BadgeEvent, ReplyCounts, ReplyInfo, RoomThreads, ThreadListEntry, ThreadListState,
     ThreadReadState, ThreadUnread, catch_up_target, count_replies_after, sort_threads,
@@ -134,6 +138,8 @@ impl Core {
         let client = room.client();
         // Subscribed first, so nothing is missed while the rest is set up.
         let mut sync = client.subscribe_to_room_updates(room.room_id());
+        // The SDK's counts change after the room update went out.
+        let mut infos = client.room_info_notable_update_receiver();
         let Some(mut watch) = Watch::new(room).await else {
             return;
         };
@@ -156,6 +162,9 @@ impl Core {
         let mut replied = BTreeSet::new();
         let mut shown = RoomThreads::default();
         let mut sent = false;
+        // A thread was read here, and the room's badge may still have to
+        // follow; see `room_state::stale_after_reading`.
+        let mut read_thread = false;
         let mut update_at = Some(Instant::now() + SETTLE);
 
         loop {
@@ -182,6 +191,16 @@ impl Core {
                     Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => break,
                 },
+                info = infos.recv() => match info {
+                    Ok(info)
+                        if &*info.room_id != watch.room.room_id()
+                            || !room_state::counts_may_have_changed(info.reasons) =>
+                    {
+                        continue;
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                },
                 Some(()) = watch.changes().next() => {}
                 command = commands.recv() => match command {
                     Some(Command::LoadMore) => {
@@ -190,7 +209,10 @@ impl Core {
                             loading = Some(load_page(list.clone(), false));
                         }
                     }
-                    Some(Command::MarkedRead(root)) => watch.mark_read(&root).await,
+                    Some(Command::MarkedRead(root)) => {
+                        watch.mark_read(&root).await;
+                        read_thread = true;
+                    }
                     None => break,
                 },
                 result = async {
@@ -227,6 +249,12 @@ impl Core {
                             SendReceiptType::ReadPrivate
                         };
                         watch.clear_badge(kind).await;
+                        if read_thread && watch.read_entirely() {
+                            read_thread = false;
+                            if watch.mark_stale_server_counts(&self.inner.stale_counts) {
+                                self.emit_room_state(&client).await;
+                            }
+                        }
                     }
                     if !sent || threads != shown {
                         sent = true;
@@ -472,16 +500,15 @@ impl Watch {
         targets
     }
 
-    /// In an encrypted room the badge counts thread replies too, and the
+    /// The SDK's count, which makes the badge of an encrypted room and part
+    /// of the badge of a room in the clear, has thread replies too, and the
     /// receipts threads are read with do not move it. Once the whole room is
     /// read, an unthreaded receipt on the newest counted reply clears it.
     ///
     /// Only receipts that came back from sync count here: something that is
     /// merely assumed to be read must not end up marked as read.
     async fn clear_badge(&mut self, kind: SendReceiptType) {
-        if !self.room.encryption_state().is_encrypted()
-            || (self.room.num_unread_notifications() == 0 && self.room.num_unread_mentions() == 0)
-        {
+        if self.read_entirely() {
             return;
         }
         let events = match self.room_cache.events().await {
@@ -537,6 +564,27 @@ impl Watch {
             Ok(()) => self.caught_up = Some(target),
             Err(err) => warn!("marking the room as read failed: {err:#}"),
         }
+    }
+
+    /// The SDK counts nothing unread in the room.
+    fn read_entirely(&self) -> bool {
+        self.room.num_unread_notifications() == 0 && self.room.num_unread_mentions() == 0
+    }
+
+    /// In a room in the clear that has been read entirely, the server's
+    /// counts that still say otherwise are out of date. Returns whether it
+    /// marked any.
+    fn mark_stale_server_counts(&self, stale: &room_state::StaleServerCounts) -> bool {
+        if self.room.encryption_state().is_encrypted() {
+            return false;
+        }
+        let server = room_state::server_counts(&self.room);
+        let client = room_state::client_counts(&self.room);
+        let Some(counts) = room_state::stale_after_reading(server, client) else {
+            return false;
+        };
+        stale.mark(self.room.room_id(), counts);
+        true
     }
 
     async fn mark_read(&mut self, root: &EventId) {
@@ -665,7 +713,7 @@ impl Watch {
             event
                 .content
                 .as_ref()
-                .map_or_else(|| "[Unsupported message]".to_owned(), content_snippet)
+                .map_or_else(|| "Unsupported message".to_owned(), content_snippet)
         };
         let latest = match &item.latest_event {
             Some(latest) => Some(ThreadReply {

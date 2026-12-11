@@ -26,6 +26,9 @@ tracing-subscriber.workspace = true
 async-channel.workspace = true
 resvg = { version = "0.49", default-features = false }
 
+[dev-dependencies]
+tempfile = "3"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
 zbus = { version = "5", default-features = false, features = ["async-io"] }
@@ -53,7 +56,7 @@ winresource = "0.1"
 # target directory.
 #
 # Both packages ship the license and the third-party notices; write the latter first with
-# `cargo xtask notices` (the release workflow downloads them from notices.yml).
+# `cargo xtask notices` (the release workflows download them from release-inputs.yml).
 [package.metadata.deb]
 maintainer = "Lndr2501 <lndr2501@users.noreply.github.com>"
 extended-description = "Diddy is a Matrix client written in pure Rust with a native GPUI front end. It connects to your homeserver, keeps a room list with unread counts and lets you chat with Markdown formatting."
@@ -61,6 +64,8 @@ extended-description = "Diddy is a Matrix client written in pure Rust with a nat
 # The rest are loaded at runtime through dlopen or as GPU drivers, so the
 # linker never sees them and they must be declared here.
 depends = ["$auto", "libxkbcommon-x11-0", "libvulkan1", "libfontconfig1"]
+# Emoji are drawn from the system's colour emoji font.
+recommends = "fonts-noto-color-emoji"
 assets = [
     ["target/release/diddy", "usr/bin/diddy", "755"],
     ["../../packaging/linux/app.diddy.Diddy.desktop", "usr/share/applications/app.diddy.Diddy.desktop", "644"],
@@ -84,3 +89,6 @@ assets = [
 libxkbcommon-x11 = "*"
 vulkan-loader = "*"
 fontconfig = "*"
+# Emoji are drawn from the system's colour emoji font.
+[package.metadata.generate-rpm.recommends]
+google-noto-color-emoji-fonts = "*"

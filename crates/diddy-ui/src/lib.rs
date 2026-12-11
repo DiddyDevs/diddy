@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod audio;
+mod audio_model;
 mod call_state;
 pub mod components;
 mod desktop;
@@ -12,27 +13,39 @@ pub mod icons;
 mod idle;
 mod images;
 mod licenses;
+mod link_cache;
+mod link_card_model;
+pub mod list_menu;
 mod media_cache;
 pub mod media_model;
 pub mod membership_model;
+mod message_menu_model;
 pub mod message_model;
 pub mod profile_card_model;
 pub mod profile_model;
 pub mod rail;
 pub mod rich_text;
+pub mod search_model;
+pub mod send_later_model;
+mod sender_model;
 pub mod settings;
+mod space_auto_join;
 pub mod space_model;
+mod spelling;
 pub mod state;
+pub mod state_rows_model;
 pub mod theme;
 mod theme_data;
 pub mod timeline_model;
+mod track_player;
 pub mod views;
+mod window_bounds;
 
 use std::path::PathBuf;
 
 use diddy_core::{Core, CoreEvent};
 use gpui::prelude::*;
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, TitlebarOptions, WindowOptions};
 
 pub use assets::DiddyAssets;
 pub use state::AppState;
@@ -42,28 +55,51 @@ pub use views::{OpenConnections, OpenSettings};
 pub const APP_ID: &str = "app.diddy.Diddy";
 
 /// Call once before opening the first window. `settings_file` is where the
-/// preferences are read from and written to.
+/// preferences are read from and written to, `window_state_file` where the
+/// main window's size and position are kept.
 pub fn init(
     core: Core,
     events: async_channel::Receiver<CoreEvent>,
     settings_file: PathBuf,
+    window_state_file: PathBuf,
     cx: &mut App,
 ) {
     assets::register_fonts(cx);
+    let spelling_file = settings_file.with_file_name(diddy_spell::personal::FILE_NAME);
     settings::init(settings_file, cx);
+    spelling::init(spelling_file, cx);
+    window_bounds::init(window_state_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
     components::init(cx);
+    views::bind_composer_keys(cx);
+    cx.bind_keys(key_bindings());
+    // With nothing focused, a key goes to the window's outermost element
+    // only, which is not the one with the root's action listeners.
+    cx.on_action(|_: &views::ToggleQuickSearch, cx| {
+        let window = cx
+            .active_window()
+            .or_else(|| cx.windows().first().copied())
+            .and_then(|window| window.downcast::<views::DiddyRoot>());
+        if let Some(window) = window {
+            // The window is busy with this key event until it returns.
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |root, window, cx| root.toggle_quick_search(window, cx));
+            });
+        }
+    });
     apply_settings_to_core(&core, &settings::current(cx));
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
+    timeline_model::set_date_format(&settings::current(cx).date_format);
     cx.observe(&settings::store(cx), move |store, cx| {
         timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
+        timeline_model::set_date_format(&store.read(cx).settings().date_format);
         apply_settings_to_audio(store.read(cx).settings(), cx);
-        // The core of the account on screen, which changes on switching.
+        // The cores of the account on screen and of those in the background.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {
             let state = state.0.read(cx);
-            apply_settings_to_core(state.core(), store.read(cx).settings());
+            state.apply_settings_to_cores(store.read(cx).settings());
             // Turning notifications off silences a call that is ringing.
             state.sync_ringing(cx);
         }
@@ -74,6 +110,22 @@ pub fn init(
     desktop::init(cx);
     idle::init(cx);
     leave_call_on_quit(cx);
+}
+
+/// The app's own shortcuts. GPUI's `secondary-` modifier only parses with an
+/// explicit OS, so the platform modifier is spelled out here.
+fn key_bindings() -> Vec<gpui::KeyBinding> {
+    // Anywhere in the app, like the previous client's Mod+K.
+    let quick_search = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    vec![gpui::KeyBinding::new(
+        quick_search,
+        views::ToggleQuickSearch,
+        None,
+    )]
 }
 
 /// Removes our call membership right away on quit instead of letting it expire.
@@ -90,12 +142,8 @@ fn leave_call_on_quit(cx: &mut App) {
 pub fn open_main_window(cx: &mut App) {
     let title = desktop::window_title(AppState::global(cx).read(cx).unread_total());
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1280.), px(800.)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(720.), px(480.))),
+        window_bounds: Some(window_bounds::initial(cx)),
+        window_min_size: Some(window_bounds::min_size()),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             ..Default::default()
@@ -105,7 +153,10 @@ pub fn open_main_window(cx: &mut App) {
     };
     cx.open_window(options, |window, cx| {
         theme::follow_system_appearance(window);
-        cx.new(|cx| views::DiddyRoot::new(window, cx))
+        cx.new(|cx| {
+            window_bounds::remember(window, cx);
+            views::DiddyRoot::new(window, cx)
+        })
     })
     .detach_and_log_err(cx);
 }
@@ -134,5 +185,25 @@ pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::setting
 fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {
     if let Some(audio) = cx.try_global::<audio::Audio>() {
         audio.player.set_config(audio::config_for(settings));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_bindings_parse() {
+        // `KeyBinding::new` panics on a keystroke GPUI cannot parse.
+        let bindings = key_bindings();
+        assert_eq!(bindings.len(), 1);
+        let keystroke = &bindings[0].keystrokes()[0];
+        assert_eq!(keystroke.key(), "k");
+        let modifiers = keystroke.modifiers();
+        if cfg!(target_os = "macos") {
+            assert!(modifiers.platform && !modifiers.control);
+        } else {
+            assert!(modifiers.control && !modifiers.platform);
+        }
     }
 }

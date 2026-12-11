@@ -1,13 +1,20 @@
 //! Settings → Devices: verifying this device, the account's devices and the
 //! encryption keys (recovery, backup, local backup).
 
-use diddy_core::{BackupStatus, DeviceInfo, DeviceVerification, RecoveryStatus};
+use diddy_core::{
+    BackupStatus, DeviceAccountAction, DeviceInfo, DeviceVerification, RecoveryStatus,
+    is_password_required,
+};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, px};
+use gpui::{
+    AnyElement, Context, Entity, Focusable as _, FontWeight, SharedString, Window, div, px,
+};
 
 use super::SettingsView;
-use super::kit::{Tone, button, card, error_line, fs, icon_square, pill, row, section};
-use crate::components::{h_flex, icon, v_flex};
+use super::kit::{
+    Tone, button, card, disabled_button, error_line, field, fs, icon_square, pill, row, section,
+};
+use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -20,6 +27,19 @@ pub struct DevicesState {
     /// The device whose details are open.
     expanded: Option<String>,
     error: Option<SharedString>,
+    /// The device being renamed and its name field.
+    rename: Option<(String, Entity<TextInput>)>,
+    rename_busy: bool,
+    rename_error: Option<SharedString>,
+    /// Other devices marked to be logged out, in the order they were picked.
+    selected: Vec<String>,
+    /// Shown once the server asks for the account password.
+    password: Option<Entity<TextInput>>,
+    deleting: bool,
+    delete_error: Option<SharedString>,
+    /// The issuer's device list for OAuth sessions, which log devices out
+    /// there ("Device Dashboard").
+    dashboard: Option<String>,
 }
 
 impl DevicesState {
@@ -27,16 +47,39 @@ impl DevicesState {
         self.devices = None;
         self.expanded = None;
         self.error = None;
-        let request = state.read(cx).core().devices();
+        self.rename = None;
+        self.rename_busy = false;
+        self.rename_error = None;
+        self.cancel_sign_out();
+        let core = state.read(cx).core();
+        let request = core.devices();
+        let dashboard = core.device_account_url(DeviceAccountAction::List, None);
         cx.spawn(async move |this, cx| {
             let result = request.await;
+            let dashboard = dashboard.await.ok().flatten();
             this.update(cx, |this, cx| {
                 this.devices_page.devices = Some(result.map_err(|e| format!("{e:#}").into()));
+                this.devices_page.dashboard = dashboard;
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    fn cancel_sign_out(&mut self) {
+        self.selected.clear();
+        self.password = None;
+        self.deleting = false;
+        self.delete_error = None;
+    }
+}
+
+/// The line of the log out bar: what is selected, or why it failed.
+fn sign_out_summary(selected: usize, error: Option<&str>) -> String {
+    match error {
+        Some(error) => format!("Failed to logout devices! Please try again. {error}"),
+        None => format!("Logout from selected devices. ({selected} selected)"),
     }
 }
 
@@ -48,26 +91,306 @@ fn last_activity(device: &DeviceInfo) -> String {
 }
 
 impl SettingsView {
-    fn device_change(
+    fn start_device_rename(
         &mut self,
-        request: impl FnOnce(&diddy_core::Core) -> diddy_core::CoreFuture<()>,
+        device: &DeviceInfo,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.devices_page.error = None;
-        let request = request(self.state.read(cx).core());
+        let name = device.display_name.clone().unwrap_or_default();
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder(device.device_id.clone())
+                .default_value(name)
+                .bare(true)
+                .text_size(13.)
+        });
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.save_device_rename(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
+        .detach();
+        window.focus(&input.focus_handle(cx), cx);
+        let page = &mut self.devices_page;
+        page.rename = Some((device.device_id.clone(), input));
+        page.rename_busy = false;
+        page.rename_error = None;
+        cx.notify();
+    }
+
+    fn save_device_rename(&mut self, cx: &mut Context<Self>) {
+        let page = &mut self.devices_page;
+        if page.rename_busy {
+            return;
+        }
+        let Some((id, input)) = page.rename.as_ref() else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_owned();
+        let unchanged = page
+            .devices
+            .as_ref()
+            .and_then(|devices| devices.as_ref().ok())
+            .and_then(|devices| devices.iter().find(|d| &d.device_id == id))
+            .is_some_and(|device| device.display_name.as_deref() == Some(name.as_str()));
+        // As the previous client: an empty or unchanged name does nothing.
+        if name.is_empty() || unchanged {
+            return;
+        }
+        page.rename_busy = true;
+        page.rename_error = None;
+        let request = self.state.read(cx).core().rename_device(id.clone(), name);
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
                 match result {
-                    // The list may have changed.
                     Ok(()) => this.devices_page.refresh(&this.state, cx),
-                    Err(err) => this.devices_page.error = Some(format!("{err:#}").into()),
+                    Err(err) => {
+                        this.devices_page.rename_busy = false;
+                        this.devices_page.rename_error = Some(format!("{err:#}").into());
+                    }
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    fn toggle_device_sign_out(&mut self, id: &str, cx: &mut Context<Self>) {
+        let page = &mut self.devices_page;
+        if page.deleting {
+            return;
+        }
+        match page.selected.iter().position(|known| known == id) {
+            Some(index) => {
+                page.selected.remove(index);
+            }
+            None => page.selected.push(id.to_owned()),
+        }
+        if page.selected.is_empty() {
+            page.cancel_sign_out();
+        }
+        page.delete_error = None;
+        cx.notify();
+    }
+
+    /// OAuth sessions log a device out on the issuer's account page.
+    fn device_sign_out_in_browser(&mut self, id: String, cx: &mut Context<Self>) {
+        let url = self
+            .state
+            .read(cx)
+            .core()
+            .device_account_url(DeviceAccountAction::SignOut, Some(id));
+        cx.spawn(async move |this, cx| {
+            let url = url.await;
+            this.update(cx, |this, cx| match url {
+                Ok(Some(url)) => cx.open_url(&url),
+                Ok(None) => {}
+                Err(err) => {
+                    this.devices_page.error = Some(format!("{err:#}").into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn sign_out_selected_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = &mut self.devices_page;
+        if page.deleting || page.selected.is_empty() {
+            return;
+        }
+        let password = page
+            .password
+            .as_ref()
+            .map(|input| input.read(cx).value().to_owned());
+        if password.as_deref() == Some("") {
+            return;
+        }
+        page.deleting = true;
+        page.delete_error = None;
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .delete_devices(page.selected.clone(), password);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| {
+                let page = &mut this.devices_page;
+                page.deleting = false;
+                match result {
+                    Ok(()) => this.devices_page.refresh(&this.state, cx),
+                    Err(err) if is_password_required(&err) => {
+                        let input = cx.new(|cx| {
+                            TextInput::new(window, cx)
+                                .placeholder("Password")
+                                .masked(true)
+                                .bare(true)
+                                .text_size(13.)
+                        });
+                        cx.subscribe_in(
+                            &input,
+                            window,
+                            |this, _, event: &InputEvent, window, cx| match event {
+                                InputEvent::PressEnter { .. } => {
+                                    this.sign_out_selected_devices(window, cx)
+                                }
+                                InputEvent::Change => cx.notify(),
+                                _ => {}
+                            },
+                        )
+                        .detach();
+                        window.focus(&input.focus_handle(cx), cx);
+                        page.password = Some(input);
+                    }
+                    Err(err) => {
+                        if let Some(input) = &page.password {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        page.delete_error = Some(format!("{err:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The red bar under the other devices while some are selected.
+    fn device_sign_out_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let page = &self.devices_page;
+        let cancel = button(
+            cx,
+            "devices-sign-out-cancel",
+            "Cancel",
+            Tone::Quiet,
+            cx.listener(|this, _, _, cx| {
+                if !this.devices_page.deleting {
+                    this.devices_page.cancel_sign_out();
+                    cx.notify();
+                }
+            }),
+        );
+        let needs_password = page
+            .password
+            .as_ref()
+            .is_some_and(|input| input.read(cx).value().is_empty());
+        let logout = if page.deleting || needs_password {
+            disabled_button(cx, "devices-sign-out", "Logout", Tone::Critical)
+        } else {
+            button(
+                cx,
+                "devices-sign-out",
+                "Logout",
+                Tone::Critical,
+                cx.listener(|this, _, window, cx| this.sign_out_selected_devices(window, cx)),
+            )
+        };
+        h_flex()
+            .w_full()
+            .px(px(16.))
+            .py(px(8.))
+            .gap(px(16.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.danger)
+            .bg(theme.danger.opacity(0.1))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(fs(12.))
+                            .line_height(fs(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(sign_out_summary(
+                                page.selected.len(),
+                                page.delete_error.as_deref(),
+                            )),
+                    )
+                    .children(page.password.as_ref().map(|input| field(cx, input.clone()))),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(cancel.text_color(theme.danger))
+                    .child(logout),
+            )
+            .into_any_element()
+    }
+
+    fn device_rename_form(&self, cx: &mut Context<Self>, input: &Entity<TextInput>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let page = &self.devices_page;
+        let save = if page.rename_busy {
+            disabled_button(cx, "device-rename-save", "Save", Tone::Primary)
+        } else {
+            button(
+                cx,
+                "device-rename-save",
+                "Save",
+                Tone::Primary,
+                cx.listener(|this, _, _, cx| this.save_device_rename(cx)),
+            )
+        };
+        let cancel = if page.rename_busy {
+            disabled_button(cx, "device-rename-cancel", "Cancel", Tone::Secondary)
+        } else {
+            button(
+                cx,
+                "device-rename-cancel",
+                "Cancel",
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| {
+                    this.devices_page.rename = None;
+                    this.devices_page.rename_error = None;
+                    cx.notify();
+                }),
+            )
+        };
+        v_flex()
+            .w_full()
+            .px(px(16.))
+            .pb(px(14.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(fs(12.))
+                    .line_height(fs(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Device Name"),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(field(cx, input.clone())))
+                    .child(save)
+                    .child(cancel),
+            )
+            .child(match &page.rename_error {
+                Some(error) => error_line(cx, error.clone()),
+                None => div()
+                    .text_size(fs(12.))
+                    .line_height(fs(16.))
+                    .text_color(theme.muted_foreground)
+                    .child("Device names are visible to public.")
+                    .into_any_element(),
+            })
+            .into_any_element()
     }
 
     fn device_row(&self, cx: &mut Context<Self>, index: usize, device: &DeviceInfo) -> AnyElement {
@@ -99,20 +422,25 @@ impl SettingsView {
                 cx.notify();
             }
         }));
-        let edit = pill(
-            cx,
-            ("device-edit", index),
-            "Edit",
-            Tone::Secondary,
-            cx.listener({
-                let id = id.clone();
-                let name = name.clone();
-                move |this, _, _, cx| {
-                    let (id, name) = (id.clone(), name.clone());
-                    this.device_change(|core| core.rename_device(id, name), cx);
-                }
-            }),
-        );
+        let page = &self.devices_page;
+        let selected = page.selected.iter().any(|known| known == &id);
+        let editing = page
+            .rename
+            .as_ref()
+            .filter(|(renamed, _)| renamed == &id)
+            .map(|(_, input)| input.clone());
+        let edit = (!selected).then(|| {
+            pill(
+                cx,
+                ("device-edit", index),
+                "Edit",
+                Tone::Secondary,
+                cx.listener({
+                    let device = device.clone();
+                    move |this, _, window, cx| this.start_device_rename(&device, window, cx)
+                }),
+            )
+        });
         let after: AnyElement = if device.is_current {
             let logout = pill(
                 cx,
@@ -126,31 +454,57 @@ impl SettingsView {
             h_flex()
                 .gap(px(8.))
                 .child(logout)
-                .child(edit)
+                .children(edit)
                 .into_any_element()
         } else {
-            let delete = div()
-                .id(("device-delete", index))
-                .h(px(24.))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .rounded_full()
-                .cursor_pointer()
-                .hover(|el| el.bg(theme.ghost_hover))
-                .child(icon(Icon::Delete, px(14.)))
-                .on_click(cx.listener({
-                    let id = id.clone();
-                    move |this, _, _, cx| {
-                        let id = id.clone();
-                        this.device_change(|core| core.delete_devices(vec![id], None), cx);
+            let oauth = page.dashboard.is_some();
+            let delete = (if selected {
+                div()
+                    .id(("device-delete", index))
+                    .h(px(24.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_size(fs(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.danger)
+                    .hover(|el| el.bg(theme.danger.opacity(0.1)))
+                    .child("Undo")
+            } else {
+                div()
+                    .id(("device-delete", index))
+                    .h(px(24.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.ghost_hover))
+                    .child(icon(Icon::Delete, px(14.)))
+            })
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| {
+                    if oauth {
+                        this.device_sign_out_in_browser(id.clone(), cx);
+                    } else {
+                        this.toggle_device_sign_out(&id, cx);
                     }
-                }));
+                }
+            }));
             h_flex()
                 .gap(px(8.))
                 .child(delete)
-                .child(edit)
+                .children(edit)
                 .into_any_element()
+        };
+        let after = editing.is_none().then_some(after);
+        let toggle = if selected {
+            toggle.border_1().border_color(theme.danger)
+        } else {
+            toggle
         };
         v_flex()
             .w_full()
@@ -185,7 +539,7 @@ impl SettingsView {
                                     .child(last_activity(device)),
                             ),
                     )
-                    .child(after),
+                    .children(after),
             )
             .when(open, |el| {
                 el.child(
@@ -209,6 +563,10 @@ impl SettingsView {
                         })),
                 )
             })
+            .when_some(editing, |el, input| {
+                el.child(self.device_rename_form(cx, &input))
+            })
+            .when(selected, |el| el.bg(theme.danger.opacity(0.1)))
             .into_any_element()
     }
 
@@ -303,9 +661,31 @@ impl SettingsView {
             ],
             None => vec![row(cx, "Loading…", None, None)],
         };
-        let mut other_cards = vec![card(cx, other_rows)];
+        let mut other_cards = Vec::new();
+        if let Some(url) = self.devices_page.dashboard.clone() {
+            let open = button(
+                cx,
+                "devices-dashboard",
+                "Open",
+                Tone::Secondary,
+                move |_, _, cx| cx.open_url(&url),
+            );
+            other_cards.push(card(
+                cx,
+                vec![row(
+                    cx,
+                    "Device Dashboard",
+                    Some("Manage your devices on OIDC dashboard.".into()),
+                    Some(open.into_any_element()),
+                )],
+            ));
+        }
+        other_cards.push(card(cx, other_rows));
         if let Some(error) = self.devices_page.error.clone() {
             other_cards.push(error_line(cx, error));
+        }
+        if !self.devices_page.selected.is_empty() {
+            other_cards.push(self.device_sign_out_bar(cx));
         }
         let other_devices = section("Other Devices", other_cards);
 
@@ -382,58 +762,7 @@ impl SettingsView {
         ];
         let encryption = section("Encryption & Recovery", vec![card(cx, encryption_rows)]);
 
-        // Local backup.
-        let export = button(
-            cx,
-            "export-keys",
-            "Export",
-            Tone::Secondary,
-            cx.listener(|this, _, _, cx| {
-                this.device_change(
-                    |core| core.export_room_keys(std::path::PathBuf::new(), String::new()),
-                    cx,
-                );
-            }),
-        );
-        let import = button(
-            cx,
-            "import-keys",
-            "Import",
-            Tone::Secondary,
-            cx.listener(|this, _, _, cx| {
-                this.device_change(
-                    |core| {
-                        let import =
-                            core.import_room_keys(std::path::PathBuf::new(), String::new());
-                        Box::pin(async move { import.await.map(|_| ()) })
-                    },
-                    cx,
-                );
-            }),
-        );
-        let local_backup = section(
-            "Local Backup",
-            vec![card(
-                cx,
-                vec![
-                    row(
-                        cx,
-                        "Export Messages Data",
-                        Some(
-                            "Save your encryption keys to a file, protected with a passphrase."
-                                .into(),
-                        ),
-                        Some(export.into_any_element()),
-                    ),
-                    row(
-                        cx,
-                        "Import Messages Data",
-                        Some("Load encryption keys from a file to read old messages.".into()),
-                        Some(import.into_any_element()),
-                    ),
-                ],
-            )],
-        );
+        let local_backup = self.local_backup_section(cx);
         vec![
             security,
             this_device,
@@ -441,5 +770,22 @@ impl SettingsView {
             encryption,
             local_backup,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sign_out_summary;
+
+    #[test]
+    fn sign_out_bar_names_the_count_or_the_error() {
+        assert_eq!(
+            sign_out_summary(2, None),
+            "Logout from selected devices. (2 selected)"
+        );
+        assert_eq!(
+            sign_out_summary(1, Some("Wrong password.")),
+            "Failed to logout devices! Please try again. Wrong password."
+        );
     }
 }

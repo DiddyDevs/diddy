@@ -5,11 +5,11 @@
 //! internals. Each command re-emits the room state itself, so the UI does not
 //! have to wait for the next sync.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::ruma::api::client::room::create_room::{self, RoomPowerLevelsContentOverride};
-use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::api::error::{ErrorKind, RetryAfter};
 use matrix_sdk::ruma::events::InitialStateEvent;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
@@ -25,7 +25,7 @@ use super::{Core, CoreFuture};
 use crate::call_permissions::new_room_event_levels;
 use crate::membership::{
     CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning, NewRoom,
-    OtherMember, alias_local_part, leave_warning,
+    OtherMember, alias_local_part, leave_warning, rate_limited_message,
 };
 use crate::room_address::{RoomAddress, parse_room_address};
 
@@ -171,6 +171,20 @@ impl Core {
             core.leave_call_in(&room_id).await;
             room.leave().await.context("Could not leave the room.")?;
             core.emit_room_state(&client).await;
+            Ok(())
+        })
+    }
+
+    /// Adds or removes the `m.favourite` tag. The room list follows with the
+    /// sync that carries the tag back, as for a change made elsewhere.
+    pub fn set_favourite(&self, room_id: String, favourite: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = find_room(&client, &room_id)?;
+            room.set_is_favourite(favourite, None)
+                .await
+                .context("Could not change the favourites.")?;
             Ok(())
         })
     }
@@ -323,21 +337,35 @@ async fn call_power_levels(
     Ok(Raw::new(&levels)?)
 }
 
-/// A new direct chat with `user_id`: what [`Client::create_dm`] sends, plus
-/// the power levels for calls.
-pub(super) async fn create_dm(client: &Client, user_id: OwnedUserId) -> Result<Room> {
+/// A new direct chat with `users`: what [`Client::create_dm`] sends, plus
+/// the power levels for calls, encrypted unless the user chose otherwise.
+pub(super) async fn create_dm(
+    client: &Client,
+    users: Vec<OwnedUserId>,
+    encrypted: bool,
+) -> Result<Room> {
     let encryption = InitialStateEvent::with_empty_state_key(
         RoomEncryptionEventContent::with_recommended_defaults(),
     )
     .to_raw_any();
     let request = assign!(create_room::v3::Request::new(), {
-        invite: vec![user_id],
+        invite: users,
         is_direct: true,
         preset: Some(create_room::v3::RoomPreset::TrustedPrivateChat),
-        initial_state: vec![encryption],
+        initial_state: if encrypted { vec![encryption] } else { Vec::new() },
         power_level_content_override: Some(call_power_levels(client, false).await?),
     });
-    Ok(client.create_room(request).await?)
+    client.create_room(request).await.map_err(|err| {
+        if let Some(ErrorKind::LimitExceeded(data)) = err.client_api_error_kind() {
+            let wait = match data.retry_after {
+                Some(RetryAfter::Delay(delay)) => Some(delay),
+                Some(RetryAfter::DateTime(until)) => until.duration_since(SystemTime::now()).ok(),
+                None => None,
+            };
+            return anyhow!(rate_limited_message(wait));
+        }
+        anyhow::Error::new(err).context("Could not create the chat.")
+    })
 }
 
 pub(super) fn find_room(client: &Client, room_id: &str) -> Result<Room> {

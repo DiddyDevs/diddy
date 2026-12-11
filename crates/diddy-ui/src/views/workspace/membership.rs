@@ -6,6 +6,7 @@ use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
 use super::Workspace;
 use crate::components::ContextMenu;
+use crate::icons::Icon;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
@@ -115,15 +116,17 @@ impl Workspace {
             })
             .ok();
         });
+        let menu = search_item(menu, &room_id);
         let menu = room_menu::notification_items(menu, &self.room_menu, &room_id, cx).separator();
         Some(
             room_menu::settings_item(menu, &self.room_menu, &room_id)
                 .separator()
-                .item("Leave room…", None, false, move |_, _, cx| {
+                .item_with_icon("Leave room…", Icon::ArrowGoLeft, move |_, _, cx| {
                     dialogs.update(cx, |dialogs, cx| {
                         dialogs.open_leave(room_id.clone(), name.clone(), cx)
                     });
-                }),
+                })
+                .danger(),
         )
     }
 
@@ -134,6 +137,25 @@ impl Workspace {
             .map(IntoElement::into_any_element)
     }
 
+    /// Opens a room someone mentioned: one we are in is shown, any other (or an
+    /// address) is offered in the join dialog.
+    pub(super) fn open_mentioned_room(
+        &mut self,
+        room: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.clone();
+        if state.read(cx).is_joined(room) {
+            let room = room.to_owned();
+            state.update(cx, |state, cx| state.reveal_room(room, cx));
+            return;
+        }
+        self.membership
+            .dialogs
+            .update(cx, |dialogs, cx| dialogs.open_join_at(room, window, cx));
+    }
+
     /// The open room dialog, to be near the end of the workspace.
     pub(super) fn room_dialogs(&self, cx: &Context<Self>) -> Option<Entity<RoomDialogs>> {
         self.membership
@@ -142,4 +164,14 @@ impl Workspace {
             .is_open()
             .then(|| self.membership.dialogs.clone())
     }
+}
+
+/// "Search Messages": message search limited to the room, as the first entry
+/// of the previous client's room menu.
+fn search_item(menu: ContextMenu, room_id: &str) -> ContextMenu {
+    let scope = crate::search_model::SearchScope::Room(room_id.to_owned());
+    menu.item("Search Messages", None, false, move |_, _, cx| {
+        let page = crate::state::Page::MessageSearch(scope.clone());
+        crate::state::AppState::global(cx).update(cx, |state, cx| state.open_page(page, cx));
+    })
 }

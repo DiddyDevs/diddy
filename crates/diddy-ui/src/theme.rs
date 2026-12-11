@@ -57,6 +57,15 @@ pub const fn ui_font() -> &'static str {
     }
 }
 
+/// Colour emoji fonts to fall back to, like the end of the previous client's font
+/// stack. Missing ones are skipped, so each platform finds its own.
+pub const EMOJI_FONTS: [&str; 3] = ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"];
+
+/// [`EMOJI_FONTS`] as the text system's fallback list.
+pub fn emoji_fallbacks() -> gpui::FontFallbacks {
+    gpui::FontFallbacks::from_fonts(EMOJI_FONTS.iter().map(|font| (*font).to_owned()).collect())
+}
+
 /// Radii of the previous client (`--diddy-radius-*` in its `index.css`).
 pub mod radius {
     use gpui::{Pixels, px};
@@ -112,8 +121,18 @@ fn rgba_of(hex: u32, alpha: f32) -> Hsla {
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
-    /// Window background, visible around the card and behind the space rail.
+    /// Folds `Background`: settings and sign-in pages, and the window around
+    /// the card unless the theme has a backdrop.
     pub window: Hsla,
+    /// The colour behind the card and the space rail: the theme's backdrop
+    /// colour ([`crate::theme_data::backdrop`]: the Diddy and occasion themes
+    /// paint glows on it), otherwise [`Theme::window`].
+    pub window_bg: Hsla,
+    /// Folds `Background.ContainerActive`: the dots on [`Theme::window`]
+    /// behind the sign-in and loading pages.
+    pub window_dot: Hsla,
+    /// The id of the theme, to find its backdrop.
+    pub id: &'static str,
     /// Main area (timeline, dialogs): folds `Surface`.
     pub background: Hsla,
     pub foreground: Hsla,
@@ -135,6 +154,10 @@ pub struct Theme {
     pub surface_variant: Hsla,
     /// Its line colour (`ContainerLine`): borders of code, chips.
     pub surface_variant_line: Hsla,
+    /// `SurfaceVariant.ContainerActive` (spoiler boxes).
+    pub surface_variant_active: Hsla,
+    /// `SurfaceVariant.OnContainer` (text on code chips and mention pills).
+    pub surface_variant_on: Hsla,
     /// Secondary buttons (`Secondary.Container` and its states).
     pub secondary: Hsla,
     pub secondary_hover: Hsla,
@@ -167,10 +190,24 @@ pub struct Theme {
     /// Folds `Success.Container` / `OnContainer`.
     pub success_container: Hsla,
     pub success_on_container: Hsla,
-    /// Floating material (call bar, call cards): `Surface` at 78 %.
+    /// Floating material (call bar, call cards): `--diddy-material`,
+    /// `SurfaceVariant` at 78 % in dark themes and `Surface` in light ones.
     pub material: Hsla,
     /// Shadow of the main card and menus (`--diddy-shadow-2`).
     pub shadow: Hsla,
+    /// Edge of floating material such as menus (`--diddy-rim`).
+    pub rim: Hsla,
+    /// Fill of menus and popovers: the previous client's `--diddy-material`
+    /// (`SurfaceVariant` at 78 % in dark themes, `Surface` in light ones)
+    /// over the card. Opaque, because GPUI cannot blur what is behind it.
+    pub menu: Hsla,
+    /// Folds `Warning.Container` / `OnContainer`.
+    pub warning_container: Hsla,
+    pub warning_on_container: Hsla,
+    /// `ContainerLine` of the success, warning and critical containers.
+    pub success_line: Hsla,
+    pub warning_line: Hsla,
+    pub critical_line: Hsla,
 }
 
 impl Global for Theme {}
@@ -240,9 +277,14 @@ impl Theme {
         };
         let window = def.tokens[BACKGROUND];
         let background = def.tokens[SURFACE];
+        let window_bg = crate::theme_data::backdrop(def.id)
+            .map_or_else(|| t(BACKGROUND), |backdrop| rgb(backdrop.window).into());
         Self {
             dark,
+            id: def.id,
             window: t(BACKGROUND),
+            window_bg,
+            window_dot: t(BACKGROUND + 2),
             background: t(SURFACE),
             foreground: t(SURFACE + 4),
             muted_foreground: t(SURFACE + 4).opacity(0.6),
@@ -255,6 +297,8 @@ impl Theme {
             list_active,
             surface_variant: t(VARIANT),
             surface_variant_line: t(VARIANT + 3),
+            surface_variant_active: t(VARIANT + 2),
+            surface_variant_on: t(VARIANT + 4),
             secondary: t(SECONDARY + 5),
             secondary_hover: t(SECONDARY + 6),
             secondary_active: t(SECONDARY + 7),
@@ -281,9 +325,32 @@ impl Theme {
             critical_on_container: t(CRITICAL + 9),
             success_container: t(SUCCESS + 5),
             success_on_container: t(SUCCESS + 9),
-            material: t(SURFACE).opacity(0.78),
+            material: t(if dark { VARIANT } else { SURFACE }).opacity(0.78),
             shadow,
+            rim: rgba_of(ink, 0.1),
+            menu: if dark {
+                mix(background, def.tokens[VARIANT], 0.78)
+            } else {
+                t(SURFACE)
+            },
+            warning_container: t(WARNING + 5),
+            warning_on_container: t(WARNING + 9),
+            success_line: t(SUCCESS + 8),
+            warning_line: t(WARNING + 8),
+            critical_line: t(CRITICAL + 8),
         }
+    }
+
+    /// The previous client's `--diddy-shadow-2` (menus, popovers and the main
+    /// card): a hairline ring, a near and a far shadow (dark alphas
+    /// .45/.28/.36, light .12/.10/.14).
+    pub fn shadow_2(&self) -> Vec<gpui::BoxShadow> {
+        let alphas = if self.dark {
+            [0.45, 0.28, 0.36]
+        } else {
+            [0.12, 0.10, 0.14]
+        };
+        layered_shadow(alphas, [(0., 0., 0.5), (4., 12., 0.), (12., 32., 0.)])
     }
 
     /// The palette for the user's settings. `appearance` is the OS setting,
@@ -329,6 +396,21 @@ impl Theme {
         color.a *= 0.8;
         color
     }
+}
+
+/// Black shadows, one per `(y offset, blur, spread)` with its alpha.
+fn layered_shadow(alphas: [f32; 3], layers: [(f32, f32, f32); 3]) -> Vec<gpui::BoxShadow> {
+    alphas
+        .into_iter()
+        .zip(layers)
+        .map(|(alpha, (y, blur, spread))| gpui::BoxShadow {
+            color: rgba_of(0x000000, alpha),
+            offset: gpui::point(gpui::px(0.), gpui::px(y)),
+            blur_radius: gpui::px(blur),
+            spread_radius: gpui::px(spread),
+            inset: false,
+        })
+        .collect()
 }
 
 /// The definition of the theme with this id; the default dark theme for
@@ -462,6 +544,37 @@ mod tests {
         assert_eq!(rem_size(100), gpui::px(16.));
         assert_eq!(rem_size(130), gpui::px(20.8));
         assert_eq!(rem_size(90), gpui::px(14.4));
+    }
+
+    #[test]
+    fn dark_themes_use_the_variant_material() {
+        let dark = Theme::dark(None);
+        assert_eq!(dark.material, Hsla::from(rgb(0x333333)).opacity(0.78));
+        let light = Theme::light(None);
+        assert_eq!(light.material, Hsla::from(rgb(0xffffff)).opacity(0.78));
+    }
+
+    #[test]
+    fn backdrop_themes_have_their_window_colour() {
+        assert_eq!(
+            Theme::from_def(def("diddy"), None).window_bg,
+            Hsla::from(rgb(0x140916))
+        );
+        assert_eq!(
+            Theme::from_def(def("christmas"), None).window_bg,
+            Hsla::from(rgb(0x12070a))
+        );
+        let dark = Theme::dark(None);
+        assert_eq!(dark.window_bg, dark.window);
+    }
+
+    #[test]
+    fn card_shadow_is_layered() {
+        let shadows = Theme::dark(None).shadow_2();
+        assert_eq!(shadows.len(), 3);
+        assert_eq!(shadows[0].spread_radius, gpui::px(0.5));
+        assert_eq!(shadows[2].blur_radius, gpui::px(32.));
+        assert!(Theme::light(None).shadow_2()[2].color.a < shadows[2].color.a);
     }
 
     #[test]
