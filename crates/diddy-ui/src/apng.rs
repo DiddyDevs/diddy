@@ -53,7 +53,7 @@ pub fn frames(bytes: &[u8], max_bytes: usize) -> Option<Vec<Frame>> {
             return None;
         }
         // GPUI paints BGRA.
-        for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+        for pixel in frame.buffer_mut().as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         frames.push(frame);
