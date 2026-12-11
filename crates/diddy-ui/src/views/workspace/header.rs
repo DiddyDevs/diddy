@@ -14,6 +14,7 @@ use crate::components::{Button, Modal, Tooltip, icon, status_icon, v_flex};
 use crate::icons::Icon;
 use crate::profile_model::presence_label;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::views::room_menu;
 
 /// What the header remembers between frames.
 #[derive(Default)]
@@ -181,6 +182,34 @@ pub(super) fn record_bounds(cell: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl Into
 }
 
 impl Workspace {
+    /// The "⋮" button: "More Options", pressed while its menu is open, which
+    /// hangs below it, aligned to its end. A second press closes the menu.
+    pub(super) fn render_room_menu_button(
+        &self,
+        open: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let bounds = self.header.menu_button.clone();
+        header_button("room-menu", Icon::VerticalDots, "More Options", open, theme)
+            .child(record_bounds(bounds.clone()))
+            // A press outside closes the open menu before the button hears
+            // of it.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.header.menu_was_open = open),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if std::mem::take(&mut this.header.menu_was_open) {
+                    this.membership_close_menu(cx);
+                    return;
+                }
+                if let Some(button) = bounds.get() {
+                    this.open_room_menu(room_menu::corner_below(button), cx);
+                }
+            }))
+    }
+
     pub(super) fn open_topic(&mut self, room_id: String, cx: &mut Context<Self>) {
         self.header.topic_open = Some(room_id);
         cx.notify();

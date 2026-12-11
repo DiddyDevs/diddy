@@ -6,7 +6,6 @@ use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
 use super::Workspace;
 use crate::components::ContextMenu;
-use crate::icons::Icon;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
@@ -95,39 +94,63 @@ impl Workspace {
         });
     }
 
-    /// "Members" and the "⋯" menu in the room header.
-    pub(super) fn open_room_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        self.membership.menu = Some(position);
+    /// Opens the room header's menu with its top right corner at `corner`,
+    /// below the "⋮" button.
+    pub(super) fn open_room_menu(&mut self, corner: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(room_id) = self.state.read(cx).selected_room.clone() {
+            // "Invite" is enabled once the permission has been read.
+            self.room_menu
+                .update(cx, |room_menu, cx| room_menu.refresh(room_id, cx));
+        }
+        self.membership.menu = Some(corner);
+        self.header.switcher_open = false;
         cx.notify();
     }
 
+    pub(super) fn room_menu_open(&self) -> bool {
+        self.membership.menu.is_some()
+    }
+
+    pub(super) fn membership_close_menu(&mut self, cx: &mut Context<Self>) {
+        self.membership.menu = None;
+        cx.notify();
+    }
+
+    /// The previous client's room header menu, hanging below its button.
     pub(super) fn render_room_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
         let position = self.membership.menu?;
         let room = self.state.read(cx).selected_room()?;
         let (room_id, name) = (room.id.clone(), room.title().to_owned());
         let view = cx.weak_entity();
-        let dialogs = self.membership.dialogs.clone();
-        // Inviting lives in the member panel, which knows whether the user
-        // may.
-        let menu = ContextMenu::new(position, move |_, cx| {
+        let dismiss = {
+            let view = view.clone();
+            move |_: &mut Window, cx: &mut gpui::App| {
+                view.update(cx, |this, cx| {
+                    this.membership.menu = None;
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let toggle = move |_: &mut Window, cx: &mut gpui::App| {
             view.update(cx, |this, cx| {
-                this.membership.menu = None;
+                this.header.switcher_open = !this.header.switcher_open;
                 cx.notify();
             })
             .ok();
-        });
-        let menu = search_item(menu, &room_id);
-        let menu = room_menu::notification_items(menu, &self.room_menu, &room_id, cx).separator();
-        Some(
-            room_menu::settings_item(menu, &self.room_menu, &room_id)
-                .separator()
-                .item_with_icon("Leave room…", Icon::ArrowGoLeft, move |_, _, cx| {
-                    dialogs.update(cx, |dialogs, cx| {
-                        dialogs.open_leave(room_id.clone(), name.clone(), cx)
-                    });
-                })
-                .danger(),
-        )
+        };
+        let menu = ContextMenu::new(position, dismiss.clone()).align_end();
+        Some(room_menu::header_items(
+            menu,
+            &self.room_menu,
+            &self.membership.dialogs,
+            &room_id,
+            &name,
+            self.header.switcher_open,
+            toggle,
+            dismiss,
+            cx,
+        ))
     }
 
     pub(super) fn member_panel(&self) -> Option<AnyElement> {
@@ -164,14 +187,4 @@ impl Workspace {
             .is_open()
             .then(|| self.membership.dialogs.clone())
     }
-}
-
-/// "Search Messages": message search limited to the room, as the first entry
-/// of the previous client's room menu.
-fn search_item(menu: ContextMenu, room_id: &str) -> ContextMenu {
-    let scope = crate::search_model::SearchScope::Room(room_id.to_owned());
-    menu.item("Search Messages", None, false, move |_, _, cx| {
-        let page = crate::state::Page::MessageSearch(scope.clone());
-        crate::state::AppState::global(cx).update(cx, |state, cx| state.open_page(page, cx));
-    })
 }

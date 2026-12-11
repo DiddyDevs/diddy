@@ -1,9 +1,7 @@
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{
-    ClickEvent, Entity, ExternalPaths, Focusable, FontWeight, SharedString, Window, div, px,
-};
+use gpui::{Entity, ExternalPaths, Focusable, FontWeight, SharedString, Window, div, px};
 
 use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
@@ -17,7 +15,7 @@ use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
 use super::{CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SpaceRail};
 use crate::components::{
-    Avatar, ContextMenu, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex,
+    ContextMenu, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex,
 };
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
@@ -32,6 +30,7 @@ mod custom_emoji;
 mod drafts;
 mod drop_overlay;
 mod formatting;
+mod header;
 mod membership;
 mod pages;
 mod seen_by;
@@ -120,6 +119,8 @@ pub struct Workspace {
     onboarding: Entity<OnboardingGuide>,
     /// The quick switcher (Ctrl/⌘+K), while open.
     quick_search: Option<Entity<super::quick_search::QuickSearch>>,
+    /// The room header's topic viewer, "⋮" menu and pinned messages.
+    header: header::HeaderUi,
 }
 
 impl Workspace {
@@ -337,6 +338,7 @@ impl Workspace {
             room_bars: Default::default(),
             onboarding: cx.new(|cx| OnboardingGuide::new(window, cx)),
             quick_search: None,
+            header: header::HeaderUi::default(),
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -545,7 +547,7 @@ impl Workspace {
         });
         let count = header::count_label(room.is_direct, room.member_count, participants, presence);
         let members_open = state.show_members;
-        let menu_open = self.membership.menu.is_some();
+        let menu_open = self.room_menu_open();
         let tile = header::room_tile(room, picture.as_deref(), presence, cx).into_any_element();
         let topic_room = room.id.clone();
         h_flex()
@@ -1089,6 +1091,7 @@ impl Render for Workspace {
             .children(self.render_report_dialog(cx))
             .children(self.render_source_dialog(cx))
             .children(self.send_later_dialog())
+            .children(self.render_topic_viewer(cx))
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
             .children(self.quick_search_view())
