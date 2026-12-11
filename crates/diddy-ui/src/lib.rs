@@ -47,6 +47,7 @@ pub mod state_rows_model;
 pub mod theme;
 mod theme_data;
 pub mod timeline_model;
+mod toast_model;
 mod track_player;
 pub mod views;
 mod window_bounds;
