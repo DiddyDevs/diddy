@@ -444,6 +444,81 @@ pub fn mic_settings_url(problem: MicProblem, os: &str) -> Option<&'static str> {
     }
 }
 
+/// The lock in the call panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallLock {
+    /// The call is not encrypted, as its room is not.
+    NotEncrypted,
+    /// Encrypted, and everyone's key has arrived.
+    Encrypted,
+    /// Encrypted, but the keys of this many people's devices are still missing.
+    KeysMissing(usize),
+}
+
+impl CallLock {
+    pub fn of(session: &CallSessionView) -> Self {
+        match (session.encrypted, session.missing_keys) {
+            (false, _) => Self::NotEncrypted,
+            (true, 0) => Self::Encrypted,
+            (true, missing) => Self::KeysMissing(missing),
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::NotEncrypted => "Not encrypted",
+            Self::Encrypted => "End-to-end encrypted",
+            Self::KeysMissing(_) => "Encrypted, keys missing",
+        }
+    }
+
+    pub fn explanation(self) -> String {
+        const ONLY: &str = "Only the devices in this call can hear and see it.";
+        match self {
+            Self::NotEncrypted => {
+                "This room is not encrypted, so the call is not either.".to_owned()
+            }
+            Self::Encrypted => format!("{ONLY} Everyone\u{2019}s key has arrived."),
+            Self::KeysMissing(1) => format!(
+                "{ONLY} Waiting for the key of 1 device; until it arrives you cannot hear or see \
+                 it."
+            ),
+            Self::KeysMissing(count) => format!(
+                "{ONLY} Waiting for the keys of {count} devices; until they arrive you cannot \
+                 hear or see them."
+            ),
+        }
+    }
+}
+
+/// The signal bars of the call panel: how many of the three are lit, and
+/// whether the connection is poor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub bars: u8,
+    pub poor: bool,
+}
+
+pub fn call_signal(status: &CallStatus, ping_ms: Option<u32>) -> Signal {
+    let bars = match (status, ping_ms) {
+        (CallStatus::Reconnecting, _) => 1,
+        // Dim until there is something to show.
+        (_, None) => 0,
+        (_, Some(ms)) if ms < 100 => 3,
+        (_, Some(ms)) if ms < 250 => 2,
+        _ => 1,
+    };
+    Signal {
+        bars,
+        poor: bars == 1,
+    }
+}
+
+/// The tooltip of the signal bars.
+pub fn ping_label(ping_ms: Option<u32>) -> String {
+    ping_ms.map_or_else(|| "Measuring ping".to_owned(), |ms| format!("Ping {ms} ms"))
+}
+
 /// Title and subtitle of the incoming call banner. In a one-to-one chat the
 /// caller is the title and the subtitle only names the kind; in a group the
 /// room is the title and the subtitle names who is calling.
@@ -488,6 +563,8 @@ mod tests {
             video: Vec::new(),
             notice: None,
             mic_problem: None,
+            missing_keys: 0,
+            ping_ms: None,
         }
     }
 
@@ -844,6 +921,58 @@ mod tests {
         ] {
             assert_eq!(mic_settings_url(problem, "windows"), None);
         }
+    }
+
+    #[test]
+    fn the_lock_follows_the_encryption_and_the_missing_keys() {
+        let mut call = session("!r:x", CallStatus::Connected);
+        assert_eq!(CallLock::of(&call), CallLock::Encrypted);
+        call.missing_keys = 2;
+        assert_eq!(CallLock::of(&call), CallLock::KeysMissing(2));
+        call.encrypted = false;
+        assert_eq!(CallLock::of(&call), CallLock::NotEncrypted);
+    }
+
+    #[test]
+    fn the_lock_says_how_many_keys_are_missing() {
+        assert_eq!(CallLock::KeysMissing(1).title(), "Encrypted, keys missing");
+        assert!(
+            CallLock::KeysMissing(1)
+                .explanation()
+                .contains("the key of 1 device; until it arrives")
+        );
+        assert!(
+            CallLock::KeysMissing(3)
+                .explanation()
+                .contains("the keys of 3 devices; until they arrive")
+        );
+        assert_eq!(CallLock::NotEncrypted.title(), "Not encrypted");
+        assert!(
+            CallLock::Encrypted
+                .explanation()
+                .ends_with("key has arrived.")
+        );
+    }
+
+    #[test]
+    fn the_bars_follow_the_ping() {
+        let bars = |ping| call_signal(&CallStatus::Connected, ping).bars;
+        assert_eq!(bars(None), 0);
+        assert_eq!(bars(Some(40)), 3);
+        assert_eq!(bars(Some(100)), 2);
+        assert_eq!(bars(Some(249)), 2);
+        assert_eq!(bars(Some(250)), 1);
+        assert!(call_signal(&CallStatus::Connected, Some(900)).poor);
+        assert!(!call_signal(&CallStatus::Connected, Some(40)).poor);
+        assert_eq!(
+            call_signal(&CallStatus::Reconnecting, Some(40)),
+            Signal {
+                bars: 1,
+                poor: true
+            }
+        );
+        assert_eq!(ping_label(None), "Measuring ping");
+        assert_eq!(ping_label(Some(42)), "Ping 42 ms");
     }
 
     #[test]

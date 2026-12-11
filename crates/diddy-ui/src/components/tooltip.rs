@@ -16,6 +16,8 @@ const BESIDE_MAX_WIDTH: Pixels = px(280.);
 
 pub struct Tooltip {
     text: SharedString,
+    /// A longer explanation under the text, wrapped.
+    detail: Option<SharedString>,
     /// Shown to the right of these bounds (window coordinates), vertically
     /// centred on them, instead of at the pointer.
     beside: Option<Bounds<Pixels>>,
@@ -28,7 +30,27 @@ impl Tooltip {
 
     pub fn text(text: impl Into<SharedString>, cx: &mut App) -> AnyView {
         let text = text.into();
-        cx.new(|_| Self { text, beside: None }).into()
+        cx.new(|_| Self {
+            text,
+            detail: None,
+            beside: None,
+        })
+        .into()
+    }
+
+    /// `title` with a sentence or two of explanation under it.
+    pub fn explained(
+        title: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        cx: &mut App,
+    ) -> AnyView {
+        let (text, detail) = (title.into(), Some(detail.into()));
+        cx.new(|_| Self {
+            text,
+            detail,
+            beside: None,
+        })
+        .into()
     }
 
     /// The space rail's tooltip: to the right of `target`, centred on it,
@@ -42,6 +64,7 @@ impl Tooltip {
         let text = text.into();
         cx.new(|_| Self {
             text,
+            detail: None,
             beside: target,
         })
         .into()
@@ -61,7 +84,17 @@ impl Render for Tooltip {
                 .bg(theme.popover)
                 .text_color(theme.foreground)
                 .text_sm()
-                .child(self.text.clone());
+                .when(self.detail.is_some(), |el| {
+                    el.max_w(BESIDE_MAX_WIDTH).font_weight(FontWeight::SEMIBOLD)
+                })
+                .child(self.text.clone())
+                .children(self.detail.clone().map(|detail| {
+                    div()
+                        .mt(px(2.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(theme.muted_foreground)
+                        .child(detail)
+                }));
         };
         // GPUI puts a tooltip at the pointer; this one takes no room there
         // and draws its bubble beside the tile instead.
