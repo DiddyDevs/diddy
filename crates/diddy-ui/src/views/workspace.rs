@@ -36,6 +36,9 @@ mod pages;
 mod seen_by;
 pub(crate) use seen_by::{Readers, latest_readers};
 mod profiles;
+mod report_source;
+mod room_bars;
+mod send_later;
 mod threads;
 
 /// Binds the composer's formatting hotkeys; call once at startup.
@@ -105,6 +108,10 @@ pub struct Workspace {
     readers_open: bool,
     /// Takes the keys no field wants, to start writing or mark the room read.
     focus_handle: gpui::FocusHandle,
+    /// The Send Later menu and dialog, and the bar of scheduled messages.
+    send_later: send_later::SendLaterUi,
+    /// What stands in place of the composer in a replaced or read-only room.
+    room_bars: room_bars::RoomBars,
     /// The "Welcome to Diddy" guide of a new account.
     onboarding: Entity<OnboardingGuide>,
 }
@@ -133,6 +140,8 @@ impl Workspace {
             this.voice
                 .update(cx, |voice, cx| voice.room_changed(selected.as_deref(), cx));
             this.sync_pages(window, cx);
+            this.sync_send_later(cx);
+            this.sync_room_bars(cx);
             cx.notify()
         })
         .detach();
@@ -207,15 +216,8 @@ impl Workspace {
         let timeline = cx.new(|cx| TimelineView::new(window, cx));
         let membership = membership::MembershipUi::new(cx);
         let room_menu = cx.new(RoomMenu::new);
-        let sidebar = cx.new(|cx| {
-            Sidebar::new(
-                security.clone(),
-                membership.dialogs.clone(),
-                room_menu.clone(),
-                window,
-                cx,
-            )
-        });
+        let sidebar =
+            cx.new(|cx| Sidebar::new(membership.dialogs.clone(), room_menu.clone(), window, cx));
 
         let rail = cx.new(|cx| SpaceRail::new(sidebar.clone(), cx));
         let call_view = cx.new(CallView::new);
@@ -286,6 +288,7 @@ impl Workspace {
         let drafts = Self::load_drafts(&state.read(cx).core().data_dir().join("drafts.json"));
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let send_later = send_later::SendLaterUi::new(state.clone(), cx);
         let mut this = Self {
             state,
             composer,
@@ -323,12 +326,17 @@ impl Workspace {
             drafts_generation: 0,
             readers_open: false,
             focus_handle,
+            send_later,
+            room_bars: Default::default(),
             onboarding: cx.new(|cx| OnboardingGuide::new(window, cx)),
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
         this.sync_member_panel(window, cx);
         this.sync_pages(window, cx);
+        this.init_send_later(window, cx);
+        this.sync_room_bars(cx);
+        this.init_room_bars(cx);
         this
     }
 
@@ -863,7 +871,13 @@ impl Workspace {
                                                 },
                                             ])
                                     })
-                                    .tooltip(|_, cx| Tooltip::text("Send message", cx))
+                                    .tooltip(|_, cx| Tooltip::text(send_later::SEND_TOOLTIP, cx))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Right,
+                                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                            this.open_send_menu(event.position, cx)
+                                        }),
+                                    )
                                     .child(icon(Icon::Send, px(24.)))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.send(window, cx)),
@@ -889,6 +903,7 @@ impl Workspace {
                     .px(px(16.))
                     .child(self.attachments.clone())
                     .children(self.render_autocomplete(cx))
+                    .child(self.send_later.bar.clone())
                     .child(card)
                     .children(self.notice.clone().map(|notice| {
                         div()
@@ -922,7 +937,10 @@ impl Workspace {
         let header = self.render_header(&room, cx).into_any_element();
         // The room's messages: the timeline and what is typed under it (the
         // composer holds the reply bar and the staged files).
-        let composer = self.render_composer(window, cx).into_any_element();
+        let composer = match self.render_room_bar(cx) {
+            Some(bar) => bar,
+            None => self.render_composer(window, cx).into_any_element(),
+        };
         let mut messages = Some(
             v_flex()
                 .flex_1()
@@ -1082,6 +1100,7 @@ impl Render for Workspace {
             .children(super::incoming_call::render(&self.state, cx))
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))
+            .children(self.render_send_menu(cx))
             .children(self.room_dialogs(cx))
             .children(self.render_add_menu(cx))
             .child(self.poll_dialog.clone())
@@ -1089,6 +1108,9 @@ impl Render for Workspace {
             .when(!self.settings_open, |el| el.child(self.security.clone()))
             .children(self.render_delete_dialog(cx))
             .children(self.render_readers_dialog(cx))
+            .children(self.render_report_dialog(cx))
+            .children(self.render_source_dialog(cx))
+            .children(self.send_later_dialog())
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
             // Over everything, like the previous client's guide; the settings

@@ -174,6 +174,11 @@ pub enum CoreEvent {
     NotificationDefaults(NotificationDefaults),
     /// The settings of a room watched with `Core::watch_room_settings`.
     RoomSettings(crate::room_settings::RoomSettings),
+    /// Sync brought an `m.space.child` event: a room was added to the space
+    /// `space_id`, removed from it or moved. Drives "Auto-Join Rooms".
+    SpaceChildChanged {
+        space_id: String,
+    },
     /// The threads of an open room: which are unread, and the thread list.
     /// Sent after `Core::open_room` and whenever it changes.
     RoomThreads {

@@ -16,6 +16,7 @@ use gpui::{
 
 use crate::components::{Button, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::media_cache;
 use crate::media_model::is_previewable_image;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -35,6 +36,11 @@ struct Staged {
     size: u64,
     source: AttachmentSource,
     preview: Option<Preview>,
+    /// Marked with the "Spoiler" chip: sent hidden, shown blurred here.
+    spoiler: bool,
+    /// The blurhash that stands in for the preview while it is a spoiler;
+    /// `Some(None)` while it is worked out or if the picture cannot be decoded.
+    cover: Option<Option<String>>,
 }
 
 /// The kind of thing on the clipboard, which decides what Paste does.
@@ -274,7 +280,46 @@ impl Attachments {
             size,
             source,
             preview,
+            spoiler: false,
+            cover: None,
         });
+    }
+
+    /// The "Spoiler" chip of a picture: marks or unmarks it, and works out the
+    /// blurred stand-in the first time.
+    fn toggle_spoiler(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(staged) = self.staged.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        staged.spoiler = !staged.spoiler;
+        cx.notify();
+        if !staged.spoiler || staged.cover.is_some() {
+            return;
+        }
+        staged.cover = Some(None);
+        let preview = match &staged.preview {
+            Some(Preview::Path(path)) => Preview::Path(path.clone()),
+            Some(Preview::Image(image)) => Preview::Image(image.clone()),
+            None => return,
+        };
+        let hash = cx.background_spawn(async move {
+            let bytes = match preview {
+                Preview::Path(path) => std::fs::read(path).ok()?,
+                Preview::Image(image) => image.bytes.clone(),
+            };
+            diddy_core::image_blurhash(&bytes)
+        });
+        cx.spawn(async move |this, cx| {
+            let hash = hash.await;
+            this.update(cx, |this, cx| {
+                if let Some(staged) = this.staged.iter_mut().find(|s| s.id == id) {
+                    staged.cover = Some(hash);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn remove(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -313,6 +358,7 @@ impl Attachments {
                             Vec::new()
                         },
                         in_reply_to: in_reply_to.clone().filter(|_| index == 0),
+                        spoiler: staged.spoiler,
                     },
                 )
             })
@@ -387,6 +433,81 @@ fn chip(
         .child(label)
 }
 
+/// Height of a picture's preview on its card, as in the previous client.
+const PREVIEW_HEIGHT: f32 = 152.;
+/// Width of that preview: the board minus its padding and the card's.
+const PREVIEW_WIDTH: f32 = 400. - 2. * 8. - 2. * 12. - 2.;
+
+/// A picture on its card with the "Spoiler" chip in the corner. A spoiler is
+/// shown blurred (its blurhash; GPUI cannot blur a picture itself).
+fn media_preview(
+    staged: &Staged,
+    source: ImageSource,
+    theme: &crate::theme::Theme,
+    cx: &mut Context<Attachments>,
+) -> Div {
+    let id = staged.id;
+    let marked = staged.spoiler;
+    let cover = staged
+        .cover
+        .clone()
+        .flatten()
+        .filter(|_| marked)
+        .and_then(|hash| media_cache::blurhash_image(&hash, (PREVIEW_WIDTH, PREVIEW_HEIGHT), cx));
+    let (chip_bg, chip_fg) = if marked {
+        (theme.warning_container, theme.warning_on_container)
+    } else {
+        (theme.secondary, theme.foreground)
+    };
+    let hover = if marked {
+        theme.warning_container.opacity(0.85)
+    } else {
+        theme.secondary_hover
+    };
+    div()
+        .relative()
+        .w_full()
+        .h(px(PREVIEW_HEIGHT))
+        .rounded(px(8.))
+        .overflow_hidden()
+        .bg(gpui::black())
+        .when(!marked, |el| {
+            el.child(img(source).size_full().object_fit(ObjectFit::Contain))
+        })
+        .when_some(cover, |el, cover| {
+            el.child(
+                img(ImageSource::from(cover))
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            )
+        })
+        .child(
+            h_flex()
+                .absolute()
+                .bottom(px(4.))
+                .left(px(4.))
+                .right(px(4.))
+                .justify_end()
+                .child(
+                    h_flex()
+                        .id(ElementId::named_usize("spoiler", id as usize))
+                        .h(px(24.))
+                        .px(px(8.))
+                        .gap(px(4.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(chip_bg)
+                        .text_color(chip_fg)
+                        .hover(move |el| el.bg(hover))
+                        .text_size(px(font_size::CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_spoiler(id, cx)))
+                        .child(icon(Icon::EyeBlind, px(16.)))
+                        .child("Spoiler"),
+                ),
+        )
+}
+
 impl Render for Attachments {
     /// The upload board of the previous client: a card floating above the
     /// composer with one card per file and a header (Files, Send, Remove).
@@ -395,89 +516,85 @@ impl Render for Attachments {
         if self.staged.is_empty() && self.notice.is_none() {
             return div().into_any_element();
         }
-        let cards = self.staged.iter().map(|staged| {
-            let id = staged.id;
-            let thumb = match &staged.preview {
-                Some(Preview::Path(path)) => Some(ImageSource::from(path.clone())),
-                Some(Preview::Image(image)) => Some(ImageSource::from(image.clone())),
-                None => None,
-            };
-            let badge = match &staged.source {
-                AttachmentSource::Path(path) => file_stem_badge(path),
-                AttachmentSource::Bytes { .. } => "IMG".to_owned(),
-            };
-            let remove = div()
-                .id(ElementId::named_usize("unstage", id as usize))
-                .size(px(28.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .hover({
-                    let hover = theme.list_hover;
-                    move |el| el.bg(hover)
-                })
-                .tooltip(|_, cx| Tooltip::text("Remove", cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)))
-                .child(icon(Icon::Cross, px(16.)));
-            v_flex()
-                .gap(px(8.))
-                .p(px(12.))
-                .rounded(radius::ROW)
-                .bg(theme.foreground.opacity(0.05))
-                .border_1()
-                .border_color(theme.foreground.opacity(0.08))
-                .when_some(thumb, |el, source| {
-                    el.child(
-                        div()
-                            .w_full()
-                            .h(px(152.))
-                            .rounded(px(8.))
-                            .overflow_hidden()
-                            .bg(gpui::black())
-                            .child(img(source).size_full().object_fit(ObjectFit::Contain)),
+        let cards: Vec<_> = self
+            .staged
+            .iter()
+            .map(|staged| {
+                let id = staged.id;
+                let thumb = match &staged.preview {
+                    Some(Preview::Path(path)) => Some(ImageSource::from(path.clone())),
+                    Some(Preview::Image(image)) => Some(ImageSource::from(image.clone())),
+                    None => None,
+                };
+                let badge = match &staged.source {
+                    AttachmentSource::Path(path) => file_stem_badge(path),
+                    AttachmentSource::Bytes { .. } => "IMG".to_owned(),
+                };
+                let remove = div()
+                    .id(ElementId::named_usize("unstage", id as usize))
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover({
+                        let hover = theme.list_hover;
+                        move |el| el.bg(hover)
+                    })
+                    .tooltip(|_, cx| Tooltip::text("Remove", cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)))
+                    .child(icon(Icon::Cross, px(16.)));
+                v_flex()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .rounded(radius::ROW)
+                    .bg(theme.foreground.opacity(0.05))
+                    .border_1()
+                    .border_color(theme.foreground.opacity(0.08))
+                    .when_some(thumb, |el, source| {
+                        el.child(media_preview(staged, source, &theme, cx))
+                    })
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .size(px(THUMB / 1.5))
+                                    .flex_none()
+                                    .rounded(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(theme.primary)
+                                    .text_color(theme.primary_foreground)
+                                    .text_size(px(font_size::CAPTION2))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(badge),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(font_size::BODY))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(staged.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(font_size::CAPTION))
+                                            .text_color(theme.foreground.opacity(0.65))
+                                            .child(format_size(staged.size)),
+                                    ),
+                            )
+                            .child(remove),
                     )
-                })
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .size(px(THUMB / 1.5))
-                                .flex_none()
-                                .rounded(px(8.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(theme.primary)
-                                .text_color(theme.primary_foreground)
-                                .text_size(px(font_size::CAPTION2))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(badge),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(font_size::BODY))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(staged.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(font_size::CAPTION))
-                                        .text_color(theme.foreground.opacity(0.65))
-                                        .child(format_size(staged.size)),
-                                ),
-                        )
-                        .child(remove),
-                )
-        });
+            })
+            .collect();
         let many = self.staged.len() > 1;
         let open = self.open;
         let header = h_flex()

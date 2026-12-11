@@ -200,6 +200,9 @@ pub struct TextInput {
     scroll_x: Pixels,
     /// Line breaks allowed; the field grows to half the window, then scrolls.
     multiline: bool,
+    /// The text can be selected and copied but not changed, and no caret is
+    /// drawn: for text the user reads, such as an event's source.
+    read_only: bool,
     /// How far a multi-line field is scrolled up.
     scroll_y: Pixels,
     /// Scroll to the cursor on the next paint.
@@ -289,6 +292,7 @@ impl TextInput {
             multiline: false,
             scroll_y: px(0.),
             follow_cursor: false,
+            read_only: false,
             intercept: false,
             goal_x: None,
             last_multi: None,
@@ -339,6 +343,12 @@ impl TextInput {
     /// [`InputEvent::PressEnter`] for the owner to send.
     pub fn multiline(mut self, multiline: bool) -> Self {
         self.multiline = multiline;
+        self
+    }
+
+    /// Lets the text be selected and copied but not changed.
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 
@@ -527,7 +537,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if range.is_empty() && text.is_empty() {
+        if self.read_only || (range.is_empty() && text.is_empty()) {
             return;
         }
         if kind == EditKind::Typing {
@@ -781,12 +791,18 @@ impl TextInput {
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if let Some(snapshot) = self.undo.undo(self.snapshot()) {
             self.restore(snapshot, window, cx);
         }
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if let Some(snapshot) = self.undo.redo(self.snapshot()) {
             self.restore(snapshot, window, cx);
         }
@@ -1060,20 +1076,20 @@ impl TextInput {
         menu.item(
             "Undo",
             keys(&Undo),
-            !self.undo.can_undo(),
+            self.read_only || !self.undo.can_undo(),
             cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx)),
         )
         .item(
             "Redo",
             keys(&Redo),
-            !self.undo.can_redo(),
+            self.read_only || !self.undo.can_redo(),
             cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx)),
         )
         .separator()
         .item(
             "Cut",
             keys(&Cut),
-            !self.can_copy(),
+            self.read_only || !self.can_copy(),
             cx.listener(|this, _, window, cx| this.cut(&Cut, window, cx)),
         )
         .item(
@@ -1085,7 +1101,7 @@ impl TextInput {
         .item(
             "Paste",
             keys(&Paste),
-            !can_paste,
+            self.read_only || !can_paste,
             cx.listener(|this, _, window, cx| this.paste(&Paste, window, cx)),
         )
         .separator()
@@ -1239,6 +1255,9 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let range = range_utf16
             .map(|range| self.range_from_utf16(&range))
             .or(self.marked_range.clone())
@@ -1259,6 +1278,9 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let range = range_utf16
             .map(|range| self.range_from_utf16(&range))
             .or(self.marked_range.clone())
@@ -1857,6 +1879,7 @@ impl Element for TextElement {
                 tracing::warn!("painting text input failed: {err:#}");
             }
             if focus_handle.is_focused(window)
+                && !self.input.read(cx).read_only
                 && !self.input.read(cx).blink.read(cx).hidden()
                 && let Some(cursor) = prepaint.cursor.take()
             {

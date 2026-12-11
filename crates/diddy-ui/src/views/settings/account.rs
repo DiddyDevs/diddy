@@ -141,17 +141,15 @@ impl SettingsView {
         self.account.busy = true;
         self.account.accounts_error = None;
         self.account.confirm_remove = None;
-        let switch = self.state.read(cx).core().switch_account(id);
+        let switch = self
+            .state
+            .update(cx, |state, cx| state.open_account(id, cx));
         cx.spawn(async move |this, cx| {
             let result = switch.await;
             this.update(cx, |this, cx| {
                 this.account.busy = false;
                 match result {
-                    Ok(switched) => {
-                        this.state
-                            .update(cx, |state, cx| state.switch_account(switched, cx));
-                        cx.emit(super::SettingsEvent::Close);
-                    }
+                    Ok(()) => cx.emit(super::SettingsEvent::Close),
                     Err(_) => {
                         this.account.accounts_error =
                             Some("The account could not be opened.".into())
@@ -179,8 +177,12 @@ impl SettingsView {
         self.account.accounts_error = None;
         self.account.confirm_remove = None;
         let core = self.state.read(cx).core().clone();
+        // Stops the account first if it syncs in the background.
+        let remove = self
+            .state
+            .update(cx, |state, cx| state.remove_account(id, cx));
         cx.spawn(async move |this, cx| {
-            let removed = core.remove_account(id).await;
+            let removed = remove.await;
             // The entry may be gone even if deleting its data failed.
             let accounts = core.connection_profiles().await;
             this.update(cx, |this, cx| {

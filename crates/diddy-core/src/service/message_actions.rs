@@ -12,15 +12,21 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
 use matrix_sdk::Room;
 use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::room::{IncludeRelations, RelationsOptions};
+use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
+use matrix_sdk::ruma::api::client::room::get_room_event;
+use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
-use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
-use matrix_sdk_ui::timeline::{RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
+use matrix_sdk_ui::timeline::{
+    RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, default_event_filter,
+};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::message_actions::RoomPermissions;
+use crate::message_actions::{EventSource, MessageSource, RoomPermissions};
 use crate::outgoing::{Outgoing, text_content};
 use crate::timeline::{NameCache, TimelineUpdate};
 
@@ -224,6 +230,75 @@ impl Core {
         })
     }
 
+    /// The event as JSON, for the developer's "View Source", with its edits
+    /// as the previous client shows them. Encrypted events come decrypted, as
+    /// the timeline holds them, and as the server sent them (fetched on
+    /// demand; left out if that fails). Resolves to `None` if the event is
+    /// not in the timeline (yet).
+    pub fn message_source(
+        &self,
+        room_id: String,
+        thread_root: Option<String>,
+        event_id: String,
+    ) -> CoreFuture<Option<MessageSource>> {
+        let core = self.clone();
+        self.run(async move {
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
+                .await?;
+            let id = EventId::parse(&event_id)?;
+            let Some(item) = timeline.item_by_event_id(&id).await else {
+                return Ok(None);
+            };
+            let Some(decrypted) = item.original_json().map(|raw| raw.json().get().to_owned())
+            else {
+                return Ok(None);
+            };
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
+            let original = if item.encryption_info().is_some() {
+                server_json(&room, &id).await
+            } else {
+                None
+            };
+            let edits = edit_sources(&room, &id).await;
+            Ok(Some(MessageSource {
+                main: EventSource {
+                    decrypted,
+                    original,
+                },
+                edits,
+            }))
+        })
+    }
+
+    /// Reports a message to the room's server with a reason, so that the
+    /// server's administrators can act on it. The previous client also sent a
+    /// severity score; the SDK's report request has none, so the server applies
+    /// its own default.
+    pub fn report_message(
+        &self,
+        room_id: String,
+        event_id: String,
+        reason: String,
+    ) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
+            room.report_content(
+                EventId::parse(&event_id)?,
+                Some(crate::message_actions::report_reason(&reason)),
+            )
+            .await?;
+            Ok(())
+        })
+    }
+
     /// What we may do in the room, to decide which message actions to offer.
     pub fn room_permissions(&self, room_id: String) -> CoreFuture<RoomPermissions> {
         let core = self.clone();
@@ -242,8 +317,48 @@ impl Core {
                     matrix_sdk::ruma::events::MessageLikeEventType::RoomMessage,
                 ),
                 can_notify_room: levels.user_can_trigger_room_notification(me),
+                can_pin: levels.user_can_send_state(
+                    me,
+                    matrix_sdk::ruma::events::StateEventType::RoomPinnedEvents,
+                ),
             })
         })
+    }
+
+    /// The ids of the room's pinned events, oldest pin first. Read from the
+    /// local state, or from the server if the state has none yet.
+    pub fn pinned_events(&self, room_id: String) -> CoreFuture<Vec<String>> {
+        let core = self.clone();
+        self.run(async move {
+            let room = core.known_room(&room_id).await?;
+            let ids = match room.pinned_event_ids() {
+                Some(ids) => ids,
+                None => room.load_pinned_events().await?.unwrap_or_default(),
+            };
+            Ok(ids.into_iter().map(|id| id.to_string()).collect())
+        })
+    }
+
+    /// Pins a message (`pin`) or unpins it by sending an updated
+    /// `m.room.pinned_events`. Resolves to `false` if nothing had to change.
+    pub fn set_pinned(&self, room_id: String, event_id: String, pin: bool) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move {
+            let room = core.known_room(&room_id).await?;
+            let event_id = EventId::parse(&event_id)?;
+            Ok(if pin {
+                room.pin_event(&event_id).await?
+            } else {
+                room.unpin_event(&event_id).await?
+            })
+        })
+    }
+
+    async fn known_room(&self, room_id: &str) -> Result<Room> {
+        let client = self.client().await?;
+        client
+            .get_room(&RoomId::parse(room_id)?)
+            .context("unknown room")
     }
 
     /// Starts streaming a thread as [`CoreEvent::Thread`]: a snapshot, then
@@ -265,6 +380,10 @@ impl Core {
                 room.timeline_builder()
                     .with_focus(TimelineFocus::Thread {
                         thread_id: root.clone(),
+                    })
+                    .event_filter(|event, rules| {
+                        default_event_filter(event, rules)
+                            || crate::timeline::is_unknown_message_type(event)
                     })
                     .build()
                     .await?,
@@ -390,6 +509,48 @@ impl Core {
             });
         }
     }
+}
+
+/// The event as the server holds it: still encrypted for an encrypted event.
+async fn server_json(room: &Room, event_id: &EventId) -> Option<String> {
+    let request = get_room_event::v3::Request::new(room.room_id().to_owned(), event_id.to_owned());
+    match room.client().send(request).await {
+        Ok(response) => Some(response.event.json().get().to_owned()),
+        Err(err) => {
+            warn!("fetching the original of {event_id} failed: {err}");
+            None
+        }
+    }
+}
+
+/// The edits of a message, oldest first, for "View Source". Errors leave the
+/// list empty: the message itself is still worth showing.
+async fn edit_sources(room: &Room, event_id: &EventId) -> Vec<EventSource> {
+    let options = RelationsOptions {
+        dir: Direction::Forward,
+        limit: Some(UInt::from(50u32)),
+        include_relations: IncludeRelations::RelationsOfType(RelationType::Replacement),
+        ..Default::default()
+    };
+    let relations = match room.relations(event_id.to_owned(), options).await {
+        Ok(relations) => relations,
+        Err(err) => {
+            warn!("fetching the edits of {event_id} failed: {err}");
+            return Vec::new();
+        }
+    };
+    let mut edits = Vec::with_capacity(relations.chunk.len());
+    for edit in relations.chunk {
+        let original = match (edit.encryption_info(), edit.event_id()) {
+            (Some(_), Some(id)) => server_json(room, id).await,
+            _ => None,
+        };
+        edits.push(EventSource {
+            decrypted: edit.raw().json().get().to_owned(),
+            original,
+        });
+    }
+    edits
 }
 
 #[cfg(test)]

@@ -5,11 +5,11 @@
 //! internals. Each command re-emits the room state itself, so the UI does not
 //! have to wait for the next sync.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::ruma::api::client::room::create_room::{self, RoomPowerLevelsContentOverride};
-use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::api::error::{ErrorKind, RetryAfter};
 use matrix_sdk::ruma::events::InitialStateEvent;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
@@ -25,7 +25,7 @@ use super::{Core, CoreFuture};
 use crate::call_permissions::new_room_event_levels;
 use crate::membership::{
     CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning, NewRoom,
-    OtherMember, alias_local_part, leave_warning,
+    OtherMember, alias_local_part, leave_warning, rate_limited_message,
 };
 use crate::room_address::{RoomAddress, parse_room_address};
 
@@ -338,8 +338,12 @@ async fn call_power_levels(
 }
 
 /// A new direct chat with `user_id`: what [`Client::create_dm`] sends, plus
-/// the power levels for calls.
-pub(super) async fn create_dm(client: &Client, user_id: OwnedUserId) -> Result<Room> {
+/// the power levels for calls, encrypted unless the user chose otherwise.
+pub(super) async fn create_dm(
+    client: &Client,
+    user_id: OwnedUserId,
+    encrypted: bool,
+) -> Result<Room> {
     let encryption = InitialStateEvent::with_empty_state_key(
         RoomEncryptionEventContent::with_recommended_defaults(),
     )
@@ -348,10 +352,20 @@ pub(super) async fn create_dm(client: &Client, user_id: OwnedUserId) -> Result<R
         invite: vec![user_id],
         is_direct: true,
         preset: Some(create_room::v3::RoomPreset::TrustedPrivateChat),
-        initial_state: vec![encryption],
+        initial_state: if encrypted { vec![encryption] } else { Vec::new() },
         power_level_content_override: Some(call_power_levels(client, false).await?),
     });
-    Ok(client.create_room(request).await?)
+    client.create_room(request).await.map_err(|err| {
+        if let Some(ErrorKind::LimitExceeded(data)) = err.client_api_error_kind() {
+            let wait = match data.retry_after {
+                Some(RetryAfter::Delay(delay)) => Some(delay),
+                Some(RetryAfter::DateTime(until)) => until.duration_since(SystemTime::now()).ok(),
+                None => None,
+            };
+            return anyhow!(rate_limited_message(wait));
+        }
+        anyhow::Error::new(err).context("Could not create the chat.")
+    })
 }
 
 fn find_room(client: &Client, room_id: &str) -> Result<Room> {
