@@ -1,10 +1,10 @@
 //! Message search over the homeserver's `/search` API (#46).
 //!
-//! Like the previous client this asks the server (`room_events`, newest first)
-//! instead of keeping a local index. A homeserver can only read unencrypted
-//! events, so **messages in encrypted rooms are not found**; an encrypted room
-//! returns only what was sent before encryption was turned on. A local index
-//! for encrypted rooms is left for later.
+//! Like the previous client this asks the server (`room_events`, newest or
+//! best match first) instead of keeping a local index. A homeserver can only
+//! read unencrypted events, so **messages in encrypted rooms are not found**;
+//! an encrypted room returns only what was sent before encryption was turned
+//! on. A local index for encrypted rooms is left for later.
 //!
 //! The request and response handling is split into pure functions
 //! ([`resolve_hits`], [`snippet`], [`SearchFailure`]) so the rules are
@@ -38,14 +38,41 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
+/// The order of [`Core::search_messages`] results, as the previous client
+/// offers it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchOrder {
+    /// Newest first.
+    #[default]
+    Recent,
+    /// Best match first, as the server ranks it.
+    Relevance,
+}
+
+/// What [`Core::search_messages`] looks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageSearchQuery {
+    pub term: String,
+    /// The rooms to search; empty searches every joined room.
+    pub rooms: Vec<String>,
+    pub order: SearchOrder,
+    /// The previous page's [`SearchResults::next_batch`]; `None` for the
+    /// first page.
+    pub next_batch: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchResults {
-    /// Newest first. Within one page each message appears once; across pages
-    /// the server may repeat a message (an edit and its original matching on
-    /// different pages), so a view that appends pages dedupes by `event_id`.
+    /// In the order asked for. Within one page each message appears once;
+    /// across pages the server may repeat a message (an edit and its original
+    /// matching on different pages), so a view that appends pages dedupes by
+    /// `event_id`.
     pub hits: Vec<SearchHit>,
     /// Pass back to load the next page; `None` at the end.
     pub next_batch: Option<String>,
+    /// The words the server matched (stemmed forms included), for marking
+    /// them in the snippets.
+    pub highlights: Vec<String>,
 }
 
 /// Hits per page, as in the previous client.
@@ -58,37 +85,43 @@ const SNIPPET_CHARS: usize = 160;
 const SNIPPET_LEAD: usize = 40;
 
 impl Core {
-    /// Searches message text, in one room (`room_id`) or in all joined rooms,
-    /// newest first. Pass the previous page's `next_batch` to continue.
+    /// Searches message text, in the rooms of `query` or in all joined rooms,
+    /// newest or best match first. Pass the previous page's `next_batch` to
+    /// continue.
     ///
     /// Uses the server's `/search` API, so only unencrypted messages are
     /// found: a homeserver cannot read encrypted rooms. An empty query fails
     /// with a user-facing message without asking the server; server errors
     /// (rate limits, servers without search) are turned into sentences the UI
     /// can show as they are.
-    pub fn search_messages(
-        &self,
-        query: String,
-        room_id: Option<String>,
-        next_batch: Option<String>,
-    ) -> CoreFuture<SearchResults> {
+    pub fn search_messages(&self, query: MessageSearchQuery) -> CoreFuture<SearchResults> {
         let core = self.clone();
         self.run(async move {
-            let term = query.trim().to_owned();
+            let MessageSearchQuery {
+                term,
+                rooms,
+                order,
+                next_batch,
+            } = query;
+            let term = term.trim().to_owned();
             if term.is_empty() {
                 return Err(anyhow!(SearchFailure::EmptyQuery.message()));
             }
-            let room = match room_id.as_deref() {
-                Some(id) => {
-                    Some(RoomId::parse(id).map_err(|_| anyhow!(SearchFailure::BadRoom.message()))?)
-                }
-                None => None,
+            let rooms = rooms
+                .iter()
+                .map(RoomId::parse)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| anyhow!(SearchFailure::BadRoom.message()))?;
+            // With one room a hit without a room id is from that room.
+            let room_id = match rooms.as_slice() {
+                [room] => Some(room.to_string()),
+                _ => None,
             };
             let client = core.client().await?;
 
             let mut filter = RoomEventFilter::default();
             filter.limit = Some(UInt::from(PAGE_SIZE));
-            filter.rooms = room.clone().map(|room| vec![room]);
+            filter.rooms = (!rooms.is_empty()).then_some(rooms);
             let mut context = EventContext::new();
             // Only the sender's profile is wanted, not the messages around it.
             context.before_limit = UInt::MIN;
@@ -98,7 +131,10 @@ impl Core {
             // Message text only: room names and topics are not messages.
             criteria.keys = Some(vec![SearchKeys::ContentBody]);
             criteria.filter = filter;
-            criteria.order_by = Some(OrderBy::Recent);
+            criteria.order_by = Some(match order {
+                SearchOrder::Recent => OrderBy::Recent,
+                SearchOrder::Relevance => OrderBy::Rank,
+            });
             criteria.event_context = context;
             criteria.include_state = Some(false);
             let mut categories = Categories::new();
@@ -167,6 +203,7 @@ impl Core {
             Ok(SearchResults {
                 hits: resolve_hits(raw_hits, room_id.as_deref(), &events.highlights, &term),
                 next_batch: events.next_batch.filter(|token| !token.is_empty()),
+                highlights: events.highlights,
             })
         })
     }

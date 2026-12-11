@@ -126,6 +126,8 @@ pub struct RoomPermissions {
     pub can_redact_own: bool,
     pub can_redact_other: bool,
     pub can_send_message: bool,
+    /// May use `@room`: the power level for room notifications.
+    pub can_notify_room: bool,
     /// May change `m.room.pinned_events`, so "Pin Message" is offered.
     pub can_pin: bool,
 }
@@ -513,6 +515,7 @@ mod tests {
             can_redact_own: true,
             can_redact_other: false,
             can_send_message: true,
+            can_notify_room: false,
             can_pin: false,
         };
         let moderator = RoomPermissions {

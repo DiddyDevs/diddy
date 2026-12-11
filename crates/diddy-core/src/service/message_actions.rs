@@ -316,6 +316,7 @@ impl Core {
                     me,
                     matrix_sdk::ruma::events::MessageLikeEventType::RoomMessage,
                 ),
+                can_notify_room: levels.user_can_trigger_room_notification(me),
                 can_pin: levels.user_can_send_state(
                     me,
                     matrix_sdk::ruma::events::StateEventType::RoomPinnedEvents,

@@ -537,6 +537,8 @@ pub enum ComposerChip {
         name: String,
         color: Hsla,
         text: String,
+        /// Answering inside a thread: the chip says so.
+        in_thread: bool,
     },
     /// Changing a message the user wrote.
     Edit,
@@ -550,21 +552,46 @@ pub fn composer_bar(
     theme: &Theme,
 ) -> AnyElement {
     let hover = theme.list_hover;
-    let muted = theme.foreground.opacity(0.75);
+    let muted = theme.foreground.opacity(0.65);
     let content = match chip {
-        ComposerChip::Reply { name, color, text } => h_flex()
+        ComposerChip::Reply {
+            name,
+            color,
+            text,
+            in_thread,
+        } => h_flex()
             .flex_1()
             .min_w_0()
             .gap(px(8.))
+            .when(in_thread, |el| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(4.))
+                        .text_color(theme.foreground.opacity(0.65))
+                        .child(icon(Icon::Thread, px(12.)))
+                        .child(
+                            div()
+                                .text_size(px(font_size::CAPTION))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("Thread"),
+                        ),
+                )
+            })
             .child(
-                div()
+                h_flex()
                     .flex_none()
-                    .max_w(px(160.))
-                    .truncate()
-                    .text_size(px(font_size::BODY))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .max_w(px(200.))
+                    .gap(px(2.))
                     .text_color(color)
-                    .child(name),
+                    .child(icon(Icon::ReplyArrow, px(16.)))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(font_size::BODY))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(name),
+                    ),
             )
             .child(
                 div()
@@ -611,7 +638,7 @@ pub fn composer_bar(
                 .hover(move |style| style.bg(hover))
                 .tooltip(|_, cx| Tooltip::text("Cancel (Esc)", cx))
                 .on_click(move |_, window, cx| on_cancel(window, cx))
-                .child(icon(Icon::Cross, px(14.))),
+                .child(icon(Icon::Cross, px(12.))),
         )
         .child(content)
         .into_any_element()
