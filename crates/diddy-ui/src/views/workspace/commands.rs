@@ -379,7 +379,7 @@ impl Workspace {
             let result = start.await;
             this.update(cx, |this, cx| match result {
                 Ok(room_id) => this.state.update(cx, |state, cx| {
-                    state.select_rail(RailSelection::DirectMessages, cx);
+                    state.select_rail(RailSelection::Home, cx);
                     state.select_room_when_available(room_id, cx);
                 }),
                 Err(err) => this.set_notice(format!("{err:#}"), false, cx),
