@@ -166,6 +166,17 @@ pub fn group_gap(default_gap: f32, spacing: MessageSpacing) -> f32 {
     (default_gap + spacing.pixels() - MessageSpacing::default().pixels()).max(0.)
 }
 
+/// Padding above a message row: the previous client's 4 px, except for a
+/// follow-up message in the Bubble layout, whose bubble sits right under the
+/// one before (its `MessageBaseBubbleCollapsed`).
+pub fn row_padding_top(layout: MessageLayout, group_start: bool) -> f32 {
+    if layout == MessageLayout::Bubble && !group_start {
+        0.
+    } else {
+        4.
+    }
+}
+
 /// Width of the Compact layout's column with the time and the name, which
 /// takes the avatar's place (the previous client's 170 px).
 pub const COMPACT_COLUMN: f32 = 170.;
@@ -602,6 +613,16 @@ mod tests {
         assert!(bubble.bubble && bubble.bubble_points);
         let follow_up = row_layout(MessageLayout::Bubble, false);
         assert!(follow_up.bubble && !follow_up.bubble_points && !follow_up.header_above);
+    }
+
+    #[test]
+    fn only_bubble_follow_ups_drop_the_top_padding() {
+        for layout in [MessageLayout::Modern, MessageLayout::Compact] {
+            assert_eq!(row_padding_top(layout, true), 4.);
+            assert_eq!(row_padding_top(layout, false), 4.);
+        }
+        assert_eq!(row_padding_top(MessageLayout::Bubble, true), 4.);
+        assert_eq!(row_padding_top(MessageLayout::Bubble, false), 0.);
     }
 
     #[test]
