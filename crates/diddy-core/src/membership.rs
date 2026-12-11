@@ -197,6 +197,11 @@ impl LeaveWarning {
         }
     }
 
+    /// [`message`](Self::message) for leaving a space.
+    pub fn space_message(self) -> String {
+        self.message().replace("room", "space")
+    }
+
     /// Whether leaving is likely irreversible.
     pub fn is_severe(self) -> bool {
         !matches!(self, Self::InviteOnly)
@@ -347,9 +352,50 @@ pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String>
     Ok(local.to_owned())
 }
 
+/// What the user reads when the server rate-limits creating a chat, as the
+/// old client words it: the wait in whole minutes, rounded up, at least one.
+pub fn rate_limited_message(wait: Option<std::time::Duration>) -> String {
+    let minutes = wait.map_or(1, |wait| wait.as_secs().div_ceil(60).max(1));
+    format!("Server rate-limited your request for {minutes} minutes!")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_warnings_speak_of_the_space() {
+        assert_eq!(
+            LeaveWarning::LastAdminInviteOnly.space_message(),
+            "You are the only admin of this invite-only space. Nobody will be able to manage it, \
+             and you need a new invite to come back."
+        );
+        assert_eq!(
+            LeaveWarning::InviteOnly.space_message(),
+            "This space is invite-only. You need a new invite to come back."
+        );
+    }
+
+    #[test]
+    fn rate_limit_message_rounds_up_to_whole_minutes() {
+        use std::time::Duration;
+        assert_eq!(
+            rate_limited_message(None),
+            "Server rate-limited your request for 1 minutes!"
+        );
+        assert_eq!(
+            rate_limited_message(Some(Duration::from_secs(5))),
+            "Server rate-limited your request for 1 minutes!"
+        );
+        assert_eq!(
+            rate_limited_message(Some(Duration::from_secs(61))),
+            "Server rate-limited your request for 2 minutes!"
+        );
+        assert_eq!(
+            rate_limited_message(Some(Duration::from_secs(120))),
+            "Server rate-limited your request for 2 minutes!"
+        );
+    }
 
     #[test]
     fn roles_and_labels() {

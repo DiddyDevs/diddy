@@ -391,12 +391,27 @@ fn base_rooms<'a>(
         SearchBase::Space(id) => RailSelection::Space(id.clone()),
     };
     let mut seen = HashSet::new();
-    rail::room_list(&selection, rooms, spaces, &HashSet::new())
+    // Home's favourites are listed in a category of their own.
+    let favourites = match base {
+        SearchBase::Home => rail::home_favourites(rooms, false, rail::Kept::default()),
+        SearchBase::Space(_) => Vec::new(),
+    };
+    let listed = rail::room_list(
+        &selection,
+        rooms,
+        spaces,
+        &HashSet::new(),
+        rail::Kept::default(),
+    )
+    .into_iter()
+    .filter_map(|entry| match entry {
+        ListEntry::Room { room, .. } => Some(room),
+        ListEntry::Header { .. } => None,
+    });
+    favourites
         .into_iter()
-        .filter_map(|entry| match entry {
-            ListEntry::Room { room, .. } => seen.insert(room.id.as_str()).then_some(room),
-            ListEntry::Header { .. } => None,
-        })
+        .chain(listed)
+        .filter(|room| seen.insert(room.id.as_str()))
         .collect()
 }
 
@@ -663,6 +678,7 @@ mod tests {
             is_encrypted: false,
             is_public: false,
             is_favourite: false,
+            is_call_room: false,
         }
     }
 
@@ -936,6 +952,26 @@ mod tests {
             &spaces,
         );
         assert_eq!(rooms_to_search(&home, &rooms[..2], &spaces), None);
+    }
+
+    #[test]
+    fn home_search_includes_its_favourites() {
+        let spaces = [space("!s", "Space", &["!in"])];
+        let favourite = RoomSummary {
+            is_favourite: true,
+            ..room("!fav", "Favourite")
+        };
+        let rooms = [
+            favourite,
+            room("!h", "Home room"),
+            in_space(room("!in", "In space"), "!s"),
+            dm("!d", "Dee", "@dee:x"),
+        ];
+        let home =
+            SearchFilter::for_scope(&SearchScope::Home, &RailSelection::Home, &rooms, &spaces);
+        let mut searched = rooms_to_search(&home, &rooms, &spaces).unwrap();
+        searched.sort();
+        assert_eq!(searched, ["!fav", "!h"]);
     }
 
     fn hit(room: &str, event: &str) -> SearchHit {

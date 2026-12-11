@@ -1,6 +1,10 @@
 name: Nix
 
 # Builds the flake on Linux. Only runs when something the flake depends on changes.
+#
+# With the repository variable CACHIX_CACHE (and the secret CACHIX_AUTH_TOKEN), builds use that
+# Cachix cache and runs on main push their results to it (#104); release.yml pushes the release
+# commits. Pull requests only read from it: a fork's pull request gets no secrets anyway.
 
 on:
   pull_request:
@@ -35,6 +39,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        if: vars.CACHIX_CACHE != ''
+        with:
+          name: ${{ vars.CACHIX_CACHE }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: ${{ github.ref != 'refs/heads/main' }}
       - name: Build
         run: nix build --print-build-logs
       - name: Check the flake

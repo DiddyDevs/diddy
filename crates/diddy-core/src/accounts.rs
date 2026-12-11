@@ -42,6 +42,15 @@ const VERSION: u32 = 1;
 /// Longest server address accepted, in bytes (as in the previous client).
 const MAX_SERVER_BYTES: usize = 2048;
 
+/// How many accounts sync in the background besides the one on screen
+/// (#67). Each runs its own client, sliding sync and runtime; past this many
+/// the ones listed last wait until they are opened, as before #67.
+pub const MAX_BACKGROUND_ACCOUNTS: usize = 5;
+
+/// Runtime threads of a core started for the background: it only syncs,
+/// so it needs no thread per CPU core.
+pub const BACKGROUND_WORKERS: usize = 2;
+
 /// Serialises read-modify-write cycles of the registry within the process.
 static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
 
@@ -277,6 +286,24 @@ impl Registry {
     }
 }
 
+/// The accounts to sync in the background on start (#67): the signed-in
+/// ones other than the account on screen, in list order, at most
+/// [`MAX_BACKGROUND_ACCOUNTS`].
+pub fn background_ids(profiles: &[ConnectionProfile]) -> Vec<String> {
+    profiles
+        .iter()
+        .filter(|profile| profile.signed_in && !profile.current)
+        .take(MAX_BACKGROUND_ACCOUNTS)
+        .map(|profile| profile.id.clone())
+        .collect()
+}
+
+/// Whether the account left on switching goes on syncing in the
+/// background, given how many others will be running there besides it.
+pub fn keep_in_background(others_running: usize) -> bool {
+    others_running < MAX_BACKGROUND_ACCOUNTS
+}
+
 /// Whether leaving account `entry` should drop it from the list: an added
 /// account that was never signed in to (no session file) is an abandoned
 /// "Open a separate login" and would only clutter the list.
@@ -435,6 +462,44 @@ mod tests {
 
     const A: &str = "0123456789abcdef0123456789abcdef";
     const B: &str = "fedcba9876543210fedcba9876543210";
+
+    fn profile(id: &str, signed_in: bool, current: bool) -> ConnectionProfile {
+        ConnectionProfile {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            server: String::new(),
+            user_id: None,
+            signed_in,
+            original: id == ORIGINAL_ID,
+            current,
+        }
+    }
+
+    #[test]
+    fn signed_in_accounts_not_on_screen_sync_in_the_background() {
+        let profiles = [
+            profile(ORIGINAL_ID, true, false),
+            profile(A, false, false),
+            profile(B, true, true),
+        ];
+        assert_eq!(background_ids(&profiles), [ORIGINAL_ID]);
+        assert!(background_ids(&[profile(ORIGINAL_ID, true, true)]).is_empty());
+    }
+
+    #[test]
+    fn background_accounts_are_capped_in_list_order() {
+        let ids: Vec<String> = (0..MAX_BACKGROUND_ACCOUNTS + 2)
+            .map(|n| format!("{n:032x}"))
+            .collect();
+        let profiles: Vec<_> = ids.iter().map(|id| profile(id, true, false)).collect();
+        assert_eq!(
+            background_ids(&profiles),
+            ids[..MAX_BACKGROUND_ACCOUNTS].to_vec()
+        );
+        assert!(keep_in_background(0));
+        assert!(keep_in_background(MAX_BACKGROUND_ACCOUNTS - 1));
+        assert!(!keep_in_background(MAX_BACKGROUND_ACCOUNTS));
+    }
 
     fn registry_with(ids: &[&str]) -> Registry {
         let mut registry = Registry::default();
