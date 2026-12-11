@@ -191,10 +191,7 @@ impl SettingsView {
                 ),
             ],
         );
-        sections.push(section(
-            "Display",
-            vec![display],
-        ));
+        sections.push(section("Display", vec![display]));
 
         // Animated profile pictures.
         let chips = h_flex()
