@@ -1,7 +1,8 @@
 //! Rules of the profile card that need no GPUI: where it opens, what its
 //! chips say and list, and which rooms somebody can be invited to.
 
-use diddy_core::{RoomSummary, SpaceSummary};
+use diddy_core::moderation::ModerationAction;
+use diddy_core::{MemberStanding, RoomSummary, SpaceSummary};
 
 /// Width of the card, as the previous client's popout.
 pub const CARD_WIDTH: f32 = 340.;
@@ -172,6 +173,37 @@ pub fn dark_text_on(red: f32, green: f32, blue: f32) -> bool {
     (red * 299. + green * 587. + blue * 114.) / 1000. * 255. > 150.
 }
 
+/// What the card waits to see after it changed a member. The server takes
+/// the change at once, but the member's standing and power level are read
+/// from the local state, which only follows once sync brings the event back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AwaitedChange {
+    Standing(MemberStanding),
+    Power(i64),
+}
+
+impl AwaitedChange {
+    /// Where `action` leaves the member.
+    pub fn after(action: ModerationAction) -> Self {
+        Self::Standing(match action {
+            ModerationAction::Invite => MemberStanding::Invited,
+            ModerationAction::Ban => MemberStanding::Banned,
+            ModerationAction::Kick | ModerationAction::Unban | ModerationAction::Disinvite => {
+                MemberStanding::Left
+            }
+        })
+    }
+
+    /// Whether a member who stands at `standing` with `power` shows the
+    /// change.
+    pub fn seen(self, standing: MemberStanding, power: i64) -> bool {
+        match self {
+            Self::Standing(awaited) => standing == awaited,
+            Self::Power(awaited) => power == awaited,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,5 +316,38 @@ mod tests {
         assert!(!dark_text_on(0., 0., 0.));
         assert!(!dark_text_on(0.36, 0.37, 0.88));
         assert!(dark_text_on(0.57, 0.81, 0.87));
+    }
+
+    #[test]
+    fn awaited_change_of_each_action() {
+        use MemberStanding::*;
+        let cases = [
+            (ModerationAction::Invite, Invited),
+            (ModerationAction::Disinvite, Left),
+            (ModerationAction::Kick, Left),
+            (ModerationAction::Ban, Banned),
+            (ModerationAction::Unban, Left),
+        ];
+        for (action, standing) in cases {
+            assert_eq!(
+                AwaitedChange::after(action),
+                AwaitedChange::Standing(standing)
+            );
+        }
+    }
+
+    #[test]
+    fn awaited_change_is_seen_only_once_it_shows() {
+        use MemberStanding::*;
+        let ban = AwaitedChange::after(ModerationAction::Ban);
+        assert!(!ban.seen(Joined, 0));
+        assert!(ban.seen(Banned, 0));
+        let unban = AwaitedChange::after(ModerationAction::Unban);
+        assert!(!unban.seen(Banned, 0));
+        assert!(unban.seen(Left, 0));
+        let moderator = AwaitedChange::Power(50);
+        assert!(!moderator.seen(Joined, 0));
+        assert!(moderator.seen(Joined, 50));
+        assert!(!AwaitedChange::Power(0).seen(Joined, 50));
     }
 }
