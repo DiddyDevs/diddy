@@ -19,6 +19,7 @@ mod encryption_service;
 pub mod events;
 pub mod ignored_users;
 pub mod inbox;
+pub mod jump_to_time;
 mod incoming_call;
 mod incoming_call_service;
 mod invite_details;

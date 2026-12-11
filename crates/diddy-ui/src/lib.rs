@@ -17,6 +17,7 @@ mod images;
 pub mod inbox_model;
 mod licenses;
 mod link_cache;
+pub mod jump_to_time_model;
 mod link_card_model;
 pub mod list_menu;
 pub mod lobby_model;
