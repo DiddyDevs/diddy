@@ -7,6 +7,7 @@ use gpui::{AnyElement, Entity, Pixels, Point, Window};
 use super::Workspace;
 use crate::components::ContextMenu;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
+use crate::views::profile_card::ProfileCard;
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
 
@@ -86,6 +87,30 @@ impl Workspace {
                 self.open_profile_card(user.clone(), window, cx)
             }
         }
+    }
+
+    /// Highlights `user_id` in the member panel while their profile card is
+    /// open.
+    pub(super) fn member_panel_shows_profile(
+        &mut self,
+        user_id: &str,
+        card: &Entity<ProfileCard>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.membership.panel.clone() else {
+            return;
+        };
+        let user_id = user_id.to_owned();
+        panel.update(cx, |panel, cx| {
+            panel.set_open_profile(Some(user_id.clone()), cx)
+        });
+        let panel = panel.downgrade();
+        cx.observe_release(card, move |_, _, cx| {
+            panel
+                .update(cx, |panel, cx| panel.profile_closed(&user_id, cx))
+                .ok();
+        })
+        .detach();
     }
 
     pub(super) fn toggle_members(&mut self, cx: &mut Context<Self>) {
