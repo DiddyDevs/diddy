@@ -92,7 +92,7 @@ pub(crate) const STEPS: [Step; 4] = [
         bullets: &[
             (
                 "Music sounds glitchy?",
-                "Voice processing is made for speech. Settings > General > Calls explains how \
+                "Voice processing is made for speech. Settings > Calls & Audio explains how \
                  to turn it off for music.",
             ),
             (
@@ -755,10 +755,12 @@ impl OnboardingGuide {
             .bg(hsla(0., 0., 0., if theme.dark { 0.6 } else { 0.4 }))
             .occlude()
             .child(
-                // 94 % by 92 % of the window, like the previous client's sheet.
+                // 94 % of the window wide like the previous client's sheet, but
+                // only as tall as its content (at most 92 %), so no blank area
+                // stays under the footer; a longer body scrolls.
                 v_flex()
                     .w(relative(0.94))
-                    .h(relative(0.92))
+                    .max_h(relative(0.92))
                     .overflow_hidden()
                     .rounded(radius::CARD)
                     .border_1()
@@ -993,6 +995,7 @@ fn small_text(text: &'static str, color: gpui::Hsla) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::settings::Page;
 
     #[test]
     fn steps_go_forward_back_and_finish_on_the_last() {
@@ -1084,6 +1087,10 @@ mod tests {
             ]
         );
         assert_eq!(STEPS[MAKE_IT_YOURS].title, "Make it yours");
+        // The calls tip names the settings page as the navigation does.
+        let calls_tip = STEPS[LAST_STEP].bullets[0].1;
+        let page = format!("Settings > {} ", Page::Calls.name());
+        assert!(calls_tip.contains(&page), "{calls_tip}");
         for step in &STEPS {
             let text = format!("{step:?}");
             assert!(!text.contains("Cinny"), "{}", step.title);

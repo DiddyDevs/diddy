@@ -861,6 +861,11 @@ impl TimelineView {
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.state.read(cx).core().data_dir());
         self.menu = Some((position, Box::new(event.clone())));
+        // Read what we may do again, so the menu never offers Delete (or
+        // Pin) on rights we have lost since the room opened.
+        if let Some(room_id) = self.room_id.clone() {
+            self.load_permissions(room_id, cx);
+        }
         if self.permissions.can_pin {
             self.load_pinned(cx);
         }
@@ -1041,6 +1046,9 @@ impl TimelineView {
                 if let Some(room_id) = self.room_id.clone()
                     && diffs.iter().any(model::diff_touches_state)
                 {
+                    // A power level change can take away (or give) the right
+                    // to delete other people's messages.
+                    self.load_permissions(room_id.clone(), cx);
                     self.load_senders(room_id, cx);
                 }
                 for diff in diffs {
