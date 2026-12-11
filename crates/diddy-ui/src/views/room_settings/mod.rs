@@ -5,6 +5,7 @@
 
 mod addresses;
 mod general;
+mod media;
 mod pages;
 mod permissions;
 
@@ -38,6 +39,7 @@ pub struct RoomSettingsDialog {
     error: Option<SharedString>,
     general: general::GeneralState,
     permissions: permissions::PermissionsState,
+    media: media::MediaState,
     /// Stops the updates when the sheet goes.
     _watch: RoomSettingsWatch,
 }
@@ -75,6 +77,7 @@ impl RoomSettingsDialog {
             error: None,
             general,
             permissions,
+            media: media::MediaState::default(),
             _watch: watch,
         };
         this.load_directory_listing(cx);
@@ -83,6 +86,11 @@ impl RoomSettingsDialog {
 
     pub fn room_id(&self) -> &str {
         &self.room_id
+    }
+
+    /// Turns to "Media & Files", for the room header's menu.
+    pub fn show_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(Page::MediaFiles, window, cx);
     }
 
     /// Takes new values from the server.
@@ -143,6 +151,9 @@ impl RoomSettingsDialog {
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.focus.focus(window, cx);
+        if page == Page::MediaFiles {
+            self.open_media_page(cx);
+        }
         cx.notify();
     }
 
@@ -176,9 +187,10 @@ impl RoomSettingsDialog {
     ) -> Vec<AnyElement> {
         match self.page {
             Page::General => self.general_page(settings, is_space, window, cx),
+            Page::MediaFiles => self.media_page(cx),
             Page::Permissions => self.permissions_page(settings, is_space, window, cx),
-            // Not in the navigation until they are built.
-            Page::Members | Page::MediaFiles => Vec::new(),
+            // Not in the navigation until it is built.
+            Page::Members => Vec::new(),
         }
     }
 
@@ -307,6 +319,10 @@ impl Render for RoomSettingsDialog {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            // The media grid loads what is on screen.
+            .when(self.page == Page::MediaFiles, |el| {
+                el.track_scroll(&self.media.scroll)
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -368,6 +384,16 @@ impl Render for RoomSettingsDialog {
                     .children(apply_bar),
             );
 
+        // Over the sheet, keeping clicks and keys from closing it.
+        let viewer = self.media.viewer.clone().map(|viewer| {
+            div()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_key_down(|_, _, cx| cx.stop_propagation())
+                .child(viewer)
+        });
+
         div()
             .id("room-settings")
             .absolute()
@@ -380,5 +406,6 @@ impl Render for RoomSettingsDialog {
             )
             .child(panel)
             .children(self.encryption_dialog(cx))
+            .children(viewer)
     }
 }

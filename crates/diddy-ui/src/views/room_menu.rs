@@ -115,6 +115,14 @@ impl RoomMenu {
         .detach();
     }
 
+    /// Opens the room's settings at "Media & Files".
+    fn open_media(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(room_id, window, cx);
+        if let Some(dialog) = &self.settings {
+            dialog.update(cx, |dialog, cx| dialog.show_media(window, cx));
+        }
+    }
+
     /// Opens the settings dialog of a room, or of a space ("Space Settings").
     pub fn open_settings(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         // The dialog takes the keyboard; closing it gives it back.
@@ -240,6 +248,8 @@ pub enum RoomEntry {
     Invite,
     CopyLink,
     Settings,
+    /// The settings' "Media & Files" page; the room header's menu only.
+    MediaFiles,
     /// Opens the room at a moment; the room header's menu only.
     JumpToTime,
     Leave,
@@ -266,14 +276,13 @@ impl RoomEntry {
     ];
 
     /// The previous client's groups of the room header's menu, in order.
-    /// "Media & Files" (#259) joins the middle group, before "Jump to
-    /// Time", once its feature lands.
     pub const HEADER_GROUPS: [&'static [Self]; 3] = [
         &[Self::SearchMessages, Self::MarkAsRead, Self::Notifications],
         &[
             Self::Invite,
             Self::CopyLink,
             Self::Settings,
+            Self::MediaFiles,
             Self::JumpToTime,
         ],
         &[Self::Leave],
@@ -289,6 +298,7 @@ impl RoomEntry {
             Self::Invite => "Invite",
             Self::CopyLink => "Copy Link",
             Self::Settings => "Room Settings",
+            Self::MediaFiles => "Media & Files",
             Self::JumpToTime => "Jump to Time",
             Self::Leave => "Leave Room",
         }
@@ -305,6 +315,7 @@ impl RoomEntry {
             Self::Invite => Icon::UserPlus,
             Self::CopyLink => Icon::Link,
             Self::Settings => Icon::Setting,
+            Self::MediaFiles => Icon::Photo,
             Self::JumpToTime => Icon::RecentClock,
             Self::Leave => Icon::ArrowGoLeft,
         }
@@ -407,8 +418,8 @@ pub fn room_items(
 
 /// The previous client's menu of the room header's "⋮" button: "Search
 /// Messages" (unencrypted rooms only), "Mark as Read" and "Notifications";
-/// "Invite", "Copy Link" and "Room Settings"; "Leave Room". The switcher
-/// works as in [`room_items`].
+/// "Invite", "Copy Link", "Room Settings" and "Media & Files"; "Leave
+/// Room". The switcher works as in [`room_items`].
 #[allow(clippy::too_many_arguments)]
 pub fn header_items(
     menu: ContextMenu,
@@ -498,6 +509,9 @@ fn group_items(
                             .update(cx, |view, cx| view.copy_link(handler_room.clone(), cx)),
                         RoomEntry::Settings => handler_view.update(cx, |view, cx| {
                             view.open_settings(handler_room.clone(), window, cx)
+                        }),
+                        RoomEntry::MediaFiles => handler_view.update(cx, |view, cx| {
+                            view.open_media(handler_room.clone(), window, cx)
                         }),
                         RoomEntry::JumpToTime => handler_view.update(cx, |view, cx| {
                             view.open_jump_to_time(handler_room.clone(), cx)
@@ -629,7 +643,13 @@ mod tests {
             labels(&RoomFacts::default()),
             [
                 vec!["Search Messages", "Mark as Read", "Notifications"],
-                vec!["Invite", "Copy Link", "Room Settings", "Jump to Time"],
+                vec![
+                    "Invite",
+                    "Copy Link",
+                    "Room Settings",
+                    "Media & Files",
+                    "Jump to Time"
+                ],
                 vec!["Leave Room"],
             ]
         );

@@ -487,6 +487,13 @@ pub fn local_clock_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| clock_label(&time))
 }
 
+/// The date of a moment, in the user's date format.
+pub fn local_date_label(timestamp_ms: u64) -> String {
+    local_time(timestamp_ms).map_or_else(String::new, |time| {
+        short_date_label(time.date_naive(), &date_format())
+    })
+}
+
 /// The header time of a message: see [`header_time_label`].
 pub fn local_header_time_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| {
