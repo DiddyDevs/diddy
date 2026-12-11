@@ -133,6 +133,10 @@ impl RoomSettingsDialog {
             }
             sections.push(kit::section(group.name, vec![kit::card(cx, rows)]));
         }
+        // The pickers open downwards, so the last rows need room below to
+        // scroll their menus into the window.
+        let room = menu_height(settings.roles.assignable().len());
+        sections.push(div().h(px(room)).into_any_element());
         sections
     }
 
@@ -516,6 +520,12 @@ fn chip(cx: &gpui::App, before: Option<AnyElement>, label: impl Into<SharedStrin
         .into_any_element()
 }
 
+/// How far a picker's menu reaches below its button: 35 px per option, up to
+/// the height `kit::select` caps it at.
+fn menu_height(options: usize) -> f32 {
+    (options as f32 * 35. + 8.).min(320.)
+}
+
 /// "Moderator (50)".
 fn role_label(role: &Role) -> String {
     format!("{} ({})", role.tag.name, role.level)
@@ -525,6 +535,14 @@ fn role_label(role: &Role) -> String {
 mod tests {
     use super::*;
     use diddy_core::PowerTag;
+
+    #[test]
+    fn there_is_room_for_the_whole_menu_below_the_last_row() {
+        assert_eq!(menu_height(3), 113.);
+        assert!(menu_height(5) > menu_height(4));
+        // A menu with many roles stops growing.
+        assert_eq!(menu_height(40), 320.);
+    }
 
     #[test]
     fn roles_are_listed_with_their_power() {
