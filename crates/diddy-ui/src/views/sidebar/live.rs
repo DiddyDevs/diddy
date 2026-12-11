@@ -277,10 +277,13 @@ mod tests {
             camera_on: false,
             screen_sharing: false,
             system_sound: Default::default(),
+            watching: Default::default(),
             encrypted: true,
             participants,
             video: Vec::new(),
             notice: None,
+            missing_keys: 0,
+            ping_ms: None,
         }
     }
 

@@ -19,6 +19,8 @@ pub mod event_types;
 pub mod model;
 pub mod pcm;
 #[cfg(any(feature = "livekit", test))]
+mod share_watch;
+#[cfg(any(feature = "livekit", test))]
 mod soundboard;
 pub mod video;
 pub mod view;
@@ -35,6 +37,8 @@ mod camera;
 mod microphone;
 #[cfg(feature = "livekit")]
 pub mod observe;
+#[cfg(feature = "livekit")]
+mod ping;
 #[cfg(feature = "livekit")]
 pub mod screen;
 #[cfg(feature = "livekit")]

@@ -431,6 +431,115 @@ pub fn system_sound_line(sound: &SystemSoundState) -> Option<(String, bool)> {
     }
 }
 
+/// Somebody else's screen share, as the stage shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageShare {
+    pub member_id: String,
+    pub user_id: String,
+    /// We chose to watch it; otherwise its tile only offers to.
+    pub watched: bool,
+}
+
+/// The screen shares of the others, in the order of the roster. A share is
+/// listed from the moment it starts, watched or not.
+pub fn stage_shares(session: &CallSessionView) -> Vec<StageShare> {
+    session
+        .participants
+        .iter()
+        .filter(|p| p.screen_sharing && !p.is_local)
+        .map(|p| StageShare {
+            member_id: p.member_id.clone(),
+            user_id: p.user_id.clone(),
+            watched: session.watching.contains(&p.member_id),
+        })
+        .collect()
+}
+
+/// The name tag of `name`'s screen share.
+pub fn share_label(name: &str) -> String {
+    format!("{name}\u{2019}s Stream")
+}
+
+/// What the tile of a share we do not watch yet says.
+pub fn share_offer(name: &str) -> String {
+    format!("{name} is sharing their screen")
+}
+
+/// The lock in the call panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallLock {
+    /// The call is not encrypted, as its room is not.
+    NotEncrypted,
+    /// Encrypted, and everyone's key has arrived.
+    Encrypted,
+    /// Encrypted, but the keys of this many people's devices are still missing.
+    KeysMissing(usize),
+}
+
+impl CallLock {
+    pub fn of(session: &CallSessionView) -> Self {
+        match (session.encrypted, session.missing_keys) {
+            (false, _) => Self::NotEncrypted,
+            (true, 0) => Self::Encrypted,
+            (true, missing) => Self::KeysMissing(missing),
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::NotEncrypted => "Not encrypted",
+            Self::Encrypted => "End-to-end encrypted",
+            Self::KeysMissing(_) => "Encrypted, keys missing",
+        }
+    }
+
+    pub fn explanation(self) -> String {
+        const ONLY: &str = "Only the devices in this call can hear and see it.";
+        match self {
+            Self::NotEncrypted => {
+                "This room is not encrypted, so the call is not either.".to_owned()
+            }
+            Self::Encrypted => format!("{ONLY} Everyone\u{2019}s key has arrived."),
+            Self::KeysMissing(1) => format!(
+                "{ONLY} Waiting for the key of 1 device; until it arrives you cannot hear or see \
+                 it."
+            ),
+            Self::KeysMissing(count) => format!(
+                "{ONLY} Waiting for the keys of {count} devices; until they arrive you cannot \
+                 hear or see them."
+            ),
+        }
+    }
+}
+
+/// The signal bars of the call panel: how many of the three are lit, and
+/// whether the connection is poor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub bars: u8,
+    pub poor: bool,
+}
+
+pub fn call_signal(status: &CallStatus, ping_ms: Option<u32>) -> Signal {
+    let bars = match (status, ping_ms) {
+        (CallStatus::Reconnecting, _) => 1,
+        // Dim until there is something to show.
+        (_, None) => 0,
+        (_, Some(ms)) if ms < 100 => 3,
+        (_, Some(ms)) if ms < 250 => 2,
+        _ => 1,
+    };
+    Signal {
+        bars,
+        poor: bars == 1,
+    }
+}
+
+/// The tooltip of the signal bars.
+pub fn ping_label(ping_ms: Option<u32>) -> String {
+    ping_ms.map_or_else(|| "Measuring ping".to_owned(), |ms| format!("Ping {ms} ms"))
+}
+
 /// Title and subtitle of the incoming call banner. In a one-to-one chat the
 /// caller is the title and the subtitle only names the kind; in a group the
 /// room is the title and the subtitle names who is calling.
@@ -471,10 +580,13 @@ mod tests {
             camera_on: false,
             screen_sharing: false,
             system_sound: SystemSoundState::Off,
+            watching: Default::default(),
             encrypted: true,
             participants: Vec::new(),
             video: Vec::new(),
             notice: None,
+            missing_keys: 0,
+            ping_ms: None,
         }
     }
 
@@ -802,6 +914,99 @@ mod tests {
         let (text, warning) = system_sound_line(&failed).expect("a line");
         assert_eq!(text, "Sharing without sound: No sound server.");
         assert!(warning);
+    }
+
+    #[test]
+    fn the_stage_lists_the_others_shares_and_which_we_watch() {
+        let participant = |member: &str, is_local, screen_sharing| CallParticipant {
+            member_id: member.to_owned(),
+            user_id: format!("@{member}:x"),
+            device_id: None,
+            is_local,
+            connected: true,
+            speaking: false,
+            mic_muted: false,
+            camera_on: false,
+            screen_sharing,
+            hand_raised: false,
+            undecryptable: false,
+        };
+        let mut call = session("!r:x", CallStatus::Connected);
+        call.participants = vec![
+            participant("me", true, true),
+            participant("amy", false, true),
+            participant("bob", false, false),
+            participant("cat", false, true),
+        ];
+        call.watching.insert("cat".to_owned());
+        // A choice left over for somebody who is not sharing shows nothing.
+        call.watching.insert("bob".to_owned());
+        let shares: Vec<_> = stage_shares(&call)
+            .into_iter()
+            .map(|share| (share.member_id, share.watched))
+            .collect();
+        assert_eq!(
+            shares,
+            [("amy".to_owned(), false), ("cat".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn the_lock_follows_the_encryption_and_the_missing_keys() {
+        let mut call = session("!r:x", CallStatus::Connected);
+        assert_eq!(CallLock::of(&call), CallLock::Encrypted);
+        call.missing_keys = 2;
+        assert_eq!(CallLock::of(&call), CallLock::KeysMissing(2));
+        call.encrypted = false;
+        assert_eq!(CallLock::of(&call), CallLock::NotEncrypted);
+    }
+
+    #[test]
+    fn the_lock_says_how_many_keys_are_missing() {
+        assert_eq!(CallLock::KeysMissing(1).title(), "Encrypted, keys missing");
+        assert!(
+            CallLock::KeysMissing(1)
+                .explanation()
+                .contains("the key of 1 device; until it arrives")
+        );
+        assert!(
+            CallLock::KeysMissing(3)
+                .explanation()
+                .contains("the keys of 3 devices; until they arrive")
+        );
+        assert_eq!(CallLock::NotEncrypted.title(), "Not encrypted");
+        assert!(
+            CallLock::Encrypted
+                .explanation()
+                .ends_with("key has arrived.")
+        );
+    }
+
+    #[test]
+    fn a_share_is_named_after_its_owner() {
+        assert_eq!(share_label("Amy"), "Amy\u{2019}s Stream");
+        assert_eq!(share_offer("Amy"), "Amy is sharing their screen");
+    }
+
+    #[test]
+    fn the_bars_follow_the_ping() {
+        let bars = |ping| call_signal(&CallStatus::Connected, ping).bars;
+        assert_eq!(bars(None), 0);
+        assert_eq!(bars(Some(40)), 3);
+        assert_eq!(bars(Some(100)), 2);
+        assert_eq!(bars(Some(249)), 2);
+        assert_eq!(bars(Some(250)), 1);
+        assert!(call_signal(&CallStatus::Connected, Some(900)).poor);
+        assert!(!call_signal(&CallStatus::Connected, Some(40)).poor);
+        assert_eq!(
+            call_signal(&CallStatus::Reconnecting, Some(40)),
+            Signal {
+                bars: 1,
+                poor: true
+            }
+        );
+        assert_eq!(ping_label(None), "Measuring ping");
+        assert_eq!(ping_label(Some(42)), "Ping 42 ms");
     }
 
     #[test]
