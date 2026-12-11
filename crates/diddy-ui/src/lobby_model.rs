@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use diddy_core::{RoomSummary, SpaceSummary};
+use diddy_core::{RoomSummary, SpaceMove, SpaceSummary};
 
 /// An entry of the "Add Room" or "Add Space" menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +182,68 @@ fn above<'a>(spaces: &'a [SpaceSummary], space_id: &str) -> HashSet<&'a str> {
     found
 }
 
+/// A room or sub-space being dragged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dragged {
+    pub id: String,
+    /// The space that lists it.
+    pub parent: String,
+    pub is_space: bool,
+    pub name: String,
+}
+
+/// What something can be dropped on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    /// A room's row in the section of `space`.
+    Room { id: String, space: String },
+    /// A section's header; `parent` is `None` for the lobby's own.
+    Header {
+        space: String,
+        parent: Option<String>,
+    },
+}
+
+/// What dropping `dragged` on `target` does, or `None` if it does nothing.
+///
+/// A room goes after the room it is dropped on, or first in the space whose
+/// header it is dropped on, which may be another space. A sub-space only
+/// changes its place among its neighbours: after the one it is dropped on,
+/// or first when dropped on the header of the space that lists it. Both
+/// need the right to change the spaces involved.
+pub fn drop_move(
+    dragged: &Dragged,
+    target: &DropTarget,
+    may_edit: impl Fn(&str) -> bool,
+) -> Option<SpaceMove> {
+    let (to, after) = match target {
+        DropTarget::Room { id, space } => {
+            if dragged.is_space || *id == dragged.id {
+                return None;
+            }
+            (space.as_str(), Some(id.clone()))
+        }
+        DropTarget::Header { space, parent } => {
+            if !dragged.is_space || *space == dragged.parent {
+                (space.as_str(), None)
+            } else if parent.as_deref() == Some(&dragged.parent) && *space != dragged.id {
+                (dragged.parent.as_str(), Some(space.clone()))
+            } else {
+                return None;
+            }
+        }
+    };
+    if !may_edit(&dragged.parent) || !may_edit(to) {
+        return None;
+    }
+    Some(SpaceMove {
+        child_id: dragged.id.clone(),
+        from: dragged.parent.clone(),
+        to: to.to_owned(),
+        after,
+    })
+}
+
 /// The joined children of each joined space, to notice when they change.
 pub fn joined_children(spaces: &[SpaceSummary]) -> HashMap<String, Vec<String>> {
     spaces
@@ -349,6 +411,91 @@ mod tests {
             ids(candidates(&[], &spaces, "!top", true, "")),
             ["!low", "!other"]
         );
+    }
+
+    fn dragged(id: &str, parent: &str, is_space: bool) -> Dragged {
+        Dragged {
+            id: id.into(),
+            parent: parent.into(),
+            is_space,
+            name: id.into(),
+        }
+    }
+
+    fn on_room(id: &str, space: &str) -> DropTarget {
+        DropTarget::Room {
+            id: id.into(),
+            space: space.into(),
+        }
+    }
+
+    fn on_header(space: &str, parent: Option<&str>) -> DropTarget {
+        DropTarget::Header {
+            space: space.into(),
+            parent: parent.map(str::to_owned),
+        }
+    }
+
+    fn change(from: &str, to: &str, after: Option<&str>) -> Option<SpaceMove> {
+        Some(SpaceMove {
+            child_id: "!x".into(),
+            from: from.into(),
+            to: to.into(),
+            after: after.map(str::to_owned),
+        })
+    }
+
+    fn anywhere(_: &str) -> bool {
+        true
+    }
+
+    #[test]
+    fn rooms_go_after_a_room_or_to_the_top_of_a_section() {
+        let room = dragged("!x", "!s", false);
+        assert_eq!(
+            drop_move(&room, &on_room("!y", "!s"), anywhere),
+            change("!s", "!s", Some("!y"))
+        );
+        assert_eq!(
+            drop_move(&room, &on_room("!y", "!t"), anywhere),
+            change("!s", "!t", Some("!y"))
+        );
+        assert_eq!(
+            drop_move(&room, &on_header("!t", Some("!s")), anywhere),
+            change("!s", "!t", None)
+        );
+        assert_eq!(drop_move(&room, &on_room("!x", "!s"), anywhere), None);
+    }
+
+    #[test]
+    fn sub_spaces_only_move_among_their_neighbours() {
+        let space = dragged("!x", "!top", true);
+        assert_eq!(
+            drop_move(&space, &on_header("!b", Some("!top")), anywhere),
+            change("!top", "!top", Some("!b"))
+        );
+        // On the space above: to the front.
+        assert_eq!(
+            drop_move(&space, &on_header("!top", None), anywhere),
+            change("!top", "!top", None)
+        );
+        for target in [
+            on_header("!x", Some("!top")),
+            on_header("!deep", Some("!b")),
+            on_header("!other", None),
+            on_room("!y", "!top"),
+        ] {
+            assert_eq!(drop_move(&space, &target, anywhere), None, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn dropping_needs_the_right_to_both_spaces() {
+        let room = dragged("!x", "!s", false);
+        let target = on_room("!y", "!t");
+        assert!(drop_move(&room, &target, |id| id != "!s").is_none());
+        assert!(drop_move(&room, &target, |id| id != "!t").is_none());
+        assert!(drop_move(&room, &target, anywhere).is_some());
     }
 
     #[test]
