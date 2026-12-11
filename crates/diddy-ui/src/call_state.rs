@@ -431,6 +431,40 @@ pub fn system_sound_line(sound: &SystemSoundState) -> Option<(String, bool)> {
     }
 }
 
+/// Somebody else's screen share, as the stage shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageShare {
+    pub member_id: String,
+    pub user_id: String,
+    /// We chose to watch it; otherwise its tile only offers to.
+    pub watched: bool,
+}
+
+/// The screen shares of the others, in the order of the roster. A share is
+/// listed from the moment it starts, watched or not.
+pub fn stage_shares(session: &CallSessionView) -> Vec<StageShare> {
+    session
+        .participants
+        .iter()
+        .filter(|p| p.screen_sharing && !p.is_local)
+        .map(|p| StageShare {
+            member_id: p.member_id.clone(),
+            user_id: p.user_id.clone(),
+            watched: session.watching.contains(&p.member_id),
+        })
+        .collect()
+}
+
+/// The name tag of `name`'s screen share.
+pub fn share_label(name: &str) -> String {
+    format!("{name}\u{2019}s Stream")
+}
+
+/// What the tile of a share we do not watch yet says.
+pub fn share_offer(name: &str) -> String {
+    format!("{name} is sharing their screen")
+}
+
 /// The lock in the call panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallLock {
@@ -546,6 +580,7 @@ mod tests {
             camera_on: false,
             screen_sharing: false,
             system_sound: SystemSoundState::Off,
+            watching: Default::default(),
             encrypted: true,
             participants: Vec::new(),
             video: Vec::new(),
@@ -882,6 +917,41 @@ mod tests {
     }
 
     #[test]
+    fn the_stage_lists_the_others_shares_and_which_we_watch() {
+        let participant = |member: &str, is_local, screen_sharing| CallParticipant {
+            member_id: member.to_owned(),
+            user_id: format!("@{member}:x"),
+            device_id: None,
+            is_local,
+            connected: true,
+            speaking: false,
+            mic_muted: false,
+            camera_on: false,
+            screen_sharing,
+            hand_raised: false,
+            undecryptable: false,
+        };
+        let mut call = session("!r:x", CallStatus::Connected);
+        call.participants = vec![
+            participant("me", true, true),
+            participant("amy", false, true),
+            participant("bob", false, false),
+            participant("cat", false, true),
+        ];
+        call.watching.insert("cat".to_owned());
+        // A choice left over for somebody who is not sharing shows nothing.
+        call.watching.insert("bob".to_owned());
+        let shares: Vec<_> = stage_shares(&call)
+            .into_iter()
+            .map(|share| (share.member_id, share.watched))
+            .collect();
+        assert_eq!(
+            shares,
+            [("amy".to_owned(), false), ("cat".to_owned(), true)]
+        );
+    }
+
+    #[test]
     fn the_lock_follows_the_encryption_and_the_missing_keys() {
         let mut call = session("!r:x", CallStatus::Connected);
         assert_eq!(CallLock::of(&call), CallLock::Encrypted);
@@ -910,6 +980,12 @@ mod tests {
                 .explanation()
                 .ends_with("key has arrived.")
         );
+    }
+
+    #[test]
+    fn a_share_is_named_after_its_owner() {
+        assert_eq!(share_label("Amy"), "Amy\u{2019}s Stream");
+        assert_eq!(share_offer("Amy"), "Amy is sharing their screen");
     }
 
     #[test]

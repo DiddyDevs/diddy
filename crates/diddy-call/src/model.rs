@@ -211,6 +211,7 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
         camera_on: ours.is_some_and(|p| p.camera_on),
         screen_sharing: ours.is_some_and(|p| p.screen_sharing),
         system_sound: SystemSoundState::Off,
+        watching: HashSet::new(),
         encrypted: inputs.encrypted,
         participants,
         video: inputs.video,

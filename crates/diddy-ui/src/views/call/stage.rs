@@ -16,6 +16,7 @@ use gpui::{
 use super::widgets::shadow;
 use super::{CallView, CallViewEvent, run_command};
 use crate::audio_model::seek_fraction;
+use crate::call_state;
 use crate::call_volume_model::{MemberVolume, Sound};
 use crate::components::ContextMenu;
 use crate::components::{Avatar, Tooltip, h_flex, icon, v_flex};
@@ -35,6 +36,8 @@ struct Tile {
     image: Option<Arc<RenderImage>>,
     /// Label under a person's name, e.g. while ringing.
     waiting: bool,
+    /// The text of a screen share we do not watch yet.
+    offer: Option<String>,
 }
 
 /// Columns for `count` equal tiles: 1, 2, 3 or 4 wide.
@@ -45,6 +48,43 @@ fn grid_columns(count: usize) -> u16 {
         5..=9 => 3,
         _ => 4,
     }
+}
+
+/// The tile of a share we do not watch yet: who shares, and "Watch". The
+/// whole tile is the button.
+fn share_card(text: String, small: bool, theme: &Theme) -> impl IntoElement + use<> {
+    v_flex()
+        .items_center()
+        .gap(px(if small { 6. } else { 10. }))
+        .px(px(12.))
+        .max_w_full()
+        .text_color(gpui::white())
+        .when(!small, |el| el.child(icon(Icon::ScreenShare, px(32.))))
+        .child(
+            div()
+                .max_w_full()
+                .truncate()
+                .text_size(px(if small {
+                    font_size::CAPTION
+                } else {
+                    font_size::BODY
+                }))
+                .font_weight(FontWeight::MEDIUM)
+                .child(text),
+        )
+        .child(
+            div()
+                .h(px(if small { 22. } else { 30. }))
+                .px(px(if small { 12. } else { 18. }))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .text_size(px(font_size::CALLOUT - 1.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Watch"),
+        )
 }
 
 impl CallView {
@@ -86,29 +126,32 @@ impl CallView {
                 muted: participant.mic_muted,
                 image,
                 waiting: false,
+                offer: None,
             });
         }
-        for stream in session
-            .video
-            .iter()
-            .filter(|stream| stream.source == VideoSource::ScreenShare)
-        {
-            let person = self.person(&stream.user_id);
-            let image = self.frame(&stream.member_id, stream.source, &stream.slot, window);
+        for share in call_state::stage_shares(session) {
+            let person = self.person(&share.user_id);
+            let video = session.video.iter().find(|stream| {
+                share.watched
+                    && stream.member_id == share.member_id
+                    && stream.source == VideoSource::ScreenShare
+            });
+            let image = video.and_then(|v| self.frame(&v.member_id, v.source, &v.slot, window));
             tiles.push(Tile {
-                key: format!("s:{}", stream.member_id),
+                key: format!("s:{}", share.member_id),
                 share: true,
-                user_id: stream.user_id.clone(),
-                name: format!("{}\u{2019}s Stream", person.name),
+                user_id: share.user_id,
+                name: call_state::share_label(&person.name),
                 avatar_url: None,
                 speaking: false,
                 // Turned down to nothing for us: shown on the name tag.
                 muted: self
                     .volumes
-                    .get(&(stream.member_id.clone(), Sound::Stream))
+                    .get(&(share.member_id, Sound::Stream))
                     .is_some_and(|volume| volume.is_silent()),
                 image,
                 waiting: false,
+                offer: (!share.watched).then(|| call_state::share_offer(&person.name)),
             });
         }
         // A ring that nobody has picked up yet: the person we are calling.
@@ -130,6 +173,7 @@ impl CallView {
                 muted: false,
                 image: None,
                 waiting: true,
+                offer: None,
             });
         }
         tiles
@@ -406,6 +450,17 @@ impl CallView {
         };
         let tag_text = gpui::Hsla::from(rgb(0xf2f2f2));
         let tag_bg = gpui::Hsla::from(rgba(0x121212a8));
+        // The member whose share this tile is.
+        let share_of = key.strip_prefix("s:").filter(|_| tile.share);
+        let unwatched = tile.offer.is_some();
+        let offer = tile
+            .offer
+            .clone()
+            .map(|text| share_card(text, small, &theme));
+        let stop_watching = share_of
+            .filter(|_| !unwatched)
+            .map(|member_id| self.stop_watching_button(member_id.to_owned(), small, cx));
+        let watch_on_click = share_of.filter(|_| unwatched).map(str::to_owned);
         div()
             .id(gpui::SharedString::from(key.clone()))
             .relative()
@@ -446,7 +501,7 @@ impl CallView {
                         .size(px(if small { 52. } else { 104. })),
                 )
             })
-            .when(tile.image.is_none() && tile.share, |el| {
+            .when(tile.image.is_none() && tile.share && !unwatched, |el| {
                 el.child(
                     div()
                         .text_size(px(font_size::CALLOUT - 1.))
@@ -516,7 +571,13 @@ impl CallView {
                         tile.name.clone()
                     })),
             )
+            .children(offer)
+            .children(stop_watching)
             .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(member_id) = watch_on_click.clone() {
+                    this.watch_share(member_id, true, cx);
+                    return;
+                }
                 this.focus = if this.focus.as_deref() == Some(key.as_str()) {
                     None
                 } else {
@@ -535,6 +596,51 @@ impl CallView {
                     }),
                 )
             })
+            .into_any_element()
+    }
+
+    fn watch_share(&mut self, member_id: String, watch: bool, cx: &mut Context<Self>) {
+        // A share we stop watching has nothing to show large.
+        if !watch && self.focus.as_deref() == Some(format!("s:{member_id}").as_str()) {
+            self.focus = None;
+        }
+        let state = self.state.clone();
+        run_command(&state, cx, move |core| {
+            core.watch_call_screen_share(member_id, watch)
+        });
+        cx.notify();
+    }
+
+    /// "Stop watching" in the corner of a share's tile.
+    fn stop_watching_button(
+        &self,
+        member_id: String,
+        small: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(gpui::SharedString::from(format!(
+                "stop-watching-{member_id}"
+            )))
+            .absolute()
+            .top(px(if small { 6. } else { 10. }))
+            .right(px(if small { 6. } else { 10. }))
+            .h(px(if small { 22. } else { 28. }))
+            .px(px(if small { 8. } else { 10. }))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .cursor_pointer()
+            .bg(rgba(0x121212a8))
+            .hover(|el| el.bg(rgba(0x121212e0)))
+            .text_color(rgb(0xf2f2f2))
+            .text_size(px(font_size::CAPTION))
+            .font_weight(FontWeight::MEDIUM)
+            .child("Stop watching")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.watch_share(member_id.clone(), false, cx);
+            }))
             .into_any_element()
     }
 

@@ -3,6 +3,7 @@
 //! Nothing here depends on LiveKit, Matrix or GPUI, so every build of the
 //! workspace (with or without the `livekit` feature) shares these types.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// A decoded video frame in BGRA byte order (what GPUI's `RenderImage` wants).
@@ -213,6 +214,9 @@ pub struct CallSessionView {
     pub screen_sharing: bool,
     /// Whether the share carries the system sound.
     pub system_sound: SystemSoundState,
+    /// The members whose screen share we watch; everybody else's is not
+    /// received.
+    pub watching: HashSet<String>,
     /// Media is end-to-end encrypted with per-participant keys.
     pub encrypted: bool,
     pub participants: Vec<CallParticipant>,
