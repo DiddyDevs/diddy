@@ -690,6 +690,7 @@ impl Core {
         crate::space_order::watch_space_order(&client, self.inner.events.clone()).await;
         self.watch_closed_dms(&client);
         crate::soundboard_sync::watch(&client, self.inner.events.clone());
+        crate::settings_sync::watch(&client, self.inner.events.clone());
 
         // Off by default in the SDK; without it attachments show no progress.
         client.send_queue().enable_upload_progress(true);
