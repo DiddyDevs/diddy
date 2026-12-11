@@ -32,6 +32,7 @@ pub mod message_actions;
 mod message_preview;
 pub mod moderation;
 pub mod music_card;
+pub mod myinstants;
 mod notifications;
 pub mod notify_modes;
 pub mod oauth;
