@@ -27,6 +27,7 @@ use tracing::{debug, info, warn};
 
 use crate::audio::{self, Capture, Playback, PlaybackMix, Processing};
 use crate::camera;
+use crate::microphone::diagnosis::{self, MicAccess, OpenFailure, Watchdog};
 use crate::microphone::{self, MicCommand};
 use crate::model::{self, LocalFlags, SessionInputs};
 use crate::pcm;
@@ -37,7 +38,7 @@ use crate::soundboard;
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
 use crate::view::{
     AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
-    ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
+    MicProblem, ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
 };
 
 mod camera_track;
@@ -52,6 +53,9 @@ pub type EventSink = async_channel::Sender<CallEvent>;
 /// refuses anything else; in the pre-2026 format it sends this slot as Element
 /// Call's `m.call#ROOM` by itself.
 pub(crate) const SLOT_ID: &str = "m.call#room";
+/// How often the microphone is checked on: whether it still delivers, and
+/// whether the system still lets us use it.
+const MIC_CHECK_EVERY: Duration = Duration::from_secs(1);
 const APPLICATION: &str = "m.call";
 
 #[derive(Clone, Debug, Default)]
@@ -325,6 +329,7 @@ pub async fn join(
     {
         debug!("muting the published microphone failed: {err}");
     }
+    let mut mic_failure = None;
     let capture = match Capture::start(
         options.input_device.as_deref(),
         processing.clone(),
@@ -334,10 +339,7 @@ pub async fn join(
         Ok(capture) => Some(capture),
         Err(err) => {
             warn!("microphone unavailable: {err:#}");
-            notice = Some(
-                "No microphone available: you can listen and play sounds, but not speak."
-                    .to_owned(),
-            );
+            mic_failure = Some(audio::why_it_failed(&err));
             None
         }
     };
@@ -387,6 +389,9 @@ pub async fn join(
         mic_commands,
         mic_pump,
         capture,
+        mic_failure,
+        mic_access: microphone::access::current(),
+        mic_watchdog: Watchdog::new(Instant::now()),
         playback,
         volumes: HashMap::new(),
         shares: ShareWatch::default(),
@@ -422,6 +427,7 @@ fn connecting_view(room_id: &str, audio: CallAudio) -> CallSessionView {
         participants: Vec::new(),
         video: Vec::new(),
         notice: None,
+        mic_problem: None,
         missing_keys: 0,
         ping_ms: None,
     }
@@ -518,6 +524,11 @@ struct Actor {
     mic_commands: async_channel::Sender<MicCommand>,
     mic_pump: JoinHandle<()>,
     capture: Option<Capture>,
+    /// Why the microphone could not be opened, while it could not.
+    mic_failure: Option<OpenFailure>,
+    /// What the system last said about our use of it.
+    mic_access: MicAccess,
+    mic_watchdog: Watchdog,
     playback: Option<Playback>,
     /// Volumes set for us only, by (member, screen share); reapplied when the
     /// speakers change.
@@ -552,6 +563,8 @@ impl Actor {
         self.note_lingering();
         self.publish();
 
+        let mut mic_check = tokio::time::interval(MIC_CHECK_EVERY);
+        mic_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut ping_due = tokio::time::interval(ping::EVERY);
         ping_due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -590,6 +603,7 @@ impl Actor {
                     self.note_lingering();
                     self.publish();
                 }
+                _ = mic_check.tick() => self.check_microphone(),
                 _ = ping_due.tick(), if self.ping.is_none() => self.measure_ping(),
                 measured = async {
                     match self.ping.as_mut() {
@@ -644,6 +658,56 @@ impl Actor {
             }
         }
         self.finish(leaving).await;
+    }
+
+    fn mic_problem(&self) -> Option<MicProblem> {
+        diagnosis::problem(
+            self.mic_access,
+            self.mic_failure.as_ref(),
+            self.mic_watchdog.is_stuck(),
+            self.processing.failing(),
+        )
+    }
+
+    /// Opens a microphone that has gone quiet again, and notices when the
+    /// system takes it away or gives it back.
+    fn check_microphone(&mut self) {
+        let before = self.mic_problem();
+        let now = Instant::now();
+        let access = microphone::access::current();
+        let allowed_again = self.mic_access != MicAccess::Open && access == MicAccess::Open;
+        self.mic_access = access;
+        if self.capture.as_ref().is_some_and(Capture::take_delivered) {
+            self.mic_watchdog.heard(now);
+        }
+        // A stream opened while we were not allowed may stay silent for good.
+        if self.mic_watchdog.reopen_due(now) || allowed_again {
+            self.reopen_microphone();
+        }
+        if self.mic_problem() != before {
+            self.publish();
+        }
+    }
+
+    fn reopen_microphone(&mut self) {
+        info!("opening the microphone again");
+        // Release the old stream first: some systems allow only one.
+        self.capture = None;
+        match Capture::start(
+            self.input_device.as_deref(),
+            self.processing.clone(),
+            self.frames_tx.clone(),
+            true,
+        ) {
+            Ok(capture) => {
+                self.capture = Some(capture);
+                self.mic_failure = None;
+            }
+            Err(err) => {
+                debug!("the microphone still does not open: {err:#}");
+                self.mic_failure = Some(audio::why_it_failed(&err));
+            }
+        }
     }
 
     /// Asks the connection for the round trip to the call server, without
@@ -785,17 +849,18 @@ impl Actor {
             Ok(capture) => {
                 self.capture = Some(capture);
                 self.input_device = id;
-                if self
-                    .notice
-                    .as_deref()
-                    .is_some_and(|n| n.contains("microphone"))
-                {
-                    self.notice = None;
-                }
+                self.mic_failure = None;
+                self.mic_watchdog = Watchdog::new(Instant::now());
                 Ok(())
             }
             Err(err) => {
-                self.capture = open(self.input_device.as_deref(), true).ok();
+                match open(self.input_device.as_deref(), true) {
+                    Ok(capture) => {
+                        self.capture = Some(capture);
+                        self.mic_failure = None;
+                    }
+                    Err(old) => self.mic_failure = Some(audio::why_it_failed(&old)),
+                }
                 Err(err)
             }
         }
@@ -1190,6 +1255,7 @@ impl Actor {
             encrypted: self.encrypted,
         });
         view.camera_on = self.camera.is_some();
+        view.mic_problem = self.mic_problem();
         view.system_sound = if self.system_sound.is_some() {
             SystemSoundState::Sharing
         } else if let Some(error) = &self.system_sound_error {

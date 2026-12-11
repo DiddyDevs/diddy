@@ -187,6 +187,23 @@ pub struct ClipAudio {
     pub local_volume: u8,
 }
 
+/// Why the call's microphone does not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicProblem {
+    /// Windows' privacy settings keep desktop apps away from it.
+    Blocked,
+    /// Diddy was refused the permission.
+    Denied,
+    /// It is there but does not open, or delivers nothing: another app holds
+    /// it, or its driver fails.
+    Busy,
+    /// No microphone is connected.
+    Missing,
+    /// The noise filter and echo canceller keep failing; the plain
+    /// microphone is sent.
+    Processing,
+}
+
 /// The system sound of our own screen share.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SystemSoundState {
@@ -221,8 +238,10 @@ pub struct CallSessionView {
     pub encrypted: bool,
     pub participants: Vec<CallParticipant>,
     pub video: Vec<VideoStream>,
-    /// A non-fatal problem worth telling the user about (no microphone, ...).
+    /// A non-fatal problem worth telling the user about (no speakers, ...).
     pub notice: Option<String>,
+    /// Why our microphone does not work.
+    pub mic_problem: Option<MicProblem>,
     /// In an encrypted call, how many of the others we cannot hear or see
     /// because their key has not arrived.
     pub missing_keys: usize,

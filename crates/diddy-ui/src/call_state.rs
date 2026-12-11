@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use diddy_core::{
     CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallSessionView, CallStatus,
-    IncomingCall, IncomingCallKind, SystemSoundState,
+    IncomingCall, IncomingCallKind, MicProblem, SystemSoundState,
 };
 
 use crate::audio::AppSound;
@@ -419,6 +419,32 @@ pub fn leave_label(status: &CallStatus) -> &'static str {
     }
 }
 
+/// The hint above the call bar about a microphone that does not work.
+pub fn mic_problem_text(problem: MicProblem) -> &'static str {
+    match problem {
+        MicProblem::Blocked => "Windows blocks the microphone for desktop apps",
+        MicProblem::Denied => "Diddy may not use the microphone",
+        MicProblem::Busy => "The microphone does not open. Another app may be using it",
+        MicProblem::Missing => "No microphone found",
+        MicProblem::Processing => "Audio processing stopped: plain microphone, no noise filter",
+    }
+}
+
+/// The system's page where the microphone can be allowed, for the problems it
+/// solves. `os` as in `std::env::consts::OS`; Linux has no such page.
+pub fn mic_settings_url(problem: MicProblem, os: &str) -> Option<&'static str> {
+    if !matches!(problem, MicProblem::Blocked | MicProblem::Denied) {
+        return None;
+    }
+    match os {
+        "windows" => Some("ms-settings:privacy-microphone"),
+        "macos" => {
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        }
+        _ => None,
+    }
+}
+
 /// The line above the bar about the sound of our screen share, and whether it
 /// is a warning.
 pub fn system_sound_line(sound: &SystemSoundState) -> Option<(String, bool)> {
@@ -726,6 +752,7 @@ mod tests {
             participants: Vec::new(),
             video: Vec::new(),
             notice: None,
+            mic_problem: None,
             missing_keys: 0,
             ping_ms: None,
         }
@@ -1043,6 +1070,47 @@ mod tests {
         assert_eq!(switch_sound(deaf, on), Some(AppSound::Undeafen));
         assert_eq!(switch_sound(deaf, muted), Some(AppSound::Undeafen));
         assert_eq!(switch_sound(on, on), None);
+    }
+
+    #[test]
+    fn each_microphone_problem_has_the_previous_clients_words() {
+        for (problem, text) in [
+            (
+                MicProblem::Blocked,
+                "Windows blocks the microphone for desktop apps",
+            ),
+            (MicProblem::Denied, "Diddy may not use the microphone"),
+            (
+                MicProblem::Busy,
+                "The microphone does not open. Another app may be using it",
+            ),
+            (MicProblem::Missing, "No microphone found"),
+        ] {
+            assert_eq!(mic_problem_text(problem), text);
+        }
+        assert!(mic_problem_text(MicProblem::Processing).starts_with("Audio processing stopped"));
+    }
+
+    #[test]
+    fn the_privacy_settings_are_offered_where_they_help() {
+        for problem in [MicProblem::Blocked, MicProblem::Denied] {
+            assert_eq!(
+                mic_settings_url(problem, "windows"),
+                Some("ms-settings:privacy-microphone")
+            );
+            assert!(
+                mic_settings_url(problem, "macos")
+                    .is_some_and(|url| url.ends_with("Privacy_Microphone"))
+            );
+            assert_eq!(mic_settings_url(problem, "linux"), None);
+        }
+        for problem in [
+            MicProblem::Busy,
+            MicProblem::Missing,
+            MicProblem::Processing,
+        ] {
+            assert_eq!(mic_settings_url(problem, "windows"), None);
+        }
     }
 
     #[test]

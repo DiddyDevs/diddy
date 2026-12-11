@@ -1867,6 +1867,7 @@ dependencies = [
  "matrix-rtc-transport",
  "matrix-sdk",
  "objc2 0.6.5",
+ "objc2-av-foundation",
  "objc2-foundation 0.3.2",
  "pkg-config",
  "pulseaudio",
@@ -1875,6 +1876,7 @@ dependencies = [
  "tracing",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-registry",
 ]
 
 [[package]]

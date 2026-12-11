@@ -1,8 +1,8 @@
 //! The control bar under the stage and the menus that open from it
 //! (`CallControls` and `Controls.tsx` of the previous client).
 
-use diddy_core::CallSessionView;
 use diddy_core::settings::CallDeviceKind;
+use diddy_core::{CallSessionView, MicProblem};
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{Anchor, AnyElement, ClickEvent, Div, FontWeight, Stateful, div, px};
@@ -350,7 +350,45 @@ impl CallView {
                 ))
                 .child(div().min_w_0().child(text))
         };
+        // A problem that went away is told again if it comes back.
+        if session.mic_problem.is_none() {
+            self.dismissed_mic_problem = None;
+        }
+        let mic_hint = session
+            .mic_problem
+            .filter(|problem| self.dismissed_mic_problem != Some(*problem))
+            .map(|problem| {
+                let action = |id: &'static str, label: &'static str| {
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .px(px(8.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .text_color(theme.primary)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .hover(|el| el.bg(theme.list_hover))
+                        .child(label)
+                };
+                let settings = call_state::mic_settings_url(problem, std::env::consts::OS);
+                toast(
+                    call_state::mic_problem_text(problem).into(),
+                    problem != MicProblem::Processing,
+                )
+                .children(settings.map(|url| {
+                    action("mic-settings", "Open settings")
+                        .on_click(move |_, _, cx| cx.open_url(url))
+                }))
+                .child(
+                    action("mic-ok", "OK").on_click(cx.listener(move |this, _, _, cx| {
+                        this.dismissed_mic_problem = Some(problem);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element()
+            });
         let toasts = [
+            mic_hint,
             call_state::system_sound_line(&session.system_sound)
                 .map(|(line, warning)| toast(line.into(), warning).into_any_element()),
             self.notice.clone().map(|notice| {

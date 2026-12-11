@@ -8,9 +8,9 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-# The workspace forbids `unsafe`. Recording the system sound on macOS and Windows has no safe
-# API, so this crate denies it instead and the two modules that need it opt in
-# (src/system_audio/core_audio.rs and wasapi.rs). Everything else is as in the workspace.
+# The workspace forbids `unsafe`. Some system APIs have no safe form, so this crate denies it
+# instead and only the modules that need it opt in (src/microphone/access.rs on macOS,
+# src/system_audio/core_audio.rs and wasapi.rs). Everything else is as in the workspace.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -36,12 +36,14 @@ livekit = [
     "dep:async-channel",
     "dep:camera",
     "dep:image",
-    "dep:pulseaudio",
     "dep:libc",
     "dep:objc2",
+    "dep:objc2-av-foundation",
     "dep:objc2-foundation",
+    "dep:pulseaudio",
     "dep:windows",
     "dep:windows-core",
+    "dep:windows-registry",
 ]
 
 [dependencies]
@@ -80,14 +82,16 @@ image = { version = "0.25", default-features = false, features = ["jpeg"], optio
 # PipeWire speaks it too (pipewire-pulse).
 pulseaudio = { version = "0.3.2", optional = true }
 
-# The Core Audio process tap, for sharing the system sound. The versions cpal and GPUI use.
 [target.'cfg(target_os = "macos")'.dependencies]
+# The Core Audio process tap, for sharing the system sound. The versions cpal and GPUI use.
 libc = { version = "0.2", optional = true }
 objc2 = { version = "0.6", optional = true }
+# Whether the system lets us use the microphone. The version camera-rs uses.
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSObject", "NSProcessInfo", "NSString", "NSValue"], optional = true }
 
-# WASAPI process loopback, for sharing the system sound.
 [target.'cfg(target_os = "windows")'.dependencies]
+# WASAPI process loopback, for sharing the system sound.
 windows = { version = "0.62", features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
@@ -101,3 +105,5 @@ windows = { version = "0.62", features = [
 ], optional = true }
 # `#[implement]` expands to paths of this crate.
 windows-core = { version = "0.62", optional = true }
+# The same for Windows' privacy switches, which live in the registry.
+windows-registry = { version = "0.6", optional = true }

@@ -10,7 +10,8 @@ use std::time::Duration;
 use diddy_core::UserRef;
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{
-    CAMERA_CAPTURE_AVAILABLE, CallAudio, CallStatus, FrameSlot, VideoSource, VideoStream,
+    CAMERA_CAPTURE_AVAILABLE, CallAudio, CallStatus, FrameSlot, MicProblem, VideoSource,
+    VideoStream,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Pixels, Point, RenderImage, SharedString, Window, div};
@@ -213,6 +214,8 @@ pub struct CallView {
     pub(super) all_members: bool,
     /// The last message of a planned feature, above the bar.
     pub(super) notice: Option<SharedString>,
+    /// The microphone problem the user has said "OK" to.
+    pub(super) dismissed_mic_problem: Option<MicProblem>,
     /// The right-click menu of a person on the stage: where it was opened,
     /// who, their call member ID and whether it was opened on their screen
     /// share's tile.
@@ -260,6 +263,7 @@ impl CallView {
             stream: stream_view::StreamView::new(cx.focus_handle()),
             all_members: false,
             notice: None,
+            dismissed_mic_problem: None,
             user_menu: None,
             volumes: HashMap::new(),
         }

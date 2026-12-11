@@ -119,6 +119,7 @@ mod tests {
             participants,
             video: Vec::new(),
             notice: None,
+            mic_problem: None,
             missing_keys: 0,
             ping_ms: None,
         }
