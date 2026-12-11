@@ -1000,6 +1000,33 @@ impl AppState {
         cx.notify();
     }
 
+    /// The name of the room on screen, for the window title: none while a
+    /// page covers it. A room without a name goes by its ID.
+    pub fn shown_room_name(&self) -> Option<&str> {
+        if self.page.is_some() {
+            return None;
+        }
+        let room = self.selected_room()?;
+        Some(if room.name.trim().is_empty() {
+            room.id.as_str()
+        } else {
+            room.name.as_str()
+        })
+    }
+
+    /// The name of the space selected in the rail, for the window title.
+    pub fn selected_space_name(&self) -> Option<&str> {
+        let RailSelection::Space(id) = &self.rail else {
+            return None;
+        };
+        let space = self.spaces.iter().find(|space| &space.id == id)?;
+        Some(if space.name.trim().is_empty() {
+            space.id.as_str()
+        } else {
+            space.name.as_str()
+        })
+    }
+
     /// Unread of every account, the ones in the background included, for
     /// the window title, tray and dock badge.
     pub fn unread_total(&self) -> u64 {

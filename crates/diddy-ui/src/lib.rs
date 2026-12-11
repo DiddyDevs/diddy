@@ -145,7 +145,7 @@ fn leave_call_on_quit(cx: &mut App) {
 }
 
 pub fn open_main_window(cx: &mut App) {
-    let title = desktop::window_title(AppState::global(cx).read(cx).unread_total());
+    let title = desktop::current_window_title(cx);
     let options = WindowOptions {
         window_bounds: Some(window_bounds::initial(cx)),
         window_min_size: Some(window_bounds::min_size()),

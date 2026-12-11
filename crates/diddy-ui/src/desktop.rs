@@ -128,12 +128,34 @@ pub(crate) fn unread_total(rooms: &[RoomSummary]) -> u64 {
     })
 }
 
-pub(crate) fn window_title(unread: u64) -> String {
-    if unread == 0 {
-        "Diddy".into()
-    } else {
-        format!("({unread}) Diddy")
+/// The window title: "Diddy", the open room and the selected space in front
+/// of it with "Dynamic Page Title" ("Lounge – Friends – Diddy", as in the
+/// previous client), and the unread count first ("(6) Diddy"). Empty names are
+/// left out.
+pub(crate) fn window_title(unread: u64, room: Option<&str>, space: Option<&str>) -> String {
+    let mut title = [room, space]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .chain(["Diddy"])
+        .collect::<Vec<_>>()
+        .join(" – ");
+    if unread > 0 {
+        title = format!("({unread}) {title}");
     }
+    title
+}
+
+/// The window title for how things are now; see [`window_title`].
+pub(crate) fn current_window_title(cx: &App) -> String {
+    let state = AppState::global(cx).read(cx);
+    let (room, space) = if crate::settings::current(cx).dynamic_page_title {
+        (state.shown_room_name(), state.selected_space_name())
+    } else {
+        (None, None)
+    };
+    window_title(state.unread_total(), room, space)
 }
 
 #[cfg(test)]
@@ -190,7 +212,22 @@ mod tests {
 
     #[test]
     fn title_only_shows_nonzero_count() {
-        assert_eq!(window_title(0), "Diddy");
-        assert_eq!(window_title(6), "(6) Diddy");
+        assert_eq!(window_title(0, None, None), "Diddy");
+        assert_eq!(window_title(6, None, None), "(6) Diddy");
+    }
+
+    #[test]
+    fn dynamic_titles_name_the_room_then_the_space() {
+        assert_eq!(
+            window_title(0, Some("Lounge"), Some("Friends")),
+            "Lounge – Friends – Diddy"
+        );
+        assert_eq!(window_title(0, Some("Lounge"), None), "Lounge – Diddy");
+        assert_eq!(window_title(0, None, Some("Friends")), "Friends – Diddy");
+        assert_eq!(
+            window_title(3, Some("Lounge"), Some("Friends")),
+            "(3) Lounge – Friends – Diddy"
+        );
+        assert_eq!(window_title(0, Some(" "), Some("")), "Diddy");
     }
 }
