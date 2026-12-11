@@ -91,8 +91,8 @@ pub use media_message::{
     format_size, image_blurhash, kind_for_mime, kind_label, media_summary,
 };
 pub use membership::{
-    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
-    MemberSummary, NewRoom, RoomMembers, alias_local_part,
+    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole, MemberSort,
+    MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,

@@ -311,7 +311,10 @@ impl Workspace {
                         },
                     ));
                 }
-                for member in members.iter().filter(|member| !member.invited) {
+                for member in members
+                    .iter()
+                    .filter(|member| member.membership == diddy_core::Membership::Joined)
+                {
                     let name = member.name().to_owned();
                     let Some(rank) = rank(&[&name, &member.user_id], &query.text) else {
                         continue;
