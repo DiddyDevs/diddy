@@ -151,6 +151,8 @@ pub struct TimelineView {
     filter: TimelineFilter,
     /// The "Message Spacing" setting.
     spacing: diddy_core::settings::MessageSpacing,
+    /// The "Message Layout" setting.
+    layout: diddy_core::settings::MessageLayout,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -180,13 +182,16 @@ impl TimelineView {
         let handled_target = state.read(cx).event_target.as_ref().map_or(0, |t| t.seq);
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
             let filter = TimelineFilter::from_settings(&crate::settings::current(cx));
-            let spacing = crate::settings::current(cx).message_spacing;
-            let spacing_changed = std::mem::replace(&mut this.spacing, spacing) != spacing;
+            let settings = crate::settings::current(cx);
+            let spacing_changed = std::mem::replace(&mut this.spacing, settings.message_spacing)
+                != settings.message_spacing;
+            let layout_changed = std::mem::replace(&mut this.layout, settings.message_layout)
+                != settings.message_layout;
             if std::mem::replace(&mut this.filter, filter) != filter {
                 this.list.reset(this.items.len());
                 this.refresh_runs();
                 cx.notify();
-            } else if spacing_changed {
+            } else if spacing_changed || layout_changed {
                 this.list.remeasure();
                 cx.notify();
             }
@@ -240,6 +245,7 @@ impl TimelineView {
             joining_old_room: false,
             filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
             spacing: crate::settings::current(cx).message_spacing,
+            layout: crate::settings::current(cx).message_layout,
         }
     }
 
@@ -1279,8 +1285,54 @@ impl TimelineView {
 
         let sending = event.send_state == SendState::Sending;
         let time = model::local_message_time_label(event.timestamp_ms);
+        let shape = model::row_layout(self.layout, group_start);
+        let header_time = || {
+            div()
+                .id(ElementId::named_usize("header-time", ix))
+                .flex_none()
+                .text_size(px(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
+                .tooltip({
+                    let full = SharedString::from(model::local_full_time_label(event.timestamp_ms));
+                    move |_, cx| Tooltip::text(full.clone(), cx)
+                })
+                .child(model::local_header_time_label(event.timestamp_ms))
+        };
 
-        let gutter = if group_start {
+        let gutter = if !shape.avatar_column {
+            // Compact: the time and the name in a column before the text;
+            // follow-up messages show their time there while hovered.
+            let column = div()
+                .w(px(model::COMPACT_COLUMN))
+                .flex_none()
+                .mr(px(8.))
+                .h(px(22.));
+            if group_start {
+                column.child(
+                    h_flex()
+                        .size_full()
+                        .gap(px(8.))
+                        .justify_between()
+                        .child(header_time())
+                        .child(div().min_w_0().truncate().child(sender::sender_name(
+                            ElementId::named_usize("sender", ix),
+                            &event.sender,
+                            &self.senders,
+                            cx,
+                        ))),
+                )
+            } else {
+                column
+                    .pt(px(1.))
+                    .text_size(px(font_size::CAPTION2))
+                    .text_color(theme.muted_foreground)
+                    .invisible()
+                    .group_hover(SharedString::from(format!("message-{ix}")), |style| {
+                        style.visible()
+                    })
+                    .child(time)
+            }
+        } else if group_start {
             div().w(GUTTER).flex_none().pt(px(2.)).child(
                 actions::sender_link(
                     ElementId::named_usize("sender-avatar", ix),
@@ -1312,10 +1364,11 @@ impl TimelineView {
                 .child(time)
         };
 
-        let header = group_start.then(|| {
+        let header = shape.header_above.then(|| {
             h_flex()
                 .gap(px(8.))
                 .h(px(22.))
+                .when(shape.header_spread, |header| header.justify_between())
                 .child(
                     div()
                         .min_w_0()
@@ -1327,20 +1380,7 @@ impl TimelineView {
                             cx,
                         )),
                 )
-                .child(
-                    div()
-                        .id(ElementId::named_usize("header-time", ix))
-                        .flex_none()
-                        .text_size(px(font_size::CAPTION))
-                        .text_color(theme.muted_foreground)
-                        .tooltip({
-                            let full = SharedString::from(model::local_full_time_label(
-                                event.timestamp_ms,
-                            ));
-                            move |_, cx| Tooltip::text(full.clone(), cx)
-                        })
-                        .child(model::local_header_time_label(event.timestamp_ms)),
-                )
+                .child(header_time())
         });
 
         let failed = match &event.send_state {
@@ -1394,7 +1434,13 @@ impl TimelineView {
             .as_ref()
             .filter(|_| group_start)
             .map(|reply| {
-                actions::reply_quote(ix, reply, GUTTER, AVATAR_SIZE, &self.senders, &handler, cx)
+                let indent = px(model::body_indent(self.layout, f32::from(GUTTER)));
+                let avatar = if shape.avatar_column {
+                    AVATAR_SIZE
+                } else {
+                    px(0.)
+                };
+                actions::reply_quote(ix, reply, indent, avatar, &self.senders, &handler, cx)
             });
         let chips = actions::reaction_chips(
             ix,
@@ -1470,29 +1516,33 @@ impl TimelineView {
                         .flex_1()
                         .min_w_0()
                         .children(header)
-                        .child(match (editor, &event.card, &event.content) {
-                            (Some(editor), _, _) => editor,
-                            (None, Some(card), _) => message_cards::render(
-                                &card_key(ix, event),
-                                card,
-                                self.room_id.as_deref(),
-                                IMAGE_MAX.0,
-                                cx,
-                            ),
-                            (None, None, EventContent::Poll(poll)) => PollCard {
-                                id: ElementId::named_usize("poll", ix),
-                                poll,
-                                me: self.state.read(cx).own_user_id(),
-                                can_vote: available.react,
-                                failed: event
-                                    .event_id
-                                    .as_ref()
-                                    .is_some_and(|id| self.failed_votes.contains(id)),
-                            }
-                            .render(&theme, handler.clone()),
-                            (None, _, _) => render_content(event, rich.zip(mentions), cx),
-                        })
-                        .children(link_cards)
+                        .child(bubble(
+                            shape,
+                            &theme,
+                            match (editor, &event.card, &event.content) {
+                                (Some(editor), _, _) => editor,
+                                (None, Some(card), _) => message_cards::render(
+                                    &card_key(ix, event),
+                                    card,
+                                    self.room_id.as_deref(),
+                                    IMAGE_MAX.0,
+                                    cx,
+                                ),
+                                (None, None, EventContent::Poll(poll)) => PollCard {
+                                    id: ElementId::named_usize("poll", ix),
+                                    poll,
+                                    me: self.state.read(cx).own_user_id(),
+                                    can_vote: available.react,
+                                    failed: event
+                                        .event_id
+                                        .as_ref()
+                                        .is_some_and(|id| self.failed_votes.contains(id)),
+                                }
+                                .render(&theme, handler.clone()),
+                                (None, _, _) => render_content(event, rich.zip(mentions), cx),
+                            },
+                            link_cards,
+                        ))
                         .children(chips)
                         .children(thread)
                         .children(actions),
@@ -1526,6 +1576,35 @@ impl TimelineView {
             .child(row)
             .into_any_element()
     }
+}
+
+/// The body of a message, with its link cards: as it is, or in the Bubble
+/// layout inside a bubble as wide as its text, as in the previous client.
+fn bubble(
+    shape: model::RowLayout,
+    theme: &crate::theme::Theme,
+    body: AnyElement,
+    link_cards: Option<AnyElement>,
+) -> AnyElement {
+    if !shape.bubble {
+        return v_flex().child(body).children(link_cards).into_any_element();
+    }
+    h_flex()
+        .w_full()
+        .child(
+            v_flex()
+                .min_w_0()
+                .max_w(px(800.))
+                .px(px(12.))
+                .py(px(7.))
+                .rounded(radius::CARD)
+                .when(shape.bubble_points, |bubble| bubble.rounded_tl(px(0.)))
+                .bg(theme.surface_variant)
+                .text_color(theme.surface_variant_on)
+                .child(body)
+                .children(link_cards),
+        )
+        .into_any_element()
 }
 
 /// The newest event the server knows, to point the read receipt at.

@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
-use diddy_core::settings::MessageSpacing;
+use diddy_core::settings::{MessageLayout, MessageSpacing};
 use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef};
 
 /// Messages of one sender closer together than this share a header.
@@ -164,6 +164,66 @@ pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> b
 /// message's own padding. Never negative.
 pub fn group_gap(default_gap: f32, spacing: MessageSpacing) -> f32 {
     (default_gap + spacing.pixels() - MessageSpacing::default().pixels()).max(0.)
+}
+
+/// Width of the Compact layout's column with the time and the name, which
+/// takes the avatar's place (the previous client's 170 px).
+pub const COMPACT_COLUMN: f32 = 170.;
+
+/// How a message row is put together for the "Message Layout" setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLayout {
+    /// The avatar column (Modern and Bubble). Compact has the time-and-name
+    /// column instead.
+    pub avatar_column: bool,
+    /// The name and time above the body, on a group's first message.
+    pub header_above: bool,
+    /// The name at the start of the header and the time at its end (Bubble);
+    /// otherwise the time follows the name.
+    pub header_spread: bool,
+    /// The body in a bubble.
+    pub bubble: bool,
+    /// The bubble's top-left corner squared off, pointing at the avatar
+    /// beside the group's first message.
+    pub bubble_points: bool,
+}
+
+/// The parts of a message row: Modern has the avatar and the name above the
+/// text, Compact the time and name in a column before it, Bubble the avatar
+/// and the text in a bubble, as in the previous client.
+pub fn row_layout(layout: MessageLayout, group_start: bool) -> RowLayout {
+    match layout {
+        MessageLayout::Modern => RowLayout {
+            avatar_column: true,
+            header_above: group_start,
+            header_spread: false,
+            bubble: false,
+            bubble_points: false,
+        },
+        MessageLayout::Compact => RowLayout {
+            avatar_column: false,
+            header_above: false,
+            header_spread: false,
+            bubble: false,
+            bubble_points: false,
+        },
+        MessageLayout::Bubble => RowLayout {
+            avatar_column: true,
+            header_above: group_start,
+            header_spread: true,
+            bubble: true,
+            bubble_points: group_start,
+        },
+    }
+}
+
+/// Where a message's text starts, from the row's left padding: after the
+/// avatar column, or after Compact's column and the 8 px beside it.
+pub fn body_indent(layout: MessageLayout, avatar_gutter: f32) -> f32 {
+    match layout {
+        MessageLayout::Compact => COMPACT_COLUMN + 8.,
+        MessageLayout::Modern | MessageLayout::Bubble => avatar_gutter,
+    }
 }
 
 /// Whether the event at `ix` starts a group, i.e. shows avatar and name.
@@ -519,6 +579,33 @@ impl TypingNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_message_layout_has_its_parts() {
+        let modern = row_layout(MessageLayout::Modern, true);
+        assert!(modern.avatar_column && modern.header_above && !modern.bubble);
+        assert!(!modern.header_spread);
+        assert!(!row_layout(MessageLayout::Modern, false).header_above);
+
+        let compact = row_layout(MessageLayout::Compact, true);
+        assert!(!compact.avatar_column && !compact.header_above && !compact.bubble);
+
+        let bubble = row_layout(MessageLayout::Bubble, true);
+        assert!(bubble.avatar_column && bubble.header_above && bubble.header_spread);
+        assert!(bubble.bubble && bubble.bubble_points);
+        let follow_up = row_layout(MessageLayout::Bubble, false);
+        assert!(follow_up.bubble && !follow_up.bubble_points && !follow_up.header_above);
+    }
+
+    #[test]
+    fn compact_text_starts_after_its_column() {
+        assert_eq!(body_indent(MessageLayout::Modern, 54.), 54.);
+        assert_eq!(body_indent(MessageLayout::Bubble, 54.), 54.);
+        assert_eq!(
+            body_indent(MessageLayout::Compact, 54.),
+            COMPACT_COLUMN + 8.
+        );
+    }
 
     #[test]
     fn message_spacing_moves_the_gap_above_a_group() {
