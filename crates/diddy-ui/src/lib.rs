@@ -15,6 +15,7 @@ pub mod icons;
 mod idle;
 mod images;
 pub mod inbox_model;
+pub mod jump_to_time_model;
 mod licenses;
 mod link_cache;
 mod link_card_model;

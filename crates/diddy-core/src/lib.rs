@@ -22,6 +22,7 @@ pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
 mod invite_details;
+pub mod jump_to_time;
 pub mod key_export;
 mod keychain;
 pub mod link_preview;
