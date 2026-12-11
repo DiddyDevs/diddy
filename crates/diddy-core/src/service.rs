@@ -59,6 +59,8 @@ pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
 mod senders;
 
+mod slash;
+pub use slash::{RedactReport, RoomAvatar};
 mod scheduled;
 pub use scheduled::{RoutePreview, ScheduleOutcome, ScheduleRequest};
 mod thread_unread;
@@ -417,7 +419,7 @@ impl Core {
             }
             let room = match client.get_dm_room(&user_id) {
                 Some(room) => room,
-                None => membership::create_dm(&client, user_id, encrypted).await?,
+                None => membership::create_dm(&client, vec![user_id], encrypted).await?,
             };
             // The room list only refreshes on the next sync; the UI wants to
             // select the room right away.
