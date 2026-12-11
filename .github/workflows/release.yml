@@ -58,10 +58,23 @@ on:
 # Nightlies and previews queue behind each other so two runs never build the same version or
 # publish out of order; stable (tag push or dispatch) has its own group so a nightly never
 # blocks it. Running publishers are never cancelled, and `queue: max` keeps every pending run
-# (the default keeps one and cancels the older). Queued automatic checks are harmless: the
-# gate is evaluated once the run starts.
+# (the default keeps one and cancels the older).
+#
+# Automatic runs whose plan job is skipped anyway (PAUSE_NIGHTLY, or a CI run that did not pass
+# on a push to main: the same conditions as `plan`'s `if`) get a group of their own and finish
+# at once, instead of waiting behind an hour-long build to do nothing.
 concurrency:
-  group: release-${{ (github.event_name == 'push' || inputs.channel == 'stable') && 'stable' || 'prerelease' }}
+  group: >-
+    release-${{
+      (github.event_name == 'push' || inputs.channel == 'stable') && 'stable' ||
+      ((github.event_name == 'schedule' || github.event_name == 'workflow_run') &&
+       (vars.PAUSE_NIGHTLY == 'true' ||
+        (github.event_name == 'workflow_run' &&
+         (github.event.workflow_run.event != 'push' ||
+          github.event.workflow_run.conclusion != 'success')))) &&
+        format('skipped-{0}', github.run_id) ||
+      'prerelease'
+    }}
   cancel-in-progress: false
   queue: max
 
@@ -247,7 +260,7 @@ jobs:
         run: |
           missing=0
           for pattern in '*_amd64.deb' '*.x86_64.rpm' '*-x86_64.AppImage' '*-x86_64.flatpak' \
-            '*-macos-universal.dmg' '*-windows-x64-setup.exe' 'THIRD_PARTY_NOTICES.md'; do
+            '*-macos-arm64.dmg' '*-windows-x64-setup.exe' 'THIRD_PARTY_NOTICES.md'; do
             if ! compgen -G "$pattern" > /dev/null; then
               echo "::error::No $pattern among the build artifacts."
               missing=1
@@ -285,7 +298,7 @@ jobs:
             cat > notes.md <<EOF
           ### Installers
 
-          \`.dmg\` (macOS, universal), \`-setup.exe\` (Windows), \`.deb\`, \`.rpm\`, \`.AppImage\` and
+          \`.dmg\` (macOS, Apple silicon), \`-setup.exe\` (Windows), \`.deb\`, \`.rpm\`, \`.AppImage\` and
           \`.flatpak\` (Linux, x86_64). Checksums are in \`SHA256SUMS\`.
 
           The installers are not code-signed. macOS: open Diddy once, then System Settings →
