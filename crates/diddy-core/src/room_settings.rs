@@ -4,9 +4,11 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
 use matrix_sdk::ruma::{
     RoomId, UInt, UserId,
     api::client::{room::Visibility, state::get_state_event_for_key},
+    api::error::ErrorKind,
     events::{
         StateEventType,
         room::{
@@ -18,6 +20,7 @@ use matrix_sdk::ruma::{
     },
 };
 use matrix_sdk::{Client, Room, RoomState};
+use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
 
@@ -27,7 +30,11 @@ use crate::call_permissions::{
 use crate::events::CoreEvent;
 use crate::media_message::{check_upload_size, guess_mime};
 use crate::room_address::{AddressChange, PublishedAddresses, change_published};
+use crate::room_permissions::{NewRole, Permission, RoomRoles, with_permissions, with_role};
+use crate::senders::{POWER_LEVEL_TAGS_EVENT, creators};
 use crate::service::{Core, CoreFuture};
+
+const POWER_LEVELS_EVENT: &str = "m.room.power_levels";
 
 /// Something about a room that needs permission to change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,10 +50,14 @@ pub enum RoomSetting {
     Calls,
     /// Whether the server's public room directory lists the room.
     Directory,
+    /// The power levels themselves.
+    Permissions,
+    /// The names and colours of the power levels.
+    Roles,
 }
 
 impl RoomSetting {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Name,
         Self::Topic,
         Self::Avatar,
@@ -56,6 +67,8 @@ impl RoomSetting {
         Self::HistoryVisibility,
         Self::Calls,
         Self::Directory,
+        Self::Permissions,
+        Self::Roles,
     ];
 
     /// The state event a change sends, which is what power levels govern.
@@ -70,7 +83,8 @@ impl RoomSetting {
             Self::Encryption => StateEventType::RoomEncryption,
             Self::JoinRule => StateEventType::RoomJoinRules,
             Self::HistoryVisibility => StateEventType::RoomHistoryVisibility,
-            Self::Calls => StateEventType::RoomPowerLevels,
+            Self::Calls | Self::Permissions => StateEventType::RoomPowerLevels,
+            Self::Roles => StateEventType::from(POWER_LEVEL_TAGS_EVENT),
         }
     }
 
@@ -86,6 +100,8 @@ impl RoomSetting {
             Self::HistoryVisibility => "change who can read the history",
             Self::Calls => "change who can call",
             Self::Directory => "change the directory listing",
+            Self::Permissions => "change permissions",
+            Self::Roles => "edit power levels",
         }
     }
 }
@@ -250,6 +266,9 @@ pub struct RoomSettings {
     pub history: HistorySetting,
     /// Whether members without any special level can start and join calls.
     pub everybody_may_call: bool,
+    /// The power levels and their names, for the "Permissions" page.
+    /// Boxed to keep the events that carry the settings small.
+    pub roles: Box<RoomRoles>,
     pub access: SettingsAccess,
 }
 
@@ -272,6 +291,10 @@ pub enum RoomChange {
     EverybodyMayCall(bool),
     /// List the room in the server's public directory, or take it out.
     Directory(bool),
+    /// New levels for some permissions, written in one go.
+    Permissions(Vec<(Permission, i64)>),
+    /// Names a power level.
+    AddRole(NewRole),
 }
 
 impl RoomChange {
@@ -286,6 +309,8 @@ impl RoomChange {
             Self::History(_) => RoomSetting::HistoryVisibility,
             Self::EverybodyMayCall(_) => RoomSetting::Calls,
             Self::Directory(_) => RoomSetting::Directory,
+            Self::Permissions(_) => RoomSetting::Permissions,
+            Self::AddRole(_) => RoomSetting::Roles,
         }
     }
 }
@@ -321,6 +346,76 @@ fn read_avatar(path: &Path, max_size: Option<u64>) -> Result<Avatar> {
     Ok(Avatar { mime, bytes, info })
 }
 
+/// The content of a state event with an empty key as the store has it;
+/// `Null` if there is none.
+async fn state_content(room: &Room, event_type: &str) -> Value {
+    let event = room
+        .get_state_event(StateEventType::from(event_type), "")
+        .await
+        .ok()
+        .flatten();
+    let mut event: Value = match event {
+        Some(RawAnySyncOrStrippedState::Sync(raw)) => {
+            raw.deserialize_as_unchecked().unwrap_or_default()
+        }
+        Some(RawAnySyncOrStrippedState::Stripped(raw)) => {
+            raw.deserialize_as_unchecked().unwrap_or_default()
+        }
+        None => Value::Null,
+    };
+    event["content"].take()
+}
+
+/// The same, asked from the server, so a change that has not synced yet is
+/// not overwritten.
+async fn server_content(client: &Client, room: &Room, event_type: &str) -> Result<Value> {
+    let request = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::from(event_type),
+        String::new(),
+    );
+    match client.send(request).await {
+        Ok(response) => {
+            let content = response.into_content();
+            Ok(serde_json::from_str(content.json().get())?)
+        }
+        Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(Value::Null),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// The creators who are above every power level (room version 12 on).
+async fn founders(room: &Room) -> Vec<String> {
+    let create = room
+        .get_state_event(StateEventType::RoomCreate, "")
+        .await
+        .ok()
+        .flatten();
+    let create: Value = match create {
+        Some(RawAnySyncOrStrippedState::Sync(raw)) => {
+            raw.deserialize_as_unchecked().unwrap_or_default()
+        }
+        Some(RawAnySyncOrStrippedState::Stripped(raw)) => {
+            raw.deserialize_as_unchecked().unwrap_or_default()
+        }
+        None => Value::Null,
+    };
+    let mut founders: Vec<String> = creators(&create).into_iter().collect();
+    founders.sort();
+    founders
+}
+
+async fn load_roles(room: &Room) -> RoomRoles {
+    let levels = state_content(room, POWER_LEVELS_EVENT).await;
+    let tags = state_content(room, POWER_LEVEL_TAGS_EVENT).await;
+    RoomRoles::new(
+        levels,
+        &tags,
+        founders(room).await,
+        room.own_user_id().as_str(),
+    )
+}
+
 async fn load(room: &Room) -> RoomSettings {
     let display_name = match room.display_name().await {
         Ok(name) => name.to_string(),
@@ -351,6 +446,7 @@ async fn load(room: &Room) -> RoomSettings {
         listable: can_list_in_directory(room.join_rule().as_ref()),
         history: HistorySetting::from_sdk(&room.history_visibility_or_default()),
         everybody_may_call: everybody_may_call(&levels),
+        roles: Box::new(load_roles(room).await),
         access: settings_access(&levels, room.own_user_id()),
     }
 }
@@ -393,6 +489,43 @@ async fn set_everybody_may_call(client: &Client, room: &Room, allow: bool) -> Re
     }
     apply_level_changes(&mut content, &changes);
     room.send_state_event_raw("m.room.power_levels", "", content)
+        .await
+        .context(failed)?;
+    Ok(())
+}
+
+/// Writes new levels for some permissions in one state event.
+async fn set_permissions(
+    client: &Client,
+    room: &Room,
+    changes: &[(Permission, i64)],
+) -> Result<()> {
+    let failed = "The change was not saved.";
+    let content = server_content(client, room, POWER_LEVELS_EVENT)
+        .await
+        .context(failed)?;
+    // Writing levels where there are none would take away the creator's.
+    if !content.is_object() {
+        bail!("The room's power levels could not be read.");
+    }
+    let me = room.own_user_id().as_str();
+    let own_level =
+        RoomRoles::new(content.clone(), &Value::Null, founders(room).await, me).own_level;
+    let next = with_permissions(&content, changes, own_level).map_err(anyhow::Error::msg)?;
+    if next != content {
+        room.send_state_event_raw(POWER_LEVELS_EVENT, "", next)
+            .await
+            .context(failed)?;
+    }
+    Ok(())
+}
+
+async fn add_role(client: &Client, room: &Room, role: &NewRole) -> Result<()> {
+    let failed = "The role was not saved.";
+    let tags = server_content(client, room, POWER_LEVEL_TAGS_EVENT)
+        .await
+        .context(failed)?;
+    room.send_state_event_raw(POWER_LEVEL_TAGS_EVENT, "", with_role(&tags, role))
         .await
         .context(failed)?;
     Ok(())
@@ -519,6 +652,12 @@ impl Core {
                         .await
                         .context(failed)?;
                 }
+                RoomChange::Permissions(changes) => {
+                    set_permissions(&client, &room, &changes).await?;
+                }
+                RoomChange::AddRole(role) => {
+                    add_role(&client, &room, &role).await?;
+                }
             }
             Ok(())
         })
@@ -583,6 +722,8 @@ mod tests {
                 RoomSetting::HistoryVisibility,
                 RoomSetting::Calls,
                 RoomSetting::Directory,
+                RoomSetting::Permissions,
+                RoomSetting::Roles,
             ]
         );
         assert_eq!(
