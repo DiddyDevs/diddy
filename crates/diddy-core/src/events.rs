@@ -51,6 +51,8 @@ pub enum SyncState {
 pub struct RoomSummary {
     pub id: String,
     pub name: String,
+    /// A direct chat: listed in `m.direct` with at most two people in it
+    /// (see [`crate::direct::is_direct_chat`]).
     pub is_direct: bool,
     pub unread_notifications: u64,
     pub unread_highlights: u64,
