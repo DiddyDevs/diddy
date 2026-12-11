@@ -5,6 +5,7 @@ use std::sync::{
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use matrix_sdk::ruma::api::client::profile::get_profile;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::{
     OwnedUserId, UserId,
@@ -459,7 +460,24 @@ impl Core {
             }
             let room = match client.get_dm_room(&user_id) {
                 Some(room) => room,
-                None => membership::create_dm(&client, vec![user_id], encrypted).await?,
+                None => {
+                    // Invite only people who exist (#425).
+                    let lookup = client
+                        .send(get_profile::v3::Request::new(user_id.clone()))
+                        .await;
+                    let kind = lookup
+                        .as_ref()
+                        .err()
+                        .and_then(|err| err.client_api_error_kind());
+                    if let Some(message) = crate::direct::unknown_user_error(kind, user_id.as_str())
+                    {
+                        bail!(message);
+                    }
+                    if let Err(err) = &lookup {
+                        warn!(%user_id, "profile lookup before creating a chat failed: {err:#}");
+                    }
+                    membership::create_dm(&client, vec![user_id], encrypted).await?
+                }
             };
             // The room list only refreshes on the next sync; the UI wants to
             // select the room right away.
