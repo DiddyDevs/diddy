@@ -1,0 +1,364 @@
+//! Rules of the profile editor's page (Settings → Profile), as the previous
+//! client's `editorLayout.ts` and `profilePreview.ts`: its tabs, which of
+//! them hold unsaved changes, one or two columns for the width the page has,
+//! and which preview fits a tab.
+
+use diddy_core::profile_layout::CardLayoutSettings;
+use diddy_core::{Presence, UserProfile};
+
+use crate::profile_model::{ProfileForm, profile_update};
+
+/// The tabs of the editor, in their order on the strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorTab {
+    Identity,
+    Card,
+    Avatar,
+    About,
+    Layout,
+}
+
+impl EditorTab {
+    pub const ALL: [EditorTab; 5] = [
+        EditorTab::Identity,
+        EditorTab::Card,
+        EditorTab::Avatar,
+        EditorTab::About,
+        EditorTab::Layout,
+    ];
+
+    /// The word on the tab strip.
+    pub fn label(self) -> &'static str {
+        match self {
+            EditorTab::Identity => "Identity",
+            EditorTab::Card => "Card",
+            EditorTab::Avatar => "Avatar",
+            EditorTab::About => "About",
+            EditorTab::Layout => "Layout",
+        }
+    }
+
+    /// The fields of `form` that this tab edits, put onto `base`.
+    fn take(self, base: &mut ProfileForm, form: &ProfileForm) {
+        match self {
+            EditorTab::Identity => {
+                base.name.clone_from(&form.name);
+                base.pronouns.clone_from(&form.pronouns);
+                base.color.clone_from(&form.color);
+                base.style = form.style.clone();
+            }
+            EditorTab::Card => base.banner = form.banner.clone(),
+            EditorTab::Avatar => base.avatar = form.avatar.clone(),
+            EditorTab::About => {
+                base.bio.clone_from(&form.bio);
+                base.links.clone_from(&form.links);
+                base.shown_badges.clone_from(&form.shown_badges);
+            }
+            EditorTab::Layout => base.layout = form.layout.clone(),
+        }
+    }
+}
+
+/// The tabs whose fields in `form` differ from the `stored` profile, by the
+/// same rules as saving: a field that saving would not change (a link with a
+/// space after it, an emptied colour that was empty) is no change. A field
+/// that cannot be saved as typed counts as a change, so the tab with the
+/// mistake is marked.
+pub fn changed_tabs(stored: &UserProfile, form: &ProfileForm) -> Vec<EditorTab> {
+    EditorTab::ALL
+        .into_iter()
+        .filter(|tab| {
+            let mut only = ProfileForm::from_profile(stored);
+            tab.take(&mut only, form);
+            !matches!(profile_update(stored, &only, Presence::Online), Ok(None))
+        })
+        .collect()
+}
+
+/// Which card the preview column draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreviewTarget {
+    /// The popover next to a clicked name.
+    #[default]
+    Card,
+    /// The large profile window.
+    Window,
+}
+
+impl PreviewTarget {
+    pub const ALL: [PreviewTarget; 2] = [PreviewTarget::Card, PreviewTarget::Window];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PreviewTarget::Card => "Card",
+            PreviewTarget::Window => "Big profile",
+        }
+    }
+}
+
+/// The preview that fits a tab when it is opened; `None` keeps the one the
+/// user picked. Only the card shows the banner, bio and links as edited.
+pub fn preview_target_for_tab(tab: EditorTab) -> Option<PreviewTarget> {
+    match tab {
+        EditorTab::Card | EditorTab::About => Some(PreviewTarget::Card),
+        _ => None,
+    }
+}
+
+/// The preview that shows a change on the Layout tab: the big profile for
+/// its own options, the card for the card's layout; `None` when the change
+/// shows in both (look, modules).
+pub fn preview_target_for_layout_change(
+    before: &CardLayoutSettings,
+    after: &CardLayoutSettings,
+) -> Option<PreviewTarget> {
+    if before.big != after.big {
+        Some(PreviewTarget::Window)
+    } else if before.layout != after.layout {
+        Some(PreviewTarget::Card)
+    } else {
+        None
+    }
+}
+
+/// Width of the preview column (px).
+pub const PREVIEW_COLUMN: f32 = 380.;
+/// Narrowest the editor column may get next to the preview (px).
+pub const EDITOR_MIN: f32 = 480.;
+/// Gap between the editor and the preview column (px).
+pub const COLUMN_GAP: f32 = 24.;
+/// Below this page width labels go above their controls (px).
+pub const COMPACT_BELOW: f32 = 560.;
+/// How far the width has to move past a threshold before the layout flips
+/// back: a flip changes the height and so the scrollbar and the width.
+pub const LAYOUT_HYSTERESIS: f32 = 32.;
+
+/// How the page is laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditorLayout {
+    /// Editor and preview side by side; else the preview above the editor.
+    pub two_columns: bool,
+    /// Labels above controls, a two-row tab strip and less padding.
+    pub compact: bool,
+}
+
+/// The layout for a page `width` in px; the wide layout while it is unknown.
+pub fn editor_layout(width: f32) -> EditorLayout {
+    if !width.is_finite() || width <= 0. {
+        return EditorLayout {
+            two_columns: true,
+            compact: false,
+        };
+    }
+    EditorLayout {
+        two_columns: width >= EDITOR_MIN + COLUMN_GAP + PREVIEW_COLUMN,
+        compact: width < COMPACT_BELOW,
+    }
+}
+
+/// Like [`editor_layout`], but the columns that are shown stay until the
+/// width is clearly past the threshold, so a width that jitters around it
+/// does not flip them back and forth.
+pub fn sticky_editor_layout(width: f32, previous: Option<EditorLayout>) -> EditorLayout {
+    let next = editor_layout(width);
+    let Some(previous) = previous else {
+        return next;
+    };
+    if next.two_columns == previous.two_columns {
+        return next;
+    }
+    let past = if previous.two_columns {
+        width + LAYOUT_HYSTERESIS
+    } else {
+        width - LAYOUT_HYSTERESIS
+    };
+    if editor_layout(past).two_columns == previous.two_columns {
+        EditorLayout {
+            two_columns: previous.two_columns,
+            ..next
+        }
+    } else {
+        next
+    }
+}
+
+/// The tabs in rows: one row, or rows of three when the page is compact.
+pub fn tab_rows(compact: bool) -> Vec<Vec<EditorTab>> {
+    if compact {
+        EditorTab::ALL
+            .chunks(3)
+            .map(<[EditorTab]>::to_vec)
+            .collect()
+    } else {
+        vec![EditorTab::ALL.to_vec()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use diddy_core::{DiddyProfile, ImageUpload};
+
+    use super::*;
+    use crate::profile_model::PictureEdit;
+
+    fn stored() -> UserProfile {
+        let mut diddy = DiddyProfile::default();
+        diddy.set_bio("Hello");
+        UserProfile {
+            user_id: "@alice:example.org".into(),
+            display_name: Some("Alice".into()),
+            avatar_url: Some("mxc://example.org/a".into()),
+            matrix_loaded: true,
+            diddy: Some(diddy),
+            badges: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_untouched_form_changes_no_tab() {
+        let stored = stored();
+        let form = ProfileForm::from_profile(&stored);
+        assert!(changed_tabs(&stored, &form).is_empty());
+    }
+
+    #[test]
+    fn each_field_marks_its_own_tab() {
+        let stored = stored();
+        let cases: [(fn(&mut ProfileForm), EditorTab); 9] = [
+            (|f| f.name = "Alicia".into(), EditorTab::Identity),
+            (|f| f.pronouns = "she/her".into(), EditorTab::Identity),
+            (|f| f.color = "#e5517c".into(), EditorTab::Identity),
+            (|f| f.style.bold = true, EditorTab::Identity),
+            (
+                |f| {
+                    f.banner = PictureEdit::Replace(ImageUpload {
+                        mime: "image/png".into(),
+                        data: vec![1],
+                    })
+                },
+                EditorTab::Card,
+            ),
+            (|f| f.avatar = PictureEdit::Remove, EditorTab::Avatar),
+            (|f| f.bio = "Bye".into(), EditorTab::About),
+            (
+                |f| f.links = vec!["https://github.com/alice".into()],
+                EditorTab::About,
+            ),
+            (|f| f.layout.calm = true, EditorTab::Layout),
+        ];
+        for (change, tab) in cases {
+            let mut form = ProfileForm::from_profile(&stored);
+            change(&mut form);
+            assert_eq!(changed_tabs(&stored, &form), vec![tab], "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn what_saving_ignores_is_no_change() {
+        let stored = stored();
+        let mut form = ProfileForm::from_profile(&stored);
+        // The empty row under the links and spaces around the bio.
+        form.links.push(String::new());
+        form.bio = " Hello ".into();
+        // Removing a banner that is not there.
+        form.banner = PictureEdit::Remove;
+        assert!(changed_tabs(&stored, &form).is_empty());
+    }
+
+    #[test]
+    fn a_mistake_marks_its_tab() {
+        let stored = stored();
+        let mut form = ProfileForm::from_profile(&stored);
+        form.color = "red".into();
+        form.links = vec!["not a link".into()];
+        assert_eq!(
+            changed_tabs(&stored, &form),
+            vec![EditorTab::Identity, EditorTab::About]
+        );
+    }
+
+    #[test]
+    fn the_card_preview_fits_the_card_and_about_tabs() {
+        assert_eq!(
+            preview_target_for_tab(EditorTab::Card),
+            Some(PreviewTarget::Card)
+        );
+        assert_eq!(
+            preview_target_for_tab(EditorTab::About),
+            Some(PreviewTarget::Card)
+        );
+        assert_eq!(preview_target_for_tab(EditorTab::Layout), None);
+        assert_eq!(preview_target_for_tab(EditorTab::Identity), None);
+    }
+
+    #[test]
+    fn a_layout_change_shows_where_it_applies() {
+        use diddy_core::profile_layout::{CardLayout, CardTheme};
+        let before = CardLayoutSettings::default();
+        let mut big = before.clone();
+        big.big.large_avatar = !big.big.large_avatar;
+        assert_eq!(
+            preview_target_for_layout_change(&before, &big),
+            Some(PreviewTarget::Window)
+        );
+        let mut tile = before.clone();
+        tile.layout = if before.layout == CardLayout::Compact {
+            CardLayout::Expanded
+        } else {
+            CardLayout::Compact
+        };
+        assert_eq!(
+            preview_target_for_layout_change(&before, &tile),
+            Some(PreviewTarget::Card)
+        );
+        let mut look = before.clone();
+        look.theme = CardTheme::Dark;
+        look.calm = !look.calm;
+        assert_eq!(preview_target_for_layout_change(&before, &look), None);
+        assert_eq!(preview_target_for_layout_change(&before, &before), None);
+    }
+
+    #[test]
+    fn two_columns_need_room_for_the_editor_and_the_preview() {
+        let both = EDITOR_MIN + COLUMN_GAP + PREVIEW_COLUMN;
+        assert!(editor_layout(both).two_columns);
+        assert!(!editor_layout(both - 1.).two_columns);
+        assert!(!editor_layout(both - 1.).compact);
+        assert!(editor_layout(COMPACT_BELOW - 1.).compact);
+        // Not measured yet.
+        assert_eq!(
+            editor_layout(0.),
+            EditorLayout {
+                two_columns: true,
+                compact: false
+            }
+        );
+        assert!(editor_layout(f32::NAN).two_columns);
+    }
+
+    #[test]
+    fn the_columns_do_not_flip_on_a_jittering_width() {
+        let both = EDITOR_MIN + COLUMN_GAP + PREVIEW_COLUMN;
+        let two = editor_layout(both + 100.);
+        let one = editor_layout(both - 100.);
+        // Just below the threshold, two columns stay.
+        assert!(sticky_editor_layout(both - 10., Some(two)).two_columns);
+        // Clearly below, they go.
+        assert!(!sticky_editor_layout(both - LAYOUT_HYSTERESIS - 1., Some(two)).two_columns);
+        // Just above, one column stays; clearly above, two come back.
+        assert!(!sticky_editor_layout(both + 10., Some(one)).two_columns);
+        assert!(sticky_editor_layout(both + LAYOUT_HYSTERESIS, Some(one)).two_columns);
+        // Compact follows the width at once.
+        assert!(sticky_editor_layout(COMPACT_BELOW - 1., Some(two)).compact);
+        assert_eq!(sticky_editor_layout(both, None), editor_layout(both));
+    }
+
+    #[test]
+    fn the_tabs_wrap_into_rows_of_three_when_compact() {
+        assert_eq!(tab_rows(false), vec![EditorTab::ALL.to_vec()]);
+        let rows = tab_rows(true);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].len(), 3);
+        assert_eq!(rows.concat(), EditorTab::ALL.to_vec());
+    }
+}
