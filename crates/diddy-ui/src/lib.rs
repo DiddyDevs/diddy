@@ -18,6 +18,8 @@ pub mod inbox_model;
 mod licenses;
 mod link_cache;
 mod link_card_model;
+#[cfg(target_os = "linux")]
+mod linux_notifications;
 pub mod list_menu;
 pub mod lobby_model;
 mod media_cache;
@@ -53,6 +55,7 @@ mod toast_model;
 mod track_player;
 pub mod views;
 mod window_bounds;
+mod withdraw_model;
 
 use std::path::PathBuf;
 

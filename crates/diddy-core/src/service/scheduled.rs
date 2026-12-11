@@ -540,6 +540,8 @@ impl Core {
                     self.emit(CoreEvent::Notification {
                         room_id: record.room_id.clone(),
                         event_id: String::new(),
+                        thread_root: None,
+                        sent_ts_ms: 0,
                         title: "Scheduled message sent late".to_owned(),
                         body: format!(
                             "{room_name}: it was due earlier, but Diddy was not running."
@@ -553,6 +555,8 @@ impl Core {
                     self.emit(CoreEvent::Notification {
                         room_id: record.room_id.clone(),
                         event_id: String::new(),
+                        thread_root: None,
+                        sent_ts_ms: 0,
                         title: "Scheduled message not sent".to_owned(),
                         body: format!("{room_name}: {err}"),
                         is_highlight: false,

@@ -10,6 +10,34 @@ pub enum SessionState {
     LoggedIn { user_id: String, device_id: String },
 }
 
+/// What shows that the user has seen messages of a room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadMark {
+    /// A read receipt of their own.
+    Receipt {
+        event_id: String,
+        thread: ReadThread,
+        /// When it was sent, if the server says.
+        ts_ms: Option<u64>,
+    },
+    /// A message they wrote.
+    Reply {
+        /// The thread it is in; `None` for the main timeline.
+        thread_root: Option<String>,
+        ts_ms: u64,
+    },
+}
+
+/// The part of a room a read receipt is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadThread {
+    /// An unthreaded receipt: everything up to its event.
+    All,
+    Main,
+    /// The thread with this root.
+    Thread(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncState {
     Idle,
@@ -110,10 +138,20 @@ pub enum CoreEvent {
     /// A live message that matched the user's Matrix push rules.
     Notification {
         room_id: String,
+        /// Empty for a notice of Diddy's own, which is about no message.
         event_id: String,
+        /// The thread the message is in; `None` for the main timeline.
+        thread_root: Option<String>,
+        /// When the message was sent, milliseconds since the epoch.
+        sent_ts_ms: u64,
         title: String,
         body: String,
         is_highlight: bool,
+    },
+    /// The user has seen messages of a room, here or on another device.
+    Seen {
+        room_id: String,
+        mark: ReadMark,
     },
     UpdateAvailable {
         version: String,

@@ -23,6 +23,7 @@ use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::search_model::SearchScope;
 use crate::toast_model::{self, TOAST_DURATION, Toast};
 use crate::views::update_banner::Updates;
+use crate::withdraw_model::{self, About, Notified};
 
 /// A page shown in place of the selected room.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +119,9 @@ pub struct AppState {
     pub toasts: Vec<Toast>,
     /// The pointer is on the toast stack: no toast closes meanwhile.
     toasts_hovered: bool,
+    /// What the notifications that were shown are about, of all accounts,
+    /// to take them back once read or answered.
+    notified: Notified,
     next_toast_stamp: u64,
     idle: IdleTracker,
     pub(crate) updates: Updates,
@@ -285,6 +289,7 @@ impl AppState {
             window_focused: false,
             toasts: Vec::new(),
             toasts_hovered: false,
+            notified: Notified::default(),
             next_toast_stamp: 0,
             idle: IdleTracker::new(idle::idle_after(), Instant::now()),
             updates: Updates::default(),
@@ -636,7 +641,15 @@ impl AppState {
                 account.session = session;
                 self.sync_ringing(cx);
             }
-            CoreEvent::Rooms(rooms) => account.rooms = rooms,
+            CoreEvent::Rooms(rooms) => {
+                for room_id in withdraw_model::newly_read(&account.rooms, &rooms) {
+                    let tag = desktop::notification_tag(&account.account_id(), room_id);
+                    if self.notified.take_read(&tag) {
+                        desktop::withdraw_notification(&tag, cx);
+                    }
+                }
+                account.rooms = rooms;
+            }
             CoreEvent::Invites(invites) => {
                 let new = new_invite_count(&account.invites, &invites);
                 if account.invites_loaded && new > 0 && account.alerts_allowed() {
@@ -665,26 +678,46 @@ impl AppState {
             CoreEvent::IncomingCall(call) => {
                 if !account.session_expired && account.core.notifications_allowed_in(&call.room_id)
                 {
-                    announce_incoming_call(&account.account_id(), Some(account.label()), &call, cx);
+                    let account_id = account.account_id();
+                    announce_incoming_call(&account_id, Some(account.label()), &call, cx);
+                    let tag = desktop::notification_tag(&account_id, &call.room_id);
+                    self.notified.note(tag, About::Call);
                 }
                 account.calls.add_incoming(call);
                 self.sync_ringing(cx);
             }
             CoreEvent::IncomingCallEnded { room_id } => {
                 account.calls.end_incoming(&room_id);
+                let tag = desktop::notification_tag(&account.account_id(), &room_id);
+                if self.notified.take_ended_call(&tag) {
+                    desktop::withdraw_notification(&tag, cx);
+                }
                 self.sync_ringing(cx);
             }
             CoreEvent::Notification {
                 room_id,
+                event_id,
+                thread_root,
+                sent_ts_ms,
                 title,
                 body,
                 is_highlight,
-                ..
             } => {
                 if !account.session_expired && account.core.notifications_allowed_in(&room_id) {
+                    let account_id = account.account_id();
+                    let tag = desktop::notification_tag(&account_id, &room_id);
+                    self.notified
+                        .note_message(tag, event_id, thread_root, sent_ts_ms);
                     let title = desktop::naming_account(&title, account.label());
-                    desktop::show_notification(&account.account_id(), room_id, title, body, cx);
+                    desktop::show_notification(&account_id, room_id, title, body, cx);
                     play_message_sound(is_highlight, cx);
+                }
+                return;
+            }
+            CoreEvent::Seen { room_id, mark } => {
+                let tag = desktop::notification_tag(&account.account_id(), &room_id);
+                if self.notified.take_seen(&tag, &mark) {
+                    desktop::withdraw_notification(&tag, cx);
                 }
                 return;
             }
@@ -1197,11 +1230,29 @@ impl AppState {
         }
     }
 
-    fn announce_incoming_call(&self, call: &IncomingCall, cx: &App) {
+    fn announce_incoming_call(&mut self, call: &IncomingCall, cx: &App) {
         if self.session_expired || !self.core.notifications_allowed_in(&call.room_id) {
             return;
         }
-        announce_incoming_call(&self.core.account_id(), None, call, cx);
+        let account_id = self.core.account_id();
+        announce_incoming_call(&account_id, None, call, cx);
+        let tag = desktop::notification_tag(&account_id, &call.room_id);
+        self.notified.note(tag, About::Call);
+    }
+
+    /// Takes back the notification of a room of the account on screen, and
+    /// its toast, if `done` says the user is done with it.
+    fn withdraw_message(
+        &mut self,
+        room_id: &str,
+        done: impl FnOnce(&mut Notified, &str) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let tag = desktop::notification_tag(&self.core.account_id(), room_id);
+        if done(&mut self.notified, &tag) {
+            desktop::withdraw_notification(&tag, cx);
+            self.dismiss_toast(room_id, cx);
+        }
     }
 
     fn update_focused_room(&self) {
@@ -1358,7 +1409,14 @@ impl AppState {
                     self.selected_room = None;
                     self.update_focused_room();
                 }
+                let read: Vec<String> = withdraw_model::newly_read(&self.rooms, &rooms)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
                 self.rooms = rooms;
+                for room_id in read {
+                    self.withdraw_message(&room_id, Notified::take_read, cx);
+                }
                 self.request_dm_presence(cx);
             }
             CoreEvent::SessionExpired => {
@@ -1400,16 +1458,26 @@ impl AppState {
             }
             CoreEvent::IncomingCallEnded { room_id } => {
                 self.calls.end_incoming(&room_id);
+                // A call is only ever announced by the system.
+                let tag = desktop::notification_tag(&self.core.account_id(), &room_id);
+                if self.notified.take_ended_call(&tag) {
+                    desktop::withdraw_notification(&tag, cx);
+                }
                 self.sync_ringing(cx);
             }
             CoreEvent::Notification {
                 room_id,
+                event_id,
+                thread_root,
+                sent_ts_ms,
                 title,
                 body,
                 is_highlight,
-                ..
             } => {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
+                    let tag = desktop::notification_tag(&self.core.account_id(), &room_id);
+                    self.notified
+                        .note_message(tag, event_id, thread_root, sent_ts_ms);
                     if self.window_focused {
                         // Looking at the app: a card inside it, not the system's.
                         self.push_toast(
@@ -1434,6 +1502,10 @@ impl AppState {
                     }
                     play_message_sound(is_highlight, cx);
                 }
+                return;
+            }
+            CoreEvent::Seen { room_id, mark } => {
+                self.withdraw_message(&room_id, |notified, tag| notified.take_seen(tag, &mark), cx);
                 return;
             }
             CoreEvent::UpdateAvailable {
