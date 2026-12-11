@@ -97,6 +97,15 @@ impl CallUiState {
             self.joining = None;
         }
         if let Some(message) = error {
+            // The core has taken its "connecting" session back by now, even
+            // if that news has not reached us yet.
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.room_id == room_id && s.status == CallStatus::Connecting)
+            {
+                self.session = None;
+            }
             self.fail(room_id, message);
         }
     }
@@ -190,6 +199,12 @@ impl CallUiState {
                 Vec::new()
             }
             CallEvent::Session(session) => {
+                if session
+                    .as_ref()
+                    .is_some_and(|new| self.is_stale_connecting(new))
+                {
+                    return Vec::new();
+                }
                 let sounds = session_sounds(self.session.as_ref(), session.as_ref());
                 if session.as_ref().is_some_and(|new| {
                     self.session
@@ -206,6 +221,17 @@ impl CallUiState {
                 sounds
             }
         }
+    }
+
+    /// A "connecting" session of a join that has already failed. The core
+    /// reports it on another path than the join's answer, so it can arrive
+    /// after the failure, and taking it in would hide the error behind an
+    /// endless "connecting" (#424). Every join starts with `start_join`, so
+    /// a new join of the room is never taken for a stale one.
+    fn is_stale_connecting(&self, session: &CallSessionView) -> bool {
+        session.status == CallStatus::Connecting
+            && !self.joining(&session.room_id)
+            && self.error_in(&session.room_id).is_some()
     }
 
     /// Whether we are ringing somebody, so the ringback should be playing.
@@ -885,6 +911,51 @@ mod tests {
     }
 
     #[test]
+    fn a_late_connecting_session_does_not_hide_a_failed_join() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        // The join's answer comes before the core's own events.
+        state.join_finished("!a:x", Some("no call service".into()));
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        state.apply(CallEvent::Session(None));
+        assert_eq!(state.error_in("!a:x"), Some("no call service"));
+        assert!(state.session.is_none());
+        assert!(state.shows_call_view("!a:x"));
+    }
+
+    #[test]
+    fn a_failed_join_drops_its_connecting_session() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        // The core's "no session" overtook its "connecting" one.
+        state.apply(CallEvent::Session(None));
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        state.join_finished("!a:x", Some("no call service".into()));
+        assert!(state.session.is_none(), "no endless connecting");
+        assert_eq!(state.error_in("!a:x"), Some("no call service"));
+    }
+
+    #[test]
+    fn a_new_join_after_a_failure_connects() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        state.join_finished("!a:x", Some("no call service".into()));
+        state.start_join("!a:x");
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        assert!(state.session.is_some());
+        assert_eq!(state.error_in("!a:x"), None);
+    }
+
+    #[test]
     fn an_older_join_does_not_end_a_newer_one() {
         let mut state = CallUiState::default();
         state.start_join("!a:x");
@@ -994,9 +1065,10 @@ mod tests {
     fn a_new_session_clears_an_old_error() {
         let mut state = CallUiState::default();
         state.fail("!a:x", "failed".into());
+        // A bare "connecting" one is the leftover of the failed join.
         state.apply(CallEvent::Session(Some(session(
             "!a:x",
-            CallStatus::Connecting,
+            CallStatus::Ringing,
         ))));
         assert_eq!(state.error_in("!a:x"), None);
     }
