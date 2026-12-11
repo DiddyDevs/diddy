@@ -144,6 +144,13 @@ impl Workspace {
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
+        // A key let go of while another window has focus never arrives.
+        cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active() {
+                crate::push_to_talk::window_deactivated(cx);
+            }
+        })
+        .detach();
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.stop_typing_outside_selected_room(cx);
             this.sync_message_room(window, cx);
@@ -1058,6 +1065,17 @@ impl Render for Workspace {
             .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_workspace_key_down))
+            // Push to talk hears its key wherever the focus is, and lets it
+            // through.
+            .capture_key_down(|event, window, cx| {
+                let typing = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("TextInput"));
+                crate::push_to_talk::key_down(event, typing, cx);
+            })
+            .capture_key_up(|event, _, cx| crate::push_to_talk::key_up(event, cx))
+            .on_modifiers_changed(|event, _, cx| crate::push_to_talk::modifiers_changed(event, cx))
             .children(notices)
             .child(
                 h_flex()

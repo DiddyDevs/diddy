@@ -25,6 +25,8 @@ pub mod message_model;
 pub mod name_style_model;
 pub mod profile_card_model;
 pub mod profile_model;
+mod push_to_talk;
+mod push_to_talk_model;
 pub mod rail;
 pub mod rich_text;
 mod saved_store;
@@ -112,6 +114,7 @@ pub fn init(
     cx.set_global(state::GlobalAppState(state));
     desktop::init(cx);
     idle::init(cx);
+    push_to_talk::init(cx);
     leave_call_on_quit(cx);
 }
 

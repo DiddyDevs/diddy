@@ -133,7 +133,8 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx
     });
     let core = state.read(cx).core().clone();
     let audio = CallAudio {
-        muted: !prefs.microphone,
+        // Push to talk opens the microphone only while its key is held.
+        muted: !prefs.microphone || crate::push_to_talk::starts_closed(cx),
         deafened: !prefs.sound,
     };
     let future = core.join_call(room_id.clone(), audio);
