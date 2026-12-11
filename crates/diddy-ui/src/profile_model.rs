@@ -943,7 +943,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn customised() -> UserProfile {
         let mut diddy = DiddyProfile::default();
         diddy.set_name_color(Some("#e5517c"));
