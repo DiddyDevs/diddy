@@ -215,6 +215,7 @@ pub enum VerificationStage {
     Cancelled {
         reason: String,
         by_us: bool,
+        kind: CancelKind,
     },
 }
 
@@ -222,6 +223,50 @@ impl VerificationStage {
     /// No further updates will arrive.
     pub fn is_finished(&self) -> bool {
         matches!(self, Self::Done | Self::Cancelled { .. })
+    }
+
+    /// An ending the user needs no dialog for: they cancelled or declined
+    /// themselves, or another of their sessions took the request. Mismatches
+    /// and timeouts are never quiet, even when this side sent the cancel.
+    pub fn is_quiet_end(&self) -> bool {
+        match self {
+            Self::Cancelled { kind, by_us, .. } => match kind {
+                CancelKind::User => *by_us,
+                CancelKind::AcceptedElsewhere => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Why a verification flow ended early, in the terms the UI explains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelKind {
+    /// Someone pressed Cancel or Decline.
+    User,
+    /// Nobody answered in time.
+    Timeout,
+    /// The emojis or numbers did not match.
+    Mismatch,
+    /// The keys or the user did not match what was expected.
+    KeyMismatch,
+    /// Another session of the account accepted the request.
+    AcceptedElsewhere,
+    /// Anything else, such as an unsupported method.
+    Other,
+}
+
+impl From<&CancelCode> for CancelKind {
+    fn from(code: &CancelCode) -> Self {
+        match code {
+            CancelCode::User => Self::User,
+            CancelCode::Timeout => Self::Timeout,
+            CancelCode::MismatchedSas => Self::Mismatch,
+            CancelCode::KeyMismatch | CancelCode::UserMismatch => Self::KeyMismatch,
+            CancelCode::Accepted => Self::AcceptedElsewhere,
+            _ => Self::Other,
+        }
     }
 }
 
@@ -286,30 +331,38 @@ pub fn is_request_fresh(sent_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(sent_ms) <= REQUEST_TIMEOUT_MS
 }
 
-/// Human-readable explanation of why a flow ended.
-pub fn cancel_message(code: &CancelCode, fallback: &str) -> String {
-    match code {
-        CancelCode::User => "The verification was cancelled.".to_owned(),
-        CancelCode::Timeout => "The verification timed out.".to_owned(),
-        CancelCode::MismatchedSas => {
-            "The emojis did not match. Someone may be trying to intercept the verification, so \
-             only try again if you are sure."
-                .to_owned()
+/// Human-readable explanation of why a flow ended. `fallback` is the
+/// reason the SDK or the other side gave, used for unusual codes.
+pub fn cancel_message(kind: CancelKind, by_us: bool, fallback: &str) -> String {
+    match kind {
+        CancelKind::User if by_us => "You cancelled the verification.".to_owned(),
+        CancelKind::User => "The verification was cancelled on the other device.".to_owned(),
+        CancelKind::Timeout => "Nobody answered in time. Make sure the other device is online \
+                                and has Diddy or Element open, then try again."
+            .to_owned(),
+        CancelKind::Mismatch => "This session stays unverified. If the emojis really were \
+                                 different, someone may be trying to intercept your messages: \
+                                 only try again if you are sure both devices are yours."
+            .to_owned(),
+        CancelKind::KeyMismatch => "The devices could not confirm each other's keys, so the \
+                                    verification was stopped. This session stays unverified."
+            .to_owned(),
+        CancelKind::AcceptedElsewhere => {
+            "Another session already accepted this request.".to_owned()
         }
-        CancelCode::KeyMismatch | CancelCode::UserMismatch => {
-            "The keys did not match, so the verification was stopped.".to_owned()
-        }
-        CancelCode::Accepted => "Another session already accepted this request.".to_owned(),
-        _ if fallback.is_empty() => "The verification was cancelled.".to_owned(),
-        _ => format!("The verification failed: {fallback}."),
+        CancelKind::Other if fallback.is_empty() => "The verification was cancelled.".to_owned(),
+        CancelKind::Other => format!("The verification failed: {fallback}."),
     }
 }
 
 /// [`cancel_message`] for matrix-sdk's cancel info.
 pub fn cancelled_stage(info: &CancelInfo) -> VerificationStage {
+    let kind = CancelKind::from(info.cancel_code());
+    let by_us = info.cancelled_by_us();
     VerificationStage::Cancelled {
-        reason: cancel_message(info.cancel_code(), info.reason()),
-        by_us: info.cancelled_by_us(),
+        reason: cancel_message(kind, by_us, info.reason()),
+        by_us,
+        kind,
     }
 }
 
@@ -522,33 +575,83 @@ mod tests {
     }
 
     #[test]
-    fn cancel_messages() {
-        assert!(cancel_message(&CancelCode::User, "").contains("cancelled"));
-        assert!(cancel_message(&CancelCode::Timeout, "").contains("timed out"));
-        assert!(cancel_message(&CancelCode::MismatchedSas, "").contains("did not match"));
-        assert!(cancel_message(&CancelCode::Accepted, "").contains("Another session"));
+    fn cancel_codes_map_to_kinds() {
+        assert_eq!(CancelKind::from(&CancelCode::User), CancelKind::User);
+        assert_eq!(CancelKind::from(&CancelCode::Timeout), CancelKind::Timeout);
         assert_eq!(
-            cancel_message(&CancelCode::UnknownMethod, "Unknown method"),
+            CancelKind::from(&CancelCode::MismatchedSas),
+            CancelKind::Mismatch
+        );
+        assert_eq!(
+            CancelKind::from(&CancelCode::KeyMismatch),
+            CancelKind::KeyMismatch
+        );
+        assert_eq!(
+            CancelKind::from(&CancelCode::UserMismatch),
+            CancelKind::KeyMismatch
+        );
+        assert_eq!(
+            CancelKind::from(&CancelCode::Accepted),
+            CancelKind::AcceptedElsewhere
+        );
+        assert_eq!(
+            CancelKind::from(&CancelCode::UnknownMethod),
+            CancelKind::Other
+        );
+    }
+
+    #[test]
+    fn cancel_messages() {
+        assert_eq!(
+            cancel_message(CancelKind::User, true, ""),
+            "You cancelled the verification."
+        );
+        assert!(cancel_message(CancelKind::User, false, "").contains("other device"));
+        assert!(cancel_message(CancelKind::Timeout, true, "").contains("in time"));
+        assert!(cancel_message(CancelKind::Mismatch, true, "").contains("stays unverified"));
+        assert!(cancel_message(CancelKind::KeyMismatch, false, "").contains("keys"));
+        assert!(
+            cancel_message(CancelKind::AcceptedElsewhere, false, "").contains("Another session")
+        );
+        assert_eq!(
+            cancel_message(CancelKind::Other, false, "Unknown method"),
             "The verification failed: Unknown method."
         );
         assert_eq!(
-            cancel_message(&CancelCode::UnknownMethod, ""),
+            cancel_message(CancelKind::Other, false, ""),
             "The verification was cancelled."
         );
+    }
+
+    fn cancelled(kind: CancelKind, by_us: bool) -> VerificationStage {
+        VerificationStage::Cancelled {
+            reason: String::new(),
+            by_us,
+            kind,
+        }
     }
 
     #[test]
     fn stage_finished() {
         assert!(VerificationStage::Done.is_finished());
-        assert!(
-            VerificationStage::Cancelled {
-                reason: String::new(),
-                by_us: true
-            }
-            .is_finished()
-        );
+        assert!(cancelled(CancelKind::User, true).is_finished());
         assert!(!VerificationStage::Confirming.is_finished());
         assert!(!VerificationStage::Incoming.is_finished());
+    }
+
+    #[test]
+    fn only_own_cancels_and_requests_taken_elsewhere_end_quietly() {
+        assert!(cancelled(CancelKind::User, true).is_quiet_end());
+        assert!(cancelled(CancelKind::AcceptedElsewhere, false).is_quiet_end());
+        // Pressing "They don't match" cancels from this side, but the user
+        // must still read what that means.
+        assert!(!cancelled(CancelKind::Mismatch, true).is_quiet_end());
+        // The SDK cancels an unanswered request locally.
+        assert!(!cancelled(CancelKind::Timeout, true).is_quiet_end());
+        assert!(!cancelled(CancelKind::User, false).is_quiet_end());
+        assert!(!cancelled(CancelKind::KeyMismatch, true).is_quiet_end());
+        assert!(!cancelled(CancelKind::Other, true).is_quiet_end());
+        assert!(!VerificationStage::Done.is_quiet_end());
     }
 
     const KEY: &str = "EsTc LW2K PGiF wKEA 3As5 g5c4 BXwk qeeJ ZJV8 Q9fu gUMN UE4d";
