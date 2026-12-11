@@ -18,6 +18,7 @@ mod licenses;
 mod link_cache;
 mod link_card_model;
 pub mod list_menu;
+pub mod lobby_model;
 mod media_cache;
 pub mod media_model;
 pub mod membership_model;

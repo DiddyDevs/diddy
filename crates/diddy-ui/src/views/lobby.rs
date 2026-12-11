@@ -2,12 +2,14 @@
 //! everything the space lists, joined or not, grouped by sub-space. The
 //! grouping is [`SpaceTree`]'s; this view only pages it in and draws it.
 
+mod add_existing;
 mod header;
 mod hero;
+mod menus;
 mod rows;
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use diddy_core::SpaceChild;
@@ -19,6 +21,7 @@ use gpui::{
 
 use super::sidebar::Sidebar;
 use crate::components::{h_flex, v_flex};
+use crate::lobby_model::{changed_spaces, joined_children};
 use crate::rail::RailSelection;
 use crate::space_model::{
     LevelRequest, LobbyRow, SpaceTree, changed_rows, fold_key, lobby_rows, row_key, section_open,
@@ -40,7 +43,15 @@ pub struct LobbyView {
     row_keys: Vec<String>,
     /// IDs of the rooms being joined.
     joining: HashSet<String>,
-    join_error: Option<SharedString>,
+    /// The last join or change that failed.
+    error: Option<SharedString>,
+    /// Whether the user may change what a space lists, by space.
+    editable: HashMap<String, bool>,
+    /// The joined children of each space, to load changed ones again.
+    joined_children: HashMap<String, Vec<String>>,
+    menu: Option<menus::OpenMenu>,
+    /// The "Add Existing" dialog.
+    adding: Option<Entity<add_existing::AddExisting>>,
     /// The hero's topic is shown in full.
     topic_open: bool,
     /// Draws the header's ⋮ menu.
@@ -63,13 +74,16 @@ impl LobbyView {
         // Join buttons turn into "Open" when the room list changes, and a
         // joined or opened sub-space has rooms to load.
         cx.observe(&state, |this, _, cx| {
+            this.load_changed(cx);
             this.load_open(cx);
+            this.check_rights(cx);
             cx.notify();
         })
         .detach();
         // The ⋮ is pressed while the sidebar shows its menu.
         cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
         let (tree, first) = SpaceTree::new(space_id.clone());
+        let children = joined_children(&state.read(cx).spaces);
         let mut this = Self {
             state,
             space_id,
@@ -77,13 +91,18 @@ impl LobbyView {
             list: ListState::new(0, ListAlignment::Top, OVERDRAW),
             row_keys: Vec::new(),
             joining: HashSet::new(),
-            join_error: None,
+            error: None,
+            editable: HashMap::new(),
+            joined_children: children,
+            menu: None,
+            adding: None,
             topic_open: false,
             sidebar,
             menu_button: Rc::default(),
             menu_was_open: false,
         };
         this.send(first, cx);
+        this.check_rights(cx);
         this
     }
 
@@ -99,6 +118,18 @@ impl LobbyView {
         let joined: HashSet<String> = state.spaces.iter().map(|space| space.id.clone()).collect();
         let root = self.space_id.clone();
         move |space_id| section_open(&toggled, &root, space_id, joined.contains(space_id))
+    }
+
+    /// Loads the spaces again whose children changed, here or elsewhere.
+    fn load_changed(&mut self, cx: &mut Context<Self>) {
+        let now = joined_children(&self.state.read(cx).spaces);
+        let changed = changed_spaces(&self.joined_children, &now);
+        self.joined_children = now;
+        for space_id in changed {
+            if let Some(request) = self.tree.refresh(&space_id) {
+                self.send(request, cx);
+            }
+        }
     }
 
     fn load_open(&mut self, cx: &mut Context<Self>) {
@@ -119,6 +150,7 @@ impl LobbyView {
             this.update(cx, |this, cx| {
                 if this.tree.apply(&request, result) {
                     this.load_open(cx);
+                    this.check_rights(cx);
                     cx.notify();
                 }
             })
@@ -146,7 +178,7 @@ impl LobbyView {
         if !self.joining.insert(child.room_id.clone()) {
             return;
         }
-        self.join_error = None;
+        self.error = None;
         cx.notify();
         let request = self
             .state
@@ -158,7 +190,7 @@ impl LobbyView {
             this.update(cx, |this, cx| {
                 this.joining.remove(&child.room_id);
                 if let Err(err) = result {
-                    this.join_error = Some(format!("{}: {err:#}", child.name).into());
+                    this.error = Some(format!("{}: {err:#}", child.name).into());
                 }
                 cx.notify();
             })
@@ -247,7 +279,7 @@ impl Render for LobbyView {
             .min_w_0()
             .h_full()
             .child(self.render_header(cx))
-            .children(self.join_error.clone().map(|error| {
+            .children(self.error.clone().map(|error| {
                 div()
                     .flex_none()
                     .px_4()
@@ -265,6 +297,8 @@ impl Render for LobbyView {
                 .w_full()
                 .pb(px(48.)),
             )
+            .children(self.render_menu(cx))
+            .children(self.adding.clone())
             .children(self.render_topic(cx))
     }
 }

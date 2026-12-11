@@ -3,11 +3,12 @@
 
 use diddy_core::SpaceChild;
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, ElementId, FontWeight, div, px};
+use gpui::{AnyElement, ClickEvent, Div, ElementId, FontWeight, div, px};
 
 use super::LobbyView;
 use crate::components::{Avatar, Button, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::lobby_model::add_buttons;
 use crate::space_model::{ChildAction, Section, Tail, child_action, members_line};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
@@ -19,6 +20,8 @@ pub(super) struct Header {
     space_id: String,
     /// The sub-space as listed; `None` for the lobby's own space.
     child: Option<SpaceChild>,
+    /// The space that lists it.
+    parent: Option<String>,
     open: bool,
     first: bool,
 }
@@ -28,6 +31,7 @@ impl Header {
         Self {
             space_id: section.space_id.to_owned(),
             child: section.listed.map(|listed| listed.child.clone()),
+            parent: section.listed.map(|listed| listed.parent.to_owned()),
             open: section.open,
             first,
         }
@@ -37,6 +41,8 @@ impl Header {
 /// One room of a section.
 pub(super) struct Item {
     child: SpaceChild,
+    /// The space that lists it.
+    parent: String,
     /// Where it sits in the section's card.
     top: bool,
     bottom: bool,
@@ -46,6 +52,7 @@ impl Item {
     pub(super) fn of(section: &Section, room: usize) -> Self {
         Self {
             child: section.rooms[room].clone(),
+            parent: section.space_id.to_owned(),
             top: room == 0,
             bottom: room + 1 == section.rooms.len() && section.tail.is_none(),
         }
@@ -118,9 +125,17 @@ impl LobbyView {
         let Header {
             space_id,
             child,
+            parent,
             open,
             first,
         } = header;
+        let (add_room, add_space) = add_buttons(joined, self.may_edit(&space_id), child.is_none());
+        let add_room = add_room.then(|| self.add_button(&space_id, false, cx));
+        let add_space = add_space.then(|| self.add_button(&space_id, true, cx));
+        let dots = child
+            .as_ref()
+            .zip(parent.as_deref())
+            .and_then(|(child, parent)| self.item_button(child, parent, cx));
         let name = child
             .as_ref()
             .map_or_else(|| "Rooms".to_owned(), |child| child.name.clone());
@@ -180,14 +195,44 @@ impl LobbyView {
                     })
                     .child(chip)
                     .child(div().flex_1())
-                    .children(join),
+                    .children(join)
+                    .children(add_room)
+                    .children(add_space)
+                    .children(dots),
             )
             .into_any_element()
     }
 
+    /// "Add Room" or "Add Space", which open a menu of ways to.
+    fn add_button(&self, space_id: &str, spaces: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (id, label) = if spaces {
+            (format!("lobby-add-space-{space_id}"), "Add Space")
+        } else {
+            (format!("lobby-add-room-{space_id}"), "Add Room")
+        };
+        let space_id = space_id.to_owned();
+        let button = Button::new(ElementId::Name(id.into()), label)
+            .before(icon(Icon::Plus, px(16.)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.open_add_menu(event.position(), space_id.clone(), spaces, cx)
+            }));
+        if spaces {
+            button.soft()
+        } else {
+            button.primary()
+        }
+        .into_any_element()
+    }
+
     pub(super) fn render_room(&self, item: Item, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Item { child, top, bottom } = item;
+        let Item {
+            child,
+            parent,
+            top,
+            bottom,
+        } = item;
+        let dots = self.item_button(&child, &parent, cx);
         let members = members_line(child.member_count);
         let topic = Some(child.topic.clone()).filter(|topic| !topic.is_empty());
         let both = members.is_some() && topic.is_some();
@@ -234,7 +279,8 @@ impl LobbyView {
                             .children(topic.map(|topic| div().min_w_0().truncate().child(topic))),
                     ),
             )
-            .child(self.child_button(child, cx));
+            .child(self.child_button(child, cx))
+            .children(dots);
         // A hairline of the page shows between two rows of one card.
         div()
             .w_full()
