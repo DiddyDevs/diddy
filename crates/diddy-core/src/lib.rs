@@ -93,8 +93,8 @@ pub use media_message::{
 };
 pub use member_moderation::{MemberModeration, MemberNotice, MemberStanding, PowerChange};
 pub use membership::{
-    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
-    MemberSummary, NewRoom, RoomMembers, alias_local_part,
+    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole, MemberSort,
+    MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,

@@ -15,6 +15,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::membership::MemberSort;
+
 /// The previous client's "Page Zoom": between 75 % and 150 %.
 pub const FONT_SCALE_MIN: u16 = 75;
 pub const FONT_SCALE_MAX: u16 = 150;
@@ -255,6 +257,8 @@ pub struct Settings {
     pub legacy_username_color: bool,
     pub hide_membership_events: bool,
     pub hide_profile_events: bool,
+    /// Order of the member list within each power level.
+    pub member_sort: MemberSort,
     pub show_hidden_events: bool,
     pub media_auto_load: bool,
     pub url_preview: bool,
@@ -349,6 +353,7 @@ impl Default for Settings {
             legacy_username_color: false,
             hide_membership_events: false,
             hide_profile_events: true,
+            member_sort: MemberSort::default(),
             show_hidden_events: false,
             media_auto_load: true,
             url_preview: true,
