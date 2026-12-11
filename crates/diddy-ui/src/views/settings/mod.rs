@@ -501,50 +501,6 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn header(&self, actions: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        h_flex()
-            .flex_none()
-            .h(px(52.))
-            .pl(px(20.))
-            .pr(px(12.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .text_size(fs(13.))
-                    .line_height(fs(18.))
-                    .child(div().text_color(theme.muted_foreground).child("Settings"))
-                    .child(div().text_color(theme.muted_foreground).child("/"))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(self.page.name()),
-                    ),
-            )
-            .children(actions)
-            .child(
-                div()
-                    .id("settings-close")
-                    .flex_none()
-                    .size(px(36.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(theme.surface_variant)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.secondary))
-                    .child(icon(Icon::Cross, px(20.)))
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            )
-            .into_any_element()
-    }
-
     fn page_body(
         &mut self,
         window: &mut Window,
@@ -628,6 +584,13 @@ impl Render for SettingsView {
                     .child(column.mx(px(24.))),
             );
 
+        let header = kit::sheet_header(
+            cx,
+            "Settings",
+            self.page.name(),
+            actions,
+            cx.listener(|this, _, _, cx| this.close(cx)),
+        );
         let panel = h_flex()
             .absolute()
             .top(px(16.))
@@ -654,7 +617,7 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.header(actions, cx))
+                    .child(header)
                     .child(page),
             );
 

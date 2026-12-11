@@ -1,0 +1,354 @@
+//! The room settings, shown as a sheet over the workspace like the app's
+//! settings: a navigation column under the room's picture and name, and the
+//! page on the right under a breadcrumb header. Each page lives in its own
+//! module; [`pages`] decides which ones the navigation offers.
+
+mod general;
+mod pages;
+
+use diddy_core::{CoreEvent, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    SharedString, Window, div, px,
+};
+
+use self::pages::{Page, sheet_label, visible_pages};
+use super::settings::kit::{self, fs};
+use crate::components::{Avatar, Spinner, h_flex, icon, v_flex};
+use crate::state::AppState;
+use crate::theme::ActiveTheme as _;
+
+pub enum RoomSettingsEvent {
+    Close,
+}
+
+pub struct RoomSettingsDialog {
+    state: Entity<AppState>,
+    room_id: String,
+    /// `None` until the core has loaded them.
+    settings: Option<RoomSettings>,
+    page: Page,
+    focus: FocusHandle,
+    /// The change being sent; one at a time.
+    busy: Option<RoomSetting>,
+    /// Why the last change failed.
+    error: Option<SharedString>,
+    general: general::GeneralState,
+    /// Stops the updates when the sheet goes.
+    _watch: RoomSettingsWatch,
+}
+
+impl EventEmitter<RoomSettingsEvent> for RoomSettingsDialog {}
+
+impl RoomSettingsDialog {
+    pub fn new(room_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = AppState::global(cx);
+        cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
+            if let CoreEvent::RoomSettings(settings) = event
+                && settings.room_id == this.room_id
+            {
+                this.apply(settings.clone(), window, cx);
+            }
+        })
+        .detach();
+
+        let general = general::GeneralState::new(window, cx);
+        // The sheet takes the keyboard, so Escape closes it.
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+
+        let watch = state.read(cx).core().watch_room_settings(room_id.clone());
+        Self {
+            state,
+            room_id,
+            settings: None,
+            page: Page::General,
+            focus,
+            busy: None,
+            error: None,
+            general,
+            _watch: watch,
+        }
+    }
+
+    pub fn room_id(&self) -> &str {
+        &self.room_id
+    }
+
+    /// Takes new values from the server.
+    fn apply(&mut self, new: RoomSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.settings.take();
+        self.general.apply(old.as_ref(), &new, window, cx);
+        self.settings = Some(new);
+        cx.notify();
+    }
+
+    fn change(&mut self, change: RoomChange, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let setting = change.setting();
+        self.busy = Some(setting);
+        self.error = None;
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .change_room(self.room_id.clone(), change);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                if let Err(err) = result {
+                    this.general.change_failed(setting);
+                    this.error = Some(format!("{err:#}").into());
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        cx.emit(RoomSettingsEvent::Close);
+    }
+
+    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let in_field = !self.focus.is_focused(window);
+        if event.keystroke.key == "escape" {
+            if self.general.confirm_encryption {
+                self.general.confirm_encryption = false;
+                cx.notify();
+            } else if in_field {
+                // The first Escape leaves the field, the next closes.
+                self.focus.focus(window, cx);
+            } else {
+                self.close(cx);
+            }
+            cx.stop_propagation();
+        } else if !in_field {
+            // Typing must not reach the composer behind the sheet. Keys in a
+            // field are let through, or the field would not get its text.
+            cx.stop_propagation();
+        }
+    }
+
+    /// The sections of the page on screen.
+    fn page_body(
+        &mut self,
+        settings: &RoomSettings,
+        is_space: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        match self.page {
+            Page::General => self.general_page(settings, is_space, window, cx),
+            // Not in the navigation until they are built.
+            Page::Members | Page::MediaFiles | Page::Permissions => Vec::new(),
+        }
+    }
+
+    fn sidebar(&self, is_space: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let name: SharedString = match &self.settings {
+            Some(settings) => settings.display_name.clone().into(),
+            None => sheet_label(is_space).into(),
+        };
+        let avatar_url = self
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.avatar_url.clone());
+        let top = h_flex()
+            .flex_none()
+            .px(px(20.))
+            .pt(px(16.))
+            .pb(px(8.))
+            .gap(px(12.))
+            .child(
+                Avatar::new(name.clone())
+                    .seed(self.room_id.clone())
+                    .image(avatar_url)
+                    .tinted()
+                    .radius(px(8.))
+                    .size(px(32.)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(fs(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            );
+        let rows: Vec<AnyElement> = visible_pages(is_space)
+            .into_iter()
+            .map(|page| self.nav_row(page, cx))
+            .collect();
+
+        v_flex()
+            .w(px(270.))
+            .h_full()
+            .flex_none()
+            .bg(theme.window)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(top)
+            .child(
+                div()
+                    .id("room-settings-nav")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .px(px(12.))
+                            .pt(px(4.))
+                            .pb(px(16.))
+                            .children(rows),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn nav_row(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let selected = self.page == page;
+        h_flex()
+            .id(("room-settings-nav-row", page as usize))
+            .h(px(34.))
+            .px(px(10.))
+            .gap(px(10.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(selected, |el| el.bg(theme.list_active))
+            .when(!selected, |el| {
+                el.hover(|el| el.bg(theme.list_hover))
+                    .active(|el| el.bg(theme.ghost_active))
+            })
+            .child(
+                icon(page.icon(), px(18.)).color(theme.foreground.opacity(if selected {
+                    1.
+                } else {
+                    0.75
+                })),
+            )
+            .child(div().text_size(fs(13.)).child(page.name()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.show_page(page, window, cx);
+            }))
+            .into_any_element()
+    }
+}
+
+impl Render for RoomSettingsDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let is_space = self
+            .state
+            .read(cx)
+            .spaces
+            .iter()
+            .any(|space| space.id == self.room_id);
+        let sections = match self.settings.clone() {
+            Some(settings) => self.page_body(&settings, is_space, window, cx),
+            None => vec![
+                h_flex()
+                    .justify_center()
+                    .child(Spinner::new())
+                    .into_any_element(),
+            ],
+        };
+
+        let column = v_flex()
+            .w(px(kit::COLUMN_WIDTH))
+            .max_w_full()
+            .gap(px(30.))
+            .pt(px(36.))
+            .pb(px(96.))
+            .children(sections);
+        let page = div()
+            .id(("room-settings-page", self.page as usize))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .justify_center()
+                    .pr(px(32.))
+                    .child(column.mx(px(24.))),
+            );
+        let header = kit::sheet_header(
+            cx,
+            sheet_label(is_space),
+            self.page.name(),
+            Vec::new(),
+            cx.listener(|this, _, _, cx| this.close(cx)),
+        );
+        // Under the header, so it shows wherever the page is scrolled to.
+        let error = self.error.clone().map(|error| {
+            div()
+                .flex_none()
+                .px(px(20.))
+                .py(px(8.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(kit::error_line(cx, error))
+        });
+
+        let panel = h_flex()
+            .absolute()
+            .top(px(16.))
+            .left(px(16.))
+            .right(px(16.))
+            .bottom(px(16.))
+            .items_start()
+            .overflow_hidden()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(theme.card_line)
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .shadow_lg()
+            .occlude()
+            .id("room-settings-panel")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.sidebar(is_space, cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(header)
+                    .children(error)
+                    .child(page),
+            );
+
+        div()
+            .id("room-settings")
+            .absolute()
+            .inset_0()
+            .bg(gpui::black().opacity(if theme.dark { 0.6 } else { 0.4 }))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close(cx)),
+            )
+            .child(panel)
+            .children(self.encryption_dialog(cx))
+    }
+}
