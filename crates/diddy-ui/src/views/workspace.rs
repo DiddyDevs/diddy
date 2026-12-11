@@ -11,6 +11,7 @@ use super::onboarding::OnboardingGuide;
 use super::poll_dialog::PollDialog;
 use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
+use super::text_viewer::{TextViewer, TextViewerEvent};
 use super::timeline::TimelineView;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
 use super::{
@@ -78,6 +79,8 @@ pub struct Workspace {
     poll_dialog: Entity<PollDialog>,
     /// The full-size picture overlay, open while the user looks at one.
     viewer: Option<Entity<ImageViewer>>,
+    /// The text file overlay of "Open File".
+    text_viewer: Option<Entity<TextViewer>>,
     /// The member panel, the room header menu and the room dialogs.
     membership: membership::MembershipUi,
     /// Notification and settings entries of the room menus, and their dialogs.
@@ -336,6 +339,7 @@ impl Workspace {
             add_menu: None,
             poll_dialog: cx.new(PollDialog::new),
             viewer: None,
+            text_viewer: None,
             membership,
             room_menu,
             notice: None,
@@ -1131,6 +1135,7 @@ impl Render for Workspace {
             .children(self.render_pin_menu(cx))
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
+            .children(self.text_viewer.clone())
             .children(self.quick_search_view())
             // Over everything, like the previous client's guide; the settings
             // it opens cover it until they close.
@@ -1246,6 +1251,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if media.kind == diddy_core::MediaKind::File
+            && crate::media_model::is_readable_text(media.mimetype.as_deref(), &media.filename)
+        {
+            let viewer = cx.new(|cx| TextViewer::new(media, window, cx));
+            cx.subscribe_in(
+                &viewer,
+                window,
+                |this, _, TextViewerEvent::Closed, window, cx| {
+                    this.text_viewer = None;
+                    this.composer.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                },
+            )
+            .detach();
+            self.text_viewer = Some(viewer);
+            cx.notify();
+            return;
+        }
         let viewer = cx.new(|cx| ImageViewer::new(media, window, cx));
         cx.subscribe_in(
             &viewer,

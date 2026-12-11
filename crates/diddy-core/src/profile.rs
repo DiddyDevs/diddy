@@ -285,7 +285,7 @@ impl NameStyle {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.font.is_none()
             && self.color.is_none()
             && self.gradient.is_none()
