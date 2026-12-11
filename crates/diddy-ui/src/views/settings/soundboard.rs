@@ -11,6 +11,7 @@ use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, Soundboard, import_clips};
 use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
+use crate::soundboard_sync;
 use crate::views::myinstants::OpenMyInstantsImport;
 
 /// Step of the volume buttons, in percent.
@@ -347,13 +348,21 @@ impl SettingsView {
                     .into_any_element()
             }
             Edit::Delete(target) if *target == id => {
+                let source = clip.myinstants.clone();
                 let confirm = pill(
                     cx,
                     "clip-delete-confirm",
                     "Delete",
                     Tone::Critical,
                     cx.listener(move |this, _, _, cx| {
+                        if this.soundboard.busy {
+                            return;
+                        }
                         this.change_clips(move |library| library.delete(id), cx);
+                        // Gone on the other devices too.
+                        if let Some(source) = &source {
+                            soundboard_sync::sound_removed(source, cx);
+                        }
                     }),
                 );
                 h_flex()

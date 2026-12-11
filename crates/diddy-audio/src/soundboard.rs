@@ -191,6 +191,11 @@ impl Soundboard {
         }
     }
 
+    /// Where the clips and their list are kept.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn list(&self) -> Result<Vec<Clip>> {
         let file = match File::open(self.directory.join("soundboard.json")) {
             Ok(file) => file,
@@ -286,6 +291,11 @@ impl Soundboard {
 
     pub fn set_volume(&self, id: ClipId, volume: u8) -> Result<()> {
         self.update(id, |clip| clip.volume = volume.min(100))
+    }
+
+    /// Remembers where a clip came from on MyInstants.
+    pub fn set_source(&self, id: ClipId, source: &str) -> Result<()> {
+        self.update(id, |clip| clip.myinstants = Some(source.to_owned()))
     }
 
     pub fn delete(&self, id: ClipId) -> Result<()> {
