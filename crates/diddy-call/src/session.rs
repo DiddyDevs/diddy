@@ -347,6 +347,7 @@ pub async fn join(
         },
         notice,
         speaking: HashSet::new(),
+        lingering: model::Lingering::default(),
         processing,
         input_device: options.input_device,
         output_device: options.output_device,
@@ -459,6 +460,8 @@ struct Actor {
     local: LocalFlags,
     notice: Option<String>,
     speaking: HashSet<String>,
+    /// Remote members without a media connection, to leave out once gone.
+    lingering: model::Lingering,
     processing: Processing,
     input_device: Option<String>,
     output_device: Option<String>,
@@ -488,10 +491,12 @@ impl Actor {
         let mut roster = call.subscribe_participants();
         let mut status = call.subscribe_status();
         self.sync_streams();
+        self.note_lingering();
         self.publish();
 
         let mut leaving: Option<oneshot::Sender<()>> = None;
         loop {
+            let gone_at = self.lingering.next_change(Instant::now());
             tokio::select! {
                 command = commands.recv() => match command {
                     Ok(Command::Leave(done)) => {
@@ -514,14 +519,22 @@ impl Actor {
                         break;
                     }
                     self.sync_streams();
+                    self.note_lingering();
                     self.publish();
                 }
                 changed = status.changed() => {
                     if changed.is_err() || self.status_ended(&status) {
                         break;
                     }
+                    self.note_lingering();
                     self.publish();
                 }
+                () = async move {
+                    match gone_at {
+                        Some(at) => tokio::time::sleep_until(at.into()).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.publish(),
                 result = async {
                     match self.camera.as_mut() {
                         Some(camera) => (&mut camera.task).await,
@@ -542,6 +555,16 @@ impl Actor {
             }
         }
         self.finish(leaving).await;
+    }
+
+    /// Notes who has lost their media connection (#38).
+    fn note_lingering(&mut self) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        let connected = model::status(&call.status()) == crate::view::CallStatus::Connected;
+        self.lingering
+            .update(&call.participants(), connected, Instant::now());
     }
 
     fn status_ended(&self, status: &watch::Receiver<RtcStatus>) -> bool {
@@ -928,7 +951,9 @@ impl Actor {
 
     fn view(&self) -> Option<CallSessionView> {
         let call = self.call.as_ref()?;
-        let participants = call.participants();
+        let gone = self.lingering.gone(Instant::now());
+        let mut participants = call.participants();
+        participants.retain(|p| !gone.contains(&p.member_id));
         let status = call.status();
         let mut video: Vec<_> = self
             .video
