@@ -254,6 +254,8 @@ mod tests {
                 },
                 relations: Default::default(),
                 category: Default::default(),
+                card: None,
+                card_action: false,
             }),
         }
     }
