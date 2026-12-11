@@ -5,7 +5,8 @@
 //! SDK already merges Matrix membership with live media state; this module
 //! only adds who is speaking, our own local flags and wording for the UI.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use matrix_rtc_call::{
     CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, RingConfig,
@@ -134,6 +135,59 @@ pub fn roster(participants: &[Participant], speaking: &HashSet<String>) -> Vec<C
     rows
 }
 
+/// How long somebody else may be in the call without a media connection
+/// before the roster stops showing them (#38). In the current call format the
+/// SDK cannot schedule the delayed leave yet (matrix-rust-sdk#6973), so a
+/// client that crashed keeps its membership for the five minutes of its
+/// lifetime; its media connection is gone well before this.
+pub const GONE_AFTER: Duration = Duration::from_secs(30);
+
+/// Since when each remote member has had no media connection while ours
+/// works, so those gone longer than [`GONE_AFTER`] can be left out.
+#[derive(Clone, Debug, Default)]
+pub struct Lingering {
+    since: HashMap<String, Instant>,
+}
+
+impl Lingering {
+    /// Notes who is without a connection now. While we are not connected
+    /// ourselves nobody is counted, since then everybody looks gone.
+    pub fn update(&mut self, participants: &[Participant], we_are_connected: bool, now: Instant) {
+        if !we_are_connected {
+            self.since.clear();
+            return;
+        }
+        let missing: HashSet<&str> = participants
+            .iter()
+            .filter(|p| !p.is_local && p.connection != ConnectionState::Connected)
+            .map(|p| p.member_id.as_str())
+            .collect();
+        self.since
+            .retain(|member, _| missing.contains(member.as_str()));
+        for member in missing {
+            self.since.entry(member.to_owned()).or_insert(now);
+        }
+    }
+
+    /// The members to leave out of the roster.
+    pub fn gone(&self, now: Instant) -> HashSet<String> {
+        self.since
+            .iter()
+            .filter(|(_, since)| now.saturating_duration_since(**since) >= GONE_AFTER)
+            .map(|(member, _)| member.clone())
+            .collect()
+    }
+
+    /// When the next member counts as gone, to show the roster again then.
+    pub fn next_change(&self, now: Instant) -> Option<Instant> {
+        self.since
+            .values()
+            .map(|since| *since + GONE_AFTER)
+            .filter(|at| *at > now)
+            .min()
+    }
+}
+
 /// Everything the UI shows about our call.
 pub struct SessionInputs<'a> {
     pub room_id: &'a str,
@@ -160,13 +214,24 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
         participants,
         video: inputs.video,
         notice: None,
+        missing_keys: 0,
+        ping_ms: None,
     }
+}
+
+/// How many of the others we cannot hear or see for want of their key: it has
+/// not arrived, or what they send does not decrypt with it.
+pub fn missing_keys(participants: &[Participant], keyed: &HashSet<String>) -> usize {
+    participants
+        .iter()
+        .filter(|p| !p.is_local && (!keyed.contains(&p.member_id) || p.unable_to_decrypt.is_some()))
+        .count()
 }
 
 #[cfg(test)]
 mod tests {
     use matrix_rtc_call::{MediaPhase, RingPhase};
-    use matrix_rtc_call_sdk::StreamState;
+    use matrix_rtc_call_sdk::{StreamState, UnableToDecrypt};
 
     use super::*;
     use matrix_rtc_transport::StreamDemand;
@@ -264,6 +329,43 @@ mod tests {
     }
 
     #[test]
+    fn members_without_a_connection_are_gone_after_the_grace_period() {
+        let with = |id: &str, local: bool, connection: ConnectionState| {
+            let mut row = member(id, &format!("@{id}:x"), local, &[]);
+            row.connection = connection;
+            row
+        };
+        let roster = |a: ConnectionState| {
+            [
+                with("me", true, ConnectionState::Unreachable),
+                with("a", false, a),
+                with("b", false, ConnectionState::Connected),
+            ]
+        };
+        let start = Instant::now();
+        let mut lingering = Lingering::default();
+        lingering.update(&roster(ConnectionState::Unreachable), true, start);
+        assert!(lingering.gone(start).is_empty());
+        assert_eq!(lingering.next_change(start), Some(start + GONE_AFTER));
+
+        // A later update keeps the first moment it went missing.
+        let later = start + Duration::from_secs(20);
+        lingering.update(&roster(ConnectionState::Unreachable), true, later);
+        let after = start + GONE_AFTER;
+        assert_eq!(lingering.gone(after), HashSet::from(["a".to_owned()]));
+        assert_eq!(lingering.next_change(after), None);
+
+        // Back on the media server, it shows again.
+        lingering.update(&roster(ConnectionState::Connected), true, after);
+        assert!(lingering.gone(after).is_empty());
+
+        // While our own connection is down nobody is counted as gone.
+        lingering.update(&roster(ConnectionState::Unreachable), false, after);
+        assert!(lingering.gone(after + GONE_AFTER).is_empty());
+        assert_eq!(lingering.next_change(after), None);
+    }
+
+    #[test]
     fn roster_puts_us_first_then_sorts_stably() {
         let others = [
             member("2", "@zed:x", false, &[]),
@@ -335,6 +437,24 @@ mod tests {
         };
         let message = end_reason(&lost).expect("a message");
         assert!(!message.contains("debug text"), "diagnostics stay in logs");
+    }
+
+    #[test]
+    fn a_key_is_missing_until_it_arrives_and_works() {
+        let mut broken = member("c", "@c:x", false, &[]);
+        broken.unable_to_decrypt = Some(UnableToDecrypt::BadKey);
+        let call = [
+            member("me", "@me:x", true, &[]),
+            member("a", "@a:x", false, &[]),
+            member("b", "@b:x", false, &[]),
+            broken,
+        ];
+        // Nobody's key yet; our own is never missing.
+        assert_eq!(missing_keys(&call, &HashSet::new()), 3);
+        let keyed = HashSet::from(["a".to_owned(), "c".to_owned()]);
+        assert_eq!(missing_keys(&call, &keyed), 2, "b, and c's does not work");
+        let keyed = HashSet::from(["a".to_owned(), "b".to_owned()]);
+        assert_eq!(missing_keys(&call[..3], &keyed), 0);
     }
 
     #[test]

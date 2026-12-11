@@ -38,6 +38,8 @@ mod microphone;
 #[cfg(feature = "livekit")]
 pub mod observe;
 #[cfg(feature = "livekit")]
+mod ping;
+#[cfg(feature = "livekit")]
 pub mod screen;
 #[cfg(feature = "livekit")]
 pub mod session;
