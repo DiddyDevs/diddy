@@ -1,6 +1,6 @@
 //! The "Media & Files" page, as the previous client's `NativeMediaFiles`:
 //! chips for pictures, videos and files, a grid of tiles (or a list of
-//! files) and "Load older" below it. A picture opens in the viewer, a video
+//! files) that loads older ones as it is scrolled. A picture opens in the viewer, a video
 //! jumps to its message; a file can be saved or shown in the chat. The
 //! listing is [`diddy_core::room_media`].
 
@@ -18,6 +18,7 @@ use gpui::{
 use super::RoomSettingsDialog;
 use crate::components::{Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::media_cache::{self, SaveState};
 use crate::theme::{ActiveTheme as _, img};
 use crate::timeline_model::local_date_label;
@@ -112,6 +113,27 @@ impl RoomSettingsDialog {
         cx.notify();
     }
 
+    /// Asks for the next older page once the end of the page comes near.
+    fn load_media_near_end(&self, cx: &mut Context<Self>) {
+        let media = &self.media;
+        let paging = Paging {
+            has_more: media.started && media.next.is_some(),
+            loading: media.loading,
+            failed: media.failed,
+        };
+        let remaining = remaining_below(
+            f32::from(media.scroll.offset().y),
+            f32::from(media.scroll.max_offset().y),
+        );
+        if should_load_more(remaining, paging) {
+            // Not while rendering: loading notifies the dialog.
+            let view = cx.weak_entity();
+            cx.defer(move |cx| {
+                view.update(cx, |this, cx| this.load_media(cx)).ok();
+            });
+        }
+    }
+
     fn view_picture(&mut self, media: MediaContent, window: &mut Window, cx: &mut Context<Self>) {
         let viewer = cx.new(|cx| ImageViewer::new(media, window, cx));
         cx.subscribe_in(
@@ -137,6 +159,7 @@ impl RoomSettingsDialog {
     }
 
     pub(super) fn media_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.load_media_near_end(cx);
         let kind = self.media.kind;
         let items = std::mem::take(&mut self.media.items);
         let shown = media_of_kind(&items, kind);
@@ -356,11 +379,11 @@ impl RoomSettingsDialog {
         );
         let muted = cx.theme().muted_foreground;
         let note = |text: &'static str| div().text_size(fs(13.)).text_color(muted).child(text);
-        let more = footer.button.map(|label| {
+        let retry = footer.retry.then(|| {
             button(
                 cx,
-                "room-media-more",
-                label,
+                "room-media-retry",
+                "Retry",
                 Tone::Secondary,
                 cx.listener(|this, _, _, cx| this.load_media(cx)),
             )
@@ -375,8 +398,8 @@ impl RoomSettingsDialog {
                     .error
                     .then(|| kit::error_line(cx, "Could not load older messages.")),
             )
-            .when(media.loading, |el| el.child(Spinner::new()))
-            .children(more)
+            .when(footer.spinner, |el| el.child(Spinner::new()))
+            .children(retry)
             .children(footer.end.then(|| note("That is everything in this room.")))
             .into_any_element()
     }
@@ -388,8 +411,10 @@ struct Footer {
     /// Says that there is nothing of this kind (so far).
     empty: Option<&'static str>,
     error: bool,
-    /// The label of the button that loads (again).
-    button: Option<&'static str>,
+    /// A page is on its way, or will be once the end is scrolled near.
+    spinner: bool,
+    /// Shows "Retry", which loads the page that failed.
+    retry: bool,
     /// The whole history has been looked through.
     end: bool,
 }
@@ -403,16 +428,17 @@ fn footer(
     has_more: bool,
 ) -> Footer {
     if loading {
-        return Footer::default();
+        return Footer {
+            spinner: true,
+            ..Footer::default()
+        };
     }
     Footer {
-        empty: (started && shown == 0).then(|| empty_text(kind)),
+        // Loading on goes on until something of this kind turns up.
+        empty: (started && shown == 0 && !has_more).then(|| empty_text(kind)),
         error: failed,
-        button: if has_more {
-            Some("Load older")
-        } else {
-            failed.then_some("Retry")
-        },
+        spinner: has_more && !failed,
+        retry: failed,
         end: started && !failed && !has_more && shown > 0,
     }
 }
@@ -486,24 +512,25 @@ mod tests {
 
     #[test]
     fn while_loading_only_the_spinner_shows() {
-        assert_eq!(
-            footer(PICTURES, 0, false, true, false, false),
-            Footer::default()
-        );
-        assert_eq!(
-            footer(PICTURES, 4, true, true, false, true),
-            Footer::default()
-        );
+        let spinner = Footer {
+            spinner: true,
+            ..Footer::default()
+        };
+        assert_eq!(footer(PICTURES, 0, false, true, false, false), spinner);
+        assert_eq!(footer(PICTURES, 4, true, true, false, true), spinner);
     }
 
     #[test]
-    fn older_messages_can_be_loaded_until_the_start_of_the_room() {
+    fn older_messages_load_until_the_start_of_the_room() {
         let more = footer(PICTURES, 4, true, false, false, true);
-        assert_eq!(more.button, Some("Load older"));
+        assert!(more.spinner && !more.retry);
         assert!(!more.end && more.empty.is_none() && !more.error);
+        // Nothing of this kind so far, but older pages may have some.
+        let none_yet = footer(PICTURES, 0, true, false, false, true);
+        assert!(none_yet.spinner && none_yet.empty.is_none());
 
         let done = footer(PICTURES, 4, true, false, false, false);
-        assert_eq!(done.button, None);
+        assert!(!done.spinner && !done.retry);
         assert!(done.end);
 
         let none = footer(PICTURES, 0, true, false, false, false);
@@ -516,11 +543,11 @@ mod tests {
         // The first page: nothing is known to be empty.
         let first = footer(PICTURES, 0, false, false, true, false);
         assert!(first.error && first.empty.is_none());
-        assert_eq!(first.button, Some("Retry"));
-        // A later page continues where it failed.
+        assert!(first.retry && !first.spinner);
+        // A later page waits for "Retry" too, instead of loading on.
         let later = footer(PICTURES, 4, true, false, true, true);
         assert!(later.error && !later.end);
-        assert_eq!(later.button, Some("Load older"));
+        assert!(later.retry && !later.spinner);
     }
 
     #[test]

@@ -12,13 +12,14 @@ use diddy_core::Core;
 use diddy_core::myinstants::{Sound, Target, add_page, parse_input, sound_extension};
 use gpui::prelude::*;
 use gpui::{
-    AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString,
-    Window, actions, div, px,
+    AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, ScrollHandle,
+    SharedString, Window, actions, div, px,
 };
 
 use crate::audio::{self, Audio, Soundboard};
 use crate::components::{Button, InputEvent, Modal, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::myinstants_model::{self as model, Tally};
 use crate::soundboard_sync;
 use crate::state::AppState;
@@ -50,8 +51,12 @@ pub struct MyInstantsImport {
     selected: HashSet<String>,
     /// The search the results came from; `None` for a single sound.
     term: Option<String>,
-    /// The page "Load more" reads.
+    /// The page that loads next, as the end of the results comes near.
     next_page: Option<u32>,
+    /// Loading `next_page` failed; it waits for "Retry".
+    more_failed: bool,
+    /// How far the results are scrolled.
+    scroll: ScrollHandle,
     busy: bool,
     /// "Stop" was pressed.
     stop: bool,
@@ -87,6 +92,8 @@ impl MyInstantsImport {
             selected: HashSet::new(),
             term: None,
             next_page: None,
+            more_failed: false,
+            scroll: ScrollHandle::new(),
             busy: false,
             stop: false,
             status: None,
@@ -115,6 +122,7 @@ impl MyInstantsImport {
         self.selected.clear();
         self.term = None;
         self.next_page = None;
+        self.more_failed = false;
         self.status = None;
         self.error = None;
         cx.notify();
@@ -154,11 +162,29 @@ impl MyInstantsImport {
         let request = Self::core(cx).myinstants_search(term, page);
         self.error = None;
         self.run(cx, async move |this, cx| {
-            let found = request.await?;
+            let found = request.await;
+            this.update(cx, |this, _| this.more_failed = found.is_err())?;
+            let found = found?;
             this.update(cx, |this, _| {
                 this.next_page = add_page(&mut this.results, found, page);
             })
         });
+    }
+
+    /// Asks for the next page once the end of the results comes near.
+    fn load_near_end(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let paging = Paging {
+            has_more: self.term.is_some() && self.next_page.is_some(),
+            loading: self.busy,
+            failed: self.more_failed,
+        };
+        let remaining = remaining_below(
+            f32::from(self.scroll.offset().y),
+            f32::from(self.scroll.max_offset().y),
+        );
+        if should_load_more(remaining, paging) {
+            cx.defer_in(window, |this, _, cx| this.load_more(cx));
+        }
     }
 
     /// Runs `work` while the dialog is busy and shows why it failed.
@@ -457,7 +483,10 @@ fn add(library: &Soundboard, sound: &Sound, bytes: Vec<u8>) -> Result<Added> {
 }
 
 impl Render for MyInstantsImport {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.results.is_empty() {
+            self.load_near_end(window, cx);
+        }
         let theme = cx.theme().clone();
         let can_search = !self.busy && !self.input.read(cx).value().trim().is_empty();
         let search = h_flex()
@@ -513,9 +542,9 @@ impl Render for MyInstantsImport {
                         .disabled(self.busy)
                         .on_click(cx.listener(|this, _, _, cx| this.import_all(cx))),
                     )
-                    .when(more, |el| {
+                    .when(more && self.more_failed, |el| {
                         el.child(
-                            Button::new("myinstants-load-more", "Load more")
+                            Button::new("myinstants-retry-more", "Retry")
                                 .secondary()
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
@@ -544,7 +573,12 @@ impl Render for MyInstantsImport {
                         .id("myinstants-results")
                         .max_h(px(300.))
                         .overflow_y_scroll()
-                        .child(v_flex().gap(px(2.)).children(rows)),
+                        .track_scroll(&self.scroll)
+                        .child(v_flex().gap(px(2.)).children(rows))
+                        // More results load as the end comes near.
+                        .when(more && !self.more_failed, |el| {
+                            el.child(h_flex().justify_center().py(px(8.)).child(Spinner::new()))
+                        }),
                 )
                 .child(actions)
         });
