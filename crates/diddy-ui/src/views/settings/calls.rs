@@ -4,7 +4,7 @@
 use diddy_audio::AppSound;
 use diddy_core::settings::{AgentMute, InputMode};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, PathPromptOptions, SharedString, Window, div, px};
+use gpui::{AnyElement, Context, PathPromptOptions, Window, div, px};
 
 use diddy_core::planned::issue;
 
@@ -236,12 +236,11 @@ impl SettingsView {
         let mut ptt_rows = vec![row(
             cx,
             "Input mode",
-            Some(if ptt {
+            Some(if ptt && s.push_to_talk_key.is_empty() {
                 // The microphone must not look closed while it is open.
-                SharedString::from(format!(
-                    "Push to talk is not implemented yet (#{}): your microphone stays open in calls.",
-                    issue::PUSH_TO_TALK
-                ))
+                "Choose a key below: until then your microphone stays open in calls.".into()
+            } else if ptt {
+                "Your microphone is open only while you hold the push-to-talk key.".into()
             } else {
                 "Your microphone is open while it is on (voice activity).".into()
             }),
@@ -263,8 +262,10 @@ impl SettingsView {
                 Some(
                     if recording {
                         "Press the key or combination now (Escape cancels)."
+                    } else if cfg!(target_os = "linux") {
+                        "Also works while Diddy is in the background, except under Wayland."
                     } else {
-                        "The key is saved for when push to talk works."
+                        "Also works while Diddy is in the background."
                     }
                     .into(),
                 ),
@@ -295,19 +296,7 @@ impl SettingsView {
                 })),
             ));
         }
-        let push_to_talk = section(
-            "Push to talk",
-            vec![
-                card(cx, ptt_rows),
-                hint(
-                    cx,
-                    format!(
-                        "Push to talk is not implemented yet (#{}).",
-                        issue::PUSH_TO_TALK
-                    ),
-                ),
-            ],
-        );
+        let push_to_talk = section("Push to talk", vec![card(cx, ptt_rows)]);
 
         // The app's sounds.
         let sounds = |this: &Self,
@@ -349,16 +338,10 @@ impl SettingsView {
         let soundboard = self.soundboard_section(cx);
         let volume = section(
             "Sounds",
-            vec![
-                card(cx, vec![volume_row(cx, prefs::current(cx).sound_volume)]),
-                hint(
-                    cx,
-                    format!(
-                        "The push to talk sounds play once push to talk works (#{}).",
-                        issue::PUSH_TO_TALK
-                    ),
-                ),
-            ],
+            vec![card(
+                cx,
+                vec![volume_row(cx, prefs::current(cx).sound_volume)],
+            )],
         );
         let sounds_messages = sounds(self, "Sounds: Messages", "sound-messages", &MESSAGES, cx);
         let sounds_calls = sounds(self, "Sounds: Calls", "sound-calls", &CALLS, cx);

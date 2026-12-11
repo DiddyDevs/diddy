@@ -34,3 +34,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 image = { version = "0.25", default-features = false }
 # Blurhash placeholders while an image loads.
 blurhash = "0.2"
+# The push-to-talk key while Diddy is in the background (#84): Windows, macOS
+# and X11; Wayland has no global keys for apps.
+global-hotkey = "0.11"
