@@ -3,6 +3,7 @@
 //! grouping is [`SpaceTree`]'s; this view only pages it in and draws it.
 
 mod add_existing;
+mod drag;
 mod header;
 mod hero;
 mod menus;
@@ -52,6 +53,8 @@ pub struct LobbyView {
     menu: Option<menus::OpenMenu>,
     /// The "Add Existing" dialog.
     adding: Option<Entity<add_existing::AddExisting>>,
+    /// A drop is being written.
+    reordering: bool,
     /// The hero's topic is shown in full.
     topic_open: bool,
     /// Draws the header's ⋮ menu.
@@ -74,7 +77,10 @@ impl LobbyView {
         // Join buttons turn into "Open" when the room list changes, and a
         // joined or opened sub-space has rooms to load.
         cx.observe(&state, |this, _, cx| {
-            this.load_changed(cx);
+            // A move writes several events; look once all of them are in.
+            if !this.reordering {
+                this.load_changed(cx);
+            }
             this.load_open(cx);
             this.check_rights(cx);
             cx.notify();
@@ -96,6 +102,7 @@ impl LobbyView {
             joined_children: children,
             menu: None,
             adding: None,
+            reordering: false,
             topic_open: false,
             sidebar,
             menu_button: Rc::default(),
@@ -289,14 +296,21 @@ impl Render for LobbyView {
                     .child(error)
             }))
             .child(
-                list(
-                    self.list.clone(),
-                    cx.processor(|this, index, _window, cx| this.render_row(index, cx)),
-                )
-                .flex_1()
-                .w_full()
-                .pb(px(48.)),
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .on_drag_move(cx.listener(Self::scroll_while_dragging))
+                    .child(
+                        list(
+                            self.list.clone(),
+                            cx.processor(|this, index, _window, cx| this.render_row(index, cx)),
+                        )
+                        .flex_1()
+                        .w_full()
+                        .pb(px(48.)),
+                    ),
             )
+            .children(self.reordering.then(|| drag::reordering_pill(&theme)))
             .children(self.render_menu(cx))
             .children(self.adding.clone())
             .children(self.render_topic(cx))

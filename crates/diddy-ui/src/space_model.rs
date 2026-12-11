@@ -153,6 +153,26 @@ impl SpaceTree {
         }
     }
 
+    /// Puts a child where it was moved to, ahead of the server saying so:
+    /// after `after` in `to`, or first.
+    pub fn move_child(&mut self, from: &str, to: &str, child_id: &str, after: Option<&str>) {
+        let Some(level) = self.levels.get_mut(from) else {
+            return;
+        };
+        let Some(index) = level.children.iter().position(|c| c.room_id == child_id) else {
+            return;
+        };
+        let child = level.children.remove(index);
+        let Some(level) = self.levels.get_mut(to) else {
+            return;
+        };
+        level.children.retain(|c| c.room_id != child_id);
+        let at = after
+            .and_then(|after| level.children.iter().position(|c| c.room_id == after))
+            .map_or(0, |index| index + 1);
+        level.children.insert(at, child);
+    }
+
     /// Takes a child out, ahead of the server saying so.
     pub fn remove_child(&mut self, space_id: &str, child_id: &str) {
         if let Some(level) = self.levels.get_mut(space_id) {
@@ -602,6 +622,22 @@ mod tests {
         let sections = tree.sections(all);
         assert_eq!(sections[0].rooms.len(), 1);
         assert!(sections[0].rooms[0].suggested);
+    }
+
+    #[test]
+    fn a_moved_child_is_shown_in_its_new_place() {
+        let mut tree = loaded(
+            &[("!Stop", &["!a", "!b", "!c", "!Sone"]), ("!Sone", &["!d"])],
+            all,
+        );
+        tree.move_child("!Stop", "!Stop", "!c", Some("!a"));
+        tree.move_child("!Stop", "!Sone", "!b", None);
+        assert_eq!(
+            shown(&tree, all),
+            ["# !Stop", "!a", "!c", "# !Sone", "!b", "!d"]
+        );
+        tree.move_child("!Stop", "!Sone", "!gone", None);
+        assert_eq!(shown(&tree, all).len(), 6);
     }
 
     #[test]

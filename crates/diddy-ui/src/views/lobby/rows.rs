@@ -8,7 +8,7 @@ use gpui::{AnyElement, ClickEvent, Div, ElementId, FontWeight, div, px};
 use super::LobbyView;
 use crate::components::{Avatar, Button, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::lobby_model::add_buttons;
+use crate::lobby_model::{Dragged, DropTarget, add_buttons};
 use crate::space_model::{ChildAction, Section, Tail, child_action, members_line};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
@@ -129,6 +129,20 @@ impl LobbyView {
             open,
             first,
         } = header;
+        let target = DropTarget::Header {
+            space: space_id.clone(),
+            parent: parent.clone(),
+        };
+        // A sub-space is dragged by its header.
+        let dragged = child
+            .as_ref()
+            .zip(parent.as_ref())
+            .map(|(child, parent)| Dragged {
+                id: child.room_id.clone(),
+                parent: parent.clone(),
+                is_space: true,
+                name: child.name.clone(),
+            });
         let (add_room, add_space) = add_buttons(joined, self.may_edit(&space_id), child.is_none());
         let add_room = add_room.then(|| self.add_button(&space_id, false, cx));
         let add_space = add_space.then(|| self.add_button(&space_id, true, cx));
@@ -178,28 +192,32 @@ impl LobbyView {
                 px(16.),
             ))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(&toggle_id, cx)));
+        let chip = self.draggable(chip, dragged, cx);
         // A sub-space one is not in yet can be joined from its header.
         let join = child
             .filter(|_| !joined)
             .map(|child| self.child_button(child, cx));
+        let bar = h_flex()
+            .id(ElementId::Name(format!("lobby-header-{space_id}").into()))
+            .w_full()
+            .gap(px(8.))
+            .pb(px(4.))
+            .rounded(radius::CONTROL)
+            .when(!open || !joined, |el| {
+                el.border_b_1().border_color(theme.border)
+            })
+            .child(chip)
+            .child(div().flex_1())
+            .children(join)
+            .children(add_room)
+            .children(add_space)
+            .children(dots);
+        let highlight = theme.success_container;
+        let bar = self.drop_target(bar, target, move |style| style.bg(highlight), cx);
         h_flex()
             .w_full()
             .when(!first, |el| el.pt(px(SECTION_GAP)))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .pb(px(4.))
-                    .when(!open || !joined, |el| {
-                        el.border_b_1().border_color(theme.border)
-                    })
-                    .child(chip)
-                    .child(div().flex_1())
-                    .children(join)
-                    .children(add_room)
-                    .children(add_space)
-                    .children(dots),
-            )
+            .child(bar)
             .into_any_element()
     }
 
@@ -233,6 +251,13 @@ impl LobbyView {
             bottom,
         } = item;
         let dots = self.item_button(&child, &parent, cx);
+        let room_id = child.room_id.clone();
+        let dragged = Dragged {
+            id: room_id.clone(),
+            parent: parent.clone(),
+            is_space: false,
+            name: child.name.clone(),
+        };
         let members = members_line(child.member_count);
         let topic = Some(child.topic.clone()).filter(|topic| !topic.is_empty());
         let both = members.is_some() && topic.is_some();
@@ -281,11 +306,23 @@ impl LobbyView {
             )
             .child(self.child_button(child, cx))
             .children(dots);
-        // A hairline of the page shows between two rows of one card.
-        div()
+        // Below each row a strip of the page separates it from the next; it
+        // turns into the line that shows where a dragged room would land.
+        let wrapper = div()
+            .id(ElementId::Name(
+                format!("lobby-row-{parent}-{room_id}").into(),
+            ))
             .w_full()
-            .when(!top, |el| el.pt(px(1.)))
-            .child(card(&theme, top, bottom).child(row))
+            .border_b_2()
+            .border_color(gpui::transparent_black())
+            .child(card(&theme, top, bottom).child(row));
+        let target = DropTarget::Room {
+            id: room_id,
+            space: parent,
+        };
+        let line = theme.success;
+        let wrapper = self.drop_target(wrapper, target, move |style| style.border_color(line), cx);
+        self.draggable(wrapper, Some(dragged), cx)
             .into_any_element()
     }
 
@@ -382,9 +419,9 @@ impl LobbyView {
                     ),
             ),
         };
+        // The room above already brings the gap.
         div()
             .w_full()
-            .when(!top, |el| el.pt(px(1.)))
             .child(card(&theme, top, true).child(content))
             .into_any_element()
     }
