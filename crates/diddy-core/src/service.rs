@@ -327,6 +327,27 @@ impl Core {
         self.run(async move { core.logout_inner().await })
     }
 
+    /// "Try again" of the connection card: stops the sync and starts it
+    /// afresh, so that it asks the homeserver now instead of waiting for its
+    /// own next attempt. Without a session there is nothing to do.
+    pub fn retry_sync(&self) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let sync = core
+                .inner
+                .active
+                .lock()
+                .await
+                .as_ref()
+                .map(|active| active.sync.clone());
+            if let Some(sync) = sync {
+                sync.stop().await;
+                sync.start().await;
+            }
+            Ok(())
+        })
+    }
+
     /// The access token of the signed-in session, for Settings → Developer
     /// Tools' "Copy".
     pub fn access_token(&self) -> CoreFuture<String> {

@@ -89,6 +89,26 @@ pub fn splash(cx: &App) -> Div {
         )
 }
 
+/// `content` centred on the dotted background, with the page's colours: the
+/// connection card of a homeserver that does not answer.
+pub fn centred_on_dots(cx: &App, content: Div) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .relative()
+        .size_full()
+        .bg(theme.window)
+        .text_color(theme.foreground)
+        .child(dots(theme.window_dot))
+        .child(
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .px(px(20.))
+                .child(content),
+        )
+}
+
 /// Opens "Your connections", in the card header and on the splash: the
 /// previous client's 40 px pill with an 18 px link icon and 12 px text.
 pub fn connections_button(cx: &App) -> Stateful<Div> {

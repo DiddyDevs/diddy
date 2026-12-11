@@ -22,7 +22,8 @@ use crate::images;
 use crate::name_style_model::resolve_name_style;
 use crate::onboarding_profile_model::NAME_FONTS;
 use crate::profile_model::{
-    COLOR_PRESETS, NAME_EFFECTS, PictureEdit, ProfileForm, StyleForm, name_color, parse_color,
+    COLOR_PRESETS, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS, PROFILE_FILE_NAME, PictureEdit,
+    ProfileForm, StyleForm, export_profile, import_profile, name_color, parse_color,
     preview_profile, profile_update, toggle_badge,
 };
 use crate::theme::{ActiveTheme as _, Theme};
@@ -320,6 +321,15 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let form = ProfileForm::from_profile(&profile);
+        self.fill_fields(form, window, cx);
+        self.profile.avatar = Picture::Keep;
+        self.profile.banner = Picture::Keep;
+        self.profile.stored = Some(Ok(profile));
+        self.add_link_row(window, cx);
+    }
+
+    /// Puts the text fields, links and shown badges of `form` into the editor.
+    fn fill_fields(&mut self, form: ProfileForm, window: &mut Window, cx: &mut Context<Self>) {
         for (input, value) in [
             (&self.profile.name, form.name),
             (&self.profile.color, form.color),
@@ -346,10 +356,6 @@ impl SettingsView {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         self.profile.style = form.style;
-        self.profile.avatar = Picture::Keep;
-        self.profile.banner = Picture::Keep;
-        self.profile.stored = Some(Ok(profile));
-        self.add_link_row(window, cx);
     }
 
     /// Keeps one empty row under the links, as long as another one fits.
@@ -428,6 +434,114 @@ impl SettingsView {
             self.fill_profile(stored, window, cx);
             cx.notify();
         }
+    }
+
+    /// "Export": writes `diddy-profile.json` where the user chooses.
+    fn export_profile_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(stored)) = &self.profile.stored else {
+            return;
+        };
+        let text = export_profile(stored, &self.profile.form(cx));
+        let directory = diddy_core::default_download_dir();
+        let prompt = cx.prompt_for_new_path(&directory, Some(PROFILE_FILE_NAME));
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Err(err)) => {
+                    this.update(cx, |this, cx| {
+                        this.profile.error =
+                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                // Cancelled.
+                _ => return,
+            };
+            let shown = path.clone();
+            let written = cx
+                .background_spawn(async move { std::fs::write(&path, text) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.profile.notice = None;
+                this.profile.error = None;
+                match written {
+                    Ok(()) => {
+                        this.profile.notice = Some(format!("Saved to {}.", shown.display()).into());
+                    }
+                    Err(err) => {
+                        this.profile.error =
+                            Some(format!("The file could not be saved: {err}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Import": loads a `diddy-profile.json` into the editor. Nothing is
+    /// saved until the user presses Save.
+    fn import_profile_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import profile".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
+                Ok(Err(err)) => {
+                    this.update(cx, |this, cx| {
+                        this.profile.error =
+                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                Err(_) => None,
+            };
+            let Some(path) = path else {
+                return;
+            };
+            let read = cx
+                .background_spawn(async move { read_profile_file(&path) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.profile.notice = None;
+                this.profile.error = None;
+                match read {
+                    Ok(imported) => {
+                        let mut form = this.profile.form(cx);
+                        form.apply_import(&imported);
+                        this.fill_fields(form, window, cx);
+                        this.add_link_row(window, cx);
+                        this.profile.notice =
+                            Some("Imported. Check the preview, then press Save to keep it.".into());
+                    }
+                    Err(message) => this.profile.error = Some(message.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Reset to default": empties colour, bio, pronouns, links and shown
+    /// badges in the editor; nothing is saved until the user presses Save.
+    fn reset_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut form = self.profile.form(cx);
+        form.reset_customisation();
+        self.fill_fields(form, window, cx);
+        self.add_link_row(window, cx);
+        self.profile.error = None;
+        self.profile.notice = None;
+        cx.notify();
     }
 
     /// Opens the system file dialog for the avatar or the banner.
@@ -516,20 +630,68 @@ impl SettingsView {
 
     /// The buttons of the page header.
     pub(super) fn profile_header(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if !self.profile.is_dirty(cx) && !self.profile.saving {
-            return vec![
-                disabled_button(cx, "profile-save", "Save", Tone::Primary).into_any_element(),
-            ];
+        let mut buttons = Vec::new();
+        if matches!(self.profile.stored, Some(Ok(_))) {
+            let busy = self.profile.saving;
+            let transfer =
+                |cx: &mut Context<Self>,
+                 id: &'static str,
+                 label: &'static str,
+                 enabled: bool,
+                 on_click: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    if enabled {
+                        button(
+                            cx,
+                            id,
+                            label,
+                            Tone::Quiet,
+                            cx.listener(move |this, _, window, cx| on_click(this, window, cx)),
+                        )
+                        .into_any_element()
+                    } else {
+                        disabled_button(cx, id, label, Tone::Quiet).into_any_element()
+                    }
+                };
+            let can_reset = !busy && !self.profile.form(cx).is_default();
+            buttons.push(transfer(
+                cx,
+                "profile-export",
+                "Export",
+                !busy,
+                Self::export_profile_file,
+            ));
+            buttons.push(transfer(
+                cx,
+                "profile-import",
+                "Import",
+                !busy,
+                Self::import_profile_file,
+            ));
+            buttons.push(transfer(
+                cx,
+                "profile-reset",
+                "Reset to Default",
+                can_reset,
+                Self::reset_profile,
+            ));
         }
-        let discard = button(
-            cx,
-            "profile-discard",
-            "Discard",
-            Tone::Quiet,
-            cx.listener(|this, _, window, cx| this.discard_profile(window, cx)),
-        )
-        .into_any_element();
-        let save = if self.profile.saving {
+        if !self.profile.is_dirty(cx) && !self.profile.saving {
+            buttons.push(
+                disabled_button(cx, "profile-save", "Save", Tone::Primary).into_any_element(),
+            );
+            return buttons;
+        }
+        buttons.push(
+            button(
+                cx,
+                "profile-discard",
+                "Discard",
+                Tone::Quiet,
+                cx.listener(|this, _, window, cx| this.discard_profile(window, cx)),
+            )
+            .into_any_element(),
+        );
+        buttons.push(if self.profile.saving {
             disabled_button(cx, "profile-save", "Saving…", Tone::Primary).into_any_element()
         } else {
             button(
@@ -540,8 +702,8 @@ impl SettingsView {
                 cx.listener(|this, _, window, cx| this.save_profile(window, cx)),
             )
             .into_any_element()
-        };
-        vec![discard, save]
+        });
+        buttons
     }
 
     fn share_panel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1220,4 +1382,58 @@ fn picked_picture(upload: ImageUpload) -> Result<Picked, String> {
         .ok_or_else(|| "This picture cannot be shown.".to_owned())?;
     let preview = Arc::new(Image::from_bytes(format, upload.data.clone()));
     Ok(Picked { upload, preview })
+}
+
+/// Reads an imported file, without reading more than a profile can be.
+fn read_profile_file(path: &std::path::Path) -> Result<diddy_core::DiddyProfile, String> {
+    use std::io::Read as _;
+    let file =
+        std::fs::File::open(path).map_err(|err| format!("The file could not be read: {err}"))?;
+    let mut bytes = Vec::new();
+    // One byte more than allowed tells "too big" without reading all of it.
+    file.take(MAX_PROFILE_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("The file could not be read: {err}"))?;
+    if bytes.len() > MAX_PROFILE_FILE_BYTES {
+        return Err("This file is too big to be a Diddy profile.".into());
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "This is not a Diddy profile file (not valid JSON).".to_owned())?;
+    import_profile(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_file(name: &str, contents: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("diddy-profile-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_file_is_read_and_checked() {
+        let ok = temp_file("ok.json", br#"{"v":1,"bio":"Hi"}"#);
+        assert_eq!(read_profile_file(&ok).unwrap().bio.as_deref(), Some("Hi"));
+
+        let big = temp_file("big.json", &vec![b'a'; MAX_PROFILE_FILE_BYTES + 10]);
+        assert!(read_profile_file(&big).unwrap_err().contains("too big"));
+
+        let binary = temp_file("binary.json", &[0xff, 0xfe, 0x00]);
+        assert!(
+            read_profile_file(&binary)
+                .unwrap_err()
+                .contains("not valid")
+        );
+
+        let missing = ok.with_file_name("missing.json");
+        assert!(
+            read_profile_file(&missing)
+                .unwrap_err()
+                .contains("could not be read")
+        );
+    }
 }
