@@ -47,6 +47,8 @@ pub enum Icon {
     File,
     Filter,
     Flag,
+    Fullscreen,
+    FullscreenExit,
     Globe,
     Hash,
     HashGlobe,
@@ -123,6 +125,8 @@ pub enum Icon {
     VolumeHighGlobe,
     VolumeMute,
     Warning,
+    ZoomIn,
+    ZoomOut,
 }
 
 impl Icon {
@@ -169,6 +173,8 @@ impl Icon {
             Icon::File => "icons/diddy/file.svg",
             Icon::Filter => "icons/diddy/filter.svg",
             Icon::Flag => "icons/diddy/flag.svg",
+            Icon::Fullscreen => "icons/diddy/fullscreen.svg",
+            Icon::FullscreenExit => "icons/diddy/fullscreen-exit.svg",
             Icon::Globe => "icons/diddy/globe.svg",
             Icon::Hash => "icons/diddy/hash.svg",
             Icon::HashGlobe => "icons/diddy/hash-globe.svg",
@@ -245,6 +251,8 @@ impl Icon {
             Icon::VolumeHighGlobe => "icons/diddy/volume-high-globe.svg",
             Icon::VolumeMute => "icons/diddy/volume-mute.svg",
             Icon::Warning => "icons/diddy/warning.svg",
+            Icon::ZoomIn => "icons/diddy/zoom-in.svg",
+            Icon::ZoomOut => "icons/diddy/zoom-out.svg",
         }
     }
 
@@ -291,6 +299,8 @@ impl Icon {
             Icon::File => "icons/diddy/file-filled.svg",
             Icon::Filter => "icons/diddy/filter-filled.svg",
             Icon::Flag => "icons/diddy/flag-filled.svg",
+            Icon::Fullscreen => "icons/diddy/fullscreen-filled.svg",
+            Icon::FullscreenExit => "icons/diddy/fullscreen-exit-filled.svg",
             Icon::Globe => "icons/diddy/globe-filled.svg",
             Icon::Hash => "icons/diddy/hash-filled.svg",
             Icon::HashGlobe => "icons/diddy/hash-globe-filled.svg",
@@ -367,12 +377,46 @@ impl Icon {
             Icon::VolumeHighGlobe => "icons/diddy/volume-high-globe-filled.svg",
             Icon::VolumeMute => "icons/diddy/volume-mute-filled.svg",
             Icon::Warning => "icons/diddy/warning-filled.svg",
+            Icon::ZoomIn => "icons/diddy/zoom-in-filled.svg",
+            Icon::ZoomOut => "icons/diddy/zoom-out-filled.svg",
         }
     }
 }
 
 /// Every icon file, for the asset source.
 pub(crate) const ICON_FILES: &[(&str, &[u8])] = &[
+    (
+        "icons/diddy/fullscreen.svg",
+        include_bytes!("../../../assets/icons/diddy/fullscreen.svg"),
+    ),
+    (
+        "icons/diddy/fullscreen-filled.svg",
+        include_bytes!("../../../assets/icons/diddy/fullscreen-filled.svg"),
+    ),
+    (
+        "icons/diddy/fullscreen-exit.svg",
+        include_bytes!("../../../assets/icons/diddy/fullscreen-exit.svg"),
+    ),
+    (
+        "icons/diddy/fullscreen-exit-filled.svg",
+        include_bytes!("../../../assets/icons/diddy/fullscreen-exit-filled.svg"),
+    ),
+    (
+        "icons/diddy/zoom-in.svg",
+        include_bytes!("../../../assets/icons/diddy/zoom-in.svg"),
+    ),
+    (
+        "icons/diddy/zoom-in-filled.svg",
+        include_bytes!("../../../assets/icons/diddy/zoom-in-filled.svg"),
+    ),
+    (
+        "icons/diddy/zoom-out.svg",
+        include_bytes!("../../../assets/icons/diddy/zoom-out.svg"),
+    ),
+    (
+        "icons/diddy/zoom-out-filled.svg",
+        include_bytes!("../../../assets/icons/diddy/zoom-out-filled.svg"),
+    ),
     (
         "icons/diddy/alphabet.svg",
         include_bytes!("../../../assets/icons/diddy/alphabet.svg"),

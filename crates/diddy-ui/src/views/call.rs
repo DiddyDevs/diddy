@@ -30,6 +30,7 @@ mod panel;
 mod prescreen;
 mod soundboard;
 mod stage;
+mod stream_view;
 mod widgets;
 
 pub use header::CallHeaderButton;
@@ -206,6 +207,8 @@ pub struct CallView {
     pub(super) soundboard_menu: Option<Entity<soundboard::SoundboardMenu>>,
     /// The tile shown large, as `stage::key` of the item.
     pub(super) focus: Option<String>,
+    /// Zoom and full screen of a stream shown large.
+    stream: stream_view::StreamView,
     /// The prescreen lists all participants, not only the first four.
     pub(super) all_members: bool,
     /// The last message of a planned feature, above the bar.
@@ -254,6 +257,7 @@ impl CallView {
             device_menu: None,
             soundboard_menu: None,
             focus: None,
+            stream: stream_view::StreamView::new(cx.focus_handle()),
             all_members: false,
             notice: None,
             user_menu: None,
@@ -450,6 +454,10 @@ impl Render for CallView {
             .is_some_and(|menu| !on_stage || menu.read(cx).done())
         {
             self.close_menu(cx);
+        }
+        if !on_stage {
+            self.leave_stream_full_screen(window);
+            self.stream.show(None);
         }
         let body = match session {
             Some(session) if on_stage => self.stage(&room_id, session, window, cx),
