@@ -276,6 +276,7 @@ mod tests {
             deafened: true,
             camera_on: false,
             screen_sharing: false,
+            watching: Default::default(),
             encrypted: true,
             participants,
             video: Vec::new(),
