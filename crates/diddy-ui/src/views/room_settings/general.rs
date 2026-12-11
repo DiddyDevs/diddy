@@ -158,6 +158,7 @@ impl RoomSettingsDialog {
                     continue;
                 }
                 GeneralPart::RoomId => vec![self.id_row(settings, cx)],
+                GeneralPart::Upgrade => vec![self.upgrade_row(settings, is_space, cx)],
             };
             push_rows(&mut sections, part.section(), rows);
         }

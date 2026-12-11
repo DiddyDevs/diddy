@@ -472,10 +472,7 @@ async fn load(room: &Room, role_tags: &Value) -> RoomSettings {
         everybody_may_call: everybody_may_call(&levels),
         roles: Box::new(load_roles(room, role_tags).await),
         access: settings_access(&levels, room.own_user_id()),
-        room_version: room
-            .clone_info()
-            .room_version()
-            .map(ToString::to_string),
+        room_version: room.clone_info().room_version().map(ToString::to_string),
         tombstone: room.tombstone_content().map(|content| Tombstone {
             body: content.body.filter(|body| !body.trim().is_empty()),
             replacement_room_id: content.replacement_room.map(|id| id.to_string()),

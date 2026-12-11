@@ -13,8 +13,8 @@ use gpui::{AnyElement, Context, SharedString, div, px};
 use super::RoomSettingsDialog;
 use crate::components::{Modal, Spinner, h_flex, v_flex};
 use crate::room_upgrade_model::{
-    IRREVERSIBLE, confirm_text, confirm_title, current_version_text, default_version,
-    dialog_title, join_label, open_label, replaced_text, row_title, version_options,
+    IRREVERSIBLE, confirm_text, confirm_title, current_version_text, default_version, dialog_title,
+    join_label, open_label, replaced_text, row_title, version_options,
 };
 use crate::theme::ActiveTheme as _;
 use crate::views::settings::kit::{self, Tone, fs};
@@ -95,8 +95,7 @@ impl RoomSettingsDialog {
             None => current_version_text(settings.room_version.as_deref()),
         };
         let control = if denial.is_some() || self.busy.is_some() {
-            kit::disabled_button(cx, "room-upgrade", "Upgrade", Tone::Secondary)
-                .into_any_element()
+            kit::disabled_button(cx, "room-upgrade", "Upgrade", Tone::Secondary).into_any_element()
         } else {
             kit::button(
                 cx,
@@ -316,12 +315,7 @@ impl RoomSettingsDialog {
                                     .child(confirm_text(is_space)),
                             )
                     }))
-                    .children(
-                        dialog
-                            .error
-                            .clone()
-                            .map(|error| kit::error_line(cx, error)),
-                    )
+                    .children(dialog.error.clone().map(|error| kit::error_line(cx, error)))
                     .into_any_element()
             }
         };

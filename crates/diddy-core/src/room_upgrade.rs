@@ -84,7 +84,10 @@ mod tests {
             additional_creators("12", &founders, "@me:x.org"),
             ["@a:x.org"]
         );
-        assert_eq!(additional_creators("10", &founders, "@me:x.org"), [] as [String; 0]);
+        assert_eq!(
+            additional_creators("10", &founders, "@me:x.org"),
+            [] as [String; 0]
+        );
         assert!(additional_creators("12", &[], "@me:x.org").is_empty());
     }
 }

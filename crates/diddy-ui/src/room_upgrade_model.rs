@@ -148,7 +148,10 @@ mod tests {
             "The room version is not known."
         );
         assert_eq!(replaced_text(None, false), "This room has been replaced!");
-        assert_eq!(replaced_text(Some(" "), true), "This space has been replaced!");
+        assert_eq!(
+            replaced_text(Some(" "), true),
+            "This space has been replaced!"
+        );
         assert_eq!(replaced_text(Some("Moved to v12"), false), "Moved to v12");
     }
 
