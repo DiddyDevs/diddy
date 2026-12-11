@@ -2,6 +2,7 @@
 //! profile card shows and what saving the profile editor changes.
 
 use diddy_core::profile::{Gradient, MAX_LINKS, MAX_SHOWN_BADGES, NameStyle, safe_color};
+use diddy_core::profile_layout::{CardLayoutSettings, card_layout};
 use diddy_core::{
     AvatarUpdate, DiddyProfile, ImageUpload, Link, Presence, ProfileStatus, ProfileUpdate,
     UserProfile,
@@ -123,6 +124,8 @@ pub struct ProfileForm {
     pub links: Vec<String>,
     /// Ids of the badges shown next to the name, in order.
     pub shown_badges: Vec<String>,
+    /// The card layout, look and modules of the Layout tab.
+    pub layout: CardLayoutSettings,
     pub style: StyleForm,
     pub avatar: PictureEdit,
     pub banner: PictureEdit,
@@ -272,6 +275,7 @@ impl ProfileForm {
                 .map(|d| d.links.iter().map(|link| link.url.clone()).collect())
                 .unwrap_or_default(),
             shown_badges: diddy.map(|d| d.shown_badges.clone()).unwrap_or_default(),
+            layout: card_layout(diddy),
             style: StyleForm::from_profile(profile),
             avatar: PictureEdit::Keep,
             banner: PictureEdit::Keep,
@@ -342,6 +346,9 @@ pub fn profile_update(
     if form.shown_badges != initial.shown_badges {
         diddy.shown_badges = form.shown_badges.clone();
     }
+    if form.layout != initial.layout {
+        diddy.set_card_layout(&form.layout);
+    }
     let banner = match &form.banner {
         PictureEdit::Keep => None,
         PictureEdit::Remove => {
@@ -402,6 +409,7 @@ pub fn preview_profile(stored: &UserProfile, form: &ProfileForm) -> UserProfile 
         .filter_map(|url| Link::from_url(url))
         .collect();
     diddy.shown_badges = form.shown_badges.clone();
+    diddy.set_card_layout(&form.layout);
     if matches!(form.banner, PictureEdit::Remove) {
         diddy.set_banner(None);
     }
@@ -497,10 +505,11 @@ impl ProfileForm {
         self.links = profile.links.iter().map(|link| link.url.clone()).collect();
         self.shown_badges = profile.shown_badges.clone();
         self.style = StyleForm::from_diddy(Some(profile));
+        self.layout = card_layout(Some(profile));
     }
 
-    /// "Reset to default": no colour, name style, bio, pronouns, links or
-    /// shown badges.
+    /// "Reset to default": no colour, name style, card layout, bio, pronouns,
+    /// links or shown badges.
     pub fn reset_customisation(&mut self) {
         self.apply_import(&DiddyProfile::default());
     }
@@ -513,6 +522,7 @@ impl ProfileForm {
             && filled(&self.links).is_empty()
             && self.shown_badges.is_empty()
             && self.style == StyleForm::default()
+            && self.layout == CardLayoutSettings::default()
     }
 }
 
@@ -1112,6 +1122,46 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_change_is_saved_and_shown_in_the_preview() {
+        use diddy_core::profile_layout::{CardLayout, CardTheme};
+        let stored = with_color("#e5517c");
+        let mut form = ProfileForm::from_profile(&stored);
+        assert!(
+            profile_update(&stored, &form, Presence::Online)
+                .unwrap()
+                .is_none()
+        );
+        form.layout.layout = CardLayout::Compact;
+        form.layout.theme = CardTheme::Dark;
+        let preview = preview_profile(&stored, &form);
+        assert_eq!(
+            card_layout(preview.diddy.as_ref()).layout,
+            CardLayout::Compact
+        );
+        let diddy = profile_update(&stored, &form, Presence::Online)
+            .unwrap()
+            .unwrap()
+            .diddy
+            .unwrap();
+        assert_eq!(card_layout(Some(&diddy)).theme, CardTheme::Dark);
+        // The rest of the profile stays.
+        assert_eq!(diddy.name_color(), Some("#e5517c"));
+        // Back to all defaults removes the stored layout.
+        let stored = UserProfile {
+            diddy: Some(diddy),
+            ..stored
+        };
+        let mut form = ProfileForm::from_profile(&stored);
+        form.layout = CardLayoutSettings::default();
+        let diddy = profile_update(&stored, &form, Presence::Online)
+            .unwrap()
+            .unwrap()
+            .diddy
+            .unwrap();
+        assert!(!diddy.extra.contains_key("cardLayout"));
+    }
+
+    #[test]
     fn the_name_style_travels_with_an_export_and_is_reset() {
         let stored = styled("serif");
         let text = export_profile(&stored, &ProfileForm::from_profile(&stored));
@@ -1121,6 +1171,21 @@ mod tests {
         assert!(!form.is_default());
         form.reset_customisation();
         assert_eq!(form.style, StyleForm::default());
+        assert!(form.is_default());
+    }
+
+    #[test]
+    fn the_card_layout_travels_with_an_export_and_is_reset() {
+        use diddy_core::profile_layout::CardLayout;
+        let stored = with_color("#e5517c");
+        let mut form = ProfileForm::from_profile(&stored);
+        form.layout.layout = CardLayout::Compact;
+        let text = export_profile(&stored, &form);
+        let mut form = ProfileForm::from_profile(&UserProfile::default());
+        form.apply_import(&import_profile(&text).unwrap());
+        assert_eq!(form.layout.layout, CardLayout::Compact);
+        form.reset_customisation();
+        assert_eq!(form.layout, CardLayoutSettings::default());
         assert!(form.is_default());
     }
 }
