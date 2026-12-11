@@ -92,16 +92,6 @@ impl Core {
         planned("Translating the interface", issue::TRANSLATIONS)
     }
 
-    /// Stores the shared settings in account data (#85).
-    pub fn push_synced_settings(&self, _json: String) -> CoreFuture<()> {
-        planned("Syncing settings between devices", issue::SETTINGS_SYNC)
-    }
-
-    /// The shared settings of the account, if any (#85).
-    pub fn pull_synced_settings(&self) -> CoreFuture<Option<String>> {
-        planned("Syncing settings between devices", issue::SETTINGS_SYNC)
-    }
-
     /// Installed plugins (#107).
     pub fn plugins(&self) -> CoreFuture<Vec<PluginInfo>> {
         planned("Plugins", issue::PLUGINS)
