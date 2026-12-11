@@ -176,11 +176,6 @@ impl Core {
         planned("Call reactions", issue::CALL_REACTIONS)
     }
 
-    /// Raises or lowers our hand in the call (#87).
-    pub fn set_call_hand_raised(&self, _raised: bool) -> CoreFuture<()> {
-        planned("Raising a hand", issue::CALL_REACTIONS)
-    }
-
     /// Starts watching a video together with the call (#89).
     pub fn start_watch_together(&self, _url: String) -> CoreFuture<()> {
         planned("Watch together", issue::WATCH_TOGETHER)
