@@ -1,7 +1,10 @@
 //! Space rail, room list and the account footer.
 
+mod live;
 mod lobby;
 mod membership;
+
+pub use self::live::SidebarEvent;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -1029,10 +1032,32 @@ impl Sidebar {
             .update(cx, |state, cx| state.toggle_category(category, cx));
     }
 
+    /// A room's row and, while it has a call, the people in it below.
     fn render_room_item(
         &self,
         room: &RoomSummary,
         active: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let people = self.call_people_in(&room.id, cx);
+        let row = self.render_room_row(room, active, people.len(), cx);
+        if people.is_empty() {
+            return row.into_any_element();
+        }
+        let theme = cx.theme().clone();
+        v_flex()
+            .flex_none()
+            .child(row)
+            .child(self.render_call_people(&room.id, &people, &theme, cx))
+            .into_any_element()
+    }
+
+    /// `in_call`: how many people are in the room's call, for its badge.
+    fn render_room_row(
+        &self,
+        room: &RoomSummary,
+        active: bool,
+        in_call: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
@@ -1122,6 +1147,10 @@ impl Sidebar {
                         el.child(typing_badge(&theme))
                     })
                     .children(bell.map(|bell| icon(bell, px(16.)).color(theme.foreground)))
+            })
+            // Unlike the badges, it stays while the "⋮" button shows.
+            .when(in_call > 0, |el| {
+                el.child(live::live_badge(in_call, &theme))
             })
             .when(options, |el| {
                 el.pr(px(8.))
