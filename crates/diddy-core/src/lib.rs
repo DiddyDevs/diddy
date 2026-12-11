@@ -71,6 +71,7 @@ mod sync_state;
 pub mod threads;
 pub mod timeline;
 mod update;
+pub mod user_directory;
 pub mod voice;
 pub mod window_state;
 
@@ -159,6 +160,7 @@ pub use timeline::{
     TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
+pub use user_directory::UserSuggestion;
 pub use voice::{
     VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, VoiceDetails, WAVEFORM_BINS, waveform_from_levels,
 };

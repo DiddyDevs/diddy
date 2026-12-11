@@ -310,17 +310,58 @@ impl Core {
     }
 
     pub fn invite_user(&self, room_id: String, user_id: String) -> CoreFuture<()> {
+        self.invite_user_with_reason(room_id, user_id, None)
+    }
+
+    /// Invites `user_id`; the reason, if any, goes in the invite.
+    pub fn invite_user_with_reason(
+        &self,
+        room_id: String,
+        user_id: String,
+        reason: Option<String>,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
             let room = find_room(&client, &room_id)?;
             let user_id = UserId::parse(user_id.trim())
                 .map_err(|_| anyhow!("That is not a valid Matrix ID, e.g. @alice:example.org."))?;
-            room.invite_user_by_id(&user_id)
-                .await
-                .context("Could not send the invite")?;
+            let reason = reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty());
+            super::slash::apply(
+                &room,
+                crate::moderation::ModerationAction::Invite,
+                user_id.as_str(),
+                reason,
+            )
+            .await
+            .context("Could not send the invite")?;
             core.reload_members(&room_id);
             Ok(())
+        })
+    }
+
+    /// People of the homeserver's user directory matching `term`, for the
+    /// suggestions of the invite dialog.
+    pub fn search_users(&self, term: String) -> CoreFuture<Vec<crate::UserSuggestion>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let response = client
+                .search_users(&term, crate::user_directory::SUGGESTIONS)
+                .await
+                .context("Could not search the user directory")?;
+            Ok(response
+                .results
+                .into_iter()
+                .map(|user| crate::UserSuggestion {
+                    user_id: user.user_id.to_string(),
+                    display_name: user.display_name.filter(|name| !name.trim().is_empty()),
+                    avatar_url: user.avatar_url.map(|uri| uri.to_string()),
+                })
+                .collect())
         })
     }
 }

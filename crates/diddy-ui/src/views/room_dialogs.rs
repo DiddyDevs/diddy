@@ -2,14 +2,22 @@
 //! creating spaces and for inviting people. One at a time, owned by the workspace; the sidebar, room
 //! header and member panel open them.
 
-use diddy_core::{AddressError, CreateSpaceRequest, LeaveWarning, NewRoom, parse_room_address};
-use gpui::prelude::*;
-use gpui::{AnyElement, Entity, Focusable, FontWeight, SharedString, Window, div};
+use std::time::Duration;
 
-use crate::components::{Button, InputEvent, Modal, TextInput, Toggle, h_flex, v_flex};
+use diddy_core::user_directory::{search_term, visible_suggestions};
+use diddy_core::{
+    AddressError, CreateSpaceRequest, LeaveWarning, NewRoom, UserSuggestion, parse_room_address,
+};
+use gpui::prelude::*;
+use gpui::{AnyElement, Entity, Focusable, FontWeight, SharedString, Window, div, px};
+
+use crate::components::{Avatar, Button, InputEvent, Modal, TextInput, Toggle, h_flex, v_flex};
 use crate::rail::{self, RailSelection};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme};
+
+/// How long the typing pauses before the user directory is asked.
+const SUGGEST_DELAY: Duration = Duration::from_millis(300);
 
 pub struct RoomDialogs {
     state: Entity<AppState>,
@@ -19,6 +27,9 @@ pub struct RoomDialogs {
     error: Option<SharedString>,
     /// Changes with every dialog, so a late result of a closed one is ignored.
     generation: u64,
+    /// Changes with every change of the invite dialog's "User ID", so only
+    /// the last search is answered.
+    search_serial: u64,
 }
 
 enum Dialog {
@@ -42,6 +53,11 @@ enum Dialog {
         room_id: String,
         name: String,
         user: Entity<TextInput>,
+        reason: Entity<TextInput>,
+        /// People of the user directory that match the "User ID".
+        suggestions: Vec<UserSuggestion>,
+        /// Who was invited last, for the success line.
+        invited: Option<SharedString>,
     },
     /// Something failed outside of a dialog; the message is in `error`.
     Failed {
@@ -85,6 +101,7 @@ impl RoomDialogs {
             busy: false,
             error: None,
             generation: 0,
+            search_serial: 0,
         }
     }
 
@@ -272,15 +289,81 @@ impl RoomDialogs {
             })
             .unwrap_or_else(|| "this room".to_owned());
         let user = self.input("@user:example.org", window, cx);
+        // Suggestions follow the typing.
+        cx.subscribe_in(&user, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.suggest(cx);
+            }
+        })
+        .detach();
+        let reason = self.input("Reason", window, cx);
         user.focus_handle(cx).focus(window, cx);
         self.show(
             Dialog::Invite {
                 room_id,
                 name,
                 user,
+                reason,
+                suggestions: Vec::new(),
+                invited: None,
             },
             cx,
         );
+    }
+
+    /// Looks the "User ID" up in the user directory once the typing pauses.
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Invite {
+            user,
+            invited,
+            suggestions,
+            ..
+        }) = &mut self.dialog
+        else {
+            return;
+        };
+        *invited = None;
+        let typed = user.read(cx).value().to_owned();
+        self.search_serial += 1;
+        let serial = self.search_serial;
+        let Some(term) = search_term(&typed) else {
+            suggestions.clear();
+            cx.notify();
+            return;
+        };
+        let generation = self.generation;
+        let state = self.state.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SUGGEST_DELAY).await;
+            let request = this
+                .update(cx, |this, cx| {
+                    (this.search_serial == serial && this.generation == generation)
+                        .then(|| state.read(cx).core().search_users(term))
+                })
+                .ok()
+                .flatten();
+            let Some(request) = request else {
+                return;
+            };
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                if this.search_serial != serial || this.generation != generation {
+                    return;
+                }
+                if let Some(Dialog::Invite {
+                    user, suggestions, ..
+                }) = &mut this.dialog
+                {
+                    // A failed search only leaves the list empty; typing the
+                    // full ID still works.
+                    let found = result.unwrap_or_default();
+                    *suggestions = visible_suggestions(user.read(cx).value(), found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Reports a failure of an action that has no dialog of its own.
@@ -321,22 +404,72 @@ impl RoomDialogs {
                 let request = self.state.read(cx).core().forget_room(room_id.clone());
                 self.run(request, cx);
             }
-            Some(Dialog::Invite { room_id, user, .. }) => {
+            Some(Dialog::Invite {
+                room_id,
+                user,
+                reason,
+                ..
+            }) => {
                 let user_id = user.read(cx).value().trim().to_owned();
                 if !rail::looks_like_user_id(&user_id) {
                     self.fail("Enter a Matrix ID like @alice:example.org.", cx);
                     return;
                 }
-                let request = self
-                    .state
-                    .read(cx)
-                    .core()
-                    .invite_user(room_id.clone(), user_id);
-                self.run(request, cx);
+                let reason = reason.read(cx).value().trim().to_owned();
+                let request = self.state.read(cx).core().invite_user_with_reason(
+                    room_id.clone(),
+                    user_id.clone(),
+                    (!reason.is_empty()).then_some(reason),
+                );
+                self.invite(request, user_id, cx);
             }
             Some(Dialog::Failed { .. }) => self.close(cx),
             None => {}
         }
+    }
+
+    /// Waits for an invite: the dialog stays open with a success line, as the
+    /// previous client's, so more people can be invited.
+    fn invite(
+        &mut self,
+        request: diddy_core::CoreFuture<()>,
+        user_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.busy = false;
+                match result {
+                    Ok(()) => {
+                        if let Some(Dialog::Invite {
+                            user,
+                            reason,
+                            suggestions,
+                            invited,
+                            ..
+                        }) = &mut this.dialog
+                        {
+                            user.update(cx, |input, cx| input.set_value("", window, cx));
+                            reason.update(cx, |input, cx| input.set_value("", window, cx));
+                            suggestions.clear();
+                            *invited = Some(format!("Invited {user_id}.").into());
+                        }
+                    }
+                    Err(err) => this.error = Some(format!("{err:#}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Waits for a command: closes the dialog on success, shows the error
@@ -753,11 +886,93 @@ impl Render for RoomDialogs {
                 )
                 .children(self.render_error(&theme))
                 .into_any_element(),
-            Dialog::Invite { name, user, .. } => self
-                .modal(format!("Invite to {name}"), "Invite", cx)
-                .child(user.clone())
-                .children(self.render_error(&theme))
-                .into_any_element(),
+            Dialog::Invite {
+                name,
+                user,
+                reason,
+                suggestions,
+                invited,
+                ..
+            } => {
+                let rows: Vec<_> = suggestions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, person)| {
+                        let id = person.user_id.clone();
+                        h_flex()
+                            .id(gpui::ElementId::named_usize("invite-suggestion", index))
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .items_center()
+                            .cursor_pointer()
+                            .hover(|el| el.bg(theme.list_hover))
+                            .child(
+                                Avatar::new(person.name().to_owned())
+                                    .seed(person.user_id.clone())
+                                    .person()
+                                    .image(person.avatar_url.clone())
+                                    .size(px(28.)),
+                            )
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(div().truncate().child(person.name().to_owned()))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(person.user_id.clone()),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(Dialog::Invite {
+                                    user, suggestions, ..
+                                }) = &mut this.dialog
+                                {
+                                    user.update(cx, |input, cx| {
+                                        input.set_value(id.clone(), window, cx)
+                                    });
+                                    suggestions.clear();
+                                    cx.notify();
+                                }
+                            }))
+                    })
+                    .collect();
+                self.modal(format!("Invite to {name}"), "Invite", cx)
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("User ID"),
+                            )
+                            .child(user.clone()),
+                    )
+                    .children((!suggestions.is_empty()).then(|| v_flex().children(rows)))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Reason (Optional)"),
+                            )
+                            .child(reason.clone()),
+                    )
+                    .children(
+                        invited
+                            .clone()
+                            .map(|text| div().text_color(theme.success).child(text)),
+                    )
+                    .children(self.render_error(&theme))
+                    .into_any_element()
+            }
             Dialog::Failed { title } => Modal::new("room-dialog", title.clone())
                 .children(self.render_error(&theme))
                 .footer(
