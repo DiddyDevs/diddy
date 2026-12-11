@@ -79,13 +79,20 @@ chmod 755 "$contents/MacOS/diddy"
 sed "s/__VERSION__/$bundle_version/g" "$packaging/macos/Info.plist" > "$contents/Info.plist"
 printf 'APPL????' > "$contents/PkgInfo"
 
-# 4. Icon: rasterise the SVG at every size an .icns needs, then pack it.
+# 4. Icon: rasterise the SVG at every size an .icns needs, then pack it. The SVG is the
+#    full-bleed tile; Apple's icon grid keeps 100 of every 1024 px transparent around it
+#    (an 824 px tile), or the icon looks larger than its neighbours in the Dock and Finder.
 svg="$root/assets/icons/diddy-pink-rounded.svg"
 iconset="$work/AppIcon.iconset"
 mkdir -p "$iconset"
+render_icon() { # <pixel size> <output>
+	local size=$1 pad=$((($1 * 100 + 512) / 1024))
+	rsvg-convert -w "$((size - 2 * pad))" -h "$((size - 2 * pad))" \
+		--page-width "$size" --page-height "$size" --left "$pad" --top "$pad" "$svg" -o "$2"
+}
 for size in 16 32 128 256 512; do
-	rsvg-convert -w "$size" -h "$size" "$svg" -o "$iconset/icon_${size}x${size}.png"
-	rsvg-convert -w "$((size * 2))" -h "$((size * 2))" "$svg" -o "$iconset/icon_${size}x${size}@2x.png"
+	render_icon "$size" "$iconset/icon_${size}x${size}.png"
+	render_icon "$((size * 2))" "$iconset/icon_${size}x${size}@2x.png"
 done
 iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns"
 
