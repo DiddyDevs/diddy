@@ -11,7 +11,7 @@ use super::reset_password::ResetPasswordView;
 use super::settings::{
     OpenDevicesSettings, OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView,
 };
-use super::{LoginView, Workspace, auth};
+use super::{LoginView, ToastHost, Workspace, auth};
 use crate::idle;
 use crate::settings as prefs;
 use crate::state::AppState;
@@ -31,6 +31,8 @@ pub struct DiddyRoot {
     core_generation: u64,
     /// The glows and shapes of the Diddy and occasion themes.
     backdrop: Entity<BackdropView>,
+    /// The in-app notification toasts.
+    toasts: Entity<ToastHost>,
     /// The window title last set, so it is only set again when it changes.
     window_title: String,
 }
@@ -81,6 +83,7 @@ impl DiddyRoot {
             connections: None,
             core_generation,
             backdrop: cx.new(|cx| BackdropView::new(window, cx)),
+            toasts: cx.new(|cx| ToastHost::new(window, cx)),
             window_title: crate::desktop::current_window_title(cx),
         }
     }
@@ -281,5 +284,6 @@ impl Render for DiddyRoot {
             .when_some(self.connections.clone(), |el, connections| {
                 el.child(connections)
             })
+            .child(self.toasts.clone())
     }
 }
