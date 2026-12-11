@@ -191,13 +191,7 @@ impl SettingsView {
                 ),
             ],
         );
-        sections.push(section(
-            "Display",
-            vec![
-                display,
-                kit::not_applied(cx, "Direct Messages in Spaces is"),
-            ],
-        ));
+        sections.push(section("Display", vec![display]));
 
         // Animated profile pictures.
         let chips = h_flex()

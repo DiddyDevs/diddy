@@ -647,12 +647,26 @@ impl Sidebar {
         };
         let shows_rooms = rail::shows_home_rooms(&rooms, &spaces);
         let direct_folded = rail::is_folded(&toggled, rail::HOME_DIRECT);
+        // "Direct Messages in Spaces": the direct chats below a space's rooms.
+        let space_direct_category = match &selection {
+            RailSelection::Space(id) => rail::space_direct_category(id),
+            _ => String::new(),
+        };
+        let space_direct_folded = rail::is_folded(&toggled, &space_direct_category);
+        let space_direct = rail::space_direct_messages(
+            &selection,
+            &rooms,
+            crate::settings::current(cx).direct_messages_in_spaces,
+            space_direct_folded,
+            kept,
+        );
         let direct = if in_home && rail::shows_home_direct(&rooms) {
             Some(rail::home_direct_messages(&rooms, direct_folded, kept))
         } else {
             None
         };
         let empty = (entries.is_empty()
+            && space_direct.is_none()
             && !in_inbox
             && empty_state.is_none()
             && (!in_home || (shows_rooms && !rooms_folded)))
@@ -674,6 +688,7 @@ impl Sidebar {
             RailSelection::Space(id) => id.as_str(),
             _ => "",
         };
+        let has_entries = !entries.is_empty();
         let rows: Vec<_> = entries
             .iter()
             .enumerate()
@@ -796,6 +811,25 @@ impl Sidebar {
                 }))
         });
 
+        let space_direct_section = space_direct.map(|direct| {
+            let toggle = space_direct_category.clone();
+            v_flex()
+                .flex_none()
+                .when(has_entries, |el| el.pt(px(16.)))
+                .child(self.category_header(
+                    "space-direct".into(),
+                    "Direct Messages".into(),
+                    space_direct_folded,
+                    0.,
+                    &theme,
+                    cx.listener(move |this, _, _, cx| this.toggle_category(&toggle, cx)),
+                ))
+                .children(direct.into_iter().map(|room| {
+                    let active = selected.as_deref() == Some(room.id.as_str());
+                    self.render_room_item(room, active, cx)
+                }))
+        });
+
         let space_actions = self.space_actions(&selection, &theme, cx);
 
         v_flex()
@@ -869,6 +903,7 @@ impl Sidebar {
                     .children(empty)
                     .children(rows)
                     .children(direct_section)
+                    .children(space_direct_section)
                     .children(membership_rows),
             )
     }
