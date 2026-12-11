@@ -50,6 +50,7 @@ mod devices;
 pub use devices::{DeviceAccountAction, device_account_url};
 
 mod ignored_users;
+mod member_moderation;
 mod members;
 mod membership;
 mod message_actions;

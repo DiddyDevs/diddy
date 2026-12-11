@@ -75,6 +75,15 @@ impl ExploreView {
         this
     }
 
+    /// Lists the public rooms of `server` (the profile card's "Explore
+    /// Community").
+    pub fn show_server(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.server.update(cx, |input, cx| {
+            input.set_value(server.to_owned(), window, cx)
+        });
+        self.search(cx);
+    }
+
     fn search_soon(&mut self, cx: &mut Context<Self>) {
         self.edits += 1;
         let edits = self.edits;

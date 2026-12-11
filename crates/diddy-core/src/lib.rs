@@ -24,8 +24,10 @@ pub mod link_preview;
 pub mod log_file;
 pub mod media;
 pub mod media_message;
+pub mod member_moderation;
 pub mod membership;
 pub mod message_actions;
+mod message_preview;
 pub mod moderation;
 pub mod music_card;
 mod notifications;
@@ -91,6 +93,7 @@ pub use media_message::{
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
     format_size, image_blurhash, kind_for_mime, kind_label, media_summary,
 };
+pub use member_moderation::{MemberModeration, MemberNotice, MemberStanding, PowerChange};
 pub use membership::{
     CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole, MemberSort,
     MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
@@ -99,6 +102,7 @@ pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
     ThreadSummary, can_delete_message, is_pinned, quote_snippet, strip_reply_fallback,
 };
+pub use message_preview::MessagePreview;
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
 pub use onboarding::Onboarding;
