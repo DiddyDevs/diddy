@@ -72,6 +72,8 @@ pub struct SpaceSummary {
     pub name: String,
     /// MXC URI of the space avatar, when set.
     pub avatar_url: Option<String>,
+    /// The topic, when set.
+    pub topic: Option<String>,
     /// Joined spaces that list this one. Empty for top-level spaces. Edges that
     /// would form a cycle are already removed.
     pub parent_ids: Vec<String>,
@@ -190,6 +192,9 @@ pub enum CoreEvent {
     /// The order of the space rail and its folders (`in.cinny.spaces`), as
     /// stored; sent after signing in and whenever it changes.
     SpaceOrder(Vec<crate::space_order::RailItem>),
+    /// Sync brought a new list of the soundboard's sounds
+    /// (`app.diddy.soundboard`).
+    SoundboardChanged,
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
     /// badges). Sent in answer to `Core::request_profile`.
     Profile {

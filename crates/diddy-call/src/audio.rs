@@ -3,8 +3,9 @@
 //! The SDK deals in 48 kHz mono PCM and leaves the sound devices to the host.
 //! Capture and playback each run on their own thread because `cpal` streams
 //! must stay on the thread that made them on some platforms. libwebrtc's audio
-//! processing module (echo cancellation, noise suppression) sits between the
-//! two so the call can be used on speakers.
+//! processing module (echo cancellation, noise suppression, automatic gain, as
+//! chosen in the settings) sits between the two so the call can be used on
+//! speakers.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -20,7 +21,7 @@ use tracing::{debug, warn};
 use crate::pcm::{
     self, Chunker, FRAME_SAMPLES, Mixer, Resampler, SAMPLE_RATE, downmix, f32_to_i16, i16_to_f32,
 };
-use crate::view::{AudioDevice, AudioDevices};
+use crate::view::{AudioDevice, AudioDevices, VoiceSettings};
 
 /// Echo canceller shared by capture (the near end) and playback (the far end
 /// it has to subtract).
@@ -28,12 +29,13 @@ use crate::view::{AudioDevice, AudioDevices};
 pub struct Processing(Arc<Mutex<AudioProcessingModule>>);
 
 impl Processing {
-    pub fn new() -> Self {
-        // Echo cancellation, no automatic gain (it fights the user's own mic
-        // level), high-pass filter and noise suppression.
-        Self(Arc::new(Mutex::new(AudioProcessingModule::new(
-            true, false, true, true,
-        ))))
+    pub fn new(settings: VoiceSettings) -> Self {
+        Self(Arc::new(Mutex::new(module(settings))))
+    }
+
+    /// Switches what runs on the microphone, for capture and playback alike.
+    pub fn configure(&self, settings: VoiceSettings) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = module(settings);
     }
 
     fn near_end(&self, frame: &mut [i16]) {
@@ -53,8 +55,18 @@ impl Processing {
 
 impl Default for Processing {
     fn default() -> Self {
-        Self::new()
+        Self::new(VoiceSettings::default())
     }
+}
+
+fn module(settings: VoiceSettings) -> AudioProcessingModule {
+    let config = settings.processing();
+    AudioProcessingModule::new(
+        config.echo_cancellation,
+        config.gain_control,
+        config.high_pass_filter,
+        config.noise_suppression,
+    )
 }
 
 fn device_name(device: &cpal::Device) -> Option<String> {

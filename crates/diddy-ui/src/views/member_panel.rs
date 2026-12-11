@@ -627,7 +627,7 @@ impl Render for MemberPanel {
             .w(PANEL_WIDTH)
             .h_full()
             .flex_none()
-            .bg(theme.sidebar)
+            .bg(theme.side_panel)
             .child(
                 h_flex()
                     .h(HEADER_HEIGHT)

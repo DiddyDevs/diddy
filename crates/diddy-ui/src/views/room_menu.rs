@@ -14,6 +14,7 @@ use gpui::{
     div, point, px,
 };
 
+use super::jump_to_time::{JumpToTimeDialog, JumpToTimeEvent};
 use super::room_dialogs::RoomDialogs;
 use super::room_settings::{RoomSettingsDialog, RoomSettingsEvent};
 use crate::components::{Button, ContextMenu, Modal, h_flex, icon, v_flex};
@@ -31,6 +32,8 @@ type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct RoomMenu {
     state: Entity<AppState>,
     settings: Option<Entity<RoomSettingsDialog>>,
+    /// "Jump to Time" of the room header's menu.
+    jump: Option<Entity<JumpToTimeDialog>>,
     /// What failed last, and why.
     error: Option<(&'static str, SharedString)>,
     /// Whether the user may invite to a room, by room ID, as last read when
@@ -53,11 +56,20 @@ impl RoomMenu {
                 this.settings = None;
                 cx.notify();
             }
+            let jump_gone = this.jump.as_ref().is_some_and(|dialog| {
+                let room_id = dialog.read(cx).room_id();
+                !state.read(cx).rooms.iter().any(|room| room.id == room_id)
+            });
+            if jump_gone {
+                this.jump = None;
+                cx.notify();
+            }
         })
         .detach();
         Self {
             state,
             settings: None,
+            jump: None,
             error: None,
             can_invite: HashMap::new(),
         }
@@ -134,6 +146,25 @@ impl RoomMenu {
         cx.notify();
     }
 
+    /// Opens "Jump to Time" for a room; the room opens at the message the
+    /// server finds.
+    pub fn open_jump_to_time(&mut self, room_id: String, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let dialog = cx.new(|cx| JumpToTimeDialog::new(state, room_id, cx));
+        cx.subscribe(&dialog, |this, _, event: &JumpToTimeEvent, cx| {
+            if let JumpToTimeEvent::Open { room_id, event_id } = event {
+                let (room_id, event_id) = (room_id.clone(), event_id.clone());
+                this.state
+                    .update(cx, |state, cx| state.open_event(room_id, event_id, cx));
+            }
+            this.jump = None;
+            cx.notify();
+        })
+        .detach();
+        self.jump = Some(dialog);
+        cx.notify();
+    }
+
     fn set_level(&mut self, room_id: String, level: NotificationLevel, cx: &mut Context<Self>) {
         let request = self
             .state
@@ -187,6 +218,9 @@ impl Render for RoomMenu {
                 )
                 .into_any_element();
         }
+        if let Some(dialog) = &self.jump {
+            return dialog.clone().into_any_element();
+        }
         match &self.settings {
             Some(dialog) => dialog.clone().into_any_element(),
             None => div().into_any_element(),
@@ -216,6 +250,8 @@ pub enum RoomEntry {
     Settings,
     /// The settings' "Media & Files" page; the room header's menu only.
     MediaFiles,
+    /// Opens the room at a moment; the room header's menu only.
+    JumpToTime,
     Leave,
 }
 
@@ -240,7 +276,6 @@ impl RoomEntry {
     ];
 
     /// The previous client's groups of the room header's menu, in order.
-    /// "Jump to Time" (#208) joins the middle group once it lands.
     pub const HEADER_GROUPS: [&'static [Self]; 3] = [
         &[Self::SearchMessages, Self::MarkAsRead, Self::Notifications],
         &[
@@ -248,6 +283,7 @@ impl RoomEntry {
             Self::CopyLink,
             Self::Settings,
             Self::MediaFiles,
+            Self::JumpToTime,
         ],
         &[Self::Leave],
     ];
@@ -263,6 +299,7 @@ impl RoomEntry {
             Self::CopyLink => "Copy Link",
             Self::Settings => "Room Settings",
             Self::MediaFiles => "Media & Files",
+            Self::JumpToTime => "Jump to Time",
             Self::Leave => "Leave Room",
         }
     }
@@ -279,6 +316,7 @@ impl RoomEntry {
             Self::CopyLink => Icon::Link,
             Self::Settings => Icon::Setting,
             Self::MediaFiles => Icon::Photo,
+            Self::JumpToTime => Icon::RecentClock,
             Self::Leave => Icon::ArrowGoLeft,
         }
     }
@@ -475,6 +513,9 @@ fn group_items(
                         RoomEntry::MediaFiles => handler_view.update(cx, |view, cx| {
                             view.open_media(handler_room.clone(), window, cx)
                         }),
+                        RoomEntry::JumpToTime => handler_view.update(cx, |view, cx| {
+                            view.open_jump_to_time(handler_room.clone(), cx)
+                        }),
                         RoomEntry::Leave => dialogs.update(cx, |dialogs, cx| {
                             dialogs.open_leave(handler_room.clone(), name.clone(), cx)
                         }),
@@ -602,9 +643,19 @@ mod tests {
             labels(&RoomFacts::default()),
             [
                 vec!["Search Messages", "Mark as Read", "Notifications"],
-                vec!["Invite", "Copy Link", "Room Settings", "Media & Files"],
+                vec![
+                    "Invite",
+                    "Copy Link",
+                    "Room Settings",
+                    "Media & Files",
+                    "Jump to Time"
+                ],
                 vec!["Leave Room"],
             ]
+        );
+        assert_eq!(
+            RoomEntry::JumpToTime.icon(&RoomFacts::default()),
+            Icon::RecentClock
         );
         // The server cannot search encrypted rooms.
         let encrypted = RoomFacts {
@@ -613,12 +664,10 @@ mod tests {
         };
         assert_eq!(labels(&encrypted)[0], ["Mark as Read", "Notifications"]);
         assert_eq!(RoomEntry::SearchMessages.icon(&encrypted), Icon::Search);
-        // The room list's menu never searches.
-        assert!(
-            RoomEntry::GROUPS
-                .iter()
-                .all(|group| !group.contains(&RoomEntry::SearchMessages))
-        );
+        // The room list's menu never searches or jumps.
+        assert!(RoomEntry::GROUPS.iter().all(|group| {
+            !group.contains(&RoomEntry::SearchMessages) && !group.contains(&RoomEntry::JumpToTime)
+        }));
     }
 
     #[test]

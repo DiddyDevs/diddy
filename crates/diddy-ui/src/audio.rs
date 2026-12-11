@@ -8,11 +8,11 @@ pub use diddy_audio::{
 };
 use diddy_core::ClipAudio;
 use diddy_core::settings::{CallDeviceKind, Settings};
-use gpui::{App, Global, PathPromptOptions, Task};
+use gpui::{App, BorrowAppContext as _, Global, PathPromptOptions, Task};
 
 /// What can be imported, shown next to the "Add sound" buttons. The limits are
 /// the library's.
-pub const CLIP_FORMATS: &str = "WAV, MP3, FLAC or Ogg, up to 5 seconds and 1 MB.";
+pub const CLIP_FORMATS: &str = "WAV, MP3, FLAC or Ogg, up to 20 seconds and 8 MB.";
 
 /// Which sounds the settings let play. "Notification Sound" off silences the
 /// sounds of arriving messages whatever their own switches say.
@@ -73,6 +73,14 @@ pub fn import_clips(soundboard: Soundboard, cx: &mut App) -> Task<Result<()>> {
             })
             .await
     })
+}
+
+/// Tells whoever shows the soundboard (observers of [`Audio`]) to read the
+/// library again.
+pub fn library_changed(cx: &mut App) {
+    if cx.has_global::<Audio>() {
+        cx.update_global::<Audio, _>(|_, _| {});
+    }
 }
 
 /// Says so when another microphone has been picked.
