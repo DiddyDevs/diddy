@@ -1584,7 +1584,7 @@ impl SettingsView {
         let target = self.profile.preview;
         let large = target == PreviewTarget::Window;
         let look = card_theme(Some(&preview), cx);
-        let surface = card_surface(Some(&preview), &look);
+        let surface = card_surface(&look);
         let card = card_body(
             CardData {
                 user_id: &stored.user_id,
