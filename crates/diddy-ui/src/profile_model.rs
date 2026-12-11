@@ -3,7 +3,8 @@
 
 use diddy_core::profile::{MAX_LINKS, MAX_SHOWN_BADGES, safe_color};
 use diddy_core::{
-    AvatarUpdate, ImageUpload, Link, Presence, ProfileStatus, ProfileUpdate, UserProfile,
+    AvatarUpdate, DiddyProfile, ImageUpload, Link, Presence, ProfileStatus, ProfileUpdate,
+    UserProfile,
 };
 use gpui::{Hsla, Rgba, rgb};
 
@@ -291,6 +292,88 @@ pub fn toggle_badge(shown: &mut Vec<String>, id: &str) -> bool {
         return false;
     }
     true
+}
+
+/// `kind` of the file the editor exports, as the previous client writes it.
+pub const PROFILE_FILE_KIND: &str = "diddy-profile-customization";
+/// The suggested name of the exported file.
+pub const PROFILE_FILE_NAME: &str = "diddy-profile.json";
+/// An exported profile is a few kilobytes; anything much bigger is not one.
+pub const MAX_PROFILE_FILE_BYTES: usize = 256 * 1024;
+
+/// The profile without what must not travel between accounts: the chosen
+/// status (per account and moment) and the version of the client.
+fn portable(mut profile: DiddyProfile) -> DiddyProfile {
+    profile.status = None;
+    profile.client_version = None;
+    profile
+}
+
+/// The text of `diddy-profile.json` for what the editor shows: the stored
+/// profile with the unsaved fields of `form`. Pictures stay references to the
+/// media on the server they were uploaded to.
+pub fn export_profile(stored: &UserProfile, form: &ProfileForm) -> String {
+    let profile = preview_profile(stored, form).diddy.unwrap_or_default();
+    let file = serde_json::json!({
+        "kind": PROFILE_FILE_KIND,
+        "v": 1,
+        "profile": portable(profile).to_json(),
+    });
+    serde_json::to_string_pretty(&file).unwrap_or_default()
+}
+
+/// Reads the text of a file back into a profile. The file is untrusted: it
+/// goes through the same sanitiser as profiles from other accounts.
+pub fn import_profile(text: &str) -> Result<DiddyProfile, String> {
+    if text.len() > MAX_PROFILE_FILE_BYTES {
+        return Err("This file is too big to be a Diddy profile.".into());
+    }
+    let raw: serde_json::Value = serde_json::from_str(text)
+        .map_err(|_| "This is not a Diddy profile file (not valid JSON).".to_owned())?;
+    // The wrapper written by `export_profile`, or a bare profile object.
+    let candidate = if raw.get("kind").and_then(|kind| kind.as_str()) == Some(PROFILE_FILE_KIND) {
+        raw.get("profile").unwrap_or(&serde_json::Value::Null)
+    } else {
+        &raw
+    };
+    let profile = DiddyProfile::from_json(candidate)
+        .map(portable)
+        .ok_or_else(|| "This is not a Diddy profile file.".to_owned())?;
+    if profile == DiddyProfile::default() {
+        return Err("The file contains no profile settings.".into());
+    }
+    Ok(profile)
+}
+
+impl ProfileForm {
+    /// Fills the fields of the profile with an imported file's. What the file
+    /// leaves out is emptied, as the previous client replaces its whole
+    /// draft; the display name and the pictures stay.
+    pub fn apply_import(&mut self, profile: &DiddyProfile) {
+        self.color = profile.name_color().unwrap_or_default().to_owned();
+        self.bio = one_line(profile.bio.as_deref().unwrap_or_default());
+        self.pronouns = profile
+            .about
+            .as_ref()
+            .and_then(|about| about.pronouns.clone())
+            .unwrap_or_default();
+        self.links = profile.links.iter().map(|link| link.url.clone()).collect();
+        self.shown_badges = profile.shown_badges.clone();
+    }
+
+    /// "Reset to default": no colour, bio, pronouns, links or shown badges.
+    pub fn reset_customisation(&mut self) {
+        self.apply_import(&DiddyProfile::default());
+    }
+
+    /// Whether there is nothing left for "Reset to default" to clear.
+    pub fn is_default(&self) -> bool {
+        self.color.trim().is_empty()
+            && self.bio.trim().is_empty()
+            && self.pronouns.trim().is_empty()
+            && filled(&self.links).is_empty()
+            && self.shown_badges.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -597,5 +680,130 @@ mod tests {
         let diddy = preview.diddy.unwrap();
         assert_eq!(diddy.bio.as_deref(), Some("new"));
         assert_eq!(diddy.banner_mxc(), None);
+    }
+
+    fn customised() -> UserProfile {
+        let mut diddy = DiddyProfile::default();
+        diddy.set_name_color(Some("#e5517c"));
+        diddy.set_bio("Hello");
+        diddy.set_pronouns("they/them");
+        diddy.links = vec![Link::from_url("https://github.com/alice").unwrap()];
+        diddy.shown_badges = vec!["early".into()];
+        diddy.status = Some(ProfileStatus::Dnd);
+        diddy.client_version = Some("0.1.0".into());
+        UserProfile {
+            user_id: "@alice:example.org".into(),
+            display_name: Some("Alice".into()),
+            diddy: Some(diddy),
+            ..UserProfile::default()
+        }
+    }
+
+    #[test]
+    fn an_export_comes_back_without_the_status_and_version() {
+        let stored = customised();
+        let text = export_profile(&stored, &ProfileForm::from_profile(&stored));
+        let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(file["kind"], PROFILE_FILE_KIND);
+        assert!(file["profile"].get("status").is_none());
+        assert!(file["profile"].get("clientVersion").is_none());
+
+        let imported = import_profile(&text).unwrap();
+        let mut form = ProfileForm::from_profile(&UserProfile::default());
+        form.apply_import(&imported);
+        assert_eq!(form.color, "#e5517c");
+        assert_eq!(form.bio, "Hello");
+        assert_eq!(form.pronouns, "they/them");
+        assert_eq!(form.links, ["https://github.com/alice"]);
+        assert_eq!(form.shown_badges, ["early"]);
+    }
+
+    #[test]
+    fn an_export_has_the_unsaved_fields() {
+        let stored = customised();
+        let mut form = ProfileForm::from_profile(&stored);
+        form.bio = "Typed, not saved".into();
+        let imported = import_profile(&export_profile(&stored, &form)).unwrap();
+        assert_eq!(imported.bio.as_deref(), Some("Typed, not saved"));
+    }
+
+    #[test]
+    fn a_bare_profile_object_is_accepted_too() {
+        let imported = import_profile(r#"{"v":1,"bio":"Hi","status":"dnd"}"#).unwrap();
+        assert_eq!(imported.bio.as_deref(), Some("Hi"));
+        assert_eq!(imported.status, None);
+    }
+
+    #[test]
+    fn files_that_are_not_profiles_are_rejected_with_a_reason() {
+        let huge = format!(
+            r#"{{"v":1,"bio":"{}"}}"#,
+            "a".repeat(MAX_PROFILE_FILE_BYTES)
+        );
+        assert!(import_profile(&huge).unwrap_err().contains("too big"));
+        assert!(
+            import_profile("not json")
+                .unwrap_err()
+                .contains("not valid JSON")
+        );
+        for text in [
+            "[]",
+            "42",
+            r#"{"v":2,"bio":"x"}"#,
+            r#"{"kind":"diddy-profile-customization"}"#,
+        ] {
+            assert_eq!(
+                import_profile(text).unwrap_err(),
+                "This is not a Diddy profile file.",
+                "{text}"
+            );
+        }
+        // Only the status travels in this one, and the status is not carried.
+        assert_eq!(
+            import_profile(r#"{"v":1,"status":"dnd","clientVersion":"1.0.0"}"#).unwrap_err(),
+            "The file contains no profile settings."
+        );
+    }
+
+    #[test]
+    fn an_import_is_sanitised_like_a_foreign_profile() {
+        let imported = import_profile(
+            r#"{"v":1,"bio":"ok","links":[{"kind":"web","url":"javascript:alert(1)"}],"nameStyle":{"color":"url(x)"}}"#,
+        )
+        .unwrap();
+        assert!(imported.links.is_empty());
+        assert_eq!(imported.name_color(), None);
+        assert_eq!(imported.bio.as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn an_import_replaces_the_customisation_but_keeps_the_name() {
+        let stored = customised();
+        let mut form = ProfileForm::from_profile(&stored);
+        form.apply_import(&import_profile(r#"{"v":1,"bio":"Only a bio"}"#).unwrap());
+        assert_eq!(form.name, "Alice");
+        assert_eq!(form.bio, "Only a bio");
+        assert_eq!(form.color, "");
+        assert!(form.links.is_empty() && form.shown_badges.is_empty());
+        // Saving it clears what the file left out.
+        let update = profile_update(&stored, &form, Presence::Online)
+            .unwrap()
+            .unwrap();
+        let diddy = update.diddy.unwrap();
+        assert_eq!(diddy.bio.as_deref(), Some("Only a bio"));
+        assert_eq!(diddy.name_color(), None);
+        assert!(update.display_name.is_none());
+    }
+
+    #[test]
+    fn reset_to_default_clears_the_customisation() {
+        let stored = customised();
+        let mut form = ProfileForm::from_profile(&stored);
+        assert!(!form.is_default());
+        form.reset_customisation();
+        assert!(form.is_default());
+        assert_eq!(form.name, "Alice");
+        form.links = vec!["  ".into()];
+        assert!(form.is_default());
     }
 }
