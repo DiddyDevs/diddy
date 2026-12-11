@@ -1519,6 +1519,7 @@ mod tests {
             id: "!space:example.org".to_owned(),
             name: "Guild".to_owned(),
             avatar_url: Some("mxc://example.org/a".to_owned()),
+            topic: None,
             parent_ids: Vec::new(),
             children: vec!["!room:example.org".to_owned()],
         };

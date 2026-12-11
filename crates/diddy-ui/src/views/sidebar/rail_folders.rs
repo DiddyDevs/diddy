@@ -479,6 +479,7 @@ impl Render for DragGhost {
                         id: space.id.clone(),
                         name: space.name.clone(),
                         avatar_url: space.avatar_url.clone(),
+                        topic: None,
                         parent_ids: Vec::new(),
                         children: Vec::new(),
                     })

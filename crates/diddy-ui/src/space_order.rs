@@ -390,6 +390,7 @@ mod tests {
             id: id.into(),
             name: id.trim_start_matches('!').to_uppercase(),
             avatar_url: None,
+            topic: None,
             parent_ids: parents.iter().map(|id| id.to_string()).collect(),
             children: Vec::new(),
         }

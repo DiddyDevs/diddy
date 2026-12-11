@@ -72,6 +72,8 @@ pub struct SpaceSummary {
     pub name: String,
     /// MXC URI of the space avatar, when set.
     pub avatar_url: Option<String>,
+    /// The topic, when set.
+    pub topic: Option<String>,
     /// Joined spaces that list this one. Empty for top-level spaces. Edges that
     /// would form a cycle are already removed.
     pub parent_ids: Vec<String>,
