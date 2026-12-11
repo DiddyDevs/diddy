@@ -12,6 +12,7 @@ use gpui::{
     SharedString, div, img, px,
 };
 
+use super::audio_player;
 use super::file_card::{self, download_label};
 use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
@@ -53,9 +54,11 @@ pub(super) fn render_media<V: EventEmitter<OpenViewer> + 'static>(
     let body = match media.kind {
         MediaKind::Image | MediaKind::Sticker => render_picture(&key, media, max_width, cx),
         MediaKind::Video if media.preview.is_some() => render_poster(&key, media, max_width, cx),
-        MediaKind::Video | MediaKind::Audio | MediaKind::File => {
-            render_card(&key, media, max_width, cx)
+        MediaKind::Audio if media.voice.is_some() => {
+            audio_player::render_voice(&key, media, max_width, cx)
         }
+        MediaKind::Audio => audio_player::render_audio(&key, media, max_width, cx),
+        MediaKind::Video | MediaKind::File => render_card(&key, media, max_width, cx),
     };
     v_flex()
         .gap_1()
@@ -324,17 +327,14 @@ fn render_card<V: 'static>(
                 .bg(theme.list_hover)
                 .child(file_card_content(key, media, cx)),
         )
-        .when(
-            matches!(media.kind, MediaKind::Video | MediaKind::Audio),
-            |el| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("Playback is not supported yet. Save the file to open it."),
-                )
-            },
-        )
+        .when(matches!(media.kind, MediaKind::Video), |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Playback is not supported yet. Save the file to open it."),
+            )
+        })
         .into_any_element()
 }
 

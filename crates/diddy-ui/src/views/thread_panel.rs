@@ -20,6 +20,7 @@ use super::media_message::render_media;
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
+use super::message_cards;
 use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::message_menu;
 use super::poll_card::PollCard;
@@ -583,6 +584,8 @@ impl ThreadPanel {
         };
         let theme = cx.theme().clone();
         match &item.kind {
+            // A command a card's button typed for you; the card shows its effect.
+            ItemKind::Event(event) if event.card_action => div().into_any_element(),
             ItemKind::Event(event) => {
                 let event = event.clone();
                 let id = item.id.clone();
@@ -641,67 +644,77 @@ impl ThreadPanel {
         let group = SharedString::from(format!("thread-message-{ix}"));
         let time = model::local_message_time_label(event.timestamp_ms);
 
-        let content: AnyElement = match &event.content {
-            EventContent::Message {
-                style,
-                body,
-                edited,
-                ..
-            } => {
-                let text = match rich {
-                    Some(rich) => div()
-                        .child(if *edited {
-                            rich_text_element(
-                                &(*rich).clone().with_note(EDITED_NOTE),
-                                &theme,
-                                |_| {},
-                            )
-                            .into_any_element()
-                        } else {
-                            rich_text_element(&rich, &theme, |_| {}).into_any_element()
-                        })
-                        .into_any_element(),
-                    None => {
-                        let plain = match style {
-                            MessageStyle::Emote => format!("* {} {body}", event.sender.name),
-                            _ => body.clone(),
-                        };
-                        if *edited {
-                            text_with_note(&plain, EDITED_NOTE, muted)
-                        } else {
-                            plain.into_any_element()
+        let content: AnyElement = if let Some(card) = &event.card {
+            message_cards::render(
+                &message_cards::card_key(ix, event),
+                card,
+                Some(&self.room_id),
+                MEDIA_WIDTH,
+                cx,
+            )
+        } else {
+            match &event.content {
+                EventContent::Message {
+                    style,
+                    body,
+                    edited,
+                    ..
+                } => {
+                    let text = match rich {
+                        Some(rich) => div()
+                            .child(if *edited {
+                                rich_text_element(
+                                    &(*rich).clone().with_note(EDITED_NOTE),
+                                    &theme,
+                                    |_| {},
+                                )
+                                .into_any_element()
+                            } else {
+                                rich_text_element(&rich, &theme, |_| {}).into_any_element()
+                            })
+                            .into_any_element(),
+                        None => {
+                            let plain = match style {
+                                MessageStyle::Emote => format!("* {} {body}", event.sender.name),
+                                _ => body.clone(),
+                            };
+                            if *edited {
+                                text_with_note(&plain, EDITED_NOTE, muted)
+                            } else {
+                                plain.into_any_element()
+                            }
                         }
-                    }
-                };
-                div()
-                    .when(*style == MessageStyle::Notice, |el| el.text_color(muted))
-                    .when(*style == MessageStyle::Emote, |el| el.italic())
-                    .child(text)
-                    .into_any_element()
+                    };
+                    div()
+                        .when(*style == MessageStyle::Notice, |el| el.text_color(muted))
+                        .when(*style == MessageStyle::Emote, |el| el.italic())
+                        .child(text)
+                        .into_any_element()
+                }
+                EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),
+                EventContent::Poll(poll) => PollCard {
+                    id: ElementId::named_usize("thread-poll", ix),
+                    poll,
+                    me: crate::state::AppState::global(cx).read(cx).own_user_id(),
+                    can_vote: false,
+                    failed: false,
+                }
+                .render(&theme, handler.clone()),
+                EventContent::Placeholder(text) => div()
+                    .italic()
+                    .text_color(muted)
+                    .child(text.clone())
+                    .into_any_element(),
+                EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
+                content @ (EventContent::Redacted { .. }
+                | EventContent::UnableToDecrypt { .. }
+                | EventContent::Unsupported) => {
+                    fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
+                }
+                EventContent::State(text) => div()
+                    .child(SharedString::from(text.to_plain()))
+                    .into_any_element(),
             }
-            EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),
-            EventContent::Poll(poll) => PollCard {
-                id: ElementId::named_usize("thread-poll", ix),
-                poll,
-                me: crate::state::AppState::global(cx).read(cx).own_user_id(),
-                can_vote: false,
-                failed: false,
-            }
-            .render(&theme, handler.clone()),
-            EventContent::Placeholder(text) => div()
-                .italic()
-                .text_color(muted)
-                .child(text.clone())
-                .into_any_element(),
-            EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
-            content @ (EventContent::Redacted { .. }
-            | EventContent::UnableToDecrypt { .. }
-            | EventContent::Unsupported) => {
-                fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
-            }
-            EventContent::State(text) => div()
-                .child(SharedString::from(text.to_plain()))
-                .into_any_element(),
         };
 
         let quote = event

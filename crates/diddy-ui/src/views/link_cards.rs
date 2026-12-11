@@ -1,0 +1,447 @@
+//! Link cards under messages: title, text and picture of a page, a post on X,
+//! or a video link with a play badge. Cards load once per link and show
+//! nothing if there is nothing to show.
+//!
+//! The previous client's `UrlPreviewCard` and `XPostPreview`; the rules live
+//! in `diddy_core::link_preview` and [`crate::link_card_model`].
+
+use diddy_core::{
+    EventItem, LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia, link_preview,
+};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Context, ElementId, FontWeight, ImageSource, MouseButton, ObjectFit,
+    SharedString, div, img, px,
+};
+
+use crate::components::{Spinner, h_flex, v_flex};
+use crate::link_cache::{self, CardState};
+use crate::link_card_model::{
+    CARD_WIDTH, PICTURE_INSET, PICTURE_MAX_HEIGHT, POST_PICTURE_MAX_HEIGHT, card_urls,
+    parse_hex_color, picture_box,
+};
+use crate::state::AppState;
+use crate::theme::{ActiveTheme as _, Theme, font_size};
+
+/// The cards of a message, as a row under it. `None` if the message has no
+/// links, previews are off for this room, or the message is still sending.
+pub(super) fn for_event<V: 'static>(
+    event: &EventItem,
+    max_width: f32,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    let urls = card_urls(&event.content);
+    if urls.is_empty() {
+        return None;
+    }
+    let encrypted = AppState::global(cx)
+        .read(cx)
+        .selected_room()
+        .is_some_and(|room| room.is_encrypted);
+    let enabled = {
+        let settings = crate::settings::store(cx).read(cx).settings().clone();
+        link_preview::previews_enabled(
+            encrypted,
+            settings.url_preview,
+            settings.url_preview_encrypted,
+        )
+    };
+    if !enabled {
+        return None;
+    }
+    let width = CARD_WIDTH.min(max_width);
+    let key = event
+        .event_id
+        .as_deref()
+        .or(event.transaction_id.as_deref())
+        .unwrap_or("local")
+        .to_owned();
+    let theme = cx.theme().clone();
+    let states: Vec<_> = urls
+        .iter()
+        .map(|url| {
+            (
+                url,
+                link_cache::card(url, event.timestamp_ms, encrypted, cx),
+            )
+        })
+        .filter(|(_, state)| !matches!(state, CardState::Empty))
+        .collect();
+    if states.is_empty() {
+        return None;
+    }
+    let cards: Vec<AnyElement> = states
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (url, state))| {
+            render_card(&format!("{key}-{ix}"), url, state, width, &theme, cx)
+        })
+        .collect();
+    Some(
+        div()
+            .mt(px(8.))
+            .w_full()
+            .child(
+                h_flex()
+                    .id(ElementId::Name(SharedString::from(format!("cards-{key}"))))
+                    .gap(px(8.))
+                    .items_start()
+                    .overflow_x_scroll()
+                    .children(cards),
+            )
+            .into_any_element(),
+    )
+}
+
+fn render_card(
+    key: &str,
+    url: &str,
+    state: CardState,
+    width: f32,
+    theme: &Theme,
+    cx: &mut App,
+) -> AnyElement {
+    let id = ElementId::Name(SharedString::from(format!("card-{key}")));
+    match state {
+        // Nothing to show: the caller leaves these out.
+        CardState::Empty => div().into_any_element(),
+        CardState::Loading => shell(id, width, theme.primary, theme)
+            .h(px(80.))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Spinner::new().size(px(20.))),
+            )
+            .into_any_element(),
+        CardState::Ready(card) => match &*card {
+            LinkCard::Page(preview) => page_card(id, key, url, preview, width, theme, cx),
+            LinkCard::XPost(post) => post_card(id, key, post, width, theme, cx),
+        },
+    }
+}
+
+/// The frame of every card: surface fill, border, accent stripe on the left.
+fn shell(
+    id: ElementId,
+    width: f32,
+    accent: gpui::Hsla,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .flex_none()
+        .w(px(width))
+        .max_w_full()
+        .bg(theme.surface_variant)
+        .border_1()
+        .border_color(theme.surface_variant_line)
+        .rounded(px(8.))
+        .overflow_hidden()
+        .text_color(theme.foreground)
+        // GPUI cannot colour one side of a border: the stripe is its own box.
+        .child(div().w(px(4.)).flex_none().bg(accent))
+}
+
+/// The column next to the stripe.
+fn column() -> gpui::Div {
+    v_flex().flex_1().min_w_0()
+}
+
+fn accent(color: Option<&str>, theme: &Theme) -> gpui::Hsla {
+    color
+        .and_then(parse_hex_color)
+        .map_or(theme.primary, |rgb| gpui::rgb(rgb).into())
+}
+
+fn page_card(
+    id: ElementId,
+    key: &str,
+    url: &str,
+    preview: &LinkPreview,
+    width: f32,
+    theme: &Theme,
+    cx: &mut App,
+) -> AnyElement {
+    let site = preview
+        .site_name
+        .clone()
+        .unwrap_or_else(|| link_preview::display_host(url));
+    let target = url.to_owned();
+    let open = move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut App| cx.open_url(&target);
+    let picture = preview
+        .image
+        .as_ref()
+        .and_then(|image| link_cache::picture(image, cx))
+        .map(|picture| {
+            let inner = width - PICTURE_INSET;
+            let (w, h) = picture_box(picture.size, inner, PICTURE_MAX_HEIGHT);
+            let play = preview.video;
+            let open = open.clone();
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "card-picture-{key}"
+                ))))
+                .relative()
+                .mx(px(12.))
+                .mb(px(12.))
+                .w(px(w))
+                .h(px(h))
+                .flex_none()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.9))
+                .child(
+                    img(ImageSource::from(picture.image))
+                        .w(px(w))
+                        .h(px(h))
+                        .object_fit(ObjectFit::Cover),
+                )
+                .when(play, |el| el.child(play_badge()))
+                .on_click(open)
+        });
+    let texts = v_flex()
+        .p(px(12.))
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(px(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
+                .truncate()
+                .child(SharedString::from(site)),
+        )
+        .when_some(preview.title.clone(), |el, title| {
+            el.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "card-title-{key}"
+                    ))))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.success)
+                    .line_clamp(2)
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .child(SharedString::from(title))
+                    .on_click(open.clone()),
+            )
+        })
+        .when_some(preview.description.clone(), |el, text| {
+            el.child(
+                div()
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(theme.muted_foreground)
+                    .line_clamp(3)
+                    .child(SharedString::from(text)),
+            )
+        })
+        .when(preview.title.is_none(), |el| {
+            el.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "card-url-{key}"
+                    ))))
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(theme.success)
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .child(SharedString::from(url.to_owned()))
+                    .on_click(open.clone()),
+            )
+        });
+    shell(id, width, accent(preview.color.as_deref(), theme), theme)
+        .child(column().child(texts).children(picture))
+        .into_any_element()
+}
+
+/// A round dark button with a play glyph, centred on its parent.
+fn play_badge() -> AnyElement {
+    div()
+        .absolute()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .size(px(48.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::hsla(0., 0., 0., 0.72))
+                .text_color(gpui::white())
+                .text_lg()
+                .child("▶"),
+        )
+        .into_any_element()
+}
+
+fn post_card(
+    id: ElementId,
+    key: &str,
+    post: &XPost,
+    width: f32,
+    theme: &Theme,
+    cx: &mut App,
+) -> AnyElement {
+    shell(id, width, theme.primary, theme)
+        .child(
+            column()
+                .p(px(12.))
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(font_size::CAPTION))
+                        .text_color(theme.muted_foreground)
+                        .child("X"),
+                )
+                .child(post_body(key, &post.post, width - PICTURE_INSET, theme, cx))
+                .when_some(post.quote.as_ref(), |el, quote| {
+                    el.child(
+                        v_flex()
+                            .mt(px(4.))
+                            .p(px(12.))
+                            .gap(px(4.))
+                            .border_1()
+                            .border_color(theme.surface_variant_line)
+                            .rounded(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(font_size::CAPTION))
+                                    .text_color(theme.muted_foreground)
+                                    .child("Quoted post"),
+                            )
+                            .child(post_body(
+                                &format!("{key}-quote"),
+                                quote,
+                                width - PICTURE_INSET - 26.,
+                                theme,
+                                cx,
+                            )),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn post_body(
+    key: &str,
+    post: &XPostContent,
+    width: f32,
+    theme: &Theme,
+    cx: &mut App,
+) -> AnyElement {
+    let link = format!("https://x.com/i/status/{}", post.id);
+    let media: Vec<AnyElement> = post
+        .media
+        .iter()
+        .enumerate()
+        .map(|(ix, media)| post_media(&format!("{key}-{ix}"), media, &link, width, theme, cx))
+        .collect();
+    v_flex()
+        .gap(px(4.))
+        .child(
+            h_flex()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "post-author-{key}"
+                ))))
+                .gap(px(6.))
+                .flex_wrap()
+                .items_baseline()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(SharedString::from(post.author.clone())),
+                )
+                .child(
+                    div()
+                        .text_size(px(font_size::CAPTION))
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(format!("@{}", post.handle))),
+                )
+                .on_click({
+                    let link = link.clone();
+                    move |_, _, cx| cx.open_url(&link)
+                }),
+        )
+        .when(!post.text.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_size(px(14.))
+                    .child(SharedString::from(post.text.clone())),
+            )
+        })
+        .children(media)
+        .into_any_element()
+}
+
+fn post_media(
+    key: &str,
+    media: &XPostMedia,
+    post_link: &str,
+    width: f32,
+    theme: &Theme,
+    cx: &mut App,
+) -> AnyElement {
+    let (shown, target, play) = match media {
+        XPostMedia::Photo { url, .. } => {
+            (Some(PreviewImage::Http(url.clone())), url.clone(), false)
+        }
+        // The video itself opens in the browser: Diddy has no inline player yet.
+        XPostMedia::Video { url, poster } => (
+            poster.clone().map(PreviewImage::Http),
+            if url.is_empty() {
+                post_link.to_owned()
+            } else {
+                url.clone()
+            },
+            true,
+        ),
+    };
+    let picture = shown
+        .as_ref()
+        .and_then(|image| link_cache::picture(image, cx));
+    let (w, h) = match &picture {
+        Some(picture) => picture_box(picture.size, width, POST_PICTURE_MAX_HEIGHT),
+        // The usual shape of a video until its poster arrives.
+        None => (width, (width * 9. / 16.).round()),
+    };
+    div()
+        .id(ElementId::Name(SharedString::from(format!(
+            "post-media-{key}"
+        ))))
+        .relative()
+        .mt(px(4.))
+        .w(px(w))
+        .h(px(h))
+        .flex_none()
+        .rounded(px(8.))
+        .overflow_hidden()
+        .bg(if play {
+            gpui::black()
+        } else {
+            theme.list_hover
+        })
+        .cursor_pointer()
+        .when_some(picture, |el, picture| {
+            el.child(
+                img(ImageSource::from(picture.image))
+                    .w(px(w))
+                    .h(px(h))
+                    .object_fit(ObjectFit::Contain),
+            )
+        })
+        .when(play, |el| el.child(play_badge()))
+        .on_mouse_down(MouseButton::Left, |_, _, _| {})
+        .on_click(move |_, _, cx| cx.open_url(&target))
+        .into_any_element()
+}
