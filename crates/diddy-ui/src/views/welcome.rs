@@ -37,7 +37,7 @@ pub(crate) fn welcome_page(cx: &App) -> AnyElement {
         .p(px(16.))
         .pb(px(40.))
         .gap(px(8.))
-        .child(gpui::img(crate::assets::APP_ICON).size(px(70.)))
+        .child(crate::theme::img(crate::assets::APP_ICON).size(px(70.)))
         .child(
             div()
                 .mt(px(8.))

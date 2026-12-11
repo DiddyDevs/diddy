@@ -193,7 +193,7 @@ impl SettingsView {
         );
         sections.push(section(
             "Display",
-            vec![display, kit::not_applied(cx, "Monochrome Mode is")],
+            vec![display],
         ));
 
         // Animated profile pictures.

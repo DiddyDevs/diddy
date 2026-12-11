@@ -59,7 +59,12 @@ pub fn readable(mut color: Hsla, theme: &Theme) -> Hsla {
         }
         color.l = next;
     }
-    color
+    // Monochrome Mode greys names too, as the previous client greyed the page.
+    if theme.monochrome {
+        color.grayscale()
+    } else {
+        color
+    }
 }
 
 /// The colour a user's name is written in: the one from their profile, else

@@ -71,7 +71,7 @@ impl SettingsView {
             .gap(px(8.))
             .pt(px(8.))
             .pb(px(8.))
-            .child(gpui::img(crate::assets::APP_ICON).size(px(96.)))
+            .child(crate::theme::img(crate::assets::APP_ICON).size(px(96.)))
             .child(
                 div()
                     .text_size(fs(20.))

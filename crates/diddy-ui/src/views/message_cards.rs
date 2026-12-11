@@ -9,6 +9,7 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::theme::img;
 use diddy_core::bot_card::{
     self, BotCard, CardAction, CardTone, Chart, PlayerControls, QueueItem, TrackCard, TrackState,
 };
@@ -17,7 +18,7 @@ use diddy_core::{MessageCard, PreviewImage};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, DispatchPhase, ElementId, FontWeight, Global, Hsla, ImageSource, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, SharedString, canvas, div, hsla, img,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, SharedString, canvas, div, hsla,
     linear_color_stop, linear_gradient, px, svg,
 };
 

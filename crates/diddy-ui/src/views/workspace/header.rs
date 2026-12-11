@@ -5,9 +5,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use crate::theme::img;
 use diddy_core::{Presence, RoomSummary};
 use gpui::prelude::*;
-use gpui::{Bounds, Pixels, SharedString, canvas, div, img, px};
+use gpui::{Bounds, Pixels, SharedString, canvas, div, px};
 
 use super::Workspace;
 use crate::components::{Button, Modal, Tooltip, icon, status_icon, v_flex};

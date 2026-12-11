@@ -8,8 +8,9 @@ use gpui::{
     linear_color_stop, linear_gradient, px,
 };
 
+use crate::theme::img;
 use diddy_core::{FetchFormat, MediaSourceRef};
-use gpui::{ImageSource, ObjectFit, img};
+use gpui::{ImageSource, ObjectFit};
 
 use crate::components::icon;
 use crate::icons::Icon;
