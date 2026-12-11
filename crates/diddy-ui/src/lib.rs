@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod audio;
 mod audio_model;
+pub mod avatar_motion_model;
 mod call_state;
 mod call_volume_model;
 pub mod components;

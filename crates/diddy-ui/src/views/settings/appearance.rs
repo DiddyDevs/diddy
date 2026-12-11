@@ -249,10 +249,7 @@ impl SettingsView {
                 ),
             ],
         );
-        sections.push(section(
-            "Animated profile pictures",
-            vec![pictures, kit::not_applied(cx, "These options are")],
-        ));
+        sections.push(section("Animated profile pictures", vec![pictures]));
         sections
     }
 

@@ -7,6 +7,8 @@ use gpui::{
 };
 
 use crate::assets;
+use crate::avatar_motion_model::{AvatarPlace, animates, is_speaking};
+use crate::state::AppState;
 use crate::theme::ActiveTheme;
 
 /// The fixed colour of a presence, the same in every theme so a status reads
@@ -66,6 +68,7 @@ pub struct Avatar {
     letters: usize,
     person: bool,
     presence_ring: Option<Hsla>,
+    place: Option<AvatarPlace>,
 }
 
 impl Avatar {
@@ -81,6 +84,7 @@ impl Avatar {
             letters: 0,
             person: false,
             presence_ring: None,
+            place: None,
         }
     }
 
@@ -128,6 +132,14 @@ impl Avatar {
         self
     }
 
+    /// Where this picture of a person sits, so a GIF or animated WebP moves
+    /// there if the settings allow it. The seed is the owner's user ID.
+    /// Without a place the picture stands still.
+    pub fn place(mut self, place: AvatarPlace) -> Self {
+        self.place = Some(place);
+        self
+    }
+
     pub fn presence(mut self, presence: Presence) -> Self {
         self.presence = Some(presence);
         self
@@ -143,10 +155,29 @@ impl Avatar {
 
 impl RenderOnce for Avatar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let image = self
-            .image
-            .as_ref()
-            .and_then(|uri| crate::images::thumbnail(uri, u32::from(self.size), cx));
+        let animate = self.place.is_some_and(|place| {
+            let settings = crate::settings::store(cx).read(cx).settings();
+            let user_id = self.seed.as_ref().unwrap_or(&self.name);
+            let speaking = settings.avatars_only_while_speaking
+                && is_speaking(
+                    AppState::global(cx).read(cx).calls.session.as_ref(),
+                    user_id,
+                );
+            animates(
+                place,
+                &settings.animated_avatars,
+                settings.avatars_only_while_speaking,
+                speaking,
+            )
+        });
+        let image = self.image.as_ref().and_then(|uri| {
+            let size = u32::from(self.size);
+            if animate {
+                crate::images::animated_thumbnail(uri, size, cx)
+            } else {
+                crate::images::thumbnail(uri, size, cx)
+            }
+        });
         let image_missing = image.is_none();
         let theme = cx.theme();
         let ring = self.presence_ring.unwrap_or(theme.sidebar);
