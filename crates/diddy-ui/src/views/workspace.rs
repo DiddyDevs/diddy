@@ -513,36 +513,24 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let hover = theme.list_hover;
-        let glyph = match (room.is_encrypted, room.is_public) {
-            (_, true) => Icon::HashGlobe,
-            (true, false) => Icon::HashLock,
-            _ => Icon::Hash,
-        };
-        let tile = if room.is_direct {
-            Avatar::new(room.title().to_owned())
-                .seed(room.dm_user_id.clone().unwrap_or_else(|| room.id.clone()))
-                .image(room.avatar_url.clone())
-                .tinted()
-                .radius(radius::CONTROL)
-                .size(px(32.))
-                .into_any_element()
-        } else {
-            div()
-                .size(px(32.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(radius::CONTROL)
-                .bg(theme.foreground.opacity(0.07))
-                .text_color(theme.foreground.opacity(0.8))
-                .child(icon_20(glyph))
-                .into_any_element()
-        };
-        let members = room.member_count;
-        let in_call_view = self.state.read(cx).calls.shows_call_view(&room.id);
-        let participants = {
-            let calls = &self.state.read(cx).calls;
+        let state = self.state.read(cx);
+        // A direct chat shows its partner's presence and, without a room
+        // picture, their avatar, as the previous client does.
+        let partner = room
+            .is_direct
+            .then_some(room.dm_user_id.as_deref())
+            .flatten();
+        let presence = partner
+            .and_then(|user_id| state.presences.get(user_id))
+            .map(|presence| presence.state);
+        let picture = room.avatar_url.clone().or_else(|| {
+            partner
+                .and_then(|user_id| state.profile(user_id))
+                .and_then(|profile| profile.avatar_url.clone())
+        });
+        let in_call_view = state.calls.shows_call_view(&room.id);
+        let participants = in_call_view.then(|| {
+            let calls = &state.calls;
             let mut ids: Vec<&str> = calls
                 .participants_in(&room.id)
                 .iter()
@@ -554,20 +542,12 @@ impl Workspace {
             ids.sort_unstable();
             ids.dedup();
             ids.len()
-        };
-        let icon_button = |id: &'static str, glyph: Icon, tip: &'static str| {
-            div()
-                .id(id)
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(radius::CONTROL)
-                .cursor_pointer()
-                .hover(move |el| el.bg(hover))
-                .tooltip(move |_, cx| Tooltip::text(tip, cx))
-                .child(icon_20(glyph))
-        };
+        });
+        let count = header::count_label(room.is_direct, room.member_count, participants, presence);
+        let members_open = state.show_members;
+        let menu_open = self.membership.menu.is_some();
+        let tile = header::room_tile(room, picture.as_deref(), presence, cx).into_any_element();
+        let topic_room = room.id.clone();
         h_flex()
             .h(px(54.))
             .flex_none()
@@ -598,39 +578,29 @@ impl Workspace {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(room.title().to_owned()),
                             )
-                            .when(in_call_view && participants > 0, |el| {
-                                el.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(font_size::CAPTION))
-                                        .text_color(theme.foreground.opacity(0.75))
-                                        .child(format!(
-                                            "· {participants} participant{}",
-                                            if participants == 1 { "" } else { "s" }
-                                        )),
-                                )
-                            })
-                            .when(!(in_call_view && participants > 0) && members > 0, |el| {
-                                el.child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(font_size::CAPTION))
-                                        .text_color(theme.foreground.opacity(0.75))
-                                        .child(format!(
-                                            "· {members} member{}",
-                                            if members == 1 { "" } else { "s" }
-                                        )),
-                                )
-                            }),
+                            .children(count.map(|count| {
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(font_size::CAPTION))
+                                    .text_color(theme.foreground.opacity(0.75))
+                                    .child(format!("· {count}"))
+                            })),
                     )
+                    // A click shows the whole topic.
                     .children(room.topic.clone().map(|topic| {
                         div()
+                            .id("room-topic")
                             .truncate()
+                            .cursor_pointer()
                             .text_size(px(font_size::CAPTION))
                             .line_height(px(16.))
                             .text_color(theme.foreground.opacity(0.75))
+                            .hover(|el| el.opacity(0.5))
                             .child(topic.lines().next().unwrap_or_default().to_owned())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_topic(topic_room.clone(), cx)
+                            }))
                     })),
             )
             .child(div().flex_1())
@@ -640,16 +610,16 @@ impl Workspace {
                     .gap(px(4.))
                     .child(self.render_threads_button(cx))
                     .child(
-                        icon_button("room-members", Icon::User, "Members")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx))),
+                        header::header_button(
+                            "room-members",
+                            Icon::User,
+                            header::members_tooltip(members_open),
+                            members_open,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx))),
                     )
-                    .child(
-                        icon_button("room-menu", Icon::VerticalDots, "Room options").on_click(
-                            cx.listener(|this, event: &ClickEvent, _, cx| {
-                                this.open_room_menu(event.position(), cx)
-                            }),
-                        ),
-                    ),
+                    .child(self.render_room_menu_button(menu_open, &theme, cx)),
             )
             .child(
                 h_flex()
