@@ -163,7 +163,8 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let s = prefs::current(cx);
 
-        // Nothing to put back until volumes of people can be set.
+        // Volumes last until we leave the call, so there is nothing kept to
+        // put back yet.
         let reset_volumes = disabled_button(cx, "reset-volumes", "Reset volumes", Tone::Secondary);
         let calls = card(
                 cx,
@@ -197,11 +198,8 @@ impl SettingsView {
                         cx,
                         "Volumes of people",
                         Some(
-                            format!(
-                                "Setting the volume of one person in a call is not implemented yet (#{}).",
-                                issue::CALL_VOLUMES
-                            )
-                            .into(),
+                            "Right-click a person in a call to set how loud they are for you. It lasts until you leave the call."
+                                .into(),
                         ),
                         Some(reset_volumes.into_any_element()),
                     ),

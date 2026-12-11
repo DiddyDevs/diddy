@@ -33,7 +33,7 @@ pub mod issue {
     pub const PUSH_TO_TALK: u32 = 84;
     pub const SETTINGS_SYNC: u32 = 85;
     pub const CALL_REACTIONS: u32 = 87;
-    /// The backend is in; the right-click menu that sets it is #290.
+    /// Voices are in (the call menu sets them); screen shares have no sound yet.
     pub const CALL_VOLUMES: u32 = 88;
     pub const WATCH_TOGETHER: u32 = 89;
     pub const CALL_COMPANION: u32 = 90;

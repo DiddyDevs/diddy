@@ -18,6 +18,7 @@ use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
 use crate::call_state::{self, CallPrefs, CallUiState};
+use crate::call_volume_model::MemberVolume;
 use crate::components::v_flex;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -208,8 +209,12 @@ pub struct CallView {
     pub(super) all_members: bool,
     /// The last message of a planned feature, above the bar.
     pub(super) notice: Option<SharedString>,
-    /// The right-click menu of a person on the stage, where it was opened.
-    pub(super) user_menu: Option<(Point<Pixels>, UserRef)>,
+    /// The right-click menu of a person on the stage: where it was opened,
+    /// who and their call member ID.
+    pub(super) user_menu: Option<(Point<Pixels>, UserRef, String)>,
+    /// How loud each call member plays for us (#88), by member ID. The call
+    /// keeps the volumes until we leave it, so they are forgotten then too.
+    pub(super) volumes: HashMap<String, MemberVolume>,
 }
 
 /// What the call view asks of the workspace.
@@ -229,7 +234,10 @@ struct PaintedFrame {
 impl CallView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |this, _, cx| {
+        cx.observe(&state, |this, state, cx| {
+            if state.read(cx).calls.session.is_none() {
+                this.volumes.clear();
+            }
             this.ensure_repaint(cx);
             cx.notify();
         })
@@ -246,6 +254,7 @@ impl CallView {
             all_members: false,
             notice: None,
             user_menu: None,
+            volumes: HashMap::new(),
         }
     }
 

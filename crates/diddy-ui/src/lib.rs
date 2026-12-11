@@ -5,6 +5,7 @@ pub mod assets;
 pub mod audio;
 mod audio_model;
 mod call_state;
+mod call_volume_model;
 pub mod components;
 mod desktop;
 pub mod emoji;
