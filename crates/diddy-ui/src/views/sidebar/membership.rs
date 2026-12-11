@@ -17,8 +17,10 @@ use crate::components::{Avatar, Button, ContextMenu, h_flex, icon};
 use crate::icons::Icon;
 use crate::list_menu::{self, JoinAllState, ListMenu, SpaceEntry};
 use crate::rail::{self, RailSelection};
+use crate::rail_tiles;
 use crate::settings as prefs;
 use crate::space_auto_join::SpaceAutoJoin;
+use crate::space_order;
 use crate::theme::{ActiveTheme as _, radius};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
@@ -52,6 +54,10 @@ pub(super) enum Menu {
     Home,
     /// The ⋮ of a space's header.
     Space(String),
+    /// A right click on the rail's Home tile.
+    RailHome,
+    /// A right click on a space's tile in the rail.
+    RailSpace(String),
     Room {
         room_id: String,
         name: String,
@@ -115,7 +121,9 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) {
         match &menu {
-            Menu::Space(space_id) => self.load_can_invite(space_id.clone(), cx),
+            Menu::Space(space_id) | Menu::RailSpace(space_id) => {
+                self.load_can_invite(space_id.clone(), cx)
+            }
             Menu::Room { room_id, .. } => {
                 let room_id = room_id.clone();
                 self.room_menu
@@ -202,7 +210,10 @@ impl Sidebar {
                 false
             });
             this.update(cx, |this, cx| {
-                if matches!(&this.membership.menu, Some((_, Menu::Space(id))) if *id == space_id) {
+                if matches!(
+                    &this.membership.menu,
+                    Some((_, Menu::Space(id) | Menu::RailSpace(id))) if *id == space_id
+                ) {
                     this.membership.can_invite = Some(can);
                     cx.notify();
                 }
@@ -212,9 +223,10 @@ impl Sidebar {
         .detach();
     }
 
-    fn mark_list_read(&mut self, cx: &mut Context<Self>) {
+    /// "Mark as Read" of Home or a space, from its header or its rail tile.
+    fn mark_read(&mut self, selection: &RailSelection, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let rooms = list_menu::rooms_to_mark_read(&state.rail, &state.rooms, &state.spaces);
+        let rooms = list_menu::rooms_to_mark_read(selection, &state.rooms, &state.spaces);
         if rooms.is_empty() {
             return;
         }
@@ -284,10 +296,12 @@ impl Sidebar {
         .detach();
     }
 
+    /// The menu of a space, with `groups` of entries split by hairlines.
     fn render_space_menu(
         &self,
         context: ContextMenu,
         space_id: String,
+        groups: Vec<Vec<SpaceEntry>>,
         cx: &mut Context<Self>,
     ) -> ContextMenu {
         let state = self.state.read(cx);
@@ -304,10 +318,7 @@ impl Sidebar {
             .cloned()
             .unwrap_or_default();
         let mut context = context;
-        for (ix, group) in list_menu::space_menu(settings.developer_tools)
-            .into_iter()
-            .enumerate()
-        {
+        for (ix, group) in groups.into_iter().enumerate() {
             if ix > 0 {
                 context = context.separator();
             }
@@ -326,7 +337,9 @@ impl Sidebar {
                     move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
                         match entry {
                             SpaceEntry::MarkAsRead => {
-                                view.update(cx, |this, cx| this.mark_list_read(cx)).ok();
+                                let selection = RailSelection::Space(id.clone());
+                                view.update(cx, |this, cx| this.mark_read(&selection, cx))
+                                    .ok();
                             }
                             SpaceEntry::JoinAll => {
                                 view.update(cx, |this, cx| this.join_all(id.clone(), cx))
@@ -345,6 +358,9 @@ impl Sidebar {
                             }
                             SpaceEntry::Settings => room_menu
                                 .update(cx, |menu, cx| menu.open_settings(id.clone(), window, cx)),
+                            SpaceEntry::Unpin => {
+                                view.update(cx, |this, cx| this.unpin_space(&id, cx)).ok();
+                            }
                             SpaceEntry::EventTimeline => state
                                 .update(cx, |state, cx| state.open_space_timeline(id.clone(), cx)),
                             SpaceEntry::Leave => dialogs.update(cx, |dialogs, cx| {
@@ -373,6 +389,24 @@ impl Sidebar {
             }
         }
         context
+    }
+
+    /// Home's only entry, "Mark as Read" (`HomeTab.tsx`, `home/Home.tsx`).
+    fn render_home_menu(&self, context: ContextMenu, cx: &mut Context<Self>) -> ContextMenu {
+        let home = RailSelection::Home;
+        let state = self.state.read(cx);
+        let nothing_unread =
+            list_menu::rooms_to_mark_read(&home, &state.rooms, &state.spaces).is_empty();
+        let view = cx.weak_entity();
+        context
+            .item_with_icon(
+                SpaceEntry::MarkAsRead.label(),
+                Icon::CheckTwice,
+                move |_, _, cx| {
+                    view.update(cx, |this, cx| this.mark_read(&home, cx)).ok();
+                },
+            )
+            .disabled(nothing_unread)
     }
 
     fn rejoin(&mut self, room_id: String, cx: &mut Context<Self>) {
@@ -488,23 +522,18 @@ impl Sidebar {
         }
         let dialogs = self.membership.dialogs.clone();
         Some(match menu {
-            Menu::Home => {
-                let state = self.state.read(cx);
-                let nothing_unread =
-                    list_menu::rooms_to_mark_read(&state.rail, &state.rooms, &state.spaces)
-                        .is_empty();
-                context
-                    .item_with_icon(
-                        SpaceEntry::MarkAsRead.label(),
-                        Icon::CheckTwice,
-                        move |_, _, cx| {
-                            view.update(cx, |this, cx| this.mark_list_read(cx)).ok();
-                        },
-                    )
-                    .disabled(nothing_unread)
+            Menu::Home => self.render_home_menu(context, cx).align_end(),
+            Menu::RailHome => self.render_home_menu(context, cx),
+            Menu::Space(space_id) => {
+                let groups = list_menu::space_menu(prefs::current(cx).developer_tools);
+                self.render_space_menu(context, space_id, groups, cx)
                     .align_end()
             }
-            Menu::Space(space_id) => self.render_space_menu(context, space_id, cx).align_end(),
+            Menu::RailSpace(space_id) => {
+                let pinned = space_order::offers_unpin(&space_id, &self.state.read(cx).spaces);
+                let groups = rail_tiles::space_tile_menu(pinned);
+                self.render_space_menu(context, space_id, groups, cx)
+            }
             Menu::Room { room_id, name } => {
                 let toggle = {
                     let view = view.clone();
