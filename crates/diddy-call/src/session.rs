@@ -30,6 +30,7 @@ use crate::camera;
 use crate::microphone::{self, MicCommand};
 use crate::model::{self, LocalFlags, SessionInputs};
 use crate::screen::{self, ScreenCapture};
+use crate::share_watch::{self, ShareWatch};
 use crate::soundboard;
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
 use crate::view::{
@@ -88,6 +89,11 @@ enum Command {
         reply: oneshot::Sender<Result<()>>,
     },
     StopScreenShare,
+    /// Receive `member`'s screen share, or stop receiving it.
+    WatchShare {
+        member: String,
+        watch: bool,
+    },
     InputDevice {
         id: Option<String>,
         reply: oneshot::Sender<Result<()>>,
@@ -167,6 +173,13 @@ impl CallHandle {
 
     pub fn stop_screen_share(&self) -> Result<()> {
         self.send(Command::StopScreenShare)
+    }
+
+    /// Starts or stops watching `member`'s screen share. Until we watch it, it
+    /// is neither downloaded nor played. The choice holds while that share
+    /// runs.
+    pub fn watch_screen_share(&self, member: String, watch: bool) -> Result<()> {
+        self.send(Command::WatchShare { member, watch })
     }
 
     pub async fn set_input_device(&self, id: Option<String>) -> Result<()> {
@@ -356,6 +369,8 @@ pub async fn join(
         capture,
         playback,
         volumes: HashMap::new(),
+        shares: ShareWatch::default(),
+        share_requests: HashMap::new(),
         remote: HashMap::new(),
         video: HashMap::new(),
         screen: None,
@@ -378,6 +393,7 @@ fn connecting_view(room_id: &str, audio: CallAudio) -> CallSessionView {
         deafened: audio.deafened,
         camera_on: false,
         screen_sharing: false,
+        watching: HashSet::new(),
         encrypted: true,
         participants: Vec::new(),
         video: Vec::new(),
@@ -470,6 +486,10 @@ struct Actor {
     /// Volumes set for us only, by (member, screen share); reapplied when the
     /// speakers change.
     volumes: HashMap<(String, bool), f32>,
+    /// The screen shares we chose to watch.
+    shares: ShareWatch,
+    /// What we last asked the server about each member's share.
+    share_requests: HashMap<String, bool>,
     /// Receiving tasks by (member, stream).
     remote: HashMap<(String, MediaStreamKind), JoinHandle<()>>,
     video: HashMap<(String, VideoSource), RemoteVideo>,
@@ -580,6 +600,11 @@ impl Actor {
             }
             Command::StopScreenShare => {
                 self.stop_screen_share().await;
+                self.publish();
+            }
+            Command::WatchShare { member, watch } => {
+                self.shares.set(&member, watch);
+                self.sync_streams();
                 self.publish();
             }
             Command::InputDevice { id, reply } => {
@@ -810,18 +835,48 @@ impl Actor {
         let Some(call) = self.call.as_ref() else {
             return;
         };
-        let mut wanted = HashSet::new();
-        for participant in call.participants() {
-            if participant.is_local {
-                continue;
+        let participants: Vec<_> = call
+            .participants()
+            .into_iter()
+            .filter(|participant| !participant.is_local)
+            .collect();
+        let sharing = participants
+            .iter()
+            .filter(|p| {
+                p.streams
+                    .iter()
+                    .any(|s| s.kind == MediaStreamKind::ScreenShare)
+            })
+            .map(|p| p.member_id.clone())
+            .collect();
+        self.shares.update(&sharing, Instant::now());
+        // Tell the server which shares to send, before one can reach us.
+        self.share_requests
+            .retain(|member, _| participants.iter().any(|p| p.member_id == *member));
+        for participant in &participants {
+            let watched = self.shares.is_watched(&participant.member_id);
+            if self
+                .share_requests
+                .insert(participant.member_id.clone(), watched)
+                != Some(watched)
+            {
+                for kind in [
+                    MediaStreamKind::ScreenShare,
+                    MediaStreamKind::ScreenShareAudio,
+                ] {
+                    call.set_constraints(
+                        &participant.member_id,
+                        kind,
+                        share_watch::share_constraints(watched),
+                    );
+                }
             }
+        }
+        let mut wanted = HashSet::new();
+        for participant in participants {
+            let watched = self.shares.is_watched(&participant.member_id);
             for stream in participant.streams {
-                if matches!(
-                    stream.kind,
-                    MediaStreamKind::Microphone
-                        | MediaStreamKind::Camera
-                        | MediaStreamKind::ScreenShare
-                ) {
+                if share_watch::receives(stream.kind, watched) {
                     wanted.insert((participant.member_id.clone(), stream.kind));
                 }
             }
@@ -841,7 +896,10 @@ impl Actor {
     }
 
     fn start_receiving(&mut self, member: &str, kind: MediaStreamKind) {
-        if member == self.local_member || self.remote.contains_key(&(member.to_owned(), kind)) {
+        if member == self.local_member
+            || !share_watch::receives(kind, self.shares.is_watched(member))
+            || self.remote.contains_key(&(member.to_owned(), kind))
+        {
             return;
         }
         let Some(call) = self.call.as_ref() else {
@@ -887,7 +945,9 @@ impl Actor {
                     .find(|p| p.member_id == member)
                     .map(|p| p.user_id)
                     .unwrap_or_default();
-                call.set_constraints(member, kind, model::remote_video_constraints());
+                if kind == MediaStreamKind::Camera {
+                    call.set_constraints(member, kind, model::remote_video_constraints());
+                }
                 let slot = FrameSlot::new();
                 let task_slot = slot.clone();
                 let task = tokio::spawn(async move {
@@ -967,6 +1027,7 @@ impl Actor {
             encrypted: true,
         });
         view.camera_on = self.camera.is_some();
+        view.watching = self.shares.members();
         if let Some(local) = view.participants.iter_mut().find(|p| p.is_local) {
             local.camera_on = view.camera_on;
             // The track is unmuted while a clip plays; our microphone is not.

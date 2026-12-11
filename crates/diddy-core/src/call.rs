@@ -192,6 +192,14 @@ impl Core {
         self.run(async move { core.with_call(|call| call.stop_screen_share()) })
     }
 
+    /// Starts or stops watching `member_id`'s screen share. Until we watch it,
+    /// it is neither downloaded nor played; the choice holds while that share
+    /// runs.
+    pub fn watch_call_screen_share(&self, member_id: String, watch: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.with_call(|call| call.watch_screen_share(member_id, watch)) })
+    }
+
     pub fn set_call_camera(&self, on: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.set_camera_inner(on).await })
@@ -808,6 +816,10 @@ impl CallHandle {
     }
 
     fn stop_screen_share(&self) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    fn watch_screen_share(&self, _member_id: String, _watch: bool) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 
