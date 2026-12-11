@@ -62,11 +62,8 @@ impl Core {
             if homeserver.is_empty() {
                 bail!("Enter a homeserver.");
             }
-            let client = Client::builder()
-                .server_name_or_homeserver_url(homeserver)
-                .build()
-                .await
-                .context("homeserver not found")?;
+            let builder = Client::builder().server_name_or_homeserver_url(homeserver);
+            let client = super::homeserver::build(builder, homeserver).await?;
             let ids = ClientIds::load(&core.inner.paths.oauth_clients_file());
             Ok(oauth::discover(&client, &ids).await)
         })
@@ -175,14 +172,12 @@ impl Core {
 
         let store = LoginStore::create(&self.inner.paths.stores_dir())?;
         let passphrase = session::random_string(32);
-        let client = Client::builder()
+        let builder = Client::builder()
             .server_name_or_homeserver_url(homeserver)
             .sqlite_store(store.path(), Some(&passphrase))
             .handle_refresh_tokens()
-            .with_encryption_settings(encryption::encryption_settings())
-            .build()
-            .await
-            .context("homeserver not found")?;
+            .with_encryption_settings(encryption::encryption_settings());
+        let client = super::homeserver::build(builder, homeserver).await?;
 
         let oauth = client.oauth();
         let metadata = oauth.server_metadata().await.map_err(|err| {
