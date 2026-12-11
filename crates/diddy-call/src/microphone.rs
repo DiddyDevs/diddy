@@ -4,6 +4,9 @@
 //!
 //! While the microphone delivers, its frames set the pace of a clip. A timer
 //! takes over when there is nothing to mix into: muted, or no microphone.
+//!
+//! What is wrong with a microphone that does not work is worked out in
+//! [`diagnosis`], with the system's permission from [`access`].
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,6 +22,9 @@ use crate::audio::PlaybackMix;
 use crate::pcm::{FRAME_SAMPLES, SAMPLE_RATE};
 use crate::soundboard::{PlayError, SoundboardMix, TrackQueue};
 use crate::view::CallAudio;
+
+pub(crate) mod access;
+pub(crate) mod diagnosis;
 
 const FRAME_TIME: Duration = Duration::from_millis(10);
 /// Without a frame for this long, the microphone no longer sets the pace.

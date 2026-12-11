@@ -213,6 +213,7 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
         participants,
         video: inputs.video,
         notice: None,
+        mic_problem: None,
     }
 }
 

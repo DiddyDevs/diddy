@@ -186,6 +186,23 @@ pub struct ClipAudio {
     pub local_volume: u8,
 }
 
+/// Why the call's microphone does not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicProblem {
+    /// Windows' privacy settings keep desktop apps away from it.
+    Blocked,
+    /// Diddy was refused the permission.
+    Denied,
+    /// It is there but does not open, or delivers nothing: another app holds
+    /// it, or its driver fails.
+    Busy,
+    /// No microphone is connected.
+    Missing,
+    /// The noise filter and echo canceller keep failing; the plain
+    /// microphone is sent.
+    Processing,
+}
+
 /// Why a call ended, where the UI treats it specially ([`CallStatus::Ended`]).
 pub const CALL_DECLINED: &str = "The call was declined.";
 pub const CONNECTION_LOST: &str = "The connection to the call server was lost.";
@@ -203,8 +220,10 @@ pub struct CallSessionView {
     pub encrypted: bool,
     pub participants: Vec<CallParticipant>,
     pub video: Vec<VideoStream>,
-    /// A non-fatal problem worth telling the user about (no microphone, ...).
+    /// A non-fatal problem worth telling the user about (no speakers, ...).
     pub notice: Option<String>,
+    /// Why our microphone does not work.
+    pub mic_problem: Option<MicProblem>,
 }
 
 /// A camera, microphone, or speaker and the identifier used to select it.

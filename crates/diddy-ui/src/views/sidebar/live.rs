@@ -280,6 +280,7 @@ mod tests {
             participants,
             video: Vec::new(),
             notice: None,
+            mic_problem: None,
         }
     }
 

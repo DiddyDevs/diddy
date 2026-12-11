@@ -7,6 +7,7 @@
 //! chosen in the settings) sits between the two so the call can be used on
 //! speakers.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
@@ -18,6 +19,7 @@ use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
 use rodio::{OutputStreamBuilder, Source};
 use tracing::{debug, warn};
 
+use crate::microphone::diagnosis::OpenFailure;
 use crate::pcm::{
     self, Chunker, FRAME_SAMPLES, Mixer, Resampler, SAMPLE_RATE, downmix, f32_to_i16, i16_to_f32,
 };
@@ -26,27 +28,47 @@ use crate::view::{AudioDevice, AudioDevices, VoiceSettings};
 /// Echo canceller shared by capture (the near end) and playback (the far end
 /// it has to subtract).
 #[derive(Clone)]
-pub struct Processing(Arc<Mutex<AudioProcessingModule>>);
+pub struct Processing {
+    module: Arc<Mutex<AudioProcessingModule>>,
+    /// Microphone frames in a row that could not be processed.
+    failures: Arc<AtomicU32>,
+}
+
+/// So many failures in a row (a second of sound) and the processing counts as
+/// broken: the others hear the plain microphone.
+const BROKEN_AFTER: u32 = 100;
 
 impl Processing {
     pub fn new(settings: VoiceSettings) -> Self {
-        Self(Arc::new(Mutex::new(module(settings))))
+        Self {
+            module: Arc::new(Mutex::new(module(settings))),
+            failures: Arc::default(),
+        }
+    }
+
+    /// Whether the microphone has gone unprocessed for a while.
+    pub fn failing(&self) -> bool {
+        self.failures.load(Ordering::Relaxed) >= BROKEN_AFTER
     }
 
     /// Switches what runs on the microphone, for capture and playback alike.
     pub fn configure(&self, settings: VoiceSettings) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = module(settings);
+        *self.module.lock().unwrap_or_else(PoisonError::into_inner) = module(settings);
+        self.failures.store(0, Ordering::Relaxed);
     }
 
     fn near_end(&self, frame: &mut [i16]) {
-        let mut apm = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut apm = self.module.lock().unwrap_or_else(PoisonError::into_inner);
         if let Err(err) = apm.process_stream(frame, SAMPLE_RATE as i32, 1) {
             debug!("processing microphone audio failed: {err}");
+            self.failures.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.failures.store(0, Ordering::Relaxed);
         }
     }
 
     fn far_end(&self, frame: &mut [i16]) {
-        let mut apm = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut apm = self.module.lock().unwrap_or_else(PoisonError::into_inner);
         if let Err(err) = apm.process_reverse_stream(frame, SAMPLE_RATE as i32, 1) {
             debug!("processing playback audio failed: {err}");
         }
@@ -122,6 +144,8 @@ pub fn list_devices() -> Result<AudioDevices> {
 
 /// A running microphone. Dropping it stops the device.
 pub struct Capture {
+    /// Set whenever the device delivers.
+    delivered: Arc<AtomicBool>,
     stop: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -139,10 +163,18 @@ impl Capture {
         let wanted = device.map(str::to_owned);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let delivered = Arc::new(AtomicBool::new(false));
+        let in_callback = delivered.clone();
         let thread = std::thread::Builder::new()
             .name("diddy-mic".into())
             .spawn(move || {
-                let stream = open_input(wanted.as_deref(), processing, frames, allow_fallback);
+                let stream = open_input(
+                    wanted.as_deref(),
+                    processing,
+                    frames,
+                    in_callback,
+                    allow_fallback,
+                );
                 match stream {
                     Ok(stream) => {
                         let _ = ready_tx.send(Ok(()));
@@ -160,9 +192,69 @@ impl Capture {
             .recv()
             .map_err(|_| anyhow!("the microphone thread stopped unexpectedly"))??;
         Ok(Self {
+            delivered,
             stop: Some(stop_tx),
             thread: Some(thread),
         })
+    }
+
+    /// Whether the device has delivered anything, silence included, since
+    /// this was last asked.
+    pub fn take_delivered(&self) -> bool {
+        self.delivered.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// There is no microphone to open.
+#[derive(Debug)]
+struct NoMicrophone;
+
+impl std::fmt::Display for NoMicrophone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no microphone found")
+    }
+}
+
+impl std::error::Error for NoMicrophone {}
+
+/// Why [`Capture::start`] failed, on this computer.
+pub(crate) fn why_it_failed(err: &anyhow::Error) -> OpenFailure {
+    open_failure(err).given_hardware(has_recording_device())
+}
+
+/// Whether the computer has anything that records. Only Linux needs asking:
+/// elsewhere a missing microphone is reported as such.
+fn has_recording_device() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/asound/pcm")
+            .is_ok_and(|devices| crate::microphone::diagnosis::lists_capture_device(&devices))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+/// What kind of failure [`Capture::start`] returned.
+fn open_failure(err: &anyhow::Error) -> OpenFailure {
+    use cpal::{BuildStreamError, DefaultStreamConfigError, PlayStreamError};
+    let unavailable = matches!(
+        err.downcast_ref::<DefaultStreamConfigError>(),
+        Some(DefaultStreamConfigError::DeviceNotAvailable)
+    ) || matches!(
+        err.downcast_ref::<BuildStreamError>(),
+        Some(BuildStreamError::DeviceNotAvailable)
+    ) || matches!(
+        err.downcast_ref::<PlayStreamError>(),
+        Some(PlayStreamError::DeviceNotAvailable)
+    );
+    if err.downcast_ref::<NoMicrophone>().is_some() {
+        OpenFailure::NoMicrophone
+    } else if unavailable {
+        OpenFailure::Unavailable
+    } else {
+        OpenFailure::Other(format!("{err:#}"))
     }
 }
 
@@ -179,6 +271,7 @@ fn open_input(
     wanted: Option<&str>,
     processing: Processing,
     frames: async_channel::Sender<AudioFrame>,
+    delivered: Arc<AtomicBool>,
     allow_fallback: bool,
 ) -> Result<cpal::Stream> {
     let host = cpal::default_host();
@@ -188,7 +281,7 @@ fn open_input(
         host.default_input_device(),
         allow_fallback,
     )?
-    .context("no microphone found")?;
+    .ok_or(NoMicrophone)?;
     let supported = device
         .default_input_config()
         .context("the microphone has no usable format")?;
@@ -200,6 +293,7 @@ fn open_input(
     let mut chunker = Chunker::default();
     let (mut mono, mut resampled) = (Vec::new(), Vec::new());
     let sink = move |samples: &[f32]| {
+        delivered.store(true, Ordering::Relaxed);
         mono.clear();
         resampled.clear();
         downmix(samples, channels, &mut mono);
@@ -450,4 +544,23 @@ impl Source for MixSource {
 /// the SDK does not promise it.
 pub fn resampler_for(frame: &AudioFrame) -> Resampler {
     Resampler::new(frame.sample_rate, pcm::SAMPLE_RATE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_failures_are_told_apart_through_their_context() {
+        let none = anyhow::Error::new(NoMicrophone);
+        assert_eq!(open_failure(&none), OpenFailure::NoMicrophone);
+        let gone = anyhow::Error::new(cpal::BuildStreamError::DeviceNotAvailable)
+            .context("could not open the microphone");
+        assert_eq!(open_failure(&gone), OpenFailure::Unavailable);
+        let odd = anyhow!("access is denied").context("could not open the microphone");
+        assert_eq!(
+            open_failure(&odd),
+            OpenFailure::Other("could not open the microphone: access is denied".to_owned())
+        );
+    }
 }

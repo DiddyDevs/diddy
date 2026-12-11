@@ -90,8 +90,8 @@ pub use create_space::{CreateSpaceRequest, check_space_request};
 pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent,
-    CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, ShareSource,
-    VideoFrame, VideoSource, VideoStream, VoiceSettings,
+    CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, MicProblem,
+    ShareSource, VideoFrame, VideoSource, VideoStream, VoiceSettings,
 };
 pub use diddy_rooms::DiddyRoom;
 pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};

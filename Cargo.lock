@@ -1865,10 +1865,12 @@ dependencies = [
  "matrix-rtc-core",
  "matrix-rtc-transport",
  "matrix-sdk",
+ "objc2-av-foundation",
  "pkg-config",
  "rodio",
  "tokio",
  "tracing",
+ "windows-registry",
 ]
 
 [[package]]

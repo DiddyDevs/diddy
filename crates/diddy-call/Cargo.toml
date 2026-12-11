@@ -8,8 +8,17 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+# The workspace forbids `unsafe`. Some system APIs have no safe form, so this crate denies it
+# instead and only the modules that need it opt in (src/microphone/access.rs on macOS).
+# Everything else is as in the workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
 
 [features]
 # The LiveKit media stack downloads a prebuilt libwebrtc at build time; turning
@@ -27,6 +36,8 @@ livekit = [
     "dep:async-channel",
     "dep:camera",
     "dep:image",
+    "dep:objc2-av-foundation",
+    "dep:windows-registry",
 ]
 
 [dependencies]
@@ -59,3 +70,11 @@ async-trait = "0.1"
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.
 camera = { package = "camera-rs", version = "0.5.1", default-features = false, features = ["backend-v4l2", "backend-avfoundation", "backend-mf", "convert-rgb"], optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+
+# Whether the system lets us use the microphone. The version camera-rs uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"], optional = true }
+
+# The same for Windows' privacy switches, which live in the registry.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-registry = { version = "0.6", optional = true }
