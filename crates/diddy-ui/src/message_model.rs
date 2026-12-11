@@ -85,6 +85,9 @@ pub struct Available {
     /// "Save message" or, with `Some(true)`, "Remove from saved". The owner
     /// fills in whether it is saved; [`Available::for_event`] says `false`.
     pub save: Option<bool>,
+    /// "Read Receipts": who has read up to here. Any event the server knows,
+    /// state rows and deleted messages too, as in the previous client.
+    pub receipts: bool,
 }
 
 impl Available {
@@ -122,6 +125,7 @@ impl Available {
             // State rows have Copy Link too, as in the previous client.
             link: settled,
             save: present.then_some(false),
+            receipts: settled,
         }
     }
 
@@ -138,6 +142,7 @@ impl Available {
             || self.pin
             || self.link
             || self.save.is_some()
+            || self.receipts
     }
 }
 
@@ -706,6 +711,7 @@ mod tests {
             Available::for_event(&pending, all, false),
             Available {
                 link: true,
+                receipts: true,
                 ..Available::default()
             }
         );
@@ -733,12 +739,14 @@ mod tests {
             Available {
                 copy: true,
                 link: true,
+                receipts: true,
                 ..Available::default()
             }
         );
         // Not before the server has the event: there is nothing to link to yet.
         state.send_state = SendState::Sending;
-        assert!(!Available::for_event(&state, all, false).link);
+        let sending = Available::for_event(&state, all, false);
+        assert!(!sending.link && !sending.receipts);
     }
 
     #[test]

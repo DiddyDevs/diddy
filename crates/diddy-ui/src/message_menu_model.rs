@@ -9,9 +9,7 @@ use crate::message_model::Available;
 /// How many recent emojis the menu offers as quick reactions.
 pub const QUICK_REACTIONS: usize = 4;
 
-/// The rows of the menu. The previous client also has Read Receipts; it is
-/// added here when its feature exists, at the place the previous client puts
-/// it.
+/// The rows of the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuItem {
     AddReaction,
@@ -20,6 +18,7 @@ pub enum MenuItem {
     ReplyInThread,
     EndPoll,
     Edit,
+    ReadReceipts,
     ViewSource,
     CopyText,
     CopyLink,
@@ -40,6 +39,7 @@ impl MenuItem {
             Self::ReplyInThread => "Reply in Thread",
             Self::EndPoll => "End Poll",
             Self::Edit => "Edit Message",
+            Self::ReadReceipts => "Read Receipts",
             Self::ViewSource => "View Source",
             Self::CopyText => "Copy Text",
             Self::CopyLink => "Copy Link",
@@ -61,6 +61,7 @@ impl MenuItem {
             Self::ReplyInThread => Icon::ThreadPlus,
             Self::EndPoll => return None,
             Self::Edit => Icon::Pencil,
+            Self::ReadReceipts => Icon::CheckTwice,
             Self::ViewSource => Icon::BlockCode,
             Self::CopyText => Icon::Alphabet,
             Self::CopyLink => Icon::Link,
@@ -87,6 +88,7 @@ pub fn menu_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIte
         (available.thread, MenuItem::ReplyInThread),
         (available.end_poll, MenuItem::EndPoll),
         (available.edit, MenuItem::Edit),
+        (available.receipts, MenuItem::ReadReceipts),
         (available.source, MenuItem::ViewSource),
         (available.copy, MenuItem::CopyText),
         (available.link, MenuItem::CopyLink),
@@ -150,6 +152,7 @@ mod tests {
             pinned: false,
             link: true,
             save: Some(false),
+            receipts: true,
         }
     }
 
@@ -170,6 +173,7 @@ mod tests {
                     "Reply in Thread",
                     "End Poll",
                     "Edit Message",
+                    "Read Receipts",
                     "View Source",
                     "Copy Text",
                     "Copy Link",

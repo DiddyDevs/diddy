@@ -37,7 +37,8 @@ mod membership;
 mod pages;
 mod pin_menu;
 mod seen_by;
-pub(crate) use seen_by::{Readers, latest_readers};
+use seen_by::ReadersDialog;
+pub(crate) use seen_by::{Readers, event_readers, latest_readers};
 mod profiles;
 mod report_source;
 mod room_bars;
@@ -108,8 +109,8 @@ pub struct Workspace {
     /// Text and replies left in each room's composer, kept across restarts.
     drafts: drafts::Drafts,
     drafts_generation: u64,
-    /// The "Seen by" dialog is open.
-    readers_open: bool,
+    /// The "Seen by" dialog, if open, and whose readers it lists.
+    readers: Option<ReadersDialog>,
     /// Takes the keys no field wants, to start writing or mark the room read.
     focus_handle: gpui::FocusHandle,
     /// Slash commands that act on rooms, and the bot commands of the `!` menu.
@@ -352,7 +353,7 @@ impl Workspace {
             profile_card: None,
             drafts,
             drafts_generation: 0,
-            readers_open: false,
+            readers: None,
             focus_handle,
             slash: commands::SlashUi::default(),
             send_later,

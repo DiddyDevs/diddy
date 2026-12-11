@@ -165,6 +165,7 @@ impl Workspace {
                 });
             }
             MessageIntent::PinsChanged => self.load_pins(cx),
+            MessageIntent::ViewReaders(users) => self.open_readers(users.clone(), cx),
         }
     }
 

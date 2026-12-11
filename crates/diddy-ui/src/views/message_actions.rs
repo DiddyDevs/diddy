@@ -60,6 +60,8 @@ pub enum MessageAction {
     ViewReactions(Option<String>),
     /// Save the message, or remove it from the saved ones.
     ToggleSaved,
+    /// Show who has read up to this message.
+    ViewReaders,
 }
 
 pub type ActionHandler = Rc<dyn Fn(MessageAction, &mut Window, &mut App)>;
@@ -98,6 +100,8 @@ pub enum MessageIntent {
     },
     /// The room's pinned messages changed from the message menu.
     PinsChanged,
+    /// "Read Receipts": the people who have read up to a message.
+    ViewReaders(Vec<UserRef>),
 }
 
 /// Something that stands for a sender (their avatar or name): clicking it
