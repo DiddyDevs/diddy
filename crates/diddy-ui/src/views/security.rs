@@ -1,21 +1,42 @@
 //! Device verification, recovery key and key backup: the "verify this
 //! session" banner, the Security panel and every dialog they lead to.
 
+use std::collections::HashSet;
+
 use diddy_core::{
     BackupStatus, DeviceVerification, EncryptionStatus, LogoutCheck, RecoveryStatus, SetupRecovery,
     VerificationFlow, VerificationStage, is_password_required,
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClipboardItem, Entity, Focusable as _, FontWeight, Hsla, SharedString, Window, div,
-    px,
+    AnyElement, App, ClickEvent, ClipboardItem, Entity, Focusable as _, FontWeight, Global, Hsla,
+    SharedString, Window, actions, div, px,
 };
 
 use crate::components::{
-    Alert, Button, InputEvent, Modal, Spinner, TextInput, h_flex, qr_code, v_flex,
+    Alert, Button, InputEvent, Modal, Spinner, TextInput, h_flex, icon, qr_code, v_flex,
 };
+use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, radius};
+use crate::verification_prompt_model::{
+    VerifyOption, dismiss_label, should_prompt, verify_options,
+};
+
+actions!(
+    diddy,
+    [
+        /// Opens the choice of how to verify this session.
+        VerifySession
+    ]
+);
+
+/// Sessions (device ids) that were already asked to verify since the app
+/// started, so switching accounts back and forth does not ask again.
+#[derive(Default)]
+struct VerifyPromptsShown(HashSet<String>);
+
+impl Global for VerifyPromptsShown {}
 
 #[cfg(target_os = "macos")]
 const MONO_FONT: &str = "Menlo";
@@ -62,6 +83,10 @@ pub struct SecurityCenter {
     flow_error: Option<SharedString>,
     /// Opened from the Security panel, so Cancel goes back to it.
     from_panel: bool,
+    /// Opened from the choice of how to verify, so Cancel goes back to it.
+    from_choice: bool,
+    /// The choice of how to verify came up by itself after the login.
+    prompted: bool,
     /// The issuer's account page; only OAuth sessions have one.
     account_url: Option<String>,
     /// Whether signing out would lose the only copy of the keys, once known.
@@ -71,7 +96,11 @@ pub struct SecurityCenter {
 impl SecurityCenter {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this, _, cx| {
+            this.maybe_prompt(cx);
+            cx.notify();
+        })
+        .detach();
 
         let key_input =
             cx.new(|cx| TextInput::new(window, cx).placeholder("Recovery key or passphrase"));
@@ -106,8 +135,48 @@ impl SecurityCenter {
             copied: false,
             flow_error: None,
             from_panel: false,
+            from_choice: false,
+            prompted: false,
             account_url: None,
             logout_check: None,
+        }
+    }
+
+    /// The device id of the session on screen, if signed in.
+    fn session_id(&self, cx: &App) -> Option<String> {
+        match &self.state.read(cx).session {
+            diddy_core::SessionState::LoggedIn { device_id, .. } => Some(device_id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Asks once, by itself, to verify a session that is not verified yet.
+    fn maybe_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session_id(cx) else {
+            return;
+        };
+        let state = self.state.read(cx);
+        let status = state.encryption;
+        let something_open = self.dialog.is_some() || !state.verifications.is_empty();
+        let asked = cx
+            .try_global::<VerifyPromptsShown>()
+            .is_some_and(|shown| shown.0.contains(&session));
+        if !should_prompt(&status, asked, something_open) {
+            return;
+        }
+        cx.default_global::<VerifyPromptsShown>().0.insert(session);
+        self.from_panel = false;
+        self.from_choice = false;
+        self.prompted = true;
+        self.dialog = Some(Dialog::VerifyChoice);
+        self.reset_form_state();
+    }
+
+    /// Remembers that this session was offered verification, so it is not
+    /// asked again on its own.
+    fn mark_asked(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_id(cx) {
+            cx.default_global::<VerifyPromptsShown>().0.insert(session);
         }
     }
 
@@ -129,8 +198,18 @@ impl SecurityCenter {
 
     /// Opens the choice of how to verify this session.
     pub fn open_verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_asked(cx);
         self.from_panel = false;
+        self.from_choice = false;
+        self.prompted = false;
         self.open(Dialog::VerifyChoice, window, cx);
+    }
+
+    /// Continues from the choice of how to verify with one of its steps, so
+    /// Cancel there comes back to the choice.
+    fn open_from_choice(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        self.from_choice = true;
+        self.open(dialog, window, cx);
     }
 
     /// Asks whether to sign out, warning in the same dialog if that would
@@ -233,6 +312,8 @@ impl SecurityCenter {
         // Drops a shown recovery key from memory.
         self.dialog = None;
         self.from_panel = false;
+        self.from_choice = false;
+        self.prompted = false;
         self.reset_form_state();
         cx.notify();
     }
@@ -404,9 +485,13 @@ impl SecurityCenter {
             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
     }
 
-    /// Cancels a step: back to the panel it was opened from, or closed.
+    /// Cancels a step: back to the choice or the panel it was opened from,
+    /// or closed.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.from_panel {
+        if self.from_choice {
+            self.from_choice = false;
+            self.open(Dialog::VerifyChoice, window, cx);
+        } else if self.from_panel {
             self.open(Dialog::Panel, window, cx);
         } else {
             self.close(cx);
@@ -555,14 +640,47 @@ impl SecurityCenter {
     }
 
     fn render_verify_choice(&self, cx: &mut Context<Self>) -> Modal {
-        let other_sessions = self.state.read(cx).encryption.other_sessions;
-        let hint = if other_sessions {
-            "Accept the request on another session that is already verified, such as Element on \
-             your phone, and compare the emojis or scan the code."
-        } else {
-            "No other verified session was found. Use your recovery key instead."
-        };
+        let options = verify_options(&self.state.read(cx).encryption);
+        let busy = self.busy;
+        let dismiss = dismiss_label(self.prompted);
+        let device = self.verify_option(
+            "choice-device",
+            Icon::Phone,
+            "Use another device",
+            options.other_device,
+            cx.listener(|this, _, _, cx| this.start_own_verification(cx)),
+            cx,
+        );
+        let key = self.verify_option(
+            "choice-key",
+            Icon::Lock,
+            "Use recovery key",
+            options.recovery_key,
+            cx.listener(|this, _, window, cx| this.open_from_choice(Dialog::EnterKey, window, cx)),
+            cx,
+        );
+        let reset = options.offer_reset.then(|| {
+            h_flex()
+                .gap_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Can\u{2019}t use either?")
+                .child(
+                    div()
+                        .id("choice-reset")
+                        .text_color(cx.theme().link)
+                        .cursor_pointer()
+                        .hover(|el| el.underline())
+                        .child("Reset your identity")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if !this.busy {
+                                this.open_from_choice(Dialog::ResetIdentity, window, cx);
+                            }
+                        })),
+                )
+        });
         Modal::new("verify-choice", "Verify this session")
+            .width(px(460.))
             .on_close(cx.listener(|this, _, _, cx| {
                 if !this.busy {
                     this.close(cx);
@@ -570,41 +688,83 @@ impl SecurityCenter {
             }))
             .child(self.muted(
                 cx,
-                "Verifying proves this session is yours and gives it your message keys.",
+                "Confirm it\u{2019}s really you, so this session can read your encrypted \
+                 messages and others can trust it.",
             ))
+            .child(v_flex().gap_2().child(device).child(key))
+            .children(reset)
+            .children(self.error_line(cx))
+            .footer(
+                Button::new("choice-close", dismiss)
+                    .ghost()
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+    }
+
+    /// One way to verify on the choice sheet: a large row with an icon, its
+    /// name and what it involves. Greyed out with the reason when it cannot
+    /// be used; a spinner while the request for another device goes out.
+    fn verify_option(
+        &self,
+        id: &'static str,
+        glyph: Icon,
+        title: &'static str,
+        option: VerifyOption,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let enabled = option.enabled && !self.busy;
+        let loading = self.busy && id == "choice-device";
+        let hover = theme.list_hover;
+        h_flex()
+            .id(id)
+            .gap_3()
+            .p(px(14.))
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.card)
+            .when(!option.enabled, |el| el.opacity(0.55))
+            .when(enabled, move |el| {
+                el.cursor_pointer()
+                    .hover(move |el| el.bg(hover))
+                    .on_click(on_click)
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.primary_container)
+                    .text_color(theme.primary_on_container)
+                    .child(icon(glyph, px(20.))),
+            )
             .child(
                 v_flex()
-                    .gap_1p5()
-                    .child(
-                        Button::new("choice-device", "Use another device")
-                            .primary()
-                            .loading(self.busy)
-                            .disabled(!other_sessions)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.start_own_verification(cx)),
-                            ),
-                    )
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(
                         div()
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(hint),
+                            .text_color(theme.muted_foreground)
+                            .child(option.hint),
                     ),
             )
-            .child(
-                Button::new("choice-key", "Enter recovery key")
-                    .disabled(self.busy)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open(Dialog::EnterKey, window, cx)),
-                    ),
-            )
-            .children(self.error_line(cx))
-            .footer(
-                Button::new("choice-close", "Close")
-                    .ghost()
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            )
+            .child(if loading {
+                Spinner::new().into_any_element()
+            } else {
+                icon(Icon::ChevronRight, px(16.))
+                    .color(theme.muted_foreground)
+                    .into_any_element()
+            })
+            .into_any_element()
     }
 
     fn render_enter_key(&self, cx: &mut Context<Self>) -> Modal {

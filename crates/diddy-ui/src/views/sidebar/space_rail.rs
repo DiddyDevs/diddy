@@ -22,6 +22,7 @@ use crate::rail_tiles::{self, AddEntry};
 use crate::space_order::{Dragged, DropTarget, Zone};
 use crate::state::Page;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::views::VerifySession;
 use crate::views::settings::OpenDevicesSettings;
 
 /// Rail buttons and the avatars inside them.
@@ -188,7 +189,8 @@ impl Sidebar {
     }
 
     /// Red while this session is unverified, amber with a count for other
-    /// sessions; opens Settings on the device list.
+    /// sessions. Opens the choice of how to verify this session, or Settings
+    /// on the device list for the others.
     fn render_shield(
         &self,
         shield: rail::UnverifiedShield,
@@ -250,8 +252,13 @@ impl Sidebar {
             },
             theme,
             cx,
-            cx.listener(|_, _, window, cx| {
-                window.dispatch_action(OpenDevicesSettings.boxed_clone(), cx);
+            cx.listener(move |_, _, window, cx| match shield {
+                rail::UnverifiedShield::ThisDevice => {
+                    window.dispatch_action(VerifySession.boxed_clone(), cx);
+                }
+                rail::UnverifiedShield::OtherDevices(_) => {
+                    window.dispatch_action(OpenDevicesSettings.boxed_clone(), cx);
+                }
             }),
         )
         .into_any_element()

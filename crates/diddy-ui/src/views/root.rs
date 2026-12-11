@@ -12,6 +12,7 @@ use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport}
 use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
+use super::security::VerifySession;
 use super::settings::{
     OpenDevicesSettings, OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView,
 };
@@ -363,6 +364,10 @@ impl Render for DiddyRoot {
             }))
             .on_action(cx.listener(|this, _: &OpenDevicesSettings, window, cx| {
                 this.open_settings(Some(Page::Devices), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &VerifySession, window, cx| {
+                let security = this.workspace.read(cx).security();
+                security.update(cx, |security, cx| security.open_verify(window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
                 this.open_connections(window, cx);
