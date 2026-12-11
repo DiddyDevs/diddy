@@ -332,6 +332,7 @@ pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
                 Some(RawChild {
                     id: e.state_key.to_string(),
                     order: e.content.order.as_ref().map(|o| o.as_str().to_owned()),
+                    sent: u64::from(e.origin_server_ts.0),
                 })
             }
             Ok(_) => None,
