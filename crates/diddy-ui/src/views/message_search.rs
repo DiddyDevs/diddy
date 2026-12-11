@@ -4,7 +4,9 @@
 //! room. The rules are in [`crate::search_model`]; this view sends the
 //! queries and draws the answers.
 
-use diddy_core::{RoomSummary, SearchHit, SearchOrder};
+use std::collections::HashMap;
+
+use diddy_core::{RoomSenders, RoomSummary, SearchHit, SearchOrder};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, ElementId, Entity, Focusable, FontWeight, HighlightStyle, Pixels,
@@ -19,12 +21,13 @@ use crate::components::{
     Avatar, Button, ContextMenu, InputEvent, Spinner, TextInput, h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
-use crate::profile_model::name_color;
 use crate::search_model::{
     ENCRYPTED_NOTE, NO_ROOMS_TEXT, SearchFilter, SearchList, SearchRequest, SearchScope,
     SearchStatus, base_label, match_ranges, no_results_text, order_label, results_title,
     room_choices, rooms_to_search,
 };
+use crate::sender_model::sender_color;
+use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 use crate::timeline_model::local_message_time_label;
@@ -43,6 +46,9 @@ pub struct MessageSearchView {
     order_menu: Option<Point<Pixels>>,
     /// The "Select Rooms" popover, while open.
     picker: Option<RoomPicker>,
+    /// The power tags of the rooms with results, for the colour of the
+    /// senders' names; empty until a room's have loaded.
+    senders: HashMap<String, RoomSenders>,
 }
 
 /// The rooms being picked before "Save" applies them.
@@ -77,6 +83,7 @@ impl MessageSearchView {
             scroll: ScrollHandle::new(),
             order_menu: None,
             picker: None,
+            senders: HashMap::new(),
         }
     }
 
@@ -134,6 +141,7 @@ impl MessageSearchView {
             let result = response.await.map_err(|err| format!("{err:#}"));
             this.update(cx, |this, cx| {
                 if this.list.apply(generation, result) {
+                    this.load_senders(cx);
                     if this.list.wants_more_now() {
                         this.load_more(cx);
                     }
@@ -144,6 +152,32 @@ impl MessageSearchView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Asks once for the power tags of every room in the results.
+    fn load_senders(&mut self, cx: &mut Context<Self>) {
+        let mut rooms: Vec<String> = Vec::new();
+        for hit in self.list.hits() {
+            if !self.senders.contains_key(&hit.room_id) && !rooms.contains(&hit.room_id) {
+                rooms.push(hit.room_id.clone());
+            }
+        }
+        for room_id in rooms {
+            // An empty entry marks the room as asked for.
+            self.senders.insert(room_id.clone(), RoomSenders::default());
+            let request = self.state.read(cx).core().room_senders(room_id.clone());
+            cx.spawn(async move |this, cx| match request.await {
+                Ok(senders) => {
+                    this.update(cx, |this, cx| {
+                        this.senders.insert(room_id, senders);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Err(err) => tracing::warn!("loading the senders of {room_id} failed: {err:#}"),
+            })
+            .detach();
+        }
     }
 
     fn set_global(&mut self, global: bool, cx: &mut Context<Self>) {
@@ -360,6 +394,11 @@ impl MessageSearchView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let legacy = settings::store(cx)
+            .read(cx)
+            .settings()
+            .legacy_username_color;
+        let senders = self.senders.get(room_id);
         let state = self.state.read(cx);
         let room = state.rooms.iter().find(|room| room.id == room_id).cloned();
         let name = room
@@ -379,7 +418,17 @@ impl MessageSearchView {
                 let ranges = match_ranges(&hit.snippet, marks.iter().copied());
                 let text = StyledText::new(hit.snippet.clone())
                     .with_highlights(ranges.into_iter().map(|range| (range, mark)));
-                let color = name_color(&hit.sender_id, state.profile(&hit.sender_id), theme);
+                // As in the previous client's `SearchResultGroup`: the tag
+                // colour, the hashed one only with the legacy setting.
+                let tag = senders.map(|senders| senders.tag_of(&hit.sender_id));
+                let color = sender_color(
+                    &hit.sender_id,
+                    state.profile(&hit.sender_id),
+                    tag.as_ref().and_then(|tag| tag.color.as_deref()),
+                    legacy,
+                    theme,
+                )
+                .unwrap_or(theme.foreground);
                 let target = hit.clone();
                 card(theme)
                     .gap(px(4.))

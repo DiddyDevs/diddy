@@ -241,6 +241,12 @@ impl TimelineView {
         threads.unread.get(root_event_id?).copied()
     }
 
+    /// The power tags and bots of the open room, for names outside the
+    /// timeline (the reply chip of the composer).
+    pub fn senders(&self) -> &RoomSenders {
+        &self.senders
+    }
+
     /// Who has read the newest event, for the "Seen by" row under the composer.
     pub fn readers(&self, own_id: Option<&str>) -> Option<super::workspace::Readers> {
         super::workspace::latest_readers(&self.items, own_id)

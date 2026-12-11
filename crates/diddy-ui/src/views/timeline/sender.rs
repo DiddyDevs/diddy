@@ -7,7 +7,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, EventEmitter, FontWeight, div, img, px};
 
 use crate::components::{Tooltip, h_flex};
-use crate::sender_model::{TagIcon, sender_color, tag_icon};
+use crate::sender_model::{TagIcon, hashed_names, sender_color, tag_icon};
 use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme};
@@ -26,7 +26,13 @@ pub fn name_colour(
         .read(cx)
         .settings()
         .legacy_username_color;
-    sender_color(user_id, profile, tag.color.as_deref(), legacy, theme)
+    sender_color(
+        user_id,
+        profile,
+        tag.color.as_deref(),
+        hashed_names(legacy, senders.direct),
+        theme,
+    )
 }
 
 /// "BOT" in the accent container, 16 px high.
