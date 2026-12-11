@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use diddy_core::diddy_rooms::{self, DiddyRoom, SCAN_INTERVAL_SECS};
-use diddy_core::{Onboarding, SessionState};
+use diddy_core::{Onboarding, Presence, ProfileStatus, ProfileUpdate, SessionState, UserProfile};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, SharedString, Window, div,
@@ -19,7 +19,13 @@ use gpui::{
 };
 
 use super::settings::OpenProfileSettings;
-use crate::components::{Button, Spinner, h_flex, v_flex};
+use super::styled_name::styled_name;
+use crate::components::{Button, STATUS_OPTIONS, Spinner, h_flex, v_flex};
+use crate::name_style_model::resolve_name_style;
+use crate::onboarding_profile_model::{
+    NAME_COLORS, NAME_FONTS, StyleEdit, edited, picked_color, picked_font, save_message,
+    shows_editor,
+};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, radius};
 
@@ -105,6 +111,9 @@ pub(crate) const STEPS: [Step; 4] = [
 ];
 
 pub(crate) const LAST_STEP: usize = STEPS.len() - 1;
+
+/// "Make it yours", which has the small profile editor.
+pub(crate) const MAKE_IT_YOURS: usize = 2;
 
 /// The step after Back.
 pub(crate) fn back(step: usize) -> usize {
@@ -203,6 +212,13 @@ pub struct OnboardingGuide {
     scanning: bool,
     joining: bool,
     error: Option<String>,
+    /// The own profile for the "Make it yours" editor, once read.
+    mine: Option<UserProfile>,
+    loading_mine: bool,
+    /// The editor is saving a change.
+    saving: bool,
+    /// "Saved." or why saving failed, under the editor.
+    saved: Option<String>,
 }
 
 impl OnboardingGuide {
@@ -235,6 +251,10 @@ impl OnboardingGuide {
             scanning: false,
             joining: false,
             error: None,
+            mine: None,
+            loading_mine: false,
+            saving: false,
+            saved: None,
         };
         guide.sync_account(window, cx);
         guide
@@ -359,6 +379,8 @@ impl OnboardingGuide {
         self.found.clear();
         self.space_ids = space_ids;
         self.error = None;
+        self.mine = None;
+        self.saved = None;
         cx.notify();
         if user_id.is_none() {
             return;
@@ -398,7 +420,231 @@ impl OnboardingGuide {
 
     fn go(&mut self, step: usize, cx: &mut Context<Self>) {
         self.step = step.min(LAST_STEP);
+        if self.step == MAKE_IT_YOURS {
+            self.load_mine(cx);
+        }
         cx.notify();
+    }
+
+    /// Reads the own profile for the editor, once.
+    fn load_mine(&mut self, cx: &mut Context<Self>) {
+        if self.mine.is_some() || self.loading_mine || self.user_id.is_none() {
+            return;
+        }
+        self.loading_mine = true;
+        let user_id = self.user_id.clone();
+        let load = self.state.read(cx).core().load_own_profile();
+        cx.spawn(async move |this, cx| {
+            let profile = load.await;
+            this.update(cx, |this, cx| {
+                this.loading_mine = false;
+                if this.user_id != user_id {
+                    return;
+                }
+                match profile {
+                    Ok(profile) => this.mine = Some(profile),
+                    Err(err) => {
+                        tracing::warn!("reading the own profile failed: {err:#}");
+                        this.saved = Some(format!("{err:#}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Saves a new name font or colour, keeping the rest of the profile.
+    fn save_style(&mut self, edit: StyleEdit, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let presence = self.state.read(cx).own_presence.presence;
+        let Some(mine) = self.mine.as_mut() else {
+            return;
+        };
+        let Some(mut diddy) = edited(mine.diddy.as_ref(), edit) else {
+            return;
+        };
+        // As in Settings > Profile: the status may have changed since.
+        diddy.status = Some(ProfileStatus::from_presence(presence));
+        mine.diddy = Some(diddy.clone());
+        let update = ProfileUpdate {
+            display_name: None,
+            avatar: None,
+            banner: None,
+            diddy: Some(diddy),
+        };
+        let request = self.state.read(cx).core().update_own_profile(update);
+        self.saving = true;
+        self.saved = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                this.saved = Some(match &result {
+                    Ok(_) => save_message(Ok(())),
+                    Err(err) => save_message(Err(&format!("{err:#}"))),
+                });
+                if result.is_err() {
+                    // Part of the change may have gone through.
+                    this.mine = None;
+                    this.load_mine(cx);
+                }
+                // The own name elsewhere in the app shows the new style.
+                if let Some(own) = this.user_id.clone() {
+                    this.state
+                        .update(cx, |state, cx| state.request_profile(own, true, cx));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Sets the status, like the status menu.
+    fn set_status(&mut self, presence: Presence, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let state = self.state.read(cx);
+        let message = state.own_presence.status_message.clone();
+        let request = state.core().set_presence(presence, message);
+        self.saving = true;
+        self.saved = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                this.saved = Some(match &result {
+                    Ok(()) => save_message(Ok(())),
+                    Err(err) => save_message(Err(&format!("{err:#}"))),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Make it yours" with a Diddy room: name font, name colour and status,
+    /// each saved as soon as it is picked.
+    fn mini_editor(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let soft = theme.foreground.opacity(0.75);
+        let stored = self.mine.as_ref().and_then(|mine| mine.diddy.as_ref());
+        let ready = self.mine.is_some() && !self.saving;
+        let font = picked_font(stored).to_owned();
+        let color = picked_color(stored);
+        let presence = self.state.read(cx).own_presence.presence;
+        let field = |label: &'static str, control: AnyElement| {
+            v_flex()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .child(control)
+        };
+        let fonts = h_flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .children(NAME_FONTS.iter().enumerate().map(|(index, (id, label))| {
+                let id = *id;
+                let button = Button::new(("onboarding-font", index), *label).disabled(!ready);
+                let button = if id == font {
+                    button.primary()
+                } else {
+                    button.soft()
+                };
+                button.on_click(
+                    cx.listener(move |this, _, _, cx| this.save_style(StyleEdit::Font(id), cx)),
+                )
+            }))
+            .into_any_element();
+        let ring = theme.foreground;
+        let swatches = h_flex()
+            .gap(px(8.))
+            .children(NAME_COLORS.iter().enumerate().map(|(index, hex)| {
+                let hex = *hex;
+                let fill = gpui::Hsla::from(gpui::rgb(
+                    u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0),
+                ));
+                let picked = color.as_deref() == Some(hex);
+                div()
+                    .id(("onboarding-color", index))
+                    .size(px(24.))
+                    .flex_none()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if picked { ring } else { fill })
+                    .bg(fill)
+                    .when(ready, |el| {
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.save_style(StyleEdit::Color(hex), cx)
+                            }))
+                    })
+            }));
+        let style = resolve_name_style(stored.and_then(|d| d.name_style.as_ref()), theme);
+        let colors = h_flex()
+            .gap(px(16.))
+            .child(swatches)
+            .child(div().text_size(px(14.)).child(styled_name(
+                "Your name",
+                &style,
+                Some(theme.foreground),
+            )))
+            .into_any_element();
+        let statuses = h_flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .children(STATUS_OPTIONS.iter().enumerate().map(|(index, option)| {
+                let choice = option.presence;
+                let button =
+                    Button::new(("onboarding-status", index), option.label).disabled(self.saving);
+                let button = if choice == presence {
+                    button.primary()
+                } else {
+                    button.soft()
+                };
+                button.on_click(cx.listener(move |this, _, _, cx| this.set_status(choice, cx)))
+            }))
+            .into_any_element();
+        v_flex()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .line_height(px(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(STEPS[MAKE_IT_YOURS].title),
+            )
+            .child(small_text(
+                "Pick a font and color for your name. Everything here can be changed later in \
+                 Settings > Profile.",
+                soft,
+            ))
+            .child(field("Name font", fonts))
+            .child(field("Name color", colors))
+            .child(field("Status", statuses))
+            .when(self.mine.is_none() && self.loading_mine, |el| {
+                el.child(h_flex().child(Spinner::new()))
+            })
+            .children(self.saved.clone().map(|message| {
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(soft)
+                    .child(message)
+            }))
+            .into_any_element()
     }
 }
 
@@ -423,6 +669,8 @@ impl Render for OnboardingGuide {
         let content = if step == 1 && !self.found.is_empty() {
             let rooms = self.found.clone();
             self.join_panel(&rooms, false, &theme, cx)
+        } else if step == MAKE_IT_YOURS && shows_editor(&self.found) {
+            self.mini_editor(&theme, cx)
         } else {
             step_body(&STEPS[step], &theme)
         };
@@ -835,6 +1083,7 @@ mod tests {
                 "Calls & sound"
             ]
         );
+        assert_eq!(STEPS[MAKE_IT_YOURS].title, "Make it yours");
         for step in &STEPS {
             let text = format!("{step:?}");
             assert!(!text.contains("Cinny"), "{}", step.title);

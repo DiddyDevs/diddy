@@ -24,6 +24,7 @@ pub mod membership_model;
 mod message_menu_model;
 pub mod message_model;
 pub mod name_style_model;
+pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
 pub mod profile_card_model;
 pub mod profile_model;
