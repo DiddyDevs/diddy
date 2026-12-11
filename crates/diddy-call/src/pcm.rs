@@ -24,6 +24,12 @@ pub fn i16_to_f32(sample: i16) -> f32 {
     f32::from(sample) / f32::from(i16::MAX)
 }
 
+/// The playback queue of `member`'s shared sound, apart from their voice. A
+/// member ID never contains a zero byte.
+pub fn screen_share_queue(member: &str) -> String {
+    format!("{member}\0screen")
+}
+
 /// Averages interleaved channels into one.
 pub fn downmix(interleaved: &[f32], channels: usize, out: &mut Vec<f32>) {
     if channels <= 1 {
@@ -198,6 +204,17 @@ pub fn clamp_volume(volume: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_sound_has_its_own_volume_beside_the_voice() {
+        let mut mixer = Mixer::default();
+        mixer.set_gain(&screen_share_queue("@a"), 0.5);
+        mixer.push("@a", &[0.2]);
+        mixer.push(&screen_share_queue("@a"), &[0.4]);
+        let mut out = [0.; 1];
+        mixer.mix(&mut out);
+        assert!((out[0] - 0.4).abs() < 1e-6, "0.2 voice plus half of 0.4");
+    }
 
     #[test]
     fn a_members_volume_scales_only_their_voice() {

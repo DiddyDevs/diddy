@@ -16,6 +16,7 @@
 //!   which carry the current-format memberships.
 
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "livekit")]
 use anyhow::Context as _;
@@ -68,6 +69,8 @@ pub(crate) struct Calls {
     devices: StdMutex<CallDevicePreferences>,
     /// The microphone processing of Settings → Calls.
     voice: StdMutex<VoiceSettings>,
+    /// The switch "Share system sound" of the share menu.
+    share_system_sound: AtomicBool,
     pub(crate) incoming: IncomingCalls,
 }
 
@@ -192,6 +195,14 @@ impl Core {
         self.run(async move { core.with_call(|call| call.stop_screen_share()) })
     }
 
+    /// Starts or stops watching `member_id`'s screen share. Until we watch it,
+    /// it is neither downloaded nor played; the choice holds while that share
+    /// runs.
+    pub fn watch_call_screen_share(&self, member_id: String, watch: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.with_call(|call| call.watch_screen_share(member_id, watch)) })
+    }
+
     pub fn set_call_camera(&self, on: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.set_camera_inner(on).await })
@@ -227,6 +238,20 @@ impl Core {
             && let Err(err) = call.set_voice_settings(voice)
         {
             tracing::debug!("changing the microphone processing failed: {err:#}");
+        }
+    }
+
+    /// Whether a screen share sends the system sound too, for later calls and
+    /// the running one.
+    pub fn set_call_share_system_sound(&self, on: bool) {
+        if self.calls().share_system_sound.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        #[cfg(feature = "livekit")]
+        if let Some(call) = self.calls().current()
+            && let Err(err) = call.set_share_system_sound(on)
+        {
+            tracing::debug!("changing the system sound failed: {err:#}");
         }
     }
 
@@ -712,6 +737,7 @@ impl Core {
                         camera_device: devices.camera,
                         audio,
                         voice,
+                        share_system_sound: self.calls().share_system_sound.load(Ordering::Relaxed),
                     },
                     call_events,
                 )
@@ -808,6 +834,10 @@ impl CallHandle {
     }
 
     fn stop_screen_share(&self) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    fn watch_screen_share(&self, _member_id: String, _watch: bool) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 

@@ -19,6 +19,8 @@ pub mod event_types;
 pub mod model;
 pub mod pcm;
 #[cfg(any(feature = "livekit", test))]
+mod share_watch;
+#[cfg(any(feature = "livekit", test))]
 mod soundboard;
 pub mod video;
 pub mod view;
@@ -41,6 +43,8 @@ mod ping;
 pub mod screen;
 #[cfg(feature = "livekit")]
 pub mod session;
+#[cfg(feature = "livekit")]
+mod system_audio;
 
 /// Whether this build includes a native camera backend.
 pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
@@ -52,8 +56,23 @@ pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
     )
 ));
 
+/// Whether this build, on this system, can share the system's sound along with
+/// a screen share. Without it the app offers no switch for it.
+pub fn system_audio_supported() -> bool {
+    #[cfg(feature = "livekit")]
+    {
+        static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SUPPORTED.get_or_init(system_audio::supported)
+    }
+    #[cfg(not(feature = "livekit"))]
+    {
+        false
+    }
+}
+
 pub use view::{
     AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallMember,
     CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, MicProblem,
-    ProcessingConfig, ShareSource, VideoFrame, VideoSource, VideoStream, VoiceSettings,
+    ProcessingConfig, ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream,
+    VoiceSettings,
 };

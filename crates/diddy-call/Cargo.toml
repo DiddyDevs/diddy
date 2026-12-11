@@ -9,8 +9,8 @@ authors.workspace = true
 publish.workspace = true
 
 # The workspace forbids `unsafe`. Some system APIs have no safe form, so this crate denies it
-# instead and only the modules that need it opt in (src/microphone/access.rs on macOS).
-# Everything else is as in the workspace.
+# instead and only the modules that need it opt in (src/microphone/access.rs on macOS,
+# src/system_audio/core_audio.rs and wasapi.rs). Everything else is as in the workspace.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -36,7 +36,13 @@ livekit = [
     "dep:async-channel",
     "dep:camera",
     "dep:image",
+    "dep:libc",
+    "dep:objc2",
     "dep:objc2-av-foundation",
+    "dep:objc2-foundation",
+    "dep:pulseaudio",
+    "dep:windows",
+    "dep:windows-core",
     "dep:windows-registry",
 ]
 
@@ -71,10 +77,33 @@ async-trait = "0.1"
 camera = { package = "camera-rs", version = "0.5.1", default-features = false, features = ["backend-v4l2", "backend-avfoundation", "backend-mf", "convert-rgb"], optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 
-# Whether the system lets us use the microphone. The version camera-rs uses.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"], optional = true }
+[target.'cfg(target_os = "linux")'.dependencies]
+# The PulseAudio protocol in Rust, for sharing the system sound: no libpulse to link, and
+# PipeWire speaks it too (pipewire-pulse).
+pulseaudio = { version = "0.3.2", optional = true }
 
-# The same for Windows' privacy switches, which live in the registry.
+[target.'cfg(target_os = "macos")'.dependencies]
+# The Core Audio process tap, for sharing the system sound. The versions cpal and GPUI use.
+libc = { version = "0.2", optional = true }
+objc2 = { version = "0.6", optional = true }
+# Whether the system lets us use the microphone. The version camera-rs uses.
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSObject", "NSProcessInfo", "NSString", "NSValue"], optional = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
+# WASAPI process loopback, for sharing the system sound.
+windows = { version = "0.62", features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+], optional = true }
+# `#[implement]` expands to paths of this crate.
+windows-core = { version = "0.62", optional = true }
+# The same for Windows' privacy switches, which live in the registry.
 windows-registry = { version = "0.6", optional = true }

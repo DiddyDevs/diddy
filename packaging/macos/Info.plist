@@ -32,6 +32,8 @@
 	<!-- Shown by macOS the first time a call uses the microphone or camera. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Diddy uses the microphone for voice calls.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Diddy sends the sound of your Mac to the call while you share your screen with system sound.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Diddy uses the camera for video calls.</string>
 </dict>

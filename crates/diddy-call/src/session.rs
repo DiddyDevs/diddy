@@ -30,17 +30,21 @@ use crate::camera;
 use crate::microphone::diagnosis::{self, MicAccess, OpenFailure, Watchdog};
 use crate::microphone::{self, MicCommand};
 use crate::model::{self, LocalFlags, SessionInputs};
+use crate::pcm;
 use crate::ping;
 use crate::screen::{self, ScreenCapture};
+use crate::share_watch::{self, ShareWatch};
 use crate::soundboard;
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
 use crate::view::{
     AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
-    MicProblem, ShareSource, VideoSource, VideoStream, VoiceSettings,
+    MicProblem, ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
 };
 
 mod camera_track;
+mod system_sound;
 use camera_track::CameraTrack;
+use system_sound::SystemSound;
 
 /// Where [`CallEvent`]s go.
 pub type EventSink = async_channel::Sender<CallEvent>;
@@ -76,6 +80,8 @@ pub struct JoinOptions {
     /// What runs on the microphone (echo cancellation, noise suppression,
     /// automatic gain).
     pub voice: VoiceSettings,
+    /// Send what the computer plays along with a screen share.
+    pub share_system_sound: bool,
 }
 
 enum Command {
@@ -93,6 +99,12 @@ enum Command {
         reply: oneshot::Sender<Result<()>>,
     },
     StopScreenShare,
+    ShareSystemSound(bool),
+    /// Receive `member`'s screen share, or stop receiving it.
+    WatchShare {
+        member: String,
+        watch: bool,
+    },
     InputDevice {
         id: Option<String>,
         reply: oneshot::Sender<Result<()>>,
@@ -172,6 +184,19 @@ impl CallHandle {
 
     pub fn stop_screen_share(&self) -> Result<()> {
         self.send(Command::StopScreenShare)
+    }
+
+    /// Whether a screen share sends the system sound too, now and for the
+    /// next share of this call.
+    pub fn set_share_system_sound(&self, on: bool) -> Result<()> {
+        self.send(Command::ShareSystemSound(on))
+    }
+
+    /// Starts or stops watching `member`'s screen share. Until we watch it, it
+    /// is neither downloaded nor played. The choice holds while that share
+    /// runs.
+    pub fn watch_screen_share(&self, member: String, watch: bool) -> Result<()> {
+        self.send(Command::WatchShare { member, watch })
     }
 
     pub async fn set_input_device(&self, id: Option<String>) -> Result<()> {
@@ -369,9 +394,14 @@ pub async fn join(
         mic_watchdog: Watchdog::new(Instant::now()),
         playback,
         volumes: HashMap::new(),
+        shares: ShareWatch::default(),
+        share_requests: HashMap::new(),
         remote: HashMap::new(),
         video: HashMap::new(),
         screen: None,
+        share_system_sound: options.share_system_sound,
+        system_sound: None,
+        system_sound_error: None,
         camera_device: options.camera_device,
         camera: None,
         camera_notice: None,
@@ -391,6 +421,8 @@ fn connecting_view(room_id: &str, audio: CallAudio) -> CallSessionView {
         deafened: audio.deafened,
         camera_on: false,
         screen_sharing: false,
+        system_sound: SystemSoundState::Off,
+        watching: HashSet::new(),
         encrypted: true,
         participants: Vec::new(),
         video: Vec::new(),
@@ -501,10 +533,19 @@ struct Actor {
     /// Volumes set for us only, by (member, screen share); reapplied when the
     /// speakers change.
     volumes: HashMap<(String, bool), f32>,
+    /// The screen shares we chose to watch.
+    shares: ShareWatch,
+    /// What we last asked the server about each member's share.
+    share_requests: HashMap<String, bool>,
     /// Receiving tasks by (member, stream).
     remote: HashMap<(String, MediaStreamKind), JoinHandle<()>>,
     video: HashMap<(String, VideoSource), RemoteVideo>,
     screen: Option<Screen>,
+    /// The switch "Share system sound".
+    share_system_sound: bool,
+    system_sound: Option<SystemSound>,
+    /// Why the current share has no sound although the switch is on.
+    system_sound_error: Option<String>,
     camera_device: Option<String>,
     camera: Option<CameraTrack>,
     camera_notice: Option<&'static str>,
@@ -583,6 +624,20 @@ impl Actor {
                         None => std::future::pending().await,
                     }
                 } => self.publish(),
+                result = async {
+                    match self.system_sound.as_mut() {
+                        Some(sound) => (&mut sound.task).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let reason = result.unwrap_or_else(|err| err.to_string());
+                    warn!("sharing the system sound stopped: {reason}");
+                    if let Some(sound) = self.system_sound.take() {
+                        sound.finish().await;
+                    }
+                    self.system_sound_error = Some(reason);
+                    self.publish();
+                }
                 result = async {
                     match self.camera.as_mut() {
                         Some(camera) => (&mut camera.task).await,
@@ -722,6 +777,16 @@ impl Actor {
                 self.stop_screen_share().await;
                 self.publish();
             }
+            Command::ShareSystemSound(on) => {
+                self.share_system_sound = on;
+                self.sync_system_sound().await;
+                self.publish();
+            }
+            Command::WatchShare { member, watch } => {
+                self.shares.set(&member, watch);
+                self.sync_streams();
+                self.publish();
+            }
             Command::InputDevice { id, reply } => {
                 let result = self.switch_input(id);
                 let _ = reply.send(result);
@@ -801,14 +866,14 @@ impl Actor {
         }
     }
 
-    /// Screen shares are received without sound so far, so only voice
-    /// volumes reach the speakers; the others wait for it.
     fn apply_volumes(&self) {
         let Some(playback) = &self.playback else {
             return;
         };
         for ((member, screen_share), volume) in &self.volumes {
-            if !screen_share {
+            if *screen_share {
+                playback.set_gain(&pcm::screen_share_queue(member), *volume);
+            } else {
                 playback.set_gain(member, *volume);
             }
         }
@@ -845,13 +910,18 @@ impl Actor {
             self.playback.as_ref().map(Playback::mix),
         ));
         // Running receive tasks hold the old mix; restart them on the new one.
-        let microphones: Vec<_> = self
+        let sounds: Vec<_> = self
             .remote
             .keys()
-            .filter(|(_, kind)| *kind == MediaStreamKind::Microphone)
+            .filter(|(_, kind)| {
+                matches!(
+                    kind,
+                    MediaStreamKind::Microphone | MediaStreamKind::ScreenShareAudio
+                )
+            })
             .cloned()
             .collect();
-        for (member, kind) in microphones {
+        for (member, kind) in sounds {
             self.stop_receiving(&member, kind);
         }
         self.sync_streams();
@@ -907,6 +977,7 @@ impl Actor {
         match ScreenCapture::start(track.clone(), source).await {
             Ok(capture) => {
                 self.screen = Some(Screen { capture, track });
+                self.sync_system_sound().await;
                 Ok(())
             }
             Err(err) => {
@@ -921,6 +992,37 @@ impl Actor {
             drop(capture);
             if let Err(err) = track.unpublish().await {
                 debug!("unpublishing the screen share failed: {err}");
+            }
+        }
+        self.sync_system_sound().await;
+    }
+
+    /// Publishes or retracts the system sound to match the switch and the
+    /// share. A failure leaves the share without sound.
+    async fn sync_system_sound(&mut self) {
+        let wanted =
+            self.share_system_sound && self.screen.is_some() && crate::system_audio_supported();
+        if !wanted {
+            self.system_sound_error = None;
+            if let Some(sound) = self.system_sound.take() {
+                sound.stop().await;
+            }
+            return;
+        }
+        if self.system_sound.is_some() {
+            return;
+        }
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        match SystemSound::start(call).await {
+            Ok(sound) => {
+                self.system_sound = Some(sound);
+                self.system_sound_error = None;
+            }
+            Err(err) => {
+                warn!("sharing the system sound failed: {err:#}");
+                self.system_sound_error = Some(format!("{err:#}"));
             }
         }
     }
@@ -954,18 +1056,48 @@ impl Actor {
         let Some(call) = self.call.as_ref() else {
             return;
         };
-        let mut wanted = HashSet::new();
-        for participant in call.participants() {
-            if participant.is_local {
-                continue;
+        let participants: Vec<_> = call
+            .participants()
+            .into_iter()
+            .filter(|participant| !participant.is_local)
+            .collect();
+        let sharing = participants
+            .iter()
+            .filter(|p| {
+                p.streams
+                    .iter()
+                    .any(|s| s.kind == MediaStreamKind::ScreenShare)
+            })
+            .map(|p| p.member_id.clone())
+            .collect();
+        self.shares.update(&sharing, Instant::now());
+        // Tell the server which shares to send, before one can reach us.
+        self.share_requests
+            .retain(|member, _| participants.iter().any(|p| p.member_id == *member));
+        for participant in &participants {
+            let watched = self.shares.is_watched(&participant.member_id);
+            if self
+                .share_requests
+                .insert(participant.member_id.clone(), watched)
+                != Some(watched)
+            {
+                for kind in [
+                    MediaStreamKind::ScreenShare,
+                    MediaStreamKind::ScreenShareAudio,
+                ] {
+                    call.set_constraints(
+                        &participant.member_id,
+                        kind,
+                        share_watch::share_constraints(watched),
+                    );
+                }
             }
+        }
+        let mut wanted = HashSet::new();
+        for participant in participants {
+            let watched = self.shares.is_watched(&participant.member_id);
             for stream in participant.streams {
-                if matches!(
-                    stream.kind,
-                    MediaStreamKind::Microphone
-                        | MediaStreamKind::Camera
-                        | MediaStreamKind::ScreenShare
-                ) {
+                if share_watch::receives(stream.kind, watched) {
                     wanted.insert((participant.member_id.clone(), stream.kind));
                 }
             }
@@ -985,7 +1117,10 @@ impl Actor {
     }
 
     fn start_receiving(&mut self, member: &str, kind: MediaStreamKind) {
-        if member == self.local_member || self.remote.contains_key(&(member.to_owned(), kind)) {
+        if member == self.local_member
+            || !share_watch::receives(kind, self.shares.is_watched(member))
+            || self.remote.contains_key(&(member.to_owned(), kind))
+        {
             return;
         }
         let Some(call) = self.call.as_ref() else {
@@ -997,22 +1132,27 @@ impl Actor {
         };
         let key = (member.to_owned(), kind);
         match kind {
-            MediaStreamKind::Microphone => {
+            MediaStreamKind::Microphone | MediaStreamKind::ScreenShareAudio => {
                 let (Some(mut frames), Some(playback)) =
                     (track.audio_frames(), self.playback.as_ref())
                 else {
                     return;
                 };
                 let mix: PlaybackMix = playback.mix();
-                let member = member.to_owned();
+                // A shared sound plays beside the same person's voice.
+                let queue = if kind == MediaStreamKind::ScreenShareAudio {
+                    pcm::screen_share_queue(member)
+                } else {
+                    member.to_owned()
+                };
                 let task = tokio::spawn(async move {
                     let mut resampler = None;
                     while let Some(frame) = frames.next().await {
                         let resampler =
                             resampler.get_or_insert_with(|| audio::resampler_for(&frame));
-                        mix.push(&member, &frame, resampler);
+                        mix.push(&queue, &frame, resampler);
                     }
-                    mix.remove(&member);
+                    mix.remove(&queue);
                 });
                 self.remote.insert(key, task);
             }
@@ -1031,7 +1171,9 @@ impl Actor {
                     .find(|p| p.member_id == member)
                     .map(|p| p.user_id)
                     .unwrap_or_default();
-                call.set_constraints(member, kind, model::remote_video_constraints());
+                if kind == MediaStreamKind::Camera {
+                    call.set_constraints(member, kind, model::remote_video_constraints());
+                }
                 let slot = FrameSlot::new();
                 let task_slot = slot.clone();
                 let task = tokio::spawn(async move {
@@ -1114,6 +1256,14 @@ impl Actor {
         });
         view.camera_on = self.camera.is_some();
         view.mic_problem = self.mic_problem();
+        view.system_sound = if self.system_sound.is_some() {
+            SystemSoundState::Sharing
+        } else if let Some(error) = &self.system_sound_error {
+            SystemSoundState::Failed(error.clone())
+        } else {
+            SystemSoundState::Off
+        };
+        view.watching = self.shares.members();
         if self.encrypted {
             view.missing_keys = model::missing_keys(&participants, &self.keyed);
         }

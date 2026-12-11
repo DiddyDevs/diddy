@@ -389,6 +389,8 @@ impl CallView {
             });
         let toasts = [
             mic_hint,
+            call_state::system_sound_line(&session.system_sound)
+                .map(|(line, warning)| toast(line.into(), warning).into_any_element()),
             self.notice.clone().map(|notice| {
                 toast(notice, true)
                     .id("call-notice")
@@ -499,28 +501,50 @@ impl CallView {
                 dismiss,
                 self.soundboard_menu.clone()?,
             ),
-            BarMenu::Share => popover(
-                "call-share-menu",
-                position,
-                Anchor::BottomLeft,
-                px(240.),
-                cx,
-                dismiss,
-                v_flex().child(
+            BarMenu::Share => {
+                // Hidden where the system sound cannot be captured.
+                let sound = diddy_core::system_audio_supported().then(|| {
+                    let on = crate::settings::current(cx).share_system_sound;
                     menu_row(
-                        "share-stop",
-                        Some(Icon::Cross),
-                        "Stop sharing",
+                        "share-sound",
+                        Some(if on {
+                            Icon::VolumeHigh
+                        } else {
+                            Icon::VolumeMute
+                        }),
+                        "Share system sound",
+                        on,
                         false,
-                        true,
                         cx,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_menu(cx);
-                        run_command(&state, cx, |core| core.stop_call_screen_share());
-                    })),
-                ),
-            ),
+                        crate::settings::edit(cx, |s| s.share_system_sound = !on);
+                    }))
+                });
+                popover(
+                    "call-share-menu",
+                    position,
+                    Anchor::BottomLeft,
+                    px(240.),
+                    cx,
+                    dismiss,
+                    v_flex().children(sound).child(
+                        menu_row(
+                            "share-stop",
+                            Some(Icon::Cross),
+                            "Stop sharing",
+                            false,
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.close_menu(cx);
+                            run_command(&state, cx, |core| core.stop_call_screen_share());
+                        })),
+                    ),
+                )
+            }
             BarMenu::More => popover(
                 "call-more-menu",
                 position,
