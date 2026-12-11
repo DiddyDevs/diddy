@@ -187,6 +187,9 @@ pub enum CoreEvent {
         room_id: String,
         threads: RoomThreads,
     },
+    /// The order of the space rail and its folders (`in.cinny.spaces`), as
+    /// stored; sent after signing in and whenever it changes.
+    SpaceOrder(Vec<crate::space_order::RailItem>),
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
     /// badges). Sent in answer to `Core::request_profile`.
     Profile {
