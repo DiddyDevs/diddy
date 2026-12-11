@@ -24,6 +24,15 @@ pub enum ButtonVariant {
     Danger,
 }
 
+/// The buttons of the previous client's dialogs are all filled: a "Cancel"
+/// is its soft grey one, not bare text.
+fn sheet_variant(variant: ButtonVariant) -> ButtonVariant {
+    match variant {
+        ButtonVariant::Ghost => ButtonVariant::Secondary,
+        other => other,
+    }
+}
+
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
@@ -36,6 +45,7 @@ pub struct Button {
     large: bool,
     tall: bool,
     pill: bool,
+    sheet: bool,
     before: Option<Glyph>,
     on_click: Option<ClickHandler>,
 }
@@ -51,6 +61,7 @@ impl Button {
             large: false,
             tall: false,
             pill: false,
+            sheet: false,
             before: None,
             on_click: None,
         }
@@ -86,6 +97,15 @@ impl Button {
     /// 40 px high pill, for the quiet buttons of a header.
     pub fn pill(mut self) -> Self {
         self.pill = true;
+        self
+    }
+
+    /// The look of a button in a sheet or alert: a pill with more room
+    /// around its label, and a grey fill where it would have none.
+    pub(super) fn in_sheet(mut self) -> Self {
+        self.pill = true;
+        self.sheet = true;
+        self.variant = sheet_variant(self.variant);
         self
     }
 
@@ -173,7 +193,11 @@ impl RenderOnce for Button {
             } else {
                 px(32.)
             })
-            .px(if self.large { px(16.) } else { px(12.) })
+            .px(if self.large || self.sheet {
+                px(16.)
+            } else {
+                px(12.)
+            })
             .gap_2()
             .justify_center()
             .map(|el| {
@@ -213,5 +237,26 @@ impl RenderOnce for Button {
                     handler(event, window, cx)
                 })
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bare_buttons_get_a_fill_in_a_sheet() {
+        assert_eq!(
+            sheet_variant(ButtonVariant::Ghost),
+            ButtonVariant::Secondary
+        );
+        for variant in [
+            ButtonVariant::Primary,
+            ButtonVariant::Secondary,
+            ButtonVariant::Soft,
+            ButtonVariant::Danger,
+        ] {
+            assert_eq!(sheet_variant(variant), variant);
+        }
     }
 }

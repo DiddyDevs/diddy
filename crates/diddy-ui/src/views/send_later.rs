@@ -595,6 +595,10 @@ impl Render for SendLaterDialog {
 
         Modal::new("send-later", "Send Later")
             .width(px(420.))
+            .on_close({
+                let this = this.clone();
+                move |_, _, cx| this.update(cx, |_, cx| cx.emit(SendLaterEvent::Cancel))
+            })
             .child(v_flex().gap(px(8.)).children(picks))
             .child(
                 v_flex()

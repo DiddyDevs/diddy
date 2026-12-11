@@ -20,7 +20,7 @@ pub use avatar::{Avatar, presence_color, status_icon};
 pub use button::{Button, ButtonVariant};
 pub use context_menu::ContextMenu;
 pub use icon::{Glyph, icon, icon_20};
-pub use modal::Modal;
+pub use modal::{Alert, FooterButton, Modal};
 pub use qr_code::qr_code;
 pub use segmented::SegmentedControl;
 pub use spinner::Spinner;

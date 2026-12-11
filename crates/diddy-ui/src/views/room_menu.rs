@@ -164,6 +164,10 @@ impl Render for RoomMenu {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((title, error)) = self.error.clone() {
             return Modal::new("room-menu-error", title)
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.error = None;
+                    cx.notify();
+                }))
                 .child(error)
                 .footer(
                     Button::new("room-menu-error-close", "Close")

@@ -11,7 +11,9 @@ use gpui::{
     px,
 };
 
-use crate::components::{Button, InputEvent, Modal, Spinner, TextInput, h_flex, qr_code, v_flex};
+use crate::components::{
+    Alert, Button, InputEvent, Modal, Spinner, TextInput, h_flex, qr_code, v_flex,
+};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
@@ -368,13 +370,25 @@ impl SecurityCenter {
         Button::new("dialog-cancel", "Cancel")
             .ghost()
             .disabled(self.busy)
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.from_panel {
-                    this.open(Dialog::Panel, window, cx);
-                } else {
-                    this.close(cx);
-                }
-            }))
+            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
+    }
+
+    /// Cancels a step: back to the panel it was opened from, or closed.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.from_panel {
+            self.open(Dialog::Panel, window, cx);
+        } else {
+            self.close(cx);
+        }
+    }
+
+    /// A sheet of a step, whose close button does what its Cancel does.
+    fn step(&self, id: &'static str, title: &'static str, cx: &mut Context<Self>) -> Modal {
+        Modal::new(id, title).on_close(cx.listener(|this, _, window, cx| {
+            if !this.busy {
+                this.back(window, cx);
+            }
+        }))
     }
 
     fn muted(&self, cx: &Context<Self>, text: impl Into<SharedString>) -> AnyElement {
@@ -483,6 +497,7 @@ impl SecurityCenter {
         }
 
         Modal::new("security-panel", "Security")
+            .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .width(px(480.))
             .child(
                 v_flex()
@@ -517,6 +532,11 @@ impl SecurityCenter {
             "No other verified session was found. Use your recovery key instead."
         };
         Modal::new("verify-choice", "Verify this session")
+            .on_close(cx.listener(|this, _, _, cx| {
+                if !this.busy {
+                    this.close(cx);
+                }
+            }))
             .child(self.muted(
                 cx,
                 "Verifying proves this session is yours and gives it your message keys.",
@@ -557,7 +577,7 @@ impl SecurityCenter {
     }
 
     fn render_enter_key(&self, cx: &mut Context<Self>) -> Modal {
-        Modal::new("enter-key", "Enter recovery key")
+        self.step("enter-key", "Enter recovery key", cx)
             .child(self.muted(
                 cx,
                 "Enter your recovery key or passphrase. This verifies the session and \
@@ -575,7 +595,7 @@ impl SecurityCenter {
     }
 
     fn render_setup(&self, cx: &mut Context<Self>) -> Modal {
-        Modal::new("setup-recovery", "Set up recovery")
+        self.step("setup-recovery", "Set up recovery", cx)
             .child(self.muted(
                 cx,
                 "Diddy creates a recovery key and a backup of your message keys. With the key you \
@@ -642,7 +662,7 @@ impl SecurityCenter {
     }
 
     fn render_change_key(&self, cx: &mut Context<Self>) -> Modal {
-        Modal::new("change-key", "Change recovery key")
+        self.step("change-key", "Change recovery key", cx)
             .child(self.muted(
                 cx,
                 "A new recovery key replaces the current one, which stops working. Add a \
@@ -660,7 +680,7 @@ impl SecurityCenter {
     }
 
     fn render_disable(&self, cx: &mut Context<Self>) -> Modal {
-        Modal::new("disable-recovery", "Turn off recovery?")
+        self.step("disable-recovery", "Turn off recovery?", cx)
             .child(self.muted(
                 cx,
                 "This deletes your recovery key and the key backup from the server. If you sign \
@@ -677,7 +697,7 @@ impl SecurityCenter {
     }
 
     fn render_reset(&self, cx: &mut Context<Self>) -> Modal {
-        Modal::new("reset-identity", "Reset identity?")
+        self.step("reset-identity", "Reset identity?", cx)
             .child(self.muted(
                 cx,
                 "Use this only if you lost your recovery key and have no verified session. \
@@ -700,33 +720,32 @@ impl SecurityCenter {
             )
     }
 
-    fn render_logout_warning(&self, cx: &mut Context<Self>) -> Modal {
+    fn render_logout_warning(&self, cx: &mut Context<Self>) -> Alert {
         let core = self.state.read(cx).core().clone();
-        Modal::new("logout-warning", "Sign out without recovery?")
-            .child(self.muted(
-                cx,
+        Alert::new("logout-warning", "Sign out without recovery?")
+            .text(
                 "This is your only session and recovery is not set up. If you sign out, you lose \
                  access to your encrypted messages for good.",
-            ))
-            .footer(
-                Button::new("logout-cancel", "Cancel")
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
-            .footer(
+            .button(
                 Button::new("logout-setup", "Set up recovery first")
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open(Dialog::SetupRecovery, window, cx)
                     })),
             )
-            .footer(
-                Button::new("logout-anyway", "Sign out anyway").on_click(cx.listener(
-                    move |this, _, _, cx| {
+            .button(
+                Button::new("logout-anyway", "Sign out anyway")
+                    .danger()
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.close(cx);
                         Self::sign_out(&core, cx);
-                    },
-                )),
+                    })),
+            )
+            .button(
+                Button::new("logout-cancel", "Cancel")
+                    .secondary()
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
     }
 
@@ -750,7 +769,18 @@ impl SecurityCenter {
             format!("Verify {}", flow.other_user_id)
         };
         let id = SharedString::from(format!("verification-{}", flow.flow_id));
-        let mut modal = Modal::new(id, title).width(px(460.));
+        let finished = flow.stage.is_finished();
+        let close_id = flow_id.clone();
+        let mut modal =
+            Modal::new(id, title)
+                .width(px(460.))
+                .on_close(cx.listener(move |this, _, _, cx| {
+                    if finished {
+                        this.close_flow(&close_id, cx);
+                    } else {
+                        this.cancel_flow(&close_id, cx);
+                    }
+                }));
 
         let cancel = |label: &'static str, cx: &mut Context<Self>| {
             let flow_id = flow_id.clone();

@@ -215,6 +215,10 @@ impl Workspace {
         Some(
             Modal::new("readers", "Seen by")
                 .width(px(360.))
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.readers = None;
+                    cx.notify();
+                }))
                 .child(
                     v_flex()
                         .id("readers-list")

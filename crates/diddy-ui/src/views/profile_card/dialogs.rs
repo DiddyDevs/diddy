@@ -469,6 +469,8 @@ impl ProfileCard {
                     )
             }
         };
+        let modal =
+            modal.on_close(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)));
         Some(
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(

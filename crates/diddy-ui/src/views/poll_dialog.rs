@@ -260,6 +260,7 @@ impl PollDialog {
             );
         Modal::new("poll-dialog", "Create Poll")
             .width(px(420.))
+            .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(body)
             .footer(
                 Button::new("poll-dialog-cancel", "Cancel")

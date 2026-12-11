@@ -202,6 +202,7 @@ impl Workspace {
         .on_click(cx.listener(|this, _, _, cx| this.confirm_report(cx)));
         Some(
             Modal::new("report-message", REPORT_TITLE)
+                .on_close(cx.listener(|this, _, _, cx| this.close_report(cx)))
                 .child(
                     v_flex()
                         .gap_2()
