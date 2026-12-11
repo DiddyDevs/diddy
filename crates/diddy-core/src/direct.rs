@@ -35,6 +35,15 @@ pub fn unmark_direct(map: &DirectMap, room_id: &str) -> DirectMap {
         .collect()
 }
 
+/// Whether a joined room counts as a direct chat: `m.direct` lists it and
+/// at most two people are in it, joined or invited, the rule Element X uses.
+/// Some clients leave group rooms in `m.direct` (a direct chat that got more
+/// people, a room joined from an invite marked direct); those stay rooms.
+/// While the member counts are not known yet (0), the listing decides.
+pub fn is_direct_chat(listed_in_m_direct: bool, active_members: u64) -> bool {
+    listed_in_m_direct && active_members <= 2
+}
+
 /// What is known about a member of the room.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberFacts {
@@ -103,6 +112,22 @@ mod tests {
             unknown_user_error(Some(&ErrorKind::Unrecognized), "@alice:example.org"),
             None
         );
+    }
+
+    #[test]
+    fn only_rooms_for_two_listed_in_m_direct_are_direct_chats() {
+        // Two people joined, or one and the other invited.
+        assert!(is_direct_chat(true, 2));
+        // The partner left: still the direct chat with them.
+        assert!(is_direct_chat(true, 1));
+        // Counts not known yet: the listing decides.
+        assert!(is_direct_chat(true, 0));
+        // A group room that some client left in `m.direct`.
+        assert!(!is_direct_chat(true, 3));
+        assert!(!is_direct_chat(true, 40));
+        // Not listed: a room, however small.
+        assert!(!is_direct_chat(false, 2));
+        assert!(!is_direct_chat(false, 0));
     }
 
     #[test]
