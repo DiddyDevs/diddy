@@ -189,6 +189,9 @@ pub struct MediaContent {
     pub upload: Option<UploadProgress>,
     /// Hidden behind a "Spoiler" chip until clicked.
     pub spoiler: Option<Spoiler>,
+    /// Set for a voice message (`org.matrix.msc3245.voice`), an audio message
+    /// that shows a waveform instead of a file name.
+    pub voice: Option<crate::voice::VoiceDetails>,
 }
 
 /// The caption of a media message as defined by the spec: the `body` counts
@@ -335,6 +338,7 @@ fn build(parts: Parts<'_>) -> MediaContent {
         animated,
         upload: None,
         spoiler: None,
+        voice: None,
     }
 }
 
@@ -378,7 +382,7 @@ pub(crate) fn map_media_message(msgtype: &MessageType) -> Option<EventContent> {
         }
         MessageType::Audio(c) => {
             let info = c.info.as_deref();
-            build(Parts {
+            let mut audio = build(Parts {
                 kind: MediaKind::Audio,
                 body: &c.body,
                 filename: c.filename.as_deref(),
@@ -391,7 +395,15 @@ pub(crate) fn map_media_message(msgtype: &MessageType) -> Option<EventContent> {
                 blurhash: None,
                 duration: info.and_then(|i| i.duration),
                 thumbnail: None,
-            })
+            });
+            audio.voice = crate::voice::voice_details(c.voice.is_some(), c.audio.as_ref());
+            if audio.duration_ms.is_none() {
+                audio.duration_ms = c
+                    .audio
+                    .as_ref()
+                    .map(|a| u64::try_from(a.duration.as_millis()).unwrap_or(u64::MAX));
+            }
+            audio
         }
         MessageType::File(c) => {
             let info = c.info.as_deref();

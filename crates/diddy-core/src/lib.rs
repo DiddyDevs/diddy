@@ -4,6 +4,7 @@
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
 pub mod accounts;
+pub mod bot_card;
 pub mod bot_commands;
 mod call;
 mod call_permissions;
@@ -19,12 +20,14 @@ mod incoming_call;
 mod incoming_call_service;
 pub mod key_export;
 mod keychain;
+pub mod link_preview;
 pub mod log_file;
 pub mod media;
 pub mod media_message;
 pub mod membership;
 pub mod message_actions;
 pub mod moderation;
+pub mod music_card;
 mod notifications;
 pub mod notify_modes;
 pub mod oauth;
@@ -81,6 +84,7 @@ pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, 
 pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use key_export::KEY_EXPORT_FILE_NAME;
+pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
@@ -137,11 +141,13 @@ pub use threads::{
     RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,
 };
 pub use timeline::{
-    EventCategory, EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff,
-    TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
+    EventCategory, EventContent, EventItem, ItemKind, MessageCard, MessageStyle, SendState,
+    TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 pub use update::{UpdateAsset, UpdateOutcome};
-pub use voice::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};
+pub use voice::{
+    VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, VoiceDetails, WAVEFORM_BINS, waveform_from_levels,
+};
 
 /// Shown in the user's device list on the homeserver.
 pub const DEVICE_DISPLAY_NAME: &str = "Diddy Desktop";
