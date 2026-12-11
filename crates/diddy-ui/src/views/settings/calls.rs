@@ -10,8 +10,8 @@ use diddy_core::planned::issue;
 
 use super::SettingsView;
 use super::kit::{
-    self, Tone, button, card, disabled_button, hint, not_applied, pill, row, section, segmented,
-    switch, switch_row,
+    self, Tone, button, card, disabled_button, hint, pill, row, section, segmented, switch,
+    switch_row,
 };
 use crate::audio::Audio;
 use crate::components::{h_flex, icon};
@@ -166,55 +166,51 @@ impl SettingsView {
         // Volumes last until we leave the call, so there is nothing kept to
         // put back yet.
         let reset_volumes = disabled_button(cx, "reset-volumes", "Reset volumes", Tone::Secondary);
-        let calls = card(
+        let mut rows = vec![
+            switch_row(
                 cx,
-                vec![
-                    switch_row(
-                        cx,
-                        "noise-suppression",
-                        "Noise suppression",
-                        Some("Removes background noise such as keyboard, fan and room noise from your microphone."),
-                        s.noise_suppression,
-                        |v, _, cx| prefs::edit(cx, |s| s.noise_suppression = v),
-                    ),
-                    switch_row(
-                        cx,
-                        "voice-processing",
-                        "Voice processing",
-                        Some("Echo cancellation, noise suppression and auto gain, for calls on speakers instead of headphones."),
-                        s.voice_processing,
-                        |v, _, cx| prefs::edit(cx, |s| s.voice_processing = v),
-                    ),
-                    switch_row(
-                        cx,
-                        "auto-mic-volume",
-                        "Automatic mic volume",
-                        Some("Raises a quiet microphone to a normal speaking level."),
-                        s.automatic_mic_volume,
-                        |v, _, cx| prefs::edit(cx, |s| s.automatic_mic_volume = v),
-                    ),
-                    self.devices.clone().into_any_element(),
-                    row(
-                        cx,
-                        "Volumes of people",
-                        Some(
-                            "Right-click a person in a call to set how loud they are for you. It lasts until you leave the call."
-                                .into(),
-                        ),
-                        Some(reset_volumes.into_any_element()),
-                    ),
-                ],
-        );
-        let calls = section(
-            "Calls",
-            vec![
-                calls,
-                not_applied(
-                    cx,
-                    "Calls always use echo cancellation and noise suppression. The three switches above are",
+                "noise-suppression",
+                "Noise suppression",
+                Some(
+                    "Removes background noise such as keyboard, fan and room noise from your microphone.",
                 ),
-            ],
-        );
+                s.noise_suppression,
+                |v, _, cx| prefs::edit(cx, |s| s.noise_suppression = v),
+            ),
+            switch_row(
+                cx,
+                "voice-processing",
+                "Voice processing",
+                Some(
+                    "Echo cancellation, noise suppression and auto gain, for calls on speakers instead of headphones.",
+                ),
+                s.voice_processing,
+                |v, _, cx| prefs::edit(cx, |s| s.voice_processing = v),
+            ),
+        ];
+        // Voice processing includes automatic gain, so the switch only shows
+        // while it is off, as in the previous client.
+        if !s.voice_processing {
+            rows.push(switch_row(
+                cx,
+                "auto-mic-volume",
+                "Automatic mic volume",
+                Some("Raises a quiet microphone to a normal speaking level."),
+                s.automatic_mic_volume,
+                |v, _, cx| prefs::edit(cx, |s| s.automatic_mic_volume = v),
+            ));
+        }
+        rows.push(self.devices.clone().into_any_element());
+        rows.push(row(
+            cx,
+            "Volumes of people",
+            Some(
+                "Right-click a person in a call to set how loud they are for you. It lasts until you leave the call."
+                    .into(),
+            ),
+            Some(reset_volumes.into_any_element()),
+        ));
+        let calls = section("Calls", vec![card(cx, rows)]);
 
         // Push to talk.
         let ptt = s.input_mode == InputMode::PushToTalk;
