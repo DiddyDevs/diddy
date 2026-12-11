@@ -61,6 +61,6 @@ pub use quick_search::ToggleQuickSearch;
 pub use root::DiddyRoot;
 pub use security::SecurityCenter;
 pub use settings::{OpenDevicesSettings, OpenProfileSettings, OpenSettings};
-pub use sidebar::{Sidebar, SpaceRail};
+pub use sidebar::{Sidebar, SidebarEvent, SpaceRail};
 pub use workspace::Workspace;
 pub(crate) use workspace::bind_composer_keys;

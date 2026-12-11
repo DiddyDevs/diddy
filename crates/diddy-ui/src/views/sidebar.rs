@@ -1,13 +1,16 @@
 //! Space rail, room list and the account footer.
 
+mod live;
 mod lobby;
 mod membership;
+
+pub use self::live::SidebarEvent;
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use diddy_core::settings::CallDeviceKind;
-use diddy_core::{Presence, RoomSummary, SessionState, SpaceSummary};
+use diddy_core::{Presence, RoomSummary, SessionState};
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
@@ -671,21 +674,34 @@ impl Sidebar {
             RailSelection::Home => self.render_left_rooms(cx),
             _ => Vec::new(),
         };
+        let root = match &selection {
+            RailSelection::Space(id) => id.as_str(),
+            _ => "",
+        };
         let rows: Vec<_> = entries
             .iter()
-            .map(|entry| match entry {
-                ListEntry::Room { room, depth } => {
+            .enumerate()
+            .map(|(index, entry)| match entry {
+                ListEntry::Room { room } => {
                     let active = selected.as_deref() == Some(room.id.as_str());
-                    self.render_room_item(room, *depth, active, cx)
-                        .into_any_element()
+                    self.render_room_item(room, active, cx).into_any_element()
                 }
+                // As in the previous client, a category below another one is
+                // set 16 px apart from it.
                 ListEntry::Header {
                     space,
-                    depth,
                     category,
                     collapsed,
-                } => self
-                    .render_space_header(space, *depth, category, *collapsed, &theme, cx)
+                } => v_flex()
+                    .flex_none()
+                    .when(index > 0, |el| el.pt(px(16.)))
+                    .child(self.render_space_header(
+                        rail::category_title(space, root),
+                        category,
+                        *collapsed,
+                        &theme,
+                        cx,
+                    ))
                     .into_any_element(),
             })
             .collect();
@@ -749,7 +765,7 @@ impl Sidebar {
                     ))
                     .children(favourites.iter().map(|room| {
                         let active = selected.as_deref() == Some(room.id.as_str());
-                        self.render_room_item(room, 0, active, cx)
+                        self.render_room_item(room, active, cx)
                     }))
                 })
                 .when(shows_rooms, |el| {
@@ -780,7 +796,7 @@ impl Sidebar {
                 ))
                 .children(direct.into_iter().map(|room| {
                     let active = selected.as_deref() == Some(room.id.as_str());
-                    self.render_room_item(room, 0, active, cx)
+                    self.render_room_item(room, active, cx)
                 }))
         });
 
@@ -989,11 +1005,11 @@ impl Sidebar {
             .child(v_flex().gap(px(8.)).children(buttons))
     }
 
-    /// A sub-space as a category; nested ones move in like their rooms.
+    /// A category of a space's room list: its own rooms or a sub-space, all
+    /// at the same level like the previous client.
     fn render_space_header(
         &self,
-        space: &SpaceSummary,
-        depth: usize,
+        title: &str,
         category: &str,
         collapsed: bool,
         theme: &Theme,
@@ -1002,9 +1018,9 @@ impl Sidebar {
         let toggle = category.to_owned();
         self.category_header(
             format!("space-{category}").into(),
-            space.name.clone().into(),
+            SharedString::from(title.to_owned()),
             collapsed,
-            depth as f32 * 12.,
+            0.,
             theme,
             cx.listener(move |this, _, _, cx| this.toggle_category(&toggle, cx)),
         )
@@ -1016,11 +1032,32 @@ impl Sidebar {
             .update(cx, |state, cx| state.toggle_category(category, cx));
     }
 
+    /// A room's row and, while it has a call, the people in it below.
     fn render_room_item(
         &self,
         room: &RoomSummary,
-        depth: usize,
         active: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let people = self.call_people_in(&room.id, cx);
+        let row = self.render_room_row(room, active, people.len(), cx);
+        if people.is_empty() {
+            return row.into_any_element();
+        }
+        let theme = cx.theme().clone();
+        v_flex()
+            .flex_none()
+            .child(row)
+            .child(self.render_call_people(&room.id, &people, &theme, cx))
+            .into_any_element()
+    }
+
+    /// `in_call`: how many people are in the room's call, for its badge.
+    fn render_room_row(
+        &self,
+        room: &RoomSummary,
+        active: bool,
+        in_call: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
@@ -1100,7 +1137,7 @@ impl Sidebar {
             .id(ElementId::Name(SharedString::from(room.id.clone())))
             .h(px(36.))
             .flex_none()
-            .pl(px(8. + depth as f32 * 12.))
+            .pl(px(8.))
             .pr(px(12.))
             .gap(px(8.))
             .rounded(radius::ROW)
@@ -1125,6 +1162,10 @@ impl Sidebar {
                         el.child(typing_badge(&theme))
                     })
                     .children(bell.map(|bell| icon(bell, px(16.)).color(theme.foreground)))
+            })
+            // Unlike the badges, it stays while the "⋮" button shows.
+            .when(in_call > 0, |el| {
+                el.child(live::live_badge(in_call, &theme))
             })
             .when(options, |el| {
                 el.pr(px(8.))
