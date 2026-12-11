@@ -1,8 +1,11 @@
+use std::time::Instant;
+
 use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{Entity, Window, div};
 
 use super::backdrop::BackdropView;
+use super::connection_recovery::{self, Recovery};
 use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
 use super::login::{CreateAccount, ResetPassword};
 use super::quick_search::ToggleQuickSearch;
@@ -33,20 +36,30 @@ pub struct DiddyRoot {
     backdrop: Entity<BackdropView>,
     /// The window title last set, so it is only set again when it changes.
     window_title: String,
+    /// Whether the connection card is due, see [`Recovery`].
+    recovery: Recovery,
+    /// Whether the last look at the session found it signed in.
+    was_logged_in: bool,
 }
 
 impl DiddyRoot {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe_in(&state, window, move |this, state, window, cx| {
+            let logged_in = matches!(state.read(cx).session, SessionState::LoggedIn { .. });
             if this.core_generation != state.read(cx).core_generation() {
                 this.core_generation = state.read(cx).core_generation();
                 this.reset_for_account(window, cx);
+                this.restart_recovery(window, cx);
+            } else if logged_in && !this.was_logged_in {
+                this.restart_recovery(window, cx);
             }
-            if matches!(state.read(cx).session, SessionState::LoggedIn { .. }) {
+            this.was_logged_in = logged_in;
+            if logged_in {
                 this.register = None;
                 this.reset_password = None;
             }
+            this.recovery.observe(&state.read(cx).sync);
             this.update_title(window, cx);
             cx.notify();
         })
@@ -82,7 +95,42 @@ impl DiddyRoot {
             core_generation,
             backdrop: cx.new(|cx| BackdropView::new(window, cx)),
             window_title: crate::desktop::current_window_title(cx),
+            recovery: Recovery::new(Instant::now()),
+            was_logged_in: false,
         }
+    }
+
+    /// Starts the wait for the first sync afresh, and draws the connection
+    /// card again if it takes too long.
+    fn restart_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recovery = Recovery::new(Instant::now());
+        self.schedule_recovery_check(window, cx);
+    }
+
+    /// Looks again when the first sync becomes slow: nothing else would
+    /// redraw by itself while the sync state does not change.
+    fn schedule_recovery_check(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(connection_recovery::SLOW_AFTER)
+                .await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// "Try again" of the connection card.
+    fn retry_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recovery.retry(Instant::now());
+        self.schedule_recovery_check(window, cx);
+        let core = self.state.read(cx).core().clone();
+        cx.spawn(async move |_, _| {
+            if let Err(err) = core.retry_sync().await {
+                tracing::warn!("could not restart the sync: {err:#}");
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Sets the window title when the unread count, the room or space on
@@ -244,7 +292,22 @@ impl Render for DiddyRoot {
                     self.login.clone().into_any_element()
                 }
             }
-            SessionState::LoggedIn { .. } => self.workspace.clone().into_any_element(),
+            SessionState::LoggedIn { user_id, .. } => {
+                let state = self.state.read(cx);
+                match self.recovery.phase(&state.sync, Instant::now()) {
+                    Some(phase) => connection_recovery::render(
+                        phase,
+                        connection_recovery::server_of(user_id),
+                        cx,
+                        cx.listener(|this, _, window, cx| this.retry_connection(window, cx)),
+                        cx.listener(|this, _, _, cx| {
+                            this.recovery.dismiss();
+                            cx.notify();
+                        }),
+                    ),
+                    None => self.workspace.clone().into_any_element(),
+                }
+            }
             SessionState::Restoring => auth::splash(cx).into_any_element(),
         };
         div()

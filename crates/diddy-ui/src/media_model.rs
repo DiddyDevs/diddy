@@ -252,6 +252,57 @@ pub fn text_too_big(size: Option<u64>) -> bool {
     size.is_some_and(|size| size > MAX_TEXT_BYTES)
 }
 
+/// Zoom of the picture viewer is relative to the fitted picture: 1 is "fit".
+pub const ZOOM_STEP: f32 = 0.2;
+pub const ZOOM_MIN: f32 = 0.1;
+pub const ZOOM_MAX: f32 = 5.;
+
+/// One step of "+" (`steps` > 0) or "−" (`steps` < 0) from `zoom`, kept in
+/// the viewer's range and rounded to whole percents so repeated steps do not
+/// drift (0.2 + 0.2 + 0.2 is not 0.6 in `f32`).
+pub fn step_zoom(zoom: f32, steps: i32) -> f32 {
+    let next = zoom + ZOOM_STEP * steps as f32;
+    ((next.clamp(ZOOM_MIN, ZOOM_MAX)) * 100.).round() / 100.
+}
+
+/// The percentage chip: back to the fitted size, or twice that.
+pub fn toggle_zoom(zoom: f32) -> f32 {
+    if is_fitted(zoom) { 2. } else { 1. }
+}
+
+pub fn is_fitted(zoom: f32) -> bool {
+    (zoom - 1.).abs() < 0.005
+}
+
+/// The text of the percentage chip.
+pub fn zoom_label(zoom: f32) -> String {
+    format!("{}%", (zoom * 100.).round() as i32)
+}
+
+/// The picture moved by the mouse by `delta`. A fitted picture cannot be
+/// moved, and falls back to the centre.
+pub fn pan_by(pan: (f32, f32), delta: (f32, f32), zoom: f32) -> (f32, f32) {
+    if is_fitted(zoom) {
+        (0., 0.)
+    } else {
+        (pan.0 + delta.0, pan.1 + delta.1)
+    }
+}
+
+/// Top left corner of a picture of `size` centred in the area at `origin` with
+/// size `area`, moved by `pan`.
+pub fn picture_origin(
+    origin: (f32, f32),
+    area: (f32, f32),
+    size: (f32, f32),
+    pan: (f32, f32),
+) -> (f32, f32) {
+    (
+        origin.0 + (area.0 - size.0) / 2. + pan.0,
+        origin.1 + (area.1 - size.1) / 2. + pan.1,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,5 +521,48 @@ mod tests {
         assert!(!text_too_big(None));
         assert!(!text_too_big(Some(MAX_TEXT_BYTES)));
         assert!(text_too_big(Some(MAX_TEXT_BYTES + 1)));
+    }
+
+    #[test]
+    fn zoom_steps_stay_in_range_and_do_not_drift() {
+        let mut zoom = 1.;
+        for _ in 0..3 {
+            zoom = step_zoom(zoom, 1);
+        }
+        assert_eq!(zoom, 1.6);
+        assert_eq!(step_zoom(ZOOM_MAX, 1), ZOOM_MAX);
+        assert_eq!(step_zoom(0.2, -1), ZOOM_MIN);
+        assert_eq!(step_zoom(ZOOM_MIN, -1), ZOOM_MIN);
+        assert_eq!(step_zoom(4.9, 1), ZOOM_MAX);
+    }
+
+    #[test]
+    fn the_zoom_chip_toggles_between_fit_and_double() {
+        assert_eq!(toggle_zoom(1.), 2.);
+        assert_eq!(toggle_zoom(2.), 1.);
+        assert_eq!(toggle_zoom(0.6), 1.);
+        assert_eq!(toggle_zoom(step_zoom(step_zoom(1., 1), -1)), 2.);
+        assert_eq!(zoom_label(1.), "100%");
+        assert_eq!(zoom_label(0.8), "80%");
+        assert_eq!(zoom_label(1.6), "160%");
+    }
+
+    #[test]
+    fn only_a_zoomed_picture_can_be_dragged() {
+        assert_eq!(pan_by((5., 5.), (3., -2.), 1.), (0., 0.));
+        assert_eq!(pan_by((5., 5.), (3., -2.), 2.), (8., 3.));
+        assert_eq!(pan_by((0., 0.), (1., 1.), 0.5), (1., 1.));
+    }
+
+    #[test]
+    fn the_picture_is_centred_in_the_area_and_follows_the_pan() {
+        assert_eq!(
+            picture_origin((0., 56.), (1000., 600.), (400., 200.), (0., 0.)),
+            (300., 256.)
+        );
+        assert_eq!(
+            picture_origin((0., 56.), (1000., 600.), (2000., 1000.), (10., -20.)),
+            (-490., -164.)
+        );
     }
 }
