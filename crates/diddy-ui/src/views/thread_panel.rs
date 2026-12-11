@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use diddy_core::{
     Core, CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, Outgoing, RoomPermissions,
-    SendState, TimelineItem, TimelineUpdate,
+    RoomSenders, SendState, TimelineItem, TimelineUpdate,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -21,10 +21,14 @@ use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
 use super::message_fallback::{fallback_line, location_content};
+use super::message_menu::message_menu;
 use super::poll_card::PollCard;
+use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use super::thread_list::drawer_header;
+use super::timeline::{self, sender};
 use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
+use crate::message_menu_model::event_permalink;
 use crate::message_model::{
     Available, ComposerMode, index_of_event, last_editable, message_text, newest_reply,
     outgoing_text, thread_panel_reply_count, thread_reply_count_label,
@@ -65,7 +69,13 @@ pub struct ThreadPanel {
     composer: Entity<TextInput>,
     mode: ComposerMode,
     permissions: RoomPermissions,
+    /// Power tags, bots and via servers of the room.
+    senders: RoomSenders,
     menu: Option<(Point<Pixels>, Box<EventItem>)>,
+    /// The most used emojis, read when the menu opened.
+    menu_recents: Vec<String>,
+    /// The reaction viewer, while open.
+    viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
     rich: HashMap<String, (String, Rc<RichText>)>,
 }
@@ -158,7 +168,7 @@ impl ThreadPanel {
         })
         .detach();
 
-        Self {
+        let panel = Self {
             core,
             room_id,
             root_event_id,
@@ -173,10 +183,36 @@ impl ThreadPanel {
             composer,
             mode: ComposerMode::Send,
             permissions,
+            senders: RoomSenders::default(),
             menu: None,
+            menu_recents: Vec::new(),
+            viewer: None,
             picker: None,
             rich: HashMap::new(),
-        }
+        };
+        panel.load_senders(cx);
+        panel
+    }
+
+    fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
+        self.menu_recents = actions::recent_emojis(&self.core.data_dir());
+        self.menu = Some((position, Box::new(event.clone())));
+        cx.notify();
+    }
+
+    fn load_senders(&self, cx: &mut Context<Self>) {
+        let request = self.core.room_senders(self.room_id.clone());
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(senders) => {
+                this.update(cx, |this, cx| {
+                    this.senders = senders;
+                    cx.notify();
+                })
+                .ok();
+            }
+            Err(err) => tracing::warn!("loading the room's senders failed: {err:#}"),
+        })
+        .detach();
     }
 
     pub fn root_event_id(&self) -> &str {
@@ -490,6 +526,15 @@ impl ThreadPanel {
                     cx.notify();
                 }
             }
+            MessageAction::CopyLink => {
+                let link = event_permalink(&self.room_id, &event_id, &self.senders.via);
+                actions::copy_text(link, cx);
+            }
+            MessageAction::ViewReactions(key) => {
+                self.viewer =
+                    ReactionViewer::open(event.relations.reactions.clone(), key.as_deref());
+                cx.notify();
+            }
         }
     }
 
@@ -564,13 +609,9 @@ impl ThreadPanel {
                     )
                     .into_any_element()
             }
-            ItemKind::DateDivider { timestamp_ms } => div()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(model::local_day_label(*timestamp_ms))
-                .into_any_element(),
+            ItemKind::DateDivider { timestamp_ms } => {
+                timeline::dividers::day_divider(model::local_day_label(*timestamp_ms), &theme)
+            }
             ItemKind::ReadMarker | ItemKind::TimelineStart => div().into_any_element(),
         }
     }
@@ -667,13 +708,17 @@ impl ThreadPanel {
             .relations
             .in_reply_to
             .as_ref()
-            .map(|reply| actions::reply_quote(ix, reply, &handler, &theme, cx));
+            .filter(|_| group_start)
+            .map(|reply| {
+                actions::reply_quote(ix, reply, px(36.), AVATAR_SIZE, &self.senders, &handler, cx)
+            });
         let chips = actions::reaction_chips(
             ix,
             &event.relations.reactions,
             &handler,
             available.react,
             &theme,
+            cx,
         );
         let failed = match &event.send_state {
             SendState::Failed { error } => {
@@ -709,6 +754,14 @@ impl ThreadPanel {
             _ => None,
         };
         let context_event = event.clone();
+        let more: actions::MoreHandler = {
+            let view = cx.weak_entity();
+            let event = event.clone();
+            Rc::new(move |position, _, cx| {
+                view.update(cx, |this, cx| this.open_menu(position, &event, cx))
+                    .ok();
+            })
+        };
 
         let gutter = if group_start {
             div().w(px(36.)).flex_none().child(
@@ -731,19 +784,19 @@ impl ThreadPanel {
         let header = group_start.then(|| {
             h_flex()
                 .gap_2()
-                .child(actions::sender_name(
+                .child(sender::sender_name(
                     ElementId::NamedInteger("thread-sender".into(), ix as u64),
                     &event.sender,
+                    &self.senders,
                     cx,
                 ))
                 .child(div().text_xs().text_color(muted).child(time))
         });
 
-        h_flex()
+        v_flex()
             .id(ElementId::NamedInteger("thread-event".into(), ix as u64))
             .group(group.clone())
             .relative()
-            .items_start()
             .w_full()
             .px_3()
             .pt(if group_start { px(8.) } else { px(0.) })
@@ -754,31 +807,38 @@ impl ThreadPanel {
                 row.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, down: &MouseDownEvent, _, cx| {
-                        this.menu = Some((down.position, Box::new(context_event.clone())));
-                        cx.notify();
+                        this.open_menu(down.position, &context_event, cx);
                     }),
                 )
             })
-            .child(gutter)
+            // A reply's quote sits above the avatar row, joined to the avatar.
+            .children(quote)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .children(header)
-                    .children(quote)
-                    .child(content)
-                    .children(chips)
-                    .children(failed),
+                h_flex().items_start().w_full().child(gutter).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .children(header)
+                        .child(content)
+                        .children(chips)
+                        .children(failed),
+                ),
             )
             .when(available.any(), |row| {
                 row.child(
                     div()
                         .absolute()
-                        .top(px(-8.))
-                        .right_3()
+                        .top(px(-22.))
+                        .right(px(16.))
                         .invisible()
                         .group_hover(group, |style| style.visible())
-                        .child(actions::hover_bar(ix, available, &handler, &theme)),
+                        .child(actions::hover_bar_with_more(
+                            ix,
+                            available,
+                            &handler,
+                            Some(more),
+                            &theme,
+                        )),
                 )
             })
             .into_any_element()
@@ -786,7 +846,7 @@ impl ThreadPanel {
 }
 
 impl Render for ThreadPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let rows = list(
             self.list.clone(),
@@ -800,13 +860,54 @@ impl Render for ThreadPanel {
             available.source = crate::settings::current(cx).developer_tools;
             let handler = self.action_handler(&event, cx);
             let view = cx.weak_entity();
-            actions::context_menu(position, available, &handler, move |_, cx| {
-                view.update(cx, |this, cx| {
-                    this.menu = None;
-                    cx.notify();
-                })
-                .ok();
-            })
+            message_menu(
+                position,
+                available,
+                !event.relations.reactions.is_empty(),
+                &self.menu_recents,
+                &handler,
+                &theme,
+                move |_, cx| {
+                    view.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
+        });
+        let viewer = self.viewer.as_ref().map(|viewer| {
+            let (select, profile, close) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+            let handlers = ViewerHandlers {
+                select: Rc::new(move |ix, _, cx| {
+                    select
+                        .update(cx, |this, cx| {
+                            if let Some(viewer) = &mut this.viewer {
+                                viewer.select(ix);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+                profile: Rc::new(move |user, _, cx| {
+                    profile
+                        .update(cx, |this, cx| {
+                            this.viewer = None;
+                            cx.emit(MessageIntent::OpenProfile(user));
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+                close: Rc::new(move |_, cx| {
+                    close
+                        .update(cx, |this, cx| {
+                            this.viewer = None;
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+            };
+            reaction_viewer::render(viewer, &handlers, window, cx)
         });
         let picker = self.picker.as_ref().map(|picker| {
             let view = cx.weak_entity();
@@ -893,5 +994,6 @@ impl Render for ThreadPanel {
             .child(div().p_3().child(self.composer.clone()))
             .children(menu)
             .children(picker)
+            .children(viewer)
     }
 }

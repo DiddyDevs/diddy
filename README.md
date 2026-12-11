@@ -33,10 +33,10 @@ System packages:
 
 ## Installers
 
-Every release on GitHub has `.deb`, `.rpm`, AppImage and Flatpak (Linux x86_64), a universal `.dmg` (macOS) and a `-setup.exe` (Windows); [`release.yml`](.github/workflows/release.yml) explains the channels.
+Every release on GitHub has `.deb`, `.rpm`, AppImage and Flatpak (Linux x86_64), a `.dmg` (macOS on Apple silicon; Intel Macs are not supported) and a `-setup.exe` (Windows); [`release.yml`](.github/workflows/release.yml) explains the channels.
 The macOS and Windows installers are not code-signed, so the OS warns on first start.
 
-Nix (Linux): `nix run github:DiddyDevs/diddy/release` runs the latest stable release (the `release` branch follows it), `github:DiddyDevs/diddy` runs main.
+Nix (Linux): `nix run github:DiddyDevs/diddy/release` runs the latest stable release (the `release` branch follows it), `github:DiddyDevs/diddy` runs main. Release and main builds come from the binary cache `diddy.cachix.org`, which the flake offers (`--accept-flake-config` takes it without asking).
 
 ## License
 

@@ -27,6 +27,8 @@ pub struct ReactionGroup {
     pub own: bool,
     /// Display names, first reaction first.
     pub senders: Vec<String>,
+    /// Matrix IDs of the same people in the same order.
+    pub sender_ids: Vec<String>,
 }
 
 /// One annotation key with the users that sent it, as the SDK stores it.
@@ -55,6 +57,7 @@ pub fn aggregate_reactions(
                 own: reaction.senders.iter().any(|(id, _)| id == own_user_id),
                 count: reaction.senders.len(),
                 senders: reaction.senders.iter().map(|(id, _)| name_of(id)).collect(),
+                sender_ids: reaction.senders.iter().map(|(id, _)| id.clone()).collect(),
                 key: reaction.key,
             };
             (first, group)
@@ -425,6 +428,7 @@ mod tests {
     fn reaction_senders_are_ordered_and_named() {
         let groups = aggregate_reactions(vec![raw("👍", &[("@b", 9), ("@a", 3)])], "@x", upper);
         assert_eq!(groups[0].senders, ["A", "B"]);
+        assert_eq!(groups[0].sender_ids, ["@a", "@b"]);
     }
 
     #[test]

@@ -57,6 +57,7 @@ mod oauth;
 mod room_intro;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
+mod senders;
 
 mod slash;
 pub use slash::{RedactReport, RoomAvatar};

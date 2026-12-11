@@ -79,6 +79,8 @@ pub struct Available {
     /// The message is pinned, so the item reads "Unpin Message". Set by the
     /// view, which knows the room's pinned events.
     pub pinned: bool,
+    /// Copy Link: any message the server knows.
+    pub link: bool,
 }
 
 impl Available {
@@ -111,6 +113,7 @@ impl Available {
             // The thread panel does not track the room's pins.
             pin: present && permissions.can_pin && !in_thread,
             pinned: false,
+            link: settled && !matches!(event.content, EventContent::State(_)),
         }
     }
 
@@ -125,11 +128,7 @@ impl Available {
             || self.source
             || self.end_poll
             || self.pin
-    }
-
-    /// Whether the hover bar needs its ⋮ button for the rarer actions.
-    pub fn has_more(&self) -> bool {
-        self.copy || self.delete || self.pin || self.end_poll
+            || self.link
     }
 }
 
@@ -206,14 +205,51 @@ pub fn index_of_event(items: &[TimelineItem], event_id: &str) -> Option<usize> {
     })
 }
 
+/// Whether a reaction key is a custom emoji, an `mxc://` URL of an image.
+pub fn is_custom_reaction(key: &str) -> bool {
+    key.starts_with("mxc://")
+}
+
+/// The shortcode a reaction is named by: `thumbsup` for 👍, the key itself
+/// where there is none (custom emoji keys have none we know).
+/// The previous client takes JoyPixels' names, which are gemoji's except
+/// that 👍 and 👎 are `thumbsup` and `thumbsdown` rather than `+1` and `-1`,
+/// so a name that starts with a letter comes first.
+pub fn reaction_shortcode(key: &str) -> String {
+    emojis::get(key)
+        .and_then(|emoji| {
+            emoji
+                .shortcodes()
+                .find(|code| code.starts_with(|c: char| c.is_ascii_alphabetic()))
+                .or(emoji.shortcode())
+        })
+        .map_or_else(|| key.to_owned(), str::to_owned)
+}
+
+/// "Reacted with :thumbsup:", the title of the reaction viewer.
+pub fn reaction_viewer_title(key: &str) -> String {
+    if is_custom_reaction(key) {
+        return "Reacted with a custom emoji".to_owned();
+    }
+    format!("Reacted with :{}:", reaction_shortcode(key))
+}
+
+/// The group the viewer shows first: the one named by `initial` (the chip
+/// that was right-clicked), else the first.
+pub fn viewer_selection(groups: &[ReactionGroup], initial: Option<&str>) -> usize {
+    initial
+        .and_then(|key| groups.iter().position(|group| group.key == key))
+        .unwrap_or(0)
+}
+
 /// Hover text of a reaction chip, e.g. "Ava and Leo reacted with :thumbsup:".
 /// The emoji is named by its shortcode, as in the previous client.
 pub fn reaction_tooltip(group: &ReactionGroup) -> String {
-    format!(
-        "{} reacted with :{}:",
-        reactors_label(&group.senders, group.count),
-        reaction_shortcode(&group.key)
-    )
+    let who = reactors_label(&group.senders, group.count);
+    if is_custom_reaction(&group.key) {
+        return format!("{who} reacted with a custom emoji");
+    }
+    format!("{who} reacted with :{}:", reaction_shortcode(&group.key))
 }
 
 /// Who reacted: up to three names, then "and n others" for the rest.
@@ -237,15 +273,6 @@ pub fn reactors_label(senders: &[String], count: usize) -> String {
 
 fn plural_others(n: usize) -> &'static str {
     if n == 1 { "other" } else { "others" }
-}
-
-/// The shortcode of a reaction emoji, e.g. `thumbs_up` for 👍. Keys without
-/// a known shortcode, such as custom reactions, stay as they are.
-pub fn reaction_shortcode(key: &str) -> String {
-    emojis::get(key)
-        .and_then(|emoji| emoji.shortcode())
-        .map(str::to_owned)
-        .unwrap_or_else(|| key.to_owned())
 }
 
 /// "1 reply" / "n replies".
@@ -320,7 +347,36 @@ mod tests {
             count,
             own: false,
             senders: names.iter().map(|n| (*n).into()).collect(),
+            sender_ids: names.iter().map(|n| format!("@{n}:x.org")).collect(),
         }
+    }
+
+    #[test]
+    fn custom_reactions_are_images_and_named_so() {
+        assert!(is_custom_reaction("mxc://example.org/abc"));
+        assert!(!is_custom_reaction("👍"));
+        let mut custom = group(2, &["Ava", "Leo"]);
+        custom.key = "mxc://example.org/abc".into();
+        assert_eq!(
+            reaction_tooltip(&custom),
+            "Ava and Leo reacted with a custom emoji"
+        );
+    }
+
+    #[test]
+    fn the_viewer_names_the_emoji_and_opens_on_the_clicked_chip() {
+        assert_eq!(reaction_viewer_title("👍"), "Reacted with :thumbsup:");
+        assert_eq!(
+            reaction_viewer_title("mxc://x.org/a"),
+            "Reacted with a custom emoji"
+        );
+        let mut second = group(1, &["A"]);
+        second.key = "❤️".into();
+        let groups = [group(1, &["A"]), second];
+        assert_eq!(viewer_selection(&groups, Some("❤️")), 1);
+        assert_eq!(viewer_selection(&groups, Some("🎉")), 0);
+        assert_eq!(viewer_selection(&groups, None), 0);
+        assert_eq!(viewer_selection(&[], Some("x")), 0);
     }
 
     #[test]
@@ -529,7 +585,14 @@ mod tests {
 
         pending.send_state = SendState::Sent;
         pending.content = EventContent::Redacted { reason: None };
-        assert!(!Available::for_event(&pending, all, false).any());
+        // A deleted message keeps only Copy Link, as in the previous client.
+        assert_eq!(
+            Available::for_event(&pending, all, false),
+            Available {
+                link: true,
+                ..Available::default()
+            }
+        );
     }
 
     #[test]
@@ -571,7 +634,7 @@ mod tests {
             ..member
         };
         let actions = Available::for_event(&event, moderator, false);
-        assert!(actions.pin && actions.has_more() && !actions.pinned);
+        assert!(actions.pin && actions.any() && !actions.pinned);
         assert!(!Available::for_event(&event, moderator, true).pin);
         event.content = EventContent::Redacted { reason: None };
         assert!(!Available::for_event(&event, moderator, false).pin);
