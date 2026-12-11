@@ -53,6 +53,7 @@ pub mod profile_layout;
 pub mod room_access;
 pub mod room_address;
 pub mod room_intro;
+pub mod room_media;
 pub mod room_notifications;
 pub mod room_permissions;
 pub mod room_settings;
@@ -142,6 +143,7 @@ pub use room_address::{
     AddressChange, AddressError, PublishedAddresses, RoomAddress, local_address, parse_room_address,
 };
 pub use room_intro::RoomIntroInfo;
+pub use room_media::{RoomMediaItem, RoomMediaKind, RoomMediaPage, media_of_kind, merge_media};
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
 };
