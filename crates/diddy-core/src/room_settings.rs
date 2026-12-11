@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::ruma::{
-    OwnedRoomAliasId, RoomAliasId, RoomId, UInt, UserId,
+    RoomId, UInt, UserId,
     api::client::{room::Visibility, state::get_state_event_for_key},
     events::{
         StateEventType,
@@ -26,6 +26,7 @@ use crate::call_permissions::{
 };
 use crate::events::CoreEvent;
 use crate::media_message::{check_upload_size, guess_mime};
+use crate::room_address::{AddressChange, PublishedAddresses, change_published};
 use crate::service::{Core, CoreFuture};
 
 /// Something about a room that needs permission to change.
@@ -237,8 +238,8 @@ pub struct RoomSettings {
     pub topic: String,
     /// MXC URI of the avatar, when set.
     pub avatar_url: Option<String>,
-    /// The main address, `#name:server`.
-    pub canonical_alias: Option<String>,
+    /// The published addresses, `#name:server`.
+    pub addresses: PublishedAddresses,
     /// `None` if the server has not told us.
     pub encrypted: Option<bool>,
     pub join_rule: JoinRuleSetting,
@@ -261,8 +262,8 @@ pub enum RoomChange {
     /// A picture on disk to upload.
     Avatar(PathBuf),
     RemoveAvatar,
-    /// A full address or just its local part; empty removes it.
-    CanonicalAlias(String),
+    /// Which addresses are published, and which of them is the main one.
+    Addresses(AddressChange),
     /// Cannot be undone.
     EnableEncryption,
     JoinRule(JoinRuleSetting),
@@ -279,7 +280,7 @@ impl RoomChange {
             Self::Name(_) => RoomSetting::Name,
             Self::Topic(_) => RoomSetting::Topic,
             Self::Avatar(_) | Self::RemoveAvatar => RoomSetting::Avatar,
-            Self::CanonicalAlias(_) => RoomSetting::CanonicalAlias,
+            Self::Addresses(_) => RoomSetting::CanonicalAlias,
             Self::EnableEncryption => RoomSetting::Encryption,
             Self::JoinRule(_) => RoomSetting::JoinRule,
             Self::History(_) => RoomSetting::HistoryVisibility,
@@ -287,24 +288,6 @@ impl RoomChange {
             Self::Directory(_) => RoomSetting::Directory,
         }
     }
-}
-
-/// Turns what the user typed into a room address on `own_server` unless they
-/// named another one. `None` for empty input.
-fn parse_alias(input: &str, own_server: &str) -> Result<Option<OwnedRoomAliasId>> {
-    let input = input.trim();
-    if input.is_empty() {
-        return Ok(None);
-    }
-    let rest = input.strip_prefix('#').unwrap_or(input);
-    let (local, server) = rest.split_once(':').unwrap_or((rest, own_server));
-    let invalid = "That is not a valid address, e.g. #name:example.org.";
-    if local.is_empty() || server.is_empty() || input.contains(char::is_whitespace) {
-        bail!(invalid);
-    }
-    RoomAliasId::parse(format!("#{local}:{server}"))
-        .map(Some)
-        .map_err(|_| anyhow::anyhow!(invalid))
 }
 
 struct Avatar {
@@ -354,7 +337,10 @@ async fn load(room: &Room) -> RoomSettings {
         name: room.name().unwrap_or_default(),
         topic: room.topic().unwrap_or_default(),
         avatar_url: room.avatar_url().map(|url| url.to_string()),
-        canonical_alias: room.canonical_alias().map(|alias| alias.to_string()),
+        addresses: PublishedAddresses::new(
+            room.canonical_alias().map(|alias| alias.to_string()),
+            room.alt_aliases().iter().map(ToString::to_string),
+        ),
         encrypted,
         join_rule: JoinRuleSetting::from_sdk(room.join_rule().as_ref()),
         knock_supported: room
@@ -374,27 +360,6 @@ fn joined_room(client: &Client, room_id: &str) -> Result<Room> {
         .get_room(&RoomId::parse(room_id)?)
         .filter(|room| room.state() == RoomState::Joined)
         .context("You are not in this room.")
-}
-
-/// Points the room's main address at `input`, adding it to the server's
-/// directory first if it is new.
-async fn set_canonical_alias(client: &Client, room: &Room, input: &str) -> Result<()> {
-    let server = client.user_id().context("not logged in")?.server_name();
-    let alias = parse_alias(input, server.as_str())?;
-    if let Some(alias) = &alias {
-        if client.is_room_alias_available(alias).await? {
-            client
-                .create_room_alias(alias, room.room_id())
-                .await
-                .context("The server did not accept the address.")?;
-        } else if client.resolve_room_alias(alias).await?.room_id != room.room_id() {
-            bail!("{alias} already belongs to another room.");
-        }
-    }
-    room.privacy_settings()
-        .update_canonical_alias(alias, room.alt_aliases())
-        .await?;
-    Ok(())
 }
 
 /// Writes the power levels that let everybody call, or not. Starts from the
@@ -527,8 +492,8 @@ impl Core {
                 RoomChange::RemoveAvatar => {
                     room.remove_avatar().await.context(failed)?;
                 }
-                RoomChange::CanonicalAlias(input) => {
-                    set_canonical_alias(&client, &room, &input).await?;
+                RoomChange::Addresses(change) => {
+                    change_published(&client, &room, &change).await?;
                 }
                 RoomChange::EnableEncryption => {
                     room.enable_encryption().await.context(failed)?;
@@ -714,26 +679,6 @@ mod tests {
             assert_eq!(HistorySetting::from_sdk(&sdk), history);
         }
         assert!(HistorySetting::Other.to_sdk().is_err());
-    }
-
-    #[test]
-    fn addresses_default_to_our_server() {
-        let parse = |input| {
-            parse_alias(input, "example.org").map(|alias| alias.map(|alias| alias.to_string()))
-        };
-        assert_eq!(parse("").unwrap(), None);
-        assert_eq!(parse("  ").unwrap(), None);
-        let ours = Some("#lounge:example.org".to_owned());
-        assert_eq!(parse("lounge").unwrap(), ours);
-        assert_eq!(parse("#lounge").unwrap(), ours);
-        assert_eq!(parse(" #lounge:example.org ").unwrap(), ours);
-        assert_eq!(
-            parse("#lounge:other.net:8448").unwrap(),
-            Some("#lounge:other.net:8448".to_owned())
-        );
-        for bad in ["#", "#:example.org", "#lounge:", "two words"] {
-            assert!(parse(bad).is_err(), "{bad:?}");
-        }
     }
 
     #[test]

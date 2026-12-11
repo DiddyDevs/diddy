@@ -137,7 +137,9 @@ pub use profile::{
     SaveOutcome, UserProfile,
 };
 pub use room_access::{ComposerAccess, ComposerSlot, Tombstone, composer_slot};
-pub use room_address::{AddressError, RoomAddress, parse_room_address};
+pub use room_address::{
+    AddressChange, AddressError, PublishedAddresses, RoomAddress, local_address, parse_room_address,
+};
 pub use room_intro::RoomIntroInfo;
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
