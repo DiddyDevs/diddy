@@ -337,17 +337,22 @@ impl TimelineView {
             .state
             .read(cx)
             .core()
-            .set_pinned(room_id, event_id, pin);
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = request.await {
-                tracing::warn!("changing the pinned messages failed: {err:#}");
+            .set_pinned(room_id.clone(), event_id, pin);
+        cx.spawn(async move |this, cx| match request.await {
+            // Not read anew: the room's local state only learns of the change
+            // with the next sync.
+            Ok(pinned) => {
+                this.update(cx, |this, cx| {
+                    if this.is_current(&room_id) {
+                        this.pinned = pinned.clone();
+                        cx.notify();
+                    }
+                    // The header counts the pins.
+                    cx.emit(MessageIntent::PinsChanged { room_id, pinned });
+                })
+                .ok();
             }
-            this.update(cx, |this, cx| {
-                this.load_pinned(cx);
-                // The header counts the pins.
-                cx.emit(MessageIntent::PinsChanged);
-            })
-            .ok();
+            Err(err) => tracing::warn!("changing the pinned messages failed: {err:#}"),
         })
         .detach();
     }

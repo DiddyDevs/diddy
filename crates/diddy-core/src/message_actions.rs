@@ -148,6 +148,28 @@ pub fn is_pinned(event_id: Option<&str>, pinned: &[String]) -> bool {
     event_id.is_some_and(|id| pinned.iter().any(|pinned| pinned == id))
 }
 
+/// The room's pins after pinning (`pin`) or unpinning `event_id`: a new pin
+/// goes last, as the newest. `None` if nothing has to change.
+pub(crate) fn pins_after_change<T: PartialEq + Clone>(
+    pinned: &[T],
+    event_id: &T,
+    pin: bool,
+) -> Option<Vec<T>> {
+    let present = pinned.contains(event_id);
+    if pin == present {
+        return None;
+    }
+    let mut next: Vec<T> = pinned
+        .iter()
+        .filter(|id| *id != event_id)
+        .cloned()
+        .collect();
+    if pin {
+        next.push(event_id.clone());
+    }
+    Some(next)
+}
+
 /// The kinds of message an edit can replace. Edits are sent as plain text, so
 /// emotes would lose their style; media captions and polls are edited
 /// elsewhere, if at all.
@@ -396,6 +418,30 @@ pub(crate) fn map_relations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinning_adds_the_newest_pin_last() {
+        let pinned = ["$a".to_owned(), "$b".to_owned()];
+        assert_eq!(
+            pins_after_change(&pinned, &"$c".to_owned(), true),
+            Some(vec!["$a".to_owned(), "$b".to_owned(), "$c".to_owned()])
+        );
+        assert_eq!(pins_after_change(&pinned, &"$a".to_owned(), true), None);
+    }
+
+    #[test]
+    fn unpinning_removes_only_that_pin() {
+        let pinned = ["$a".to_owned(), "$b".to_owned(), "$c".to_owned()];
+        assert_eq!(
+            pins_after_change(&pinned, &"$b".to_owned(), false),
+            Some(vec!["$a".to_owned(), "$c".to_owned()])
+        );
+        assert_eq!(
+            pins_after_change(&["$a".to_owned()], &"$a".to_owned(), false),
+            Some(Vec::new())
+        );
+        assert_eq!(pins_after_change(&pinned, &"$x".to_owned(), false), None);
+    }
 
     fn raw(key: &str, senders: &[(&str, u64)]) -> RawReaction {
         RawReaction {
