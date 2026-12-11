@@ -9,7 +9,7 @@ use std::time::Duration;
 use diddy_core::{
     CoreEvent, EventContent, EventItem, ItemKind, MessageStyle, Outgoing, PAGINATION_BATCH,
     RoomPermissions, RoomSenders, SendState, ThreadUnread, TimelineFilter, TimelineItem,
-    TimelineUpdate, UserRef, is_pinned,
+    TimelineUpdate, is_pinned,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -47,9 +47,8 @@ use crate::rich_text::{EDITED_NOTE, RichText, rich_text_element, text_with_note}
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
-    self as model, MAX_RECEIPT_AVATARS, RowChange, apply_diff, is_group_start, jump_offset,
-    neighbours, summarise_receipts, typing_parts, typing_visible, unread_chips_visible,
-    wants_newer_page,
+    self as model, RowChange, apply_diff, is_group_start, jump_offset, neighbours, typing_parts,
+    typing_visible, unread_chips_visible, wants_newer_page,
 };
 
 mod state_rows;
@@ -240,6 +239,11 @@ impl TimelineView {
     fn thread_unread(&self, root_event_id: Option<&str>, cx: &App) -> Option<ThreadUnread> {
         let threads = self.state.read(cx).threads_of(self.room_id.as_deref()?)?;
         threads.unread.get(root_event_id?).copied()
+    }
+
+    /// Who has read the newest event, for the "Seen by" row under the composer.
+    pub fn readers(&self, own_id: Option<&str>) -> Option<super::workspace::Readers> {
+        super::workspace::latest_readers(&self.items, own_id)
     }
 
     /// Our newest message that can still be edited (for the Up key).
@@ -1363,8 +1367,6 @@ impl TimelineView {
                 })
         });
 
-        let receipts =
-            (!event.read_receipts.is_empty()).then(|| render_receipts(&event.read_receipts, cx));
         // A card replaces the text, links and all.
         let link_cards = match event.card {
             Some(_) => None,
@@ -1474,8 +1476,7 @@ impl TimelineView {
                         .children(link_cards)
                         .children(chips)
                         .children(thread)
-                        .children(actions)
-                        .children(receipts),
+                        .children(actions),
                 ),
             )
             .when(available.any(), |row| {
@@ -1582,30 +1583,6 @@ fn italic_line(text: String, color: gpui::Hsla) -> AnyElement {
         .italic()
         .text_color(color)
         .child(SharedString::from(text))
-        .into_any_element()
-}
-
-/// Small avatars of the users who have read up to this event.
-fn render_receipts(users: &[UserRef], cx: &mut Context<TimelineView>) -> AnyElement {
-    let theme = cx.theme().clone();
-    let (shown, more) = summarise_receipts(users, MAX_RECEIPT_AVATARS);
-    h_flex()
-        .justify_end()
-        .gap_0p5()
-        .pt_0p5()
-        .children(
-            shown
-                .iter()
-                .map(|user| Avatar::new(user.name.clone()).size(px(14.))),
-        )
-        .when(more > 0, |row| {
-            row.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("+{more}")),
-            )
-        })
         .into_any_element()
 }
 

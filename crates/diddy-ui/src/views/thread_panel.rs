@@ -944,6 +944,7 @@ impl Render for ThreadPanel {
                 name: sender.clone(),
                 color: theme.user_color(sender_id),
                 text: snippet.clone(),
+                in_thread: true,
             }),
             ComposerMode::Edit { .. } => Some(actions::ComposerChip::Edit),
         }

@@ -71,6 +71,7 @@ pub fn init(
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
     components::init(cx);
+    views::bind_composer_keys(cx);
     cx.bind_keys(key_bindings());
     // With nothing focused, a key goes to the window's outermost element
     // only, which is not the one with the root's action listeners.
