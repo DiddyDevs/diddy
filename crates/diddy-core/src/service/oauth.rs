@@ -114,6 +114,8 @@ impl Core {
             {
                 pending.take();
             }
+            // The `m.login.sso` login shares the counter and this button.
+            core.cancel_sso(attempt).await;
             Ok(())
         })
     }
@@ -141,7 +143,7 @@ impl Core {
         })
     }
 
-    fn next_oauth_attempt(&self) -> u64 {
+    pub(super) fn next_oauth_attempt(&self) -> u64 {
         let mut next = 0;
         self.inner.oauth_attempt.send_modify(|attempt| {
             *attempt += 1;
@@ -151,7 +153,7 @@ impl Core {
     }
 
     /// Resolves once `attempt` was cancelled or replaced by a newer one.
-    async fn oauth_superseded(&self, attempt: u64) {
+    pub(super) async fn oauth_superseded(&self, attempt: u64) {
         let mut latest = self.inner.oauth_attempt.subscribe();
         // The sender lives as long as `self`, so this cannot fail.
         let _ = latest.wait_for(|latest| *latest != attempt).await;

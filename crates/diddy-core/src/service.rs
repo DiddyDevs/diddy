@@ -62,6 +62,8 @@ mod room_intro;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
 mod senders;
+mod sso;
+pub use sso::{SsoAuthorization, SsoLoginRequest};
 
 mod slash;
 mod space_edit;
@@ -129,6 +131,9 @@ struct Inner {
     registration: Mutex<Option<register::PendingRegistration>>,
     /// A browser login waiting for the redirect, see [`Core::oauth_begin`].
     oauth: Mutex<Option<oauth::PendingOAuth>>,
+    /// The same for `m.login.sso`, see [`Core::sso_begin`]. Shares the
+    /// attempt counter below with the OAuth login.
+    sso: Mutex<Option<sso::PendingSso>>,
     /// Number of the latest browser login. Starting or cancelling one moves it
     /// on, which ends whatever is still working on an older one.
     oauth_attempt: tokio::sync::watch::Sender<u64>,
@@ -221,6 +226,7 @@ impl Core {
                 notifications: Arc::new(Notifications::new()),
                 registration: Mutex::new(None),
                 oauth: Mutex::new(None),
+                sso: Mutex::new(None),
                 oauth_attempt: tokio::sync::watch::Sender::new(0),
                 presence: Mutex::new(PresenceSettings::default()),
                 idle: AtomicBool::new(false),
