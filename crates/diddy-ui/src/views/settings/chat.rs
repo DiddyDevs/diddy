@@ -281,10 +281,7 @@ impl SettingsView {
                 ),
             ],
         );
-        let media = section(
-            "Media & Previews",
-            vec![media, kit::not_applied(cx, "These options are")],
-        );
+        let media = section("Media & Previews", vec![media]);
 
         let newline_key = if cfg!(target_os = "macos") {
             "⌘"

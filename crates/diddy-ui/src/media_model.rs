@@ -132,6 +132,20 @@ pub fn blurhash_rgba(hash: &str, width: u32, height: u32) -> Option<Vec<u8>> {
     (pixels.len() == (width * height * 4) as usize).then_some(pixels)
 }
 
+/// Whether a picture, sticker or video poster waits for a click on "View"
+/// before it is downloaded, as with the previous client's "Disable Media
+/// Auto Load": until it is viewed. A spoiler already waits for its own click,
+/// and a picture we are uploading is our own and already here.
+pub fn waits_for_view(auto_load: bool, viewed: bool, spoiler: bool, uploading: bool) -> bool {
+    !auto_load && !viewed && !spoiler && !uploading
+}
+
+/// The key under which a click on "View" is remembered for the media `key`,
+/// apart from the spoiler that is revealed under `key` itself.
+pub fn view_key(key: &str) -> String {
+    format!("view:{key}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,5 +269,22 @@ mod tests {
         let pixels = blurhash_rgba(hash, 8, 6).expect("valid hash");
         assert_eq!(pixels.len(), 8 * 6 * 4);
         assert!(blurhash_rgba("not a hash", 8, 6).is_none());
+    }
+
+    #[test]
+    fn media_loads_by_itself_unless_auto_load_is_off() {
+        assert!(!waits_for_view(true, false, false, false));
+        assert!(waits_for_view(false, false, false, false));
+        // Clicked "View".
+        assert!(!waits_for_view(false, true, false, false));
+        // A spoiler has its own click, our own upload is local.
+        assert!(!waits_for_view(false, false, true, false));
+        assert!(!waits_for_view(false, false, false, true));
+    }
+
+    #[test]
+    fn viewing_is_remembered_apart_from_the_spoiler() {
+        assert_eq!(view_key("$e:mxc://a/b"), "view:$e:mxc://a/b");
+        assert_ne!(view_key("k"), "k");
     }
 }
