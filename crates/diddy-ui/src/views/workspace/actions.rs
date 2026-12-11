@@ -17,6 +17,7 @@ use crate::views::message_dialogs::{
 };
 use crate::views::thread_list::ThreadList;
 use crate::views::thread_panel::{ThreadPanel, ThreadPanelEvent};
+use crate::views::timeline::sender;
 
 /// A message the user is about to delete, waiting for confirmation.
 pub(super) struct PendingDelete {
@@ -398,6 +399,7 @@ impl Workspace {
     /// The reply/edit chip at the top of the composer card.
     pub(super) fn render_mode_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
+        let senders = self.timeline.read(cx).senders().clone();
         let chip = match &self.message_ui.mode {
             ComposerMode::Send => return None,
             ComposerMode::Reply {
@@ -407,7 +409,10 @@ impl Workspace {
                 ..
             } => bars::ComposerChip::Reply {
                 name: sender.clone(),
-                color: theme.user_color(sender_id),
+                // Same rule as the names in the timeline, as in the previous
+                // client's `RoomInput`.
+                color: sender::name_colour(sender_id, &senders, cx, &theme)
+                    .unwrap_or(theme.foreground),
                 text: snippet.clone(),
                 in_thread: false,
             },

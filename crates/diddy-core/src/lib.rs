@@ -9,6 +9,7 @@ pub mod bot_commands;
 mod call;
 mod call_permissions;
 pub mod create_space;
+pub mod diddy_rooms;
 pub mod direct;
 pub mod directory;
 pub mod encryption;
@@ -42,6 +43,8 @@ pub mod planned;
 pub mod polls;
 pub mod presence;
 pub mod profile;
+pub mod profile_decor;
+pub mod profile_layout;
 pub mod room_access;
 pub mod room_address;
 pub mod room_intro;
@@ -76,6 +79,7 @@ pub use diddy_call::{
     CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, ShareSource,
     VideoFrame, VideoSource, VideoStream,
 };
+pub use diddy_rooms::DiddyRoom;
 pub use directory::{DirectoryPage, DirectoryQuery, PublicRoom};
 pub use encryption::{
     BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,

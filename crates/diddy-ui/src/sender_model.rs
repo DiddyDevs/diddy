@@ -105,6 +105,14 @@ pub fn sender_color(
         .map(|color| accessible_color(color, theme.dark))
 }
 
+/// Whether names are coloured by the hash of the user ID instead of the
+/// power tag: with the legacy setting, and always in a direct chat, as the
+/// previous client does (`legacyUsernameColor || direct` in `RoomTimeline.tsx`
+/// and `RoomInput.tsx`).
+pub fn hashed_names(legacy_setting: bool, direct: bool) -> bool {
+    legacy_setting || direct
+}
+
 /// What a power tag's icon is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TagIcon {
@@ -185,6 +193,19 @@ mod tests {
         assert_eq!(sender_color(id, None, None, false, &theme), None);
         // A colour that is not hex is no colour.
         assert_eq!(sender_color(id, None, Some("red"), false, &theme), None);
+    }
+
+    #[test]
+    fn direct_chats_colour_names_by_user_id() {
+        assert!(!hashed_names(false, false));
+        assert!(hashed_names(true, false));
+        assert!(hashed_names(false, true));
+        let theme = Theme::light(None);
+        let id = "@leo:example.org";
+        assert_eq!(
+            sender_color(id, None, Some("#0088ff"), hashed_names(false, true), &theme),
+            Some(theme.user_color(id))
+        );
     }
 
     #[test]
