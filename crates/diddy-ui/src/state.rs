@@ -1475,7 +1475,8 @@ impl AppState {
             | CoreEvent::Thread { .. }
             | CoreEvent::Members { .. }
             | CoreEvent::RoomSettings(_)
-            | CoreEvent::SpaceChildChanged { .. } => {
+            | CoreEvent::SpaceChildChanged { .. }
+            | CoreEvent::SoundboardChanged => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;

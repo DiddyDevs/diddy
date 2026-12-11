@@ -192,6 +192,9 @@ pub enum CoreEvent {
     /// The order of the space rail and its folders (`in.cinny.spaces`), as
     /// stored; sent after signing in and whenever it changes.
     SpaceOrder(Vec<crate::space_order::RailItem>),
+    /// Sync brought a new list of the soundboard's sounds
+    /// (`app.diddy.soundboard`).
+    SoundboardChanged,
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
     /// badges). Sent in answer to `Core::request_profile`.
     Profile {

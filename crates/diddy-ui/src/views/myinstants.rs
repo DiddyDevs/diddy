@@ -20,6 +20,7 @@ use crate::audio::{self, Audio, Soundboard};
 use crate::components::{Button, InputEvent, Modal, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::myinstants_model::{self as model, Tally};
+use crate::soundboard_sync;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
@@ -424,11 +425,18 @@ async fn import(
             Err(error) => Err(error),
         };
         match added {
-            Ok(added) if added.changed().is_some() => {
-                tally.added += 1;
-                cx.update(audio::library_changed);
-            }
-            Ok(_) => tally.existing += 1,
+            Ok(added) => match added.changed() {
+                Some(clip) => {
+                    tally.added += 1;
+                    cx.update(|cx| {
+                        audio::library_changed(cx);
+                        if let Some(path) = &clip.myinstants {
+                            soundboard_sync::sound_added(path, &clip.name, cx);
+                        }
+                    });
+                }
+                None => tally.existing += 1,
+            },
             Err(error) => {
                 tracing::warn!("could not import a sound from MyInstants: {error:#}");
                 tally.failed += 1;
