@@ -16,6 +16,7 @@ use crate::components::{
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, radius};
+use crate::verification_model::{FailureAction, cancel_title, failure_actions};
 
 #[cfg(target_os = "macos")]
 const MONO_FONT: &str = "Menlo";
@@ -370,6 +371,30 @@ impl SecurityCenter {
         let flow_id = flow_id.to_owned();
         self.state
             .update(cx, |state, cx| state.dismiss_verification(&flow_id, cx));
+    }
+
+    /// Leaves a failed flow the way the user picked.
+    fn after_failure(
+        &mut self,
+        flow_id: &str,
+        action: FailureAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_flow(flow_id, cx);
+        match action {
+            FailureAction::TryAgain => {
+                // The choice sheet shows the request starting and any error.
+                self.from_panel = false;
+                self.open(Dialog::VerifyChoice, window, cx);
+                self.start_own_verification(cx);
+            }
+            FailureAction::UseRecoveryKey => {
+                self.from_panel = false;
+                self.open(Dialog::EnterKey, window, cx);
+            }
+            FailureAction::Close => {}
+        }
     }
 
     fn close_flow(&mut self, flow_id: &str, cx: &mut Context<Self>) {
@@ -1020,14 +1045,40 @@ impl SecurityCenter {
                         cx.listener(move |this, _, _, cx| this.close_flow(&close_id, cx)),
                     ));
             }
-            VerificationStage::Cancelled { reason, .. } => {
-                let close_id = flow_id.clone();
+            VerificationStage::Cancelled {
+                reason,
+                by_us,
+                kind,
+            } => {
+                let encryption = self.state.read(cx).encryption;
+                let actions =
+                    failure_actions(flow, encryption.needs_verification(), encryption.recovery);
                 modal = modal
-                    .child(div().text_color(theme.danger).child("Verification stopped"))
-                    .child(self.muted(cx, reason.clone()))
-                    .footer(Button::new("flow-close", "Close").primary().on_click(
-                        cx.listener(move |this, _, _, cx| this.close_flow(&close_id, cx)),
-                    ));
+                    .child(
+                        div()
+                            .text_color(theme.danger)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(cancel_title(*kind, *by_us)),
+                    )
+                    .child(self.muted(cx, reason.clone()));
+                // The last footer button sits rightmost, where the suggested
+                // action belongs, so Close goes in first.
+                for (index, action) in actions.iter().copied().enumerate().rev() {
+                    let action_flow = flow_id.clone();
+                    let mut button = Button::new(
+                        SharedString::from(format!("flow-end-{index}")),
+                        action.label(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.after_failure(&action_flow, action, window, cx)
+                    }));
+                    if index == 0 {
+                        button = button.primary();
+                    } else if action == FailureAction::Close {
+                        button = button.ghost();
+                    }
+                    modal = modal.footer(button);
+                }
             }
         }
         if let Some(error) = &self.flow_error {
