@@ -116,6 +116,17 @@ pub fn parse_tags(content: &Value) -> BTreeMap<i64, PowerTag> {
         .collect()
 }
 
+/// The tag of a power level: the room's own, else the default one, else
+/// one named after the next lower default ("Moderator 75"). Room creators
+/// get [`creator_tag`] instead.
+pub fn power_tag(power: i64, room_tags: &BTreeMap<i64, PowerTag>) -> PowerTag {
+    room_tags
+        .get(&power)
+        .cloned()
+        .or_else(|| default_tag(power))
+        .unwrap_or_else(|| fallback_tag(power))
+}
+
 /// Every number in the power levels, at any depth: these are the levels that
 /// can come up as somebody's level.
 fn used_powers(levels: &Value) -> BTreeSet<i64> {
@@ -349,6 +360,15 @@ mod tests {
         let helper = parse_tags(&json!({"50": {"name": "Helper", "color": "red"}}));
         assert_eq!(helper[&50].color, None);
         assert_eq!(parse_tags(&json!({"7": {"name": "  "}})).len(), 0);
+    }
+
+    #[test]
+    fn power_tags_by_level() {
+        let tags = parse_tags(&json!({"100": {"name": "Boss"}}));
+        assert_eq!(power_tag(100, &tags).name, "Boss");
+        assert_eq!(power_tag(50, &tags).name, "Moderator");
+        assert_eq!(power_tag(75, &tags).name, "Moderator 75");
+        assert_eq!(power_tag(-5, &tags).name, "Team -5");
     }
 
     #[test]

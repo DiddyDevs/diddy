@@ -133,6 +133,8 @@ pub enum CoreEvent {
     Typing {
         room_id: String,
         users: Vec<String>,
+        /// Their IDs, in the same order.
+        user_ids: Vec<String>,
     },
     /// Whether someone other than us is typing in a joined room, open or
     /// not (the room list's typing badge). Sent on every typing update.
