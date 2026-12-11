@@ -34,7 +34,7 @@ use crate::soundboard;
 use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
 use crate::view::{
     AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
-    ShareSource, VideoSource, VideoStream,
+    ShareSource, VideoSource, VideoStream, VoiceSettings,
 };
 
 mod camera_track;
@@ -68,11 +68,15 @@ pub struct JoinOptions {
     /// The switches the call starts with, set before the microphone is
     /// published, so nothing is sent or played that should not be.
     pub audio: CallAudio,
+    /// What runs on the microphone (echo cancellation, noise suppression,
+    /// automatic gain).
+    pub voice: VoiceSettings,
 }
 
 enum Command {
     SetMuted(bool),
     SetDeafened(bool),
+    SetVoice(VoiceSettings),
     /// A member's voice (`screen_share` false) or screen share volume, for us.
     SetVolume {
         member: String,
@@ -132,6 +136,11 @@ impl CallHandle {
     /// Deafening silences everybody locally.
     pub fn set_deafened(&self, deafened: bool) -> Result<()> {
         self.send(Command::SetDeafened(deafened))
+    }
+
+    /// Switches the microphone processing while the call runs.
+    pub fn set_voice_settings(&self, voice: VoiceSettings) -> Result<()> {
+        self.send(Command::SetVoice(voice))
     }
 
     /// Plays `member`'s voice, or with `screen_share` their screen share, at
@@ -274,7 +283,7 @@ pub async fn join(
     info!(room = %room_id, "joined the call");
 
     let local_member = call.membership_id().to_owned();
-    let processing = Processing::new();
+    let processing = Processing::new(options.voice);
     let mut notice = None;
 
     // Microphone: publish the track first, then feed it from the device.
@@ -546,6 +555,7 @@ impl Actor {
                 let _ = self.mic_commands.try_send(MicCommand::Mute(muted));
                 self.publish();
             }
+            Command::SetVoice(voice) => self.processing.configure(voice),
             Command::SetDeafened(deafened) => {
                 self.local.deafened = deafened;
                 let _ = self.mic_commands.try_send(MicCommand::Deafen(deafened));

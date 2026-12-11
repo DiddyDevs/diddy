@@ -13,6 +13,7 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use diddy_call::VoiceSettings;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::membership::MemberSort;
@@ -396,6 +397,15 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The microphone processing of Settings → Calls.
+    pub fn voice(&self) -> VoiceSettings {
+        VoiceSettings {
+            voice_processing: self.voice_processing,
+            noise_suppression: self.noise_suppression,
+            automatic_gain: self.automatic_mic_volume,
+        }
+    }
+
     /// Whether "Auto-Join Rooms" is on for `space_id`.
     pub fn auto_joins(&self, space_id: &str) -> bool {
         self.auto_join_spaces.contains_key(space_id)
@@ -600,6 +610,23 @@ pub fn format_date(pattern: &str, year: i32, month: u32, day: u32, weekday: u32)
 mod tests {
     use super::*;
     use crate::session::random_string;
+
+    #[test]
+    fn the_call_switches_make_the_voice_settings() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.voice(), VoiceSettings::default());
+        settings.voice_processing = true;
+        settings.noise_suppression = false;
+        settings.automatic_mic_volume = false;
+        assert_eq!(
+            settings.voice(),
+            VoiceSettings {
+                voice_processing: true,
+                noise_suppression: false,
+                automatic_gain: false,
+            }
+        );
+    }
 
     #[test]
     fn enter_for_newline_leaves_sending_to_the_modifier() {
