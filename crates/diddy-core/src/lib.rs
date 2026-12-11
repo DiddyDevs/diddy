@@ -74,6 +74,7 @@ pub use diddy_call::{
     CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, MediaDevice, ShareSource,
     VideoFrame, VideoSource, VideoStream,
 };
+pub use diddy_rooms::DiddyRoom;
 pub use directory::{DirectoryPage, DirectoryQuery, PublicRoom};
 pub use encryption::{
     BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
@@ -101,7 +102,6 @@ pub use message_actions::{
 };
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::LoginOptions;
-pub use diddy_rooms::DiddyRoom;
 pub use onboarding::Onboarding;
 pub use outgoing::{Mention, Outgoing, ROOM_MENTION, TextKind, link_mentions, mention_spans};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
