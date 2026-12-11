@@ -205,6 +205,11 @@ pub struct CallSessionView {
     pub video: Vec<VideoStream>,
     /// A non-fatal problem worth telling the user about (no microphone, ...).
     pub notice: Option<String>,
+    /// In an encrypted call, how many of the others we cannot hear or see
+    /// because their key has not arrived.
+    pub missing_keys: usize,
+    /// The round trip to the call server, once measured.
+    pub ping_ms: Option<u32>,
 }
 
 /// A camera, microphone, or speaker and the identifier used to select it.

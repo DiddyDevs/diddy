@@ -213,13 +213,24 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
         participants,
         video: inputs.video,
         notice: None,
+        missing_keys: 0,
+        ping_ms: None,
     }
+}
+
+/// How many of the others we cannot hear or see for want of their key: it has
+/// not arrived, or what they send does not decrypt with it.
+pub fn missing_keys(participants: &[Participant], keyed: &HashSet<String>) -> usize {
+    participants
+        .iter()
+        .filter(|p| !p.is_local && (!keyed.contains(&p.member_id) || p.unable_to_decrypt.is_some()))
+        .count()
 }
 
 #[cfg(test)]
 mod tests {
     use matrix_rtc_call::{MediaPhase, RingPhase};
-    use matrix_rtc_call_sdk::StreamState;
+    use matrix_rtc_call_sdk::{StreamState, UnableToDecrypt};
 
     use super::*;
     use matrix_rtc_transport::StreamDemand;
@@ -425,6 +436,24 @@ mod tests {
         };
         let message = end_reason(&lost).expect("a message");
         assert!(!message.contains("debug text"), "diagnostics stay in logs");
+    }
+
+    #[test]
+    fn a_key_is_missing_until_it_arrives_and_works() {
+        let mut broken = member("c", "@c:x", false, &[]);
+        broken.unable_to_decrypt = Some(UnableToDecrypt::BadKey);
+        let call = [
+            member("me", "@me:x", true, &[]),
+            member("a", "@a:x", false, &[]),
+            member("b", "@b:x", false, &[]),
+            broken,
+        ];
+        // Nobody's key yet; our own is never missing.
+        assert_eq!(missing_keys(&call, &HashSet::new()), 3);
+        let keyed = HashSet::from(["a".to_owned(), "c".to_owned()]);
+        assert_eq!(missing_keys(&call, &keyed), 2, "b, and c's does not work");
+        let keyed = HashSet::from(["a".to_owned(), "b".to_owned()]);
+        assert_eq!(missing_keys(&call[..3], &keyed), 0);
     }
 
     #[test]
