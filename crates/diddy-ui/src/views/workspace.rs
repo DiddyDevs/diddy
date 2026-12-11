@@ -1105,7 +1105,7 @@ impl Render for Workspace {
                             .rounded(radius::CARD)
                             .border_1()
                             .border_color(theme.border)
-                            .bg(theme.background)
+                            .bg(theme.card)
                             .shadow(theme.shadow_2())
                             .child(self.sidebar.clone())
                             .map(|row| match page {
