@@ -38,6 +38,7 @@ pub(crate) async fn load(
                 id: room.room_id().to_string(),
                 name,
                 avatar_url: room.avatar_url().map(|url| url.to_string()),
+                topic: room.topic().filter(|topic| !topic.trim().is_empty()),
                 children: space_children(&room).await,
             });
             continue;

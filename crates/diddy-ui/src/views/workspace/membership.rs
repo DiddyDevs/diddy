@@ -6,6 +6,7 @@ use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
 use super::Workspace;
 use crate::components::ContextMenu;
+use crate::membership_model::drawer_room;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::profile_card::ProfileCard;
 use crate::views::room_dialogs::RoomDialogs;
@@ -42,10 +43,12 @@ impl Workspace {
             self.close_thread_panel(cx);
         }
         let state = self.state.read(cx);
-        let wanted = state
-            .show_members
-            .then(|| state.selected_room.clone())
-            .flatten();
+        let wanted = drawer_room(
+            state.show_members,
+            state.page.as_ref(),
+            state.selected_room.as_deref(),
+        )
+        .map(str::to_owned);
         let shown = self
             .membership
             .panel

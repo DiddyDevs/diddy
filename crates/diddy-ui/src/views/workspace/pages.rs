@@ -60,7 +60,8 @@ impl Workspace {
                 let space_id = space_id.clone();
                 // The listings of the old lobby hold pages nobody shows.
                 core.close_space_listings();
-                self.pages.lobby = Some(cx.new(|cx| LobbyView::new(space_id, window, cx)));
+                let sidebar = self.sidebar.clone();
+                self.pages.lobby = Some(cx.new(|cx| LobbyView::new(space_id, sidebar, window, cx)));
                 cx.notify();
             }
         }

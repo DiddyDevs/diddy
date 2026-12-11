@@ -43,7 +43,7 @@ impl TrackPcm {
 }
 
 /// `f32` in -1..1 to 16 bits; anything else is clamped.
-fn to_i16(sample: f32) -> i16 {
+pub(crate) fn to_i16(sample: f32) -> i16 {
     if sample.is_finite() {
         (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
     } else {
@@ -135,6 +135,11 @@ fn decode_symphonia(bytes: &[u8], extension: &str) -> Result<TrackPcm> {
             }
             Err(error) => return Err(error.into()),
         };
+        // Symphonia panics when copying a packet without frames, which
+        // trimming the padding of an MP3 can leave.
+        if audio.frames() == 0 {
+            continue;
+        }
         let current = *audio.spec();
         ensure!(
             current.rate > 0 && current.channels.count() > 0,
