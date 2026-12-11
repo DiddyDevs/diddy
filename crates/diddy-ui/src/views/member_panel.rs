@@ -473,6 +473,8 @@ fn render_member(
     // The drawer shows the Diddy name style only, not the tag colour.
     let color =
         sender_color(&member.user_id, profile, None, false, theme).unwrap_or(theme.foreground);
+    let name_style = super::styled_name::name_style_of(profile, cx);
+    let plate = super::profile_decor::nameplate_of(profile, cx);
     let name = member.name().to_owned();
     let avatar = Avatar::new(name.clone())
         .seed(member.user_id.clone())
@@ -502,6 +504,10 @@ fn render_member(
         .when(row.selected, |el| el.bg(active))
         .when(dimmed, |el| el.opacity(0.5))
         .hover(move |el| el.bg(if row.selected { active } else { hover }).opacity(1.))
+        .when(plate.is_some(), |el| el.relative().overflow_hidden())
+        .children(plate.map(|plate| {
+            super::profile_decor::nameplate_backdrop(&plate, theme.sidebar, radius::CONTROL, cx)
+        }))
         .child(avatar)
         .child(
             v_flex()
@@ -513,7 +519,11 @@ fn render_member(
                         .text_size(px(font_size::BODY))
                         .line_height(px(18.))
                         .text_color(color)
-                        .child(name),
+                        .child(super::styled_name::styled_name(
+                            name,
+                            &name_style,
+                            Some(color),
+                        )),
                 )
                 .when(member.bot, |el| {
                     el.child(

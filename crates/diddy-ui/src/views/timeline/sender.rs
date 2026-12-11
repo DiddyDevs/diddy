@@ -7,11 +7,12 @@ use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, EventEmitter, FontWeight, div, img, px};
 
 use crate::components::{Tooltip, h_flex};
-use crate::sender_model::{TagIcon, sender_color, tag_icon};
+use crate::sender_model::{TagIcon, hashed_names, sender_color, tag_icon};
 use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme};
 use crate::views::message_actions::{MessageIntent, sender_link};
+use crate::views::styled_name::{name_style_of, styled_name};
 
 /// The colour of a sender's name in this room, or `None` for the text colour.
 pub fn name_colour(
@@ -26,7 +27,13 @@ pub fn name_colour(
         .read(cx)
         .settings()
         .legacy_username_color;
-    sender_color(user_id, profile, tag.color.as_deref(), legacy, theme)
+    sender_color(
+        user_id,
+        profile,
+        tag.color.as_deref(),
+        hashed_names(legacy, senders.direct),
+        theme,
+    )
 }
 
 /// "BOT" in the accent container, 16 px high.
@@ -91,7 +98,11 @@ pub fn sender_name<V: EventEmitter<MessageIntent>>(
         .font_weight(FontWeight::SEMIBOLD)
         .when_some(color, |el, color| el.text_color(color))
         .hover(|style| style.underline())
-        .child(sender.name.clone());
+        .child(styled_name(
+            sender.name.clone(),
+            &name_style_of(state.read(cx).profile(&sender.id), cx),
+            None,
+        ));
     h_flex()
         .min_w_0()
         .gap(px(8.))
