@@ -63,29 +63,7 @@ pub struct DeviceInfo {
     pub is_current: bool,
 }
 
-/// An email address or phone number of the account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ThirdPartyId {
-    /// `email` or `msisdn`.
-    pub medium: String,
-    pub address: String,
-}
-
 impl Core {
-    /// The account's email addresses and phone numbers (#77).
-    pub fn third_party_ids(&self) -> CoreFuture<Vec<ThirdPartyId>> {
-        planned("Contact information", issue::CONTACT_INFO)
-    }
-
-    /// Whether email notifications are on; `None` without an email address (#77).
-    pub fn email_notifications(&self) -> CoreFuture<Option<bool>> {
-        planned("Email notification", issue::CONTACT_INFO)
-    }
-
-    pub fn set_email_notifications(&self, _enabled: bool) -> CoreFuture<()> {
-        planned("Email notification", issue::CONTACT_INFO)
-    }
-
     /// Adds an image to the user's own emoji pack (#80).
     pub fn add_user_pack_image(
         &self,
