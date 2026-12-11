@@ -89,6 +89,7 @@ impl RoomSettingsDialog {
     fn apply(&mut self, new: RoomSettings, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.settings.take();
         self.general.apply(old.as_ref(), &new, window, cx);
+        self.permissions.pending.drop_applied(&new.roles);
         self.settings = Some(new);
         cx.notify();
     }
@@ -175,7 +176,7 @@ impl RoomSettingsDialog {
     ) -> Vec<AnyElement> {
         match self.page {
             Page::General => self.general_page(settings, is_space, window, cx),
-            Page::Permissions => self.permissions_page(settings, window, cx),
+            Page::Permissions => self.permissions_page(settings, is_space, window, cx),
             // Not in the navigation until they are built.
             Page::Members | Page::MediaFiles => Vec::new(),
         }
@@ -332,6 +333,10 @@ impl Render for RoomSettingsDialog {
                 .child(kit::error_line(cx, error))
         });
 
+        let apply_bar = (self.page == Page::Permissions)
+            .then(|| self.apply_bar(cx))
+            .flatten();
+
         let panel = h_flex()
             .absolute()
             .top(px(16.))
@@ -359,7 +364,8 @@ impl Render for RoomSettingsDialog {
                     .h_full()
                     .child(header)
                     .children(error)
-                    .child(page),
+                    .child(page)
+                    .children(apply_bar),
             );
 
         div()
