@@ -3,6 +3,7 @@
 mod live;
 mod lobby;
 mod membership;
+mod space_rail;
 
 pub use self::live::SidebarEvent;
 
@@ -23,7 +24,7 @@ use super::call_devices::DevicePicker;
 use super::connections::OpenConnections;
 use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
-use super::settings::{OpenDevicesSettings, OpenSettings};
+use super::settings::OpenSettings;
 use crate::components::{
     self, Account, Avatar, Button, StatusMenu, StatusMenuEvent, Tooltip, h_flex, icon, v_flex,
 };
@@ -40,8 +41,6 @@ use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 pub const RAIL_WIDTH: f32 = 66.;
 const LIST_WIDTH: f32 = 272.;
 pub const HEADER_HEIGHT: f32 = 54.;
-/// Rail buttons and the avatars inside them.
-const TILE: f32 = 42.;
 
 pub struct Sidebar {
     state: Entity<AppState>,
@@ -73,6 +72,8 @@ pub struct Sidebar {
     /// Explore's "Explore Community" column, shown in place of the room
     /// list while Explore is open.
     explore_nav: Entity<super::explore_nav::ExploreNav>,
+    /// What is open on the space rail.
+    rail_tiles: space_rail::RailTiles,
 }
 
 impl Sidebar {
@@ -101,6 +102,7 @@ impl Sidebar {
             hovered_room: None,
             focus_handle: cx.focus_handle(),
             explore_nav: cx.new(super::explore_nav::ExploreNav::new),
+            rail_tiles: Default::default(),
         }
     }
 
@@ -233,275 +235,6 @@ impl Sidebar {
     fn open_create_chat(&mut self, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, cx| state.open_page(Page::CreateChat, cx));
-    }
-
-    fn render_rail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = cx.theme().clone();
-        let state = self.state.read(cx);
-        let exploring = state.page == Some(Page::Explore);
-        // Explore takes the highlight from whatever the list next to it shows.
-        let selection = (!exploring).then(|| state.rail.clone());
-        let rooms = state.rooms.clone();
-        let spaces = state.spaces.clone();
-        let inbox_badge = rail::inbox_badge(state.invites.len(), &rooms);
-        // Other sessions are counted once the device list (#75) is in.
-        let shield = rail::unverified_shield(&state.encryption, 0);
-
-        let home = self.rail_tile(
-            "rail-home".into(),
-            "Home".into(),
-            selection == Some(RailSelection::Home),
-            rail_badge(
-                rail::unread_for(&RailSelection::Home, &rooms, &spaces),
-                &theme,
-            ),
-            icon(Icon::Home, px(24.))
-                .filled(selection == Some(RailSelection::Home))
-                .into_any_element(),
-            &theme,
-            cx.listener(|this, _, _, cx| {
-                this.state
-                    .update(cx, |state, cx| state.open_rail(RailSelection::Home, cx));
-            }),
-        );
-        // Always there, right under Home, like the previous client's Inbox
-        // (`app/pages/client/sidebar/InboxTab.tsx`).
-        let in_inbox = selection == Some(RailSelection::Inbox);
-        let inbox = self.rail_tile(
-            "rail-inbox".into(),
-            "Inbox".into(),
-            in_inbox,
-            match inbox_badge {
-                rail::InboxBadge::None => None,
-                rail::InboxBadge::Invites(count) => Some(
-                    components::unread_badge(Some(count.to_string().into()), true, &theme)
-                        .into_any_element(),
-                ),
-                rail::InboxBadge::MentionDot => {
-                    Some(components::unread_badge(None, true, &theme).into_any_element())
-                }
-            },
-            icon(Icon::Inbox, px(24.))
-                .filled(in_inbox)
-                .into_any_element(),
-            &theme,
-            cx.listener(|this, _, _, cx| {
-                this.state
-                    .update(cx, |state, cx| state.open_inbox(None, cx));
-            }),
-        );
-        let tiles: Vec<_> = rail::top_level_spaces(&spaces)
-            .into_iter()
-            .map(|space| {
-                let target = RailSelection::Space(space.id.clone());
-                let for_click = target.clone();
-                self.rail_tile(
-                    ElementId::Name(format!("rail-{}", space.id).into()),
-                    space.name.clone().into(),
-                    selection.as_ref() == Some(&target),
-                    rail_badge(rail::unread_for(&target, &rooms, &spaces), &theme),
-                    Avatar::new(space.name.clone())
-                        .seed(space.id.clone())
-                        .image(space.avatar_url.clone())
-                        .tinted()
-                        .letters(2)
-                        .radius(radius::ROW)
-                        .size(px(TILE))
-                        .into_any_element(),
-                    &theme,
-                    cx.listener(move |this, _, _, cx| {
-                        let target = for_click.clone();
-                        this.state
-                            .update(cx, |state, cx| state.open_rail(target, cx));
-                    }),
-                )
-            })
-            .collect();
-        let explore = self.rail_tile(
-            "rail-explore".into(),
-            "Explore public rooms".into(),
-            exploring,
-            None,
-            icon(Icon::Explore, px(24.))
-                .filled(exploring)
-                .into_any_element(),
-            &theme,
-            cx.listener(|this, _, _, cx| {
-                this.state
-                    .update(cx, |state, cx| state.open_page(Page::Explore, cx));
-            }),
-        );
-        let create = self.rail_tile(
-            "rail-create".into(),
-            "Create or join a space".into(),
-            false,
-            None,
-            icon(Icon::Plus, px(24.)).into_any_element(),
-            &theme,
-            cx.listener(|this, _, window, cx| {
-                this.membership
-                    .dialogs()
-                    .update(cx, |dialogs, cx| dialogs.open_create_space(window, cx));
-            }),
-        );
-        let shield = shield.map(|shield| self.render_shield(shield, &theme, cx));
-        let divider = || {
-            h_flex()
-                .h(px(9.))
-                .w_full()
-                .justify_center()
-                .child(div().w(px(28.)).h(px(1.)).bg(theme.border))
-        };
-        let group = || {
-            v_flex()
-                .w_full()
-                .flex_none()
-                .items_center()
-                .py(px(8.))
-                .gap(px(8.))
-        };
-
-        v_flex()
-            .w(px(RAIL_WIDTH))
-            .h_full()
-            .flex_none()
-            .child(group().child(home).child(inbox))
-            .child(divider())
-            .child(
-                v_flex()
-                    .id("space-rail")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(group().children(tiles)),
-            )
-            .child(divider())
-            .child(group().child(explore).child(create))
-            // The previous client's sticky part: a separator, then the shield.
-            .child(divider())
-            .children(shield.map(|shield| group().child(shield)))
-            .into_any_element()
-    }
-
-    /// Red while this session is unverified, amber with a count for other
-    /// sessions; opens Settings on the device list.
-    fn render_shield(
-        &self,
-        shield: rail::UnverifiedShield,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let (container, line, glyph) = match shield {
-            rail::UnverifiedShield::ThisDevice => {
-                (theme.critical_container, theme.critical_line, theme.danger)
-            }
-            rail::UnverifiedShield::OtherDevices(_) => {
-                (theme.warning_container, theme.warning_line, theme.warning)
-            }
-        };
-        let count = match shield {
-            rail::UnverifiedShield::OtherDevices(count) => Some(count),
-            rail::UnverifiedShield::ThisDevice => None,
-        };
-        let body = div()
-            .relative()
-            .size(px(TILE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(radius::ROW)
-            .bg(container)
-            .border_1()
-            .border_color(line)
-            .text_color(glyph)
-            .child(icon(Icon::ShieldUser, px(24.)))
-            .children(count.map(|count| {
-                div()
-                    .absolute()
-                    .top(px(-5.))
-                    .right(px(-5.))
-                    .min_w(px(18.))
-                    .h(px(18.))
-                    .px(px(5.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(theme.warning)
-                    .text_color(gpui::black())
-                    .text_size(px(font_size::CAPTION2))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(count.to_string())
-            }));
-        self.rail_tile(
-            "rail-unverified".into(),
-            shield.tooltip().into(),
-            false,
-            None,
-            body.into_any_element(),
-            theme,
-            cx.listener(|_, _, window, cx| {
-                window.dispatch_action(OpenDevicesSettings.boxed_clone(), cx);
-            }),
-        )
-        .into_any_element()
-    }
-
-    /// One 42 px button of the space rail, with the selection pill on the left.
-    #[allow(clippy::too_many_arguments)]
-    fn rail_tile<F: Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static>(
-        &self,
-        id: ElementId,
-        tooltip: SharedString,
-        selected: bool,
-        badge: Option<gpui::AnyElement>,
-        body: gpui::AnyElement,
-        theme: &Theme,
-        on_click: F,
-    ) -> impl IntoElement + use<F> {
-        let hover = theme.list_hover;
-        let selected_bg = theme.foreground.opacity(0.11);
-        h_flex()
-            .w_full()
-            .h(px(TILE))
-            .justify_center()
-            .relative()
-            .when(selected, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(7.))
-                        .w(px(4.))
-                        .h(px(28.))
-                        .rounded_r(px(4.))
-                        .bg(theme.primary),
-                )
-            })
-            .child(
-                div()
-                    .id(id)
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(TILE))
-                    .rounded(radius::ROW)
-                    .cursor_pointer()
-                    .text_color(if selected {
-                        theme.foreground
-                    } else {
-                        theme.foreground.opacity(0.78)
-                    })
-                    .when(selected, |el| el.bg(selected_bg))
-                    .hover(move |el| el.bg(hover))
-                    .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
-                    .child(body)
-                    .children(
-                        badge
-                            .map(|badge| div().absolute().top(px(-5.)).right(px(-5.)).child(badge)),
-                    )
-                    .on_click(on_click),
-            )
     }
 
     /// One row of the Home / Add menu: icon, label, 36 px high.
@@ -1594,11 +1327,6 @@ fn typing_badge(theme: &Theme) -> impl IntoElement {
         .child(dot())
         .child(dot())
         .child(dot())
-}
-
-/// The badge of a rail tile that sums rooms, if any of them is unread.
-fn rail_badge(unread: Unread, theme: &Theme) -> Option<gpui::AnyElement> {
-    (!unread.is_empty()).then(|| room_badge(unread, theme).into_any_element())
 }
 
 /// The "⋮" button of a room row: folds' `IconButton` of size 300 (24 px, a
