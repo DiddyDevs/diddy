@@ -1859,17 +1859,22 @@ dependencies = [
  "camera-rs",
  "futures-util",
  "image",
+ "libc",
  "livekit",
  "matrix-rtc-call",
  "matrix-rtc-call-sdk",
  "matrix-rtc-core",
  "matrix-rtc-transport",
  "matrix-sdk",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "pkg-config",
  "pulseaudio",
  "rodio",
  "tokio",
  "tracing",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

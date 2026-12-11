@@ -52,10 +52,18 @@ pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
     )
 ));
 
-/// Whether this build can share the system's sound along with a screen share.
-/// Without it the app offers no switch for it.
+/// Whether this build, on this system, can share the system's sound along with
+/// a screen share. Without it the app offers no switch for it.
 pub fn system_audio_supported() -> bool {
-    cfg!(all(feature = "livekit", target_os = "linux"))
+    #[cfg(feature = "livekit")]
+    {
+        static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SUPPORTED.get_or_init(system_audio::supported)
+    }
+    #[cfg(not(feature = "livekit"))]
+    {
+        false
+    }
 }
 
 pub use view::{
