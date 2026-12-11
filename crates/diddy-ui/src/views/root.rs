@@ -31,12 +31,13 @@ pub struct DiddyRoot {
     core_generation: u64,
     /// The glows and shapes of the Diddy and occasion themes.
     backdrop: Entity<BackdropView>,
+    /// The window title last set, so it is only set again when it changes.
+    window_title: String,
 }
 
 impl DiddyRoot {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let mut unread = state.read(cx).unread_total();
         cx.observe_in(&state, window, move |this, state, window, cx| {
             if this.core_generation != state.read(cx).core_generation() {
                 this.core_generation = state.read(cx).core_generation();
@@ -46,11 +47,7 @@ impl DiddyRoot {
                 this.register = None;
                 this.reset_password = None;
             }
-            let total = state.read(cx).unread_total();
-            if unread != total {
-                unread = total;
-                window.set_window_title(&crate::desktop::window_title(total));
-            }
+            this.update_title(window, cx);
             cx.notify();
         })
         .detach();
@@ -65,8 +62,12 @@ impl DiddyRoot {
         });
         let login = Self::new_login(window, cx);
         let core_generation = state.read(cx).core_generation();
-        cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
-            .detach();
+        // "Dynamic Page Title" turned on or off.
+        cx.observe_in(&prefs::store(cx), window, |this, _, window, cx| {
+            this.update_title(window, cx);
+            cx.notify();
+        })
+        .detach();
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         let settings = Self::new_settings(&workspace, window, cx);
         Self {
@@ -80,6 +81,17 @@ impl DiddyRoot {
             connections: None,
             core_generation,
             backdrop: cx.new(|cx| BackdropView::new(window, cx)),
+            window_title: crate::desktop::current_window_title(cx),
+        }
+    }
+
+    /// Sets the window title when the unread count, the room or space on
+    /// screen or "Dynamic Page Title" changed it.
+    fn update_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = crate::desktop::current_window_title(cx);
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
         }
     }
 

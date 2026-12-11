@@ -195,7 +195,7 @@ impl SettingsView {
             "Display",
             vec![
                 display,
-                kit::not_applied(cx, "Apart from Page Zoom, these options are"),
+                kit::not_applied(cx, "Monochrome Mode and Direct Messages in Spaces are"),
             ],
         ));
 
