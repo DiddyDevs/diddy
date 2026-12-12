@@ -18,6 +18,7 @@ use image::{AnimationDecoder as _, Frame};
 use crate::animation_model::{frame_at, played_delay};
 use crate::images::sniff_format;
 use crate::state::AppState;
+use crate::waiting::{self, Waiting};
 
 /// Moving pictures kept decoded at once; older ones are decoded again when
 /// they come back into view.
@@ -59,12 +60,20 @@ struct Animations {
     order: VecDeque<(MediaSourceRef, FetchFormat)>,
     /// The next render each view asked for, so it is asked for once.
     wakes: HashMap<EntityId, Instant>,
+    /// The views to redraw once a picture is decoded.
+    waiting: Waiting<(MediaSourceRef, FetchFormat)>,
 }
 
 impl Global for Animations {}
 
 /// The frames of the moving picture `source`, loading them on first use.
-pub fn moving(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Moving {
+/// `view` is redrawn once they are there (`None`: every window).
+pub fn moving(
+    source: &MediaSourceRef,
+    format: FetchFormat,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Moving {
     let key = (source.clone(), format);
     let animations = cx.default_global::<Animations>();
     match animations.entries.get(&key) {
@@ -76,11 +85,15 @@ pub fn moving(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Mov
             }
             return Moving::Ready(animation);
         }
-        Some(Entry::Loading) => return Moving::Loading,
+        Some(Entry::Loading) => {
+            animations.waiting.wait(key, view);
+            return Moving::Loading;
+        }
         Some(Entry::Still) => return Moving::Still,
         None => {}
     }
     animations.entries.insert(key.clone(), Entry::Loading);
+    animations.waiting.wait(key.clone(), view);
 
     let request = AppState::global(cx)
         .read(cx)
@@ -108,6 +121,7 @@ pub fn moving(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Mov
             };
             let animations = cx.default_global::<Animations>();
             let ready = matches!(entry, Entry::Ready(_));
+            let redraw = animations.waiting.arrived(&key);
             animations.entries.insert(key.clone(), entry);
             let mut evicted = Vec::new();
             if ready {
@@ -121,13 +135,20 @@ pub fn moving(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Mov
                     }
                 }
             }
-            // GPUI keeps uploaded pictures until told otherwise.
+            // GPUI keeps uploaded pictures until told otherwise. A view
+            // reused from the last frame may still paint a dropped one, so
+            // then every view is drawn again.
+            let dropped = !evicted.is_empty();
             for animation in evicted {
                 for frame in &animation.frames {
                     cx.drop_image(frame.clone(), None);
                 }
             }
-            cx.refresh_windows();
+            if dropped {
+                cx.refresh_windows();
+            } else {
+                waiting::redraw(redraw, cx);
+            }
         });
     })
     .detach();
