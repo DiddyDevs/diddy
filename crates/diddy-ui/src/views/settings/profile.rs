@@ -8,6 +8,8 @@
 //! right (above the editor on narrow pages), and a save bar at the bottom
 //! while something is unsaved. The rules are in `profile_editor_model`.
 
+mod badges;
+
 use std::sync::Arc;
 
 use crate::theme::img;
@@ -16,7 +18,7 @@ use diddy_core::profile_layout::{
     BigBanner, CardLayout, CardLayoutSettings, CardModule, CardTheme, move_module, ordered_modules,
     set_module_shown,
 };
-use diddy_core::{ImageUpload, UserProfile};
+use diddy_core::{ImageUpload, Presence, PresenceSettings, UserProfile};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, FontWeight, Hsla, Image, ImageSource, ObjectFit,
@@ -25,7 +27,9 @@ use gpui::{
 
 use super::kit::{self, Tone, button, disabled_button, fs};
 use super::{SHEET_INSET, SIDEBAR_WIDTH, SettingsView};
-use crate::components::{Avatar, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
+use crate::components::{
+    Avatar, Button, InputEvent, STATUS_OPTIONS, Spinner, TextInput, h_flex, icon, v_flex,
+};
 use crate::icons::Icon;
 use crate::images;
 use crate::name_style_model::resolve_name_style;
@@ -38,8 +42,8 @@ use crate::profile_editor_model::{
     unsaved_line,
 };
 use crate::profile_model::{
-    COLOR_PRESETS, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS, PROFILE_FILE_NAME, PictureEdit,
-    ProfileForm, StyleForm, export_profile, import_profile, name_color, parse_color,
+    COLOR_PRESETS, HeaderForm, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS, PROFILE_FILE_NAME,
+    PictureEdit, ProfileForm, StyleForm, export_profile, import_profile, name_color, parse_color,
     preview_profile, profile_update, toggle_badge,
 };
 use crate::theme::{ActiveTheme as _, Theme};
@@ -98,11 +102,21 @@ pub struct ProfileState {
     stored: Option<Result<Box<UserProfile>, SharedString>>,
     name: Entity<TextInput>,
     color: Entity<TextInput>,
+    header_from: Entity<TextInput>,
+    header_to: Entity<TextInput>,
+    header_angle: Entity<TextInput>,
+    accent: Entity<TextInput>,
+    initial_status: PresenceSettings,
+    presence: Presence,
+    status: Entity<TextInput>,
+    share_version: bool,
+    data_rooms: Vec<diddy_core::profile::ProfileDataRoom>,
     bio: Entity<TextInput>,
     pronouns: Entity<TextInput>,
     /// One per link, and an empty one to add another.
     links: Vec<Entity<TextInput>>,
     shown_badges: Vec<String>,
+    badges: badges::BadgeEditor,
     layout: CardLayoutSettings,
     /// Font, effect, weight, slant and the kind of fill; the gradient's
     /// colours and angle are the inputs below.
@@ -165,10 +179,20 @@ impl ProfileState {
             stored: None,
             name: input("Display name", window, cx),
             color: input("Automatic, or #rrggbb", window, cx),
+            header_from: input("#3a3f5c", window, cx),
+            header_to: input("#3a3f5c", window, cx),
+            header_angle: input("135", window, cx),
+            accent: input("#7aa2f7", window, cx),
+            initial_status: PresenceSettings::default(),
+            presence: Presence::Online,
+            status: input("Set a status message", window, cx),
+            share_version: false,
+            data_rooms: Vec::new(),
             bio: input("A few words about you", window, cx),
             pronouns: input("Pronouns", window, cx),
             links: Vec::new(),
             shown_badges: Vec::new(),
+            badges: badges::BadgeEditor::new(window, cx),
             layout: CardLayoutSettings::default(),
             style: StyleForm::default(),
             gradient_from: input("#7aa2f7", window, cx),
@@ -189,6 +213,7 @@ impl ProfileState {
     pub fn reset(&mut self) {
         self.stored = None;
         self.data_room = None;
+        self.data_rooms.clear();
         self.error = None;
         self.notice = None;
         self.avatar = Picture::Keep;
@@ -200,6 +225,13 @@ impl ProfileState {
         ProfileForm {
             name: value(&self.name),
             color: value(&self.color),
+            header: HeaderForm {
+                from: value(&self.header_from),
+                to: value(&self.header_to),
+                angle: value(&self.header_angle),
+                accent: value(&self.accent),
+            },
+            share_version: self.share_version,
             bio: value(&self.bio),
             pronouns: value(&self.pronouns),
             links: self.links.iter().map(value).collect(),
@@ -216,15 +248,24 @@ impl ProfileState {
         }
     }
 
+    fn edited_status(&self, cx: &App) -> Option<PresenceSettings> {
+        crate::profile_editor_model::edited_status(
+            &self.initial_status,
+            self.presence,
+            self.status.read(cx).value(),
+        )
+    }
+
     /// Whether there is something to save (or to correct first).
     fn is_dirty(&self, cx: &App) -> bool {
         let Some(Ok(stored)) = &self.stored else {
             return false;
         };
-        !matches!(
-            profile_update(stored, &self.form(cx), diddy_core::Presence::Online),
-            Ok(None)
-        )
+        self.edited_status(cx).is_some()
+            || !matches!(
+                profile_update(stored, &self.form(cx), diddy_core::Presence::Online),
+                Ok(None)
+            )
     }
 }
 
@@ -375,6 +416,9 @@ fn colour_input(cx: &App, input: Entity<TextInput>, fallback: Option<Hsla>) -> A
 impl SettingsView {
     /// Loads the profile for the editor. Unsaved changes stay.
     pub(super) fn refresh_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.profile.tab == EditorTab::About {
+            self.load_badges(cx);
+        }
         self.load_profile(false, window, cx);
     }
 
@@ -390,14 +434,15 @@ impl SettingsView {
                 .update(cx, |state, cx| state.request_profile(own, true, cx));
         }
         let profile = core.load_own_profile();
-        let data_room = core.profile_data_room();
+        let data_room = core.profile_data_rooms();
         cx.spawn_in(window, async move |this, cx| {
             let profile = profile.await;
             let data_room = data_room.await;
             this.update_in(cx, |this, window, cx| {
                 // `None`: unknown, e.g. signed out meanwhile.
-                if let Ok(room) = data_room {
-                    this.profile.data_room = Some(room.map(SharedString::from));
+                if let Ok(rooms) = data_room {
+                    this.profile.data_room = Some(rooms.first().map(|r| r.name.clone().into()));
+                    this.profile.data_rooms = rooms;
                 }
                 match profile {
                     Ok(profile) => {
@@ -431,6 +476,16 @@ impl SettingsView {
     ) {
         let form = ProfileForm::from_profile(&profile);
         self.fill_fields(form, window, cx);
+        let status = self.state.read(cx).own_presence.clone();
+        self.profile.presence = status.presence;
+        self.profile.status.update(cx, |input, cx| {
+            input.set_value(
+                status.status_message.clone().unwrap_or_default(),
+                window,
+                cx,
+            )
+        });
+        self.profile.initial_status = status;
         self.profile.avatar = Picture::Keep;
         self.profile.banner = Picture::Keep;
         self.profile.stored = Some(Ok(profile));
@@ -443,6 +498,10 @@ impl SettingsView {
         for (input, value) in [
             (&self.profile.name, form.name),
             (&self.profile.color, form.color),
+            (&self.profile.header_from, form.header.from),
+            (&self.profile.header_to, form.header.to),
+            (&self.profile.header_angle, form.header.angle),
+            (&self.profile.accent, form.header.accent),
             (&self.profile.bio, form.bio),
             (&self.profile.pronouns, form.pronouns),
         ] {
@@ -457,6 +516,7 @@ impl SettingsView {
                 row
             })
             .collect();
+        self.profile.share_version = form.share_version;
         self.profile.shown_badges = form.shown_badges;
         for (input, value) in [
             (&self.profile.gradient_from, form.style.from.clone()),
@@ -502,10 +562,11 @@ impl SettingsView {
             return;
         }
         let state = self.state.read(cx);
-        let presence = state.own_presence.presence;
+        let status = self.profile.edited_status(cx);
+        let presence = status.as_ref().unwrap_or(&state.own_presence).presence;
         let update = match profile_update(stored, &self.profile.form(cx), presence) {
-            Ok(Some(update)) => update,
-            Ok(None) => return,
+            Ok(None) if status.is_none() => return,
+            Ok(update) => update,
             Err(message) => {
                 self.profile.error = Some(message.into());
                 cx.notify();
@@ -513,8 +574,19 @@ impl SettingsView {
             }
         };
         // Name and picture are visible to everyone; the rest needs a room.
-        let has_extras = update.diddy.is_some();
-        let request = state.core().update_own_profile(update);
+        let has_extras = update.as_ref().is_some_and(|update| update.diddy.is_some());
+        let core = state.core().clone();
+        let request = async move {
+            let outcome = match update {
+                Some(update) => core.update_own_profile(update).await?,
+                None => diddy_core::SaveOutcome { shared_rooms: 0 },
+            };
+            if let Some(status) = status {
+                core.set_presence(status.presence, status.status_message)
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>(outcome)
+        };
         self.profile.saving = true;
         self.profile.error = None;
         self.profile.notice = None;
@@ -905,6 +977,8 @@ impl SettingsView {
             EditorTab::Card => self.card_cards(stored, compact, cx),
             EditorTab::Avatar => self.avatar_cards(stored, compact, cx),
             EditorTab::About => self.about_cards(stored, compact, cx),
+            EditorTab::Status => self.status_cards(compact, cx),
+            EditorTab::Privacy => self.privacy_cards(stored, compact, cx),
             EditorTab::Layout => self.layout_cards(compact, cx),
         }
     }
@@ -1498,7 +1572,110 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The Card tab: the banner.
+    fn status_cards(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let options =
+            h_flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(STATUS_OPTIONS.iter().enumerate().map(|(index, option)| {
+                    let presence = option.presence;
+                    let button = Button::new(("profile-status", index), option.label)
+                        .disabled(self.profile.saving);
+                    let button = if presence == self.profile.presence {
+                        button.primary()
+                    } else {
+                        button.soft()
+                    };
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.profile.presence = presence;
+                        this.profile.error = None;
+                        cx.notify();
+                    }))
+                }));
+        vec![panel(cx, compact)
+            .child(heading(cx, Icon::Smile, "Status", "Your availability and message appear beside your name where the server supports presence."))
+            .child(options)
+            .child(field_row(cx, "Status message", Some("Leave blank to clear."), kit::field(cx, self.profile.status.clone()).into_any_element(), compact))
+            .into_any_element()]
+    }
+
+    fn privacy_cards(
+        &self,
+        stored: &UserProfile,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let view = cx.weak_entity();
+        let rooms = &self.profile.data_rooms;
+        let data = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Server,
+                "Data room",
+                "Diddy writes your profile to account data and each of these shared rooms.",
+            ))
+            .when(rooms.is_empty(), |el| {
+                el.child(kit::hint(
+                    cx,
+                    if self.profile.data_room.is_none() {
+                        "Room information unavailable."
+                    } else {
+                        "No shared profile room."
+                    },
+                ))
+            })
+            .children(rooms.iter().map(|room| {
+                v_flex()
+                    .gap(px(4.))
+                    .child(div().truncate().child(room.name.clone()))
+                    .child(kit::hint(cx, room.id.clone()))
+                    .child(kit::hint(
+                        cx,
+                        crate::profile_editor_model::room_details(room.members, room.encrypted),
+                    ))
+            }));
+        let visibility = panel(cx, compact)
+            .child(heading(cx, Icon::ShieldLock, "What others see", "Your Matrix display name and avatar are public. Members of a shared data room can read the card, badges and styles shown in the preview."))
+            .child(kit::switch_row(cx, "profile-share-version", "Show my Diddy version", Some("Include your client version on your profile card."), self.profile.share_version, move |checked, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.profile.share_version = checked;
+                    cx.notify();
+                }).ok();
+            }));
+        let diagnostics = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Terminal,
+                "Diagnostics",
+                "Details of your saved profile and its shared rooms.",
+            ))
+            .child(kit::hint(cx, stored.user_id.clone()))
+            .child(kit::hint(
+                cx,
+                format!(
+                    "{} · {} bytes",
+                    diddy_core::profile::PROFILE_EVENT,
+                    stored
+                        .diddy
+                        .as_ref()
+                        .map_or(0, |d| d.to_json().to_string().len())
+                ),
+            ))
+            .child(h_flex().child(button(
+                cx,
+                "profile-reload-rooms",
+                "Refresh",
+                Tone::Secondary,
+                cx.listener(|this, _, window, cx| this.refresh_profile(window, cx)),
+            )));
+        vec![
+            data.into_any_element(),
+            visibility.into_any_element(),
+            diagnostics.into_any_element(),
+        ]
+    }
+
+    /// The Card tab: the header, accent and banner.
     fn card_cards(
         &self,
         stored: &UserProfile,
@@ -1564,7 +1741,43 @@ impl SettingsView {
                 }),
             )
         });
+        let header = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Flag,
+                "Header & accent",
+                "Header colours appear when there is no banner. Leave a field blank to reset it.",
+            ))
+            .child(field_row(
+                cx,
+                "Header start",
+                None,
+                colour_input(cx, self.profile.header_from.clone(), None),
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                "Header end",
+                None,
+                colour_input(cx, self.profile.header_to.clone(), None),
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                "Direction",
+                Some("0 to 360 degrees"),
+                kit::field(cx, self.profile.header_angle.clone()).into_any_element(),
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                "Accent colour",
+                None,
+                colour_input(cx, self.profile.accent.clone(), Some(theme.primary)),
+                compact,
+            ));
         vec![
+            header.into_any_element(),
             panel(cx, compact)
                 .child(heading(
                     cx,
@@ -1790,6 +2003,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
+        cards.push(self.badge_editor(&stored.user_id, compact, cx));
         cards
     }
 
@@ -1808,8 +2022,12 @@ impl SettingsView {
             .profile(&stored.user_id)
             .map(|profile| profile.badges.clone())
             .unwrap_or_default();
-        let presence = state.own_presence.presence;
-        let status = state.own_presence.status_message.clone();
+        let draft = self
+            .profile
+            .edited_status(cx)
+            .unwrap_or_else(|| state.own_presence.clone());
+        let presence = draft.presence;
+        let status = draft.status_message;
         let preview = preview_profile(&base, &self.profile.form(cx));
         let name = preview.name().to_owned();
         let target = self.profile.preview;
@@ -1858,8 +2076,18 @@ impl SettingsView {
                     .max_w_full()
                     .overflow_hidden()
                     .rounded_lg()
-                    .border_1()
-                    .border_color(look.border)
+                    .map(|el| {
+                        match preview
+                            .diddy
+                            .as_ref()
+                            .and_then(|d| d.card.as_ref())
+                            .and_then(|c| c.accent.as_deref())
+                            .and_then(parse_color)
+                        {
+                            Some(accent) => el.border_2().border_color(accent),
+                            None => el.border_1().border_color(look.border),
+                        }
+                    })
                     .bg(surface)
                     .text_color(look.foreground)
                     .child(card),
@@ -1885,7 +2113,13 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let rows = tab_rows(compact);
+        let rows = tab_rows(
+            compact
+                || self
+                    .profile
+                    .page_layout
+                    .is_some_and(|mode| mode.two_columns),
+        );
         let per_row = rows.first().map_or(0, Vec::len);
         v_flex()
             .w_full()
@@ -1938,6 +2172,9 @@ impl SettingsView {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.profile.tab = tab;
+                                if tab == EditorTab::About {
+                                    this.load_badges(cx);
+                                }
                                 if let Some(target) = preview_target_for_tab(tab) {
                                     this.profile.preview = target;
                                 }
@@ -2069,7 +2306,11 @@ impl SettingsView {
         let compact = mode.compact;
         let pad = if compact { 16. } else { 24. };
 
-        let changed = changed_tabs(&stored, &self.profile.form(cx));
+        let changed = changed_tabs(
+            &stored,
+            &self.profile.form(cx),
+            self.profile.edited_status(cx).is_some(),
+        );
         let bar = !changed.is_empty() || self.profile.saving;
 
         let mut editor = Vec::new();

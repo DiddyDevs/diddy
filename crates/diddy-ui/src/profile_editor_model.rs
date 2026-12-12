@@ -16,16 +16,20 @@ pub enum EditorTab {
     Card,
     Avatar,
     About,
+    Status,
     Layout,
+    Privacy,
 }
 
 impl EditorTab {
-    pub const ALL: [EditorTab; 5] = [
+    pub const ALL: [EditorTab; 7] = [
         EditorTab::Identity,
         EditorTab::Card,
         EditorTab::Avatar,
         EditorTab::About,
+        EditorTab::Status,
         EditorTab::Layout,
+        EditorTab::Privacy,
     ];
 
     /// The word on the tab strip.
@@ -35,7 +39,9 @@ impl EditorTab {
             EditorTab::Card => "Card",
             EditorTab::Avatar => "Avatar",
             EditorTab::About => "About",
+            EditorTab::Status => "Status",
             EditorTab::Layout => "Layout",
+            EditorTab::Privacy => "Privacy",
         }
     }
 
@@ -48,7 +54,13 @@ impl EditorTab {
                 base.color.clone_from(&form.color);
                 base.style = form.style.clone();
             }
-            EditorTab::Card => base.banner = form.banner.clone(),
+            EditorTab::Card => {
+                base.banner = form.banner.clone();
+                base.header = form.header.clone();
+            }
+            // Matrix presence is saved separately.
+            EditorTab::Status => {}
+            EditorTab::Privacy => base.share_version = form.share_version,
             EditorTab::Avatar => base.avatar = form.avatar.clone(),
             EditorTab::About => {
                 base.bio.clone_from(&form.bio);
@@ -65,15 +77,55 @@ impl EditorTab {
 /// space after it, an emptied colour that was empty) is no change. A field
 /// that cannot be saved as typed counts as a change, so the tab with the
 /// mistake is marked.
-pub fn changed_tabs(stored: &UserProfile, form: &ProfileForm) -> Vec<EditorTab> {
+pub fn changed_tabs(
+    stored: &UserProfile,
+    form: &ProfileForm,
+    status_changed: bool,
+) -> Vec<EditorTab> {
     EditorTab::ALL
         .into_iter()
         .filter(|tab| {
+            if *tab == EditorTab::Status {
+                return status_changed;
+            }
             let mut only = ProfileForm::from_profile(stored);
             tab.take(&mut only, form);
             !matches!(profile_update(stored, &only, Presence::Online), Ok(None))
         })
         .collect()
+}
+
+/// Only send a presence update when the user edited it. Empty text clears
+/// the Matrix status message.
+pub fn edited_status(
+    initial: &diddy_core::PresenceSettings,
+    choice: Presence,
+    message: &str,
+) -> Option<diddy_core::PresenceSettings> {
+    let message = message.trim();
+    if choice == initial.presence
+        && message == initial.status_message.as_deref().unwrap_or_default().trim()
+    {
+        return None;
+    }
+    Some(diddy_core::PresenceSettings {
+        presence: choice,
+        status_message: (!message.is_empty()).then(|| message.to_owned()),
+    })
+}
+
+pub fn room_details(members: u64, encrypted: Option<bool>) -> String {
+    let count = if members == 1 {
+        "1 member".to_owned()
+    } else {
+        format!("{members} members")
+    };
+    let mode = match encrypted {
+        Some(true) => "Encrypted messages",
+        Some(false) => "Unencrypted state or messages",
+        None => "Encryption unknown",
+    };
+    format!("{count} · {mode}")
 }
 
 /// The save bar's line: which tabs hold unsaved changes.
@@ -111,7 +163,9 @@ impl PreviewTarget {
 /// user picked. Only the card shows the banner, bio and links as edited.
 pub fn preview_target_for_tab(tab: EditorTab) -> Option<PreviewTarget> {
     match tab {
-        EditorTab::Card | EditorTab::About => Some(PreviewTarget::Card),
+        EditorTab::Card | EditorTab::About | EditorTab::Status | EditorTab::Privacy => {
+            Some(PreviewTarget::Card)
+        }
         _ => None,
     }
 }
@@ -296,14 +350,17 @@ mod tests {
     fn an_untouched_form_changes_no_tab() {
         let stored = stored();
         let form = ProfileForm::from_profile(&stored);
-        assert!(changed_tabs(&stored, &form).is_empty());
+        assert!(changed_tabs(&stored, &form, false).is_empty());
+        assert_eq!(changed_tabs(&stored, &form, true), [EditorTab::Status]);
     }
 
     #[test]
     fn each_field_marks_its_own_tab() {
         let stored = stored();
         type Change = fn(&mut ProfileForm);
-        let cases: [(Change, EditorTab); 9] = [
+        let cases: [(Change, EditorTab); 11] = [
+            (|f| f.header.accent = "#7aa2f7".into(), EditorTab::Card),
+            (|f| f.share_version = true, EditorTab::Privacy),
             (|f| f.name = "Alicia".into(), EditorTab::Identity),
             (|f| f.pronouns = "she/her".into(), EditorTab::Identity),
             (|f| f.color = "#e5517c".into(), EditorTab::Identity),
@@ -328,7 +385,7 @@ mod tests {
         for (change, tab) in cases {
             let mut form = ProfileForm::from_profile(&stored);
             change(&mut form);
-            assert_eq!(changed_tabs(&stored, &form), vec![tab], "{tab:?}");
+            assert_eq!(changed_tabs(&stored, &form, false), vec![tab], "{tab:?}");
         }
     }
 
@@ -341,7 +398,7 @@ mod tests {
         form.bio = " Hello ".into();
         // Removing a banner that is not there.
         form.banner = PictureEdit::Remove;
-        assert!(changed_tabs(&stored, &form).is_empty());
+        assert!(changed_tabs(&stored, &form, false).is_empty());
     }
 
     #[test]
@@ -351,7 +408,7 @@ mod tests {
         form.color = "red".into();
         form.links = vec!["not a link".into()];
         assert_eq!(
-            changed_tabs(&stored, &form),
+            changed_tabs(&stored, &form, false),
             vec![EditorTab::Identity, EditorTab::About]
         );
     }
@@ -501,8 +558,29 @@ mod tests {
     fn the_tabs_wrap_into_rows_of_three_when_compact() {
         assert_eq!(tab_rows(false), vec![EditorTab::ALL.to_vec()]);
         let rows = tab_rows(true);
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].len(), 3);
         assert_eq!(rows.concat(), EditorTab::ALL.to_vec());
+    }
+
+    #[test]
+    fn status_edits_ignore_padding_and_can_clear_the_message() {
+        let initial = diddy_core::PresenceSettings {
+            presence: Presence::Idle,
+            status_message: Some("away".into()),
+        };
+        assert_eq!(edited_status(&initial, Presence::Idle, " away "), None);
+        let cleared = edited_status(&initial, Presence::DoNotDisturb, " ").unwrap();
+        assert_eq!(cleared.presence, Presence::DoNotDisturb);
+        assert_eq!(cleared.status_message, None);
+    }
+
+    #[test]
+    fn data_room_details_do_not_guess_encryption() {
+        assert_eq!(room_details(1, None), "1 member · Encryption unknown");
+        assert_eq!(
+            room_details(2, Some(true)),
+            "2 members · Encrypted messages"
+        );
     }
 }

@@ -112,6 +112,56 @@ pub enum PictureEdit {
     Replace(ImageUpload),
 }
 
+/// Keep the unsaved header colours separate from the banner and its crop.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeaderForm {
+    pub from: String,
+    pub to: String,
+    pub angle: String,
+    pub accent: String,
+}
+
+impl HeaderForm {
+    fn from_profile(profile: Option<&DiddyProfile>) -> Self {
+        let Some(card) = profile.and_then(|p| p.card.as_ref()) else {
+            return Self::default();
+        };
+        Self {
+            from: card.from.clone().unwrap_or_default(),
+            to: card.to.clone().unwrap_or_default(),
+            angle: card.angle.map(format_angle).unwrap_or_default(),
+            accent: card.accent.clone().unwrap_or_default(),
+        }
+    }
+
+    fn apply(&self, profile: &mut DiddyProfile) -> Result<(), String> {
+        let colour = |text: &str| {
+            (!text.trim().is_empty())
+                .then(|| safe_color(text).ok_or("Enter a header or accent colour like #7aa2f7."))
+                .transpose()
+        };
+        let angle = self.angle.trim();
+        let angle = if angle.is_empty() {
+            None
+        } else {
+            Some(
+                angle
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| (0. ..=360.).contains(n))
+                    .ok_or("Enter a header angle between 0 and 360.")?,
+            )
+        };
+        let mut card = profile.card.clone().unwrap_or_default();
+        card.from = colour(&self.from)?;
+        card.to = colour(&self.to)?;
+        card.angle = angle;
+        card.accent = colour(&self.accent)?;
+        profile.card = (card != Default::default()).then_some(card);
+        Ok(())
+    }
+}
+
 /// The fields of the profile editor.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileForm {
@@ -129,6 +179,8 @@ pub struct ProfileForm {
     pub style: StyleForm,
     pub avatar: PictureEdit,
     pub banner: PictureEdit,
+    pub header: HeaderForm,
+    pub share_version: bool,
 }
 
 /// The name effects in the previous client's order and words.
@@ -279,6 +331,8 @@ impl ProfileForm {
             style: StyleForm::from_profile(profile),
             avatar: PictureEdit::Keep,
             banner: PictureEdit::Keep,
+            header: HeaderForm::from_profile(diddy),
+            share_version: diddy.is_some_and(|p| p.client_version.is_some()),
         }
     }
 }
@@ -323,6 +377,14 @@ pub fn profile_update(
 
     let before = stored.diddy.clone().unwrap_or_default();
     let mut diddy = before.clone();
+    if form.header != initial.header {
+        form.header.apply(&mut diddy)?;
+    }
+    if form.share_version != initial.share_version {
+        diddy.client_version = form
+            .share_version
+            .then(|| env!("CARGO_PKG_VERSION").to_owned());
+    }
     if form.style != initial.style {
         form.style.apply(&mut diddy)?;
     }
@@ -390,6 +452,10 @@ pub fn preview_profile(stored: &UserProfile, form: &ProfileForm) -> UserProfile 
     let mut diddy = profile.diddy.take().unwrap_or_default();
     let initial = ProfileForm::from_profile(stored);
     // A half-typed gradient or angle is left out until it is valid.
+    let _ = form.header.apply(&mut diddy);
+    diddy.client_version = form
+        .share_version
+        .then(|| env!("CARGO_PKG_VERSION").to_owned());
     if form.style != initial.style {
         let mut styled = diddy.clone();
         if form.style.apply(&mut styled).is_ok() {
@@ -495,6 +561,7 @@ impl ProfileForm {
     /// leaves out is emptied, as the previous client replaces its whole
     /// draft; the display name and the pictures stay.
     pub fn apply_import(&mut self, profile: &DiddyProfile) {
+        self.header = HeaderForm::from_profile(Some(profile));
         self.color = profile.name_color().unwrap_or_default().to_owned();
         self.bio = one_line(profile.bio.as_deref().unwrap_or_default());
         self.pronouns = profile
@@ -517,6 +584,7 @@ impl ProfileForm {
     /// Whether there is nothing left for "Reset to default" to clear.
     pub fn is_default(&self) -> bool {
         self.color.trim().is_empty()
+            && self.header == HeaderForm::default()
             && self.bio.trim().is_empty()
             && self.pronouns.trim().is_empty()
             && filled(&self.links).is_empty()
@@ -1187,5 +1255,51 @@ mod tests {
         form.reset_customisation();
         assert_eq!(form.layout, CardLayoutSettings::default());
         assert!(form.is_default());
+    }
+
+    #[test]
+    fn header_edits_preserve_the_banner_and_reject_bad_input() {
+        let mut stored = with_color("#e5517c");
+        stored
+            .diddy
+            .as_mut()
+            .unwrap()
+            .set_banner(Some("mxc://example.org/banner"));
+        let mut form = ProfileForm::from_profile(&stored);
+        form.header.from = "#abc".into();
+        form.header.to = "#001122".into();
+        form.header.angle = "42".into();
+        form.header.accent = "#ff12ff".into();
+        let saved = update_of(&stored, &form).diddy.unwrap().card.unwrap();
+        assert_eq!(saved.accent.as_deref(), Some("#ff12ff"));
+        assert_eq!(saved.angle, Some(42.));
+        assert_eq!(
+            saved.banner_mxc.as_deref(),
+            Some("mxc://example.org/banner")
+        );
+        assert_eq!(
+            preview_profile(&stored, &form).diddy.unwrap().card,
+            Some(saved)
+        );
+        form.header.angle = "361".into();
+        assert!(profile_update(&stored, &form, Presence::Online).is_err());
+        form.header.angle.clear();
+        form.header.accent = "bad".into();
+        assert!(profile_update(&stored, &form, Presence::Online).is_err());
+    }
+
+    #[test]
+    fn version_sharing_is_opt_in_and_can_be_revoked() {
+        let mut stored = UserProfile::default();
+        let mut form = ProfileForm::from_profile(&stored);
+        assert!(!form.share_version);
+        form.share_version = true;
+        stored.diddy = update_of(&stored, &form).diddy;
+        assert!(stored.diddy.as_ref().unwrap().client_version.is_some());
+        form.share_version = false;
+        assert_eq!(
+            update_of(&stored, &form).diddy.unwrap().client_version,
+            None
+        );
     }
 }
