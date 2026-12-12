@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use crate::theme::img;
-use diddy_core::profile::{MAX_BIO_CHARS, MAX_LINKS, OPTIONS_ROOM_NAME, TOPIC_TAG};
+use diddy_core::profile::{MAX_LINKS, MAX_SHOWN_BADGES, OPTIONS_ROOM_NAME, TOPIC_TAG};
 use diddy_core::profile_layout::{
     BigBanner, CardLayout, CardLayoutSettings, CardModule, CardTheme, move_module, ordered_modules,
     set_module_shown,
@@ -32,9 +32,9 @@ use crate::name_style_model::resolve_name_style;
 use crate::onboarding_profile_model::NAME_FONTS;
 use crate::profile_card_model::{CARD_WIDTH, LARGE_CARD_WIDTH};
 use crate::profile_editor_model::{
-    COLUMN_GAP, ColourField, EditorLayout, EditorTab, PREVIEW_COLUMN, PreviewTarget, changed_tabs,
-    colour_fields, preview_target_for_layout_change, preview_target_for_tab, sticky_editor_layout,
-    tab_rows,
+    COLUMN_GAP, ColourField, EditorLayout, EditorTab, PREVIEW_COLUMN, PreviewTarget, badge_summary,
+    bio_count, changed_tabs, colour_fields, link_removable, preview_target_for_layout_change,
+    preview_target_for_tab, sticky_editor_layout, tab_rows,
 };
 use crate::profile_model::{
     COLOR_PRESETS, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS, PROFILE_FILE_NAME, PictureEdit,
@@ -481,6 +481,17 @@ impl SettingsView {
         self.profile.layout = form.layout;
     }
 
+    /// Drops a link row; an empty one follows if another link fits.
+    fn remove_link_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.profile.links.len() {
+            self.profile.links.remove(index);
+        }
+        self.profile.error = None;
+        self.profile.notice = None;
+        self.add_link_row(window, cx);
+        cx.notify();
+    }
+
     /// Keeps one empty row under the links, as long as another one fits.
     fn add_link_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let full = self.profile.links.len() >= MAX_LINKS;
@@ -901,9 +912,9 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let body = match self.profile.tab {
             EditorTab::Identity => return self.identity_cards(stored, compact, window, cx),
-            EditorTab::Card => self.card_tab(stored, cx),
-            EditorTab::Avatar => self.avatar_tab(stored, cx),
-            EditorTab::About => self.about_tab(stored, cx),
+            EditorTab::Card => return self.card_cards(stored, compact, cx),
+            EditorTab::Avatar => return self.avatar_cards(stored, compact, cx),
+            EditorTab::About => return self.about_cards(stored, compact, cx),
             EditorTab::Layout => self.layout_tab(cx),
         };
         let (title, description) = tab_heading(self.profile.tab);
@@ -1469,7 +1480,13 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn card_tab(&self, stored: &UserProfile, cx: &mut Context<Self>) -> AnyElement {
+    /// The Card tab: the banner.
+    fn card_cards(
+        &self,
+        stored: &UserProfile,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let current = stored.diddy.as_ref().and_then(|d| d.banner_mxc());
         let picture = match &self.profile.banner {
@@ -1496,6 +1513,7 @@ impl SettingsView {
                 .rounded(px(12.))
                 .border_1()
                 .border_color(theme.border)
+                .text_size(fs(13.))
                 .text_color(theme.muted_foreground)
                 .child(if has_banner {
                     "Loading banner…"
@@ -1507,7 +1525,11 @@ impl SettingsView {
         let choose = button(
             cx,
             "pick-banner",
-            "Choose picture…",
+            if has_banner {
+                "Change picture…"
+            } else {
+                "Choose picture…"
+            },
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.pick_picture(Slot::Banner, cx)),
         );
@@ -1519,18 +1541,36 @@ impl SettingsView {
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| {
                     this.profile.banner = Picture::Remove;
+                    this.profile.error = None;
                     cx.notify();
                 }),
             )
         });
-        v_flex()
-            .gap(px(12.))
-            .child(banner)
-            .child(h_flex().gap(px(8.)).child(choose).children(remove))
-            .into_any_element()
+        vec![
+            panel(cx, compact)
+                .child(heading(
+                    cx,
+                    Icon::Photo,
+                    "Banner",
+                    "The picture across the top of your profile card.",
+                ))
+                .child(banner)
+                .child(h_flex().gap(px(8.)).child(choose).children(remove))
+                .child(kit::hint(
+                    cx,
+                    "A wide picture works best; it is cropped to fit. Up to 8 MB.",
+                ))
+                .into_any_element(),
+        ]
     }
 
-    fn avatar_tab(&self, stored: &UserProfile, cx: &mut Context<Self>) -> AnyElement {
+    /// The Avatar tab: the profile picture.
+    fn avatar_cards(
+        &self,
+        stored: &UserProfile,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let avatar = match &self.profile.avatar {
             Picture::Replace(picked) => img(ImageSource::from(picked.preview.clone()))
                 .size(px(96.))
@@ -1556,7 +1596,11 @@ impl SettingsView {
         let choose = button(
             cx,
             "pick-avatar",
-            "Choose picture…",
+            if has_avatar {
+                "Change picture…"
+            } else {
+                "Choose picture…"
+            },
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.pick_picture(Slot::Avatar, cx)),
         );
@@ -1568,50 +1612,106 @@ impl SettingsView {
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| {
                     this.profile.avatar = Picture::Remove;
+                    this.profile.error = None;
                     cx.notify();
                 }),
             )
         });
-        h_flex()
-            .gap(px(16.))
-            .child(avatar)
-            .child(choose)
-            .children(remove)
-            .into_any_element()
+        vec![
+            panel(cx, compact)
+                .child(heading(
+                    cx,
+                    Icon::User,
+                    "Profile picture",
+                    "Shown next to your name everywhere, also in other Matrix apps.",
+                ))
+                .child(
+                    h_flex()
+                        .gap(px(16.))
+                        .child(avatar)
+                        .child(
+                            v_flex()
+                                .gap(px(8.))
+                                .child(h_flex().gap(px(8.)).child(choose).children(remove))
+                                .child(kit::hint(
+                                    cx,
+                                    "A square picture works best. Up to 8 MB; animated GIFs keep moving.",
+                                )),
+                        ),
+                )
+                .into_any_element(),
+        ]
     }
 
-    fn about_tab(&self, stored: &UserProfile, cx: &mut Context<Self>) -> AnyElement {
+    /// The About tab: bio, links and the badges shown first.
+    fn about_cards(
+        &self,
+        stored: &UserProfile,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
-        let bio_chars = self.profile.bio.read(cx).value().trim().chars().count();
-        let bio = labelled(
-            cx,
-            "Bio",
-            v_flex()
-                .gap(px(4.))
-                .child(kit::field(cx, self.profile.bio.clone()))
-                .child(
+        let (count, over) = bio_count(self.profile.bio.read(cx).value());
+        let bio = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Message,
+                "Bio",
+                "A few words on your card, under your name.",
+            ))
+            .child(kit::field(cx, self.profile.bio.clone()))
+            .child(
+                h_flex().justify_end().child(
                     div()
                         .text_size(fs(12.))
-                        .text_color(if bio_chars > MAX_BIO_CHARS {
+                        .text_color(if over {
                             theme.danger
                         } else {
                             theme.muted_foreground
                         })
-                        .child(format!("{bio_chars}/{MAX_BIO_CHARS}")),
-                )
-                .into_any_element(),
-        );
+                        .child(count),
+                ),
+            )
+            .into_any_element();
+
         let rows: Vec<AnyElement> = self
             .profile
             .links
             .iter()
-            .map(|row| kit::field(cx, row.clone()))
+            .enumerate()
+            .map(|(ix, row)| {
+                let removable = link_removable(row.read(cx).value());
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(kit::field(cx, row.clone())))
+                    .child(if removable {
+                        kit::icon_square(cx, ElementId::named_usize("remove-link", ix), Icon::Cross)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_link_row(ix, window, cx);
+                            }))
+                            .into_any_element()
+                    } else {
+                        // Keeps the fields aligned.
+                        div().flex_none().size(px(32.)).into_any_element()
+                    })
+                    .into_any_element()
+            })
             .collect();
-        let links = labelled(
-            cx,
-            "Links",
-            v_flex().gap(px(6.)).children(rows).into_any_element(),
-        );
+        let links = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Link,
+                "Links",
+                "Websites and accounts on your card. GitHub, YouTube and others get their icon.",
+            ))
+            .child(v_flex().gap(px(8.)).children(rows))
+            .child(kit::hint(
+                cx,
+                format!("Up to {MAX_LINKS} https addresses. Type in the empty row to add one."),
+            ))
+            .into_any_element();
+
         let badges = self
             .state
             .read(cx)
@@ -1630,6 +1730,9 @@ impl SettingsView {
                 let id = badge.id;
                 div()
                     .id(ElementId::named_usize("badge-toggle", ix))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
                     .px(px(10.))
                     .py(px(4.))
                     .rounded_full()
@@ -1638,33 +1741,38 @@ impl SettingsView {
                     .when(shown, |el| el.bg(theme.primary_container))
                     .text_size(fs(12.))
                     .cursor_pointer()
+                    .hover(|el| el.bg(theme.ghost_hover))
+                    .when(shown, |el| el.child(icon(Icon::Check, px(12.))))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !toggle_badge(&mut this.profile.shown_badges, &id) {
-                            this.profile.error = Some("At most four badges can be shown.".into());
+                        if toggle_badge(&mut this.profile.shown_badges, &id) {
+                            this.profile.error = None;
+                        } else {
+                            this.profile.error = Some(
+                                format!("At most {MAX_SHOWN_BADGES} badges can be shown first.")
+                                    .into(),
+                            );
                         }
                         cx.notify();
                     }))
                     .into_any_element()
             })
             .collect();
-        let badges = (!chips.is_empty()).then(|| {
-            labelled(
-                cx,
-                "Badges shown first",
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .children(chips)
+        let mut cards = vec![bio, links];
+        if !chips.is_empty() {
+            cards.push(
+                panel(cx, compact)
+                    .child(heading(
+                        cx,
+                        Icon::Star,
+                        "Badges",
+                        &badge_summary(self.profile.shown_badges.len()),
+                    ))
+                    .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
                     .into_any_element(),
-            )
-        });
-        v_flex()
-            .gap(px(12.))
-            .child(bio)
-            .child(links)
-            .children(badges)
-            .into_any_element()
+            );
+        }
+        cards
     }
 
     /// The preview card: the profile with the unsaved changes, as the popover
@@ -2018,11 +2126,8 @@ impl SettingsView {
 /// The title and the line under it of a tab's card.
 fn tab_heading(tab: EditorTab) -> (&'static str, &'static str) {
     match tab {
-        // Drawn in its own cards.
-        EditorTab::Identity => ("Display name", "How your name looks to others."),
-        EditorTab::Card => ("Card", "The banner of your profile card."),
-        EditorTab::Avatar => ("Avatar", "The picture others see."),
-        EditorTab::About => ("About", "What you want to say about yourself."),
+        // Drawn in their own cards.
+        EditorTab::Identity | EditorTab::Card | EditorTab::Avatar | EditorTab::About => ("", ""),
         EditorTab::Layout => (
             "Layout variants",
             "How your profile card is shown to others. The preview shows it right away.",
