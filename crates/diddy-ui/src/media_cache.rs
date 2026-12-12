@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
-use gpui::{App, AppContext as _, Global, Image, RenderImage};
+use gpui::{App, AppContext as _, Global, Image, ImageFormat, ImageSource, RenderImage};
 use image::{Frame, RgbaImage};
 
 use crate::images::sniff_format;
@@ -44,9 +44,27 @@ pub enum PlayState {
     Failed(String),
 }
 
+/// A picture that may move: what GPUI decodes itself, or the frames of an
+/// animated PNG, which it would show still.
+enum Moving {
+    Loading,
+    Ready(ImageSource),
+    /// Not retried this session.
+    Failed,
+}
+
+/// What the background decoding of a moving picture found.
+enum Decoded {
+    Frames(Vec<Frame>),
+    Bytes(ImageFormat, Vec<u8>),
+    Unknown,
+}
+
 #[derive(Default)]
 struct MediaUi {
     images: HashMap<(MediaSourceRef, FetchFormat), Entry>,
+    /// Few and small (nameplates), so kept for the session.
+    moving: HashMap<MediaSourceRef, Moving>,
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
     saves: HashMap<MediaSourceRef, SaveState>,
     plays: HashMap<MediaSourceRef, PlayState>,
@@ -102,6 +120,63 @@ pub fn image(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Opti
     })
     .detach();
     None
+}
+
+/// The whole file of a picture that may move, or `None` while it loads or
+/// if it failed. GIF and WebP play as GPUI decodes them; an animated PNG is
+/// split into its frames here (`crate::apng`) so it plays too.
+pub fn moving_image(source: &MediaSourceRef, cx: &mut App) -> Option<ImageSource> {
+    let ui = cx.default_global::<MediaUi>();
+    match ui.moving.get(source) {
+        Some(Moving::Ready(image)) => return Some(image.clone()),
+        Some(Moving::Loading | Moving::Failed) => return None,
+        None => {}
+    }
+    ui.moving.insert(source.clone(), Moving::Loading);
+
+    let request = AppState::global(cx)
+        .read(cx)
+        .core()
+        .fetch_media_source(source.clone(), FetchFormat::File);
+    let source = source.clone();
+    cx.spawn(async move |cx| {
+        let decoded = match request.await {
+            Ok(bytes) => {
+                cx.background_spawn(async move { decode_moving(&bytes) })
+                    .await
+            }
+            Err(err) => {
+                tracing::debug!("loading {} failed: {err:#}", source.uri());
+                Decoded::Unknown
+            }
+        };
+        let entry = match decoded {
+            Decoded::Frames(frames) => {
+                Moving::Ready(ImageSource::Render(Arc::new(RenderImage::new(frames))))
+            }
+            Decoded::Bytes(format, bytes) => Moving::Ready(ImageSource::Image(Arc::new(
+                Image::from_bytes(format, bytes),
+            ))),
+            Decoded::Unknown => Moving::Failed,
+        };
+        cx.update(|cx| {
+            cx.default_global::<MediaUi>().moving.insert(source, entry);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+    None
+}
+
+fn decode_moving(bytes: &[u8]) -> Decoded {
+    match sniff_format(bytes) {
+        Some(ImageFormat::Png) => match crate::apng::frames(bytes, crate::apng::MAX_FRAME_BYTES) {
+            Some(frames) => Decoded::Frames(frames),
+            None => Decoded::Bytes(ImageFormat::Png, bytes.to_vec()),
+        },
+        Some(format) => Decoded::Bytes(format, bytes.to_vec()),
+        None => Decoded::Unknown,
+    }
 }
 
 /// Whether loading the picture failed for good, e.g. because it is an SVG.
