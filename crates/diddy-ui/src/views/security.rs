@@ -1718,6 +1718,7 @@ mod tests {
                 has_user_signing: true,
             },
             other_sessions: false,
+            requestable_sessions: 0,
         };
         let rows = status_rows(&status, &good, &bad, &neutral);
         assert!(rows.iter().all(|row| row.2 == good));

@@ -20,6 +20,54 @@ pub struct VerifyOption {
     pub hint: &'static str,
 }
 
+/// The way through another session. Sessions that skipped their own
+/// verification are offered too: they cannot sign this one, but they can
+/// answer, and which of them is verified is not always known yet.
+fn other_device_option(status: &EncryptionStatus) -> VerifyOption {
+    if !status.has_identity {
+        return VerifyOption {
+            enabled: false,
+            hint: if status.can_set_up_recovery() {
+                "Set up recovery before verifying another device."
+            } else {
+                "Your account has no signing identity to verify against yet."
+            },
+        };
+    }
+    if status.other_sessions {
+        return VerifyOption {
+            enabled: true,
+            hint: "Compare emojis with a session that is already verified, such as Element on \
+                   your phone.",
+        };
+    }
+    if status.requestable_sessions > 0 {
+        return VerifyOption {
+            enabled: true,
+            hint: "Ask your other sessions and compare emojis. None of them is verified yet, \
+                   so this only works if one of them can sign this session. Otherwise use \
+                   your recovery key.",
+        };
+    }
+    VerifyOption {
+        enabled: false,
+        hint: match status.recovery {
+            _ if status.can_set_up_recovery() => {
+                "No other session of your account was found. Set up recovery to get a \
+                 recovery key."
+            }
+            RecoveryStatus::Disabled => {
+                "No other session of your account was found and recovery is not set up. Sign \
+                 in on a verified session and refresh."
+            }
+            _ => {
+                "No other session of your account was found. Sign in on another device and \
+                 refresh, or use your recovery key."
+            }
+        },
+    }
+}
+
 /// The ways to verify this session, given what the account has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifyOptions {
@@ -31,27 +79,7 @@ pub struct VerifyOptions {
 }
 
 pub fn verify_options(status: &EncryptionStatus) -> VerifyOptions {
-    let other_device = if status.has_identity && status.other_sessions {
-        VerifyOption {
-            enabled: true,
-            hint: "Compare emojis with a session that is already verified, such as Element on \
-                   your phone.",
-        }
-    } else if status.recovery == RecoveryStatus::Disabled {
-        VerifyOption {
-            enabled: false,
-            hint: if status.can_set_up_recovery() {
-                "Set up recovery before verifying another device."
-            } else {
-                "No other verified session was found. Open a verified session and refresh. Two unverified sessions cannot verify each other."
-            },
-        }
-    } else {
-        VerifyOption {
-            enabled: false,
-            hint: "No other verified session was found. Two unverified sessions cannot verify each other. Unlock a session with your recovery key, then refresh.",
-        }
-    };
+    let other_device = other_device_option(status);
     let setup = status.can_set_up_recovery();
     let recovery_key = if setup {
         VerifyOption {
@@ -94,6 +122,7 @@ mod tests {
             has_identity: true,
             recovery: RecoveryStatus::Incomplete,
             other_sessions: true,
+            requestable_sessions: 1,
             ..Default::default()
         }
     }
@@ -128,15 +157,11 @@ mod tests {
 
         let mut status = unverified();
         status.other_sessions = false;
+        status.requestable_sessions = 0;
         status.recovery = RecoveryStatus::Disabled;
         let options = verify_options(&status);
         assert!(!options.other_device.enabled);
-        assert!(
-            options
-                .other_device
-                .hint
-                .contains("No other verified session")
-        );
+        assert!(options.other_device.hint.contains("No other session"));
         assert!(!options.recovery_key.enabled);
         assert!(options.recovery_key.hint.contains("not set up"));
 
@@ -150,6 +175,44 @@ mod tests {
         let fresh = verify_options(&status);
         assert!(fresh.setup && fresh.recovery_key.enabled);
         assert!(!fresh.other_device.enabled);
+    }
+
+    #[test]
+    fn unsigned_sessions_are_still_offered_a_request() {
+        let mut status = unverified();
+        status.other_sessions = false;
+        let option = verify_options(&status).other_device;
+        assert!(option.enabled);
+        assert!(option.hint.contains("None of them is verified"));
+        assert!(option.hint.contains("recovery key"));
+    }
+
+    #[test]
+    fn without_any_session_the_sheet_points_at_recovery() {
+        let mut status = unverified();
+        status.other_sessions = false;
+        status.requestable_sessions = 0;
+        let option = verify_options(&status).other_device;
+        assert!(!option.enabled);
+        assert!(option.hint.contains("use your recovery key"));
+        // Recovery can still be created from this session.
+        status.recovery = RecoveryStatus::Disabled;
+        status.cross_signing = diddy_core::CrossSigningStatus {
+            has_master: true,
+            has_self_signing: true,
+            has_user_signing: true,
+        };
+        let option = verify_options(&status).other_device;
+        assert!(!option.enabled);
+        assert!(option.hint.contains("Set up recovery"));
+        // Disabled and not settable here: nothing to point at but a session.
+        status.cross_signing = Default::default();
+        assert!(
+            verify_options(&status)
+                .other_device
+                .hint
+                .contains("not set up")
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt as _;
 use matrix_sdk::Client;
 use matrix_sdk::encryption::CrossSigningResetAuthType;
+use matrix_sdk::encryption::identities::Device;
 use matrix_sdk::encryption::recovery::{RecoveryError, RecoveryState};
 use matrix_sdk::encryption::secret_storage::SecretStorageError;
 use matrix_sdk::encryption::verification::{
@@ -29,8 +30,9 @@ use tracing::{debug, warn};
 
 use crate::encryption::{
     CrossSigningStatus, DeviceVerification, EncryptionStatus, LogoutCheck, PasswordRequired,
-    QrImage, RecoveryStatus, VerificationFlow, VerificationStage, cancelled_stage, describe_device,
-    emoji_entries, format_recovery_key, is_request_fresh, recovery_input,
+    QrImage, RecoveryStatus, VerificationFlow, VerificationStage, can_receive_request,
+    cancelled_stage, describe_device, emoji_entries, format_recovery_key, is_request_fresh,
+    recovery_input, withdrawn_if_unanswered,
 };
 use crate::events::CoreEvent;
 use crate::service::{Core, CoreFuture};
@@ -165,30 +167,87 @@ impl Core {
         })
     }
 
-    /// Asks this account's other sessions to verify this one.
+    /// Asks this account's other sessions to verify this one. When none of
+    /// them is signed by the account's identity, matrix-sdk would send the
+    /// request nowhere, so it goes to every session that can answer.
     pub fn request_own_verification(&self) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
             let user_id = client.user_id().context("not logged in")?.to_owned();
             let encryption = client.encryption();
-            let identity = encryption
-                .request_user_identity(&user_id)
-                .await?;
+            let identity = encryption.request_user_identity(&user_id).await?;
             core.refresh_encryption();
-            let identity = identity
-                .context(
-                    "This account has no cross-signing identity yet. Set up recovery first.",
-                )?;
-            if !encryption.has_devices_to_verify_against().await? {
-                bail!("No verified session is available. Use your recovery key or try again from a verified device.");
+            let identity = identity.context(
+                "This account has no cross-signing identity yet. Set up recovery first.",
+            )?;
+            if encryption.has_devices_to_verify_against().await? {
+                let request = identity
+                    .request_verification_with_methods(our_methods())
+                    .await?;
+                core.track_request(request);
+                return Ok(());
             }
-            let request = identity
-                .request_verification_with_methods(our_methods())
-                .await?;
-            core.track_request(request);
+            let devices = requestable_devices(&client).await?;
+            if devices.is_empty() {
+                bail!(
+                    "No other session of your account was found. Use your recovery key, or set \
+                     up recovery if you have none."
+                );
+            }
+            let mut requests = Vec::new();
+            for device in devices {
+                match device
+                    .request_verification_with_methods(our_methods())
+                    .await
+                {
+                    Ok(request) => requests.push(request),
+                    Err(err) => warn!(
+                        device = device.device_id().as_str(),
+                        "could not send a verification request: {err:#}"
+                    ),
+                }
+            }
+            if requests.is_empty() {
+                bail!("The request could not be sent to your other sessions. Try again.");
+            }
+            for request in &requests {
+                core.track_request(request.clone());
+            }
+            if requests.len() > 1 {
+                core.spawn(core.clone().withdraw_siblings(requests));
+            }
             Ok(())
         })
+    }
+
+    /// One request went to several sessions as separate flows. Once one of
+    /// them answers, withdraw the rest so they stop asking.
+    async fn withdraw_siblings(self, requests: Vec<VerificationRequest>) {
+        let mut changes =
+            futures_util::stream::select_all(requests.iter().enumerate().map(
+                |(index, request)| Box::pin(request.changes().map(move |state| (index, state))),
+            ));
+        while let Some((answered, state)) = changes.next().await {
+            if !matches!(
+                state,
+                VerificationRequestState::Ready { .. }
+                    | VerificationRequestState::Transitioned { .. }
+                    | VerificationRequestState::Done
+            ) {
+                continue;
+            }
+            for (index, request) in requests.iter().enumerate() {
+                if index != answered
+                    && !request.is_done()
+                    && !request.is_cancelled()
+                    && let Err(err) = request.cancel().await
+                {
+                    debug!("could not withdraw a sibling request: {err:#}");
+                }
+            }
+            return;
+        }
     }
 
     /// From a trusted session, invite a specific unsigned session. An
@@ -209,11 +268,7 @@ impl Core {
                 .get_device(user, target)
                 .await?
                 .context("This device has no encryption keys. Open Diddy on it and refresh.")?;
-            if Some(target) == client.device_id()
-                || device.is_blacklisted()
-                || device.is_dehydrated()
-                || device.curve25519_key().is_none()
-            {
+            if !device_can_receive_request(&client, &device) {
                 bail!("This device cannot receive verification requests.");
             }
             let request = device
@@ -425,6 +480,7 @@ impl Core {
                     other_device_data.display_name(),
                     other_device_data.device_id().as_str(),
                 ));
+                meta.unanswered = true;
                 self.emit_flow(meta, VerificationStage::Incoming);
             }
             VerificationRequestState::Ready {
@@ -432,6 +488,7 @@ impl Core {
                 our_methods,
                 other_device_data,
             } => {
+                meta.unanswered = false;
                 meta.other_device = Some(describe_device(
                     other_device_data.display_name(),
                     other_device_data.device_id().as_str(),
@@ -482,7 +539,12 @@ impl Core {
                 return true;
             }
             VerificationRequestState::Cancelled(info) => {
-                self.emit_flow(meta, cancelled_stage(&info));
+                let stage = withdrawn_if_unanswered(
+                    cancelled_stage(&info),
+                    meta.is_self_verification,
+                    meta.unanswered,
+                );
+                self.emit_flow(meta, stage);
                 return true;
             }
         }
@@ -723,6 +785,8 @@ struct FlowMeta {
     is_self_verification: bool,
     we_started: bool,
     emoji_available: bool,
+    /// Asked by the other side and not accepted yet.
+    unanswered: bool,
 }
 
 impl FlowMeta {
@@ -734,12 +798,32 @@ impl FlowMeta {
             is_self_verification: request.is_self_verification(),
             we_started: request.we_started(),
             emoji_available: false,
+            unanswered: false,
         }
     }
 }
 
 fn now_ms() -> u64 {
     u64::from(MilliSecondsSinceUnixEpoch::now().get())
+}
+
+fn device_can_receive_request(client: &Client, device: &Device) -> bool {
+    can_receive_request(
+        Some(device.device_id()) == client.device_id(),
+        device.is_blacklisted(),
+        device.is_dehydrated(),
+        device.curve25519_key().is_some(),
+    )
+}
+
+/// The other sessions of this account that can be sent a verification request.
+async fn requestable_devices(client: &Client) -> Result<Vec<Device>> {
+    let user = client.user_id().context("not logged in")?;
+    let devices = client.encryption().get_user_devices(user).await?;
+    Ok(devices
+        .devices()
+        .filter(|device| device_can_receive_request(client, device))
+        .collect())
 }
 
 async fn status_snapshot(client: &Client) -> EncryptionStatus {
@@ -761,6 +845,13 @@ async fn status_snapshot(client: &Client) -> EncryptionStatus {
             .await
             .unwrap_or(false);
     // The device check above may run the initial key query.
+    let requestable_sessions = if device == DeviceVerification::Unverified {
+        requestable_devices(client)
+            .await
+            .map_or(0, |devices| devices.len())
+    } else {
+        0
+    };
     let has_identity = match client.user_id() {
         Some(user_id) => matches!(encryption.get_user_identity(user_id).await, Ok(Some(_))),
         None => false,
@@ -772,6 +863,7 @@ async fn status_snapshot(client: &Client) -> EncryptionStatus {
         backup: encryption.backups().state().into(),
         has_identity,
         other_sessions,
+        requestable_sessions,
     }
 }
 

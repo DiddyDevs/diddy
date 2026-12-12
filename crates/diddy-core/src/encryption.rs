@@ -124,8 +124,13 @@ pub struct EncryptionStatus {
     pub backup: BackupStatus,
     /// The account has a cross-signing identity (this session may lack its keys).
     pub has_identity: bool,
-    /// Another session could verify this one.
+    /// Another session could verify this one: it is signed by the account's
+    /// identity.
     pub other_sessions: bool,
+    /// Other sessions of the account that can receive a verification request,
+    /// signed or not. A session that skipped verification is not signed, yet
+    /// it can still answer; see [`can_receive_request`].
+    pub requestable_sessions: usize,
 }
 
 impl EncryptionStatus {
@@ -147,6 +152,40 @@ impl EncryptionStatus {
     pub fn can_set_up_recovery(&self) -> bool {
         self.recovery == RecoveryStatus::Disabled
             && (!self.has_identity || self.cross_signing.is_complete())
+    }
+}
+
+/// Whether a session of our own account can be sent a verification request.
+/// Being signed by the account's identity is deliberately not required: a
+/// session that skipped verification at login is unsigned but still answers.
+pub fn can_receive_request(
+    is_this_session: bool,
+    blacklisted: bool,
+    dehydrated: bool,
+    has_olm_key: bool,
+) -> bool {
+    !is_this_session && !blacklisted && !dehydrated && has_olm_key
+}
+
+/// A request that its sender withdrew before this side answered it (the
+/// sender asked several sessions and another one took it) needs no dialog.
+/// Cancelled after being answered, it still says why.
+pub fn withdrawn_if_unanswered(
+    stage: VerificationStage,
+    own_session: bool,
+    unanswered: bool,
+) -> VerificationStage {
+    match stage {
+        VerificationStage::Cancelled {
+            reason,
+            by_us: false,
+            kind: CancelKind::User,
+        } if own_session && unanswered => VerificationStage::Cancelled {
+            reason,
+            by_us: false,
+            kind: CancelKind::AcceptedElsewhere,
+        },
+        other => other,
     }
 }
 
@@ -427,6 +466,47 @@ mod tests {
         assert!(status.can_verify_another_device());
         status.device = DeviceVerification::Unverified;
         assert!(!status.can_verify_another_device());
+    }
+
+    #[test]
+    fn unsigned_sessions_still_receive_requests() {
+        assert!(can_receive_request(false, false, false, true));
+        assert!(!can_receive_request(true, false, false, true));
+        assert!(!can_receive_request(false, true, false, true));
+        assert!(!can_receive_request(false, false, true, true));
+        // No Olm key: the to-device message could not be encrypted.
+        assert!(!can_receive_request(false, false, false, false));
+    }
+
+    fn cancelled_user(by_us: bool, kind: CancelKind) -> VerificationStage {
+        VerificationStage::Cancelled {
+            reason: "x".into(),
+            by_us,
+            kind,
+        }
+    }
+
+    #[test]
+    fn a_withdrawn_unanswered_request_ends_quietly() {
+        let withdrawn =
+            withdrawn_if_unanswered(cancelled_user(false, CancelKind::User), true, true);
+        assert!(withdrawn.is_quiet_end());
+        // Already answered: the user is told.
+        let answered =
+            withdrawn_if_unanswered(cancelled_user(false, CancelKind::User), true, false);
+        assert!(!answered.is_quiet_end());
+        // Another user withdrawing is not ours to hide.
+        let other_user =
+            withdrawn_if_unanswered(cancelled_user(false, CancelKind::User), false, true);
+        assert!(!other_user.is_quiet_end());
+        // Timeouts and mismatches stay visible.
+        let mismatch =
+            withdrawn_if_unanswered(cancelled_user(false, CancelKind::Mismatch), true, true);
+        assert!(!mismatch.is_quiet_end());
+        assert_eq!(
+            withdrawn_if_unanswered(VerificationStage::Done, true, true),
+            VerificationStage::Done
+        );
     }
 
     #[test]
