@@ -6,6 +6,8 @@
 //! `/messages` request per options room (type + sender), which covers state
 //! events, message mode and, through the SDK's decryption, encrypted rooms.
 
+mod badges;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -284,6 +286,26 @@ impl Core {
         Box::pin(async move { saved.await.map(|_| ()) })
     }
 
+    /// The same rooms used for writes, including message-mode rooms.
+    pub fn profile_data_rooms(&self) -> CoreFuture<Vec<profile::ProfileDataRoom>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            Ok(options_rooms(&client, &core.inner.profiles.light_rooms())
+                .into_iter()
+                .map(|room| {
+                    let encryption = room.encryption_state();
+                    profile::ProfileDataRoom {
+                        id: room.room_id().to_string(),
+                        name: room.name().unwrap_or_else(|| room.room_id().to_string()),
+                        encrypted: (!encryption.is_unknown()).then(|| encryption.is_encrypted()),
+                        members: room.joined_members_count(),
+                    }
+                })
+                .collect())
+        })
+    }
+
     /// The name of the room that carries profile cards, badges and name
     /// styles to other people; `None` while the user is in none.
     pub fn profile_data_room(&self) -> CoreFuture<Option<String>> {
@@ -531,7 +553,10 @@ impl Core {
         let Some(mut diddy) = diddy else {
             return Ok(SaveOutcome { shared_rooms: 0 });
         };
-        diddy.stamp_version(env!("CARGO_PKG_VERSION"));
+        // Preserve the owner's opt-out even when mirroring a status change.
+        if diddy.client_version.is_some() {
+            diddy.stamp_version(env!("CARGO_PKG_VERSION"));
+        }
         let content = diddy.to_json();
         let size = serde_json::to_string(&content)?.len() + KEY_FIELD.len() + own.len() + 8;
         if size > MAX_CONTENT_CHARS {
@@ -757,6 +782,16 @@ async fn sender_is_joined(room: &Room, sender: &str, seen: &mut HashMap<String, 
 /// allowed, otherwise as a hidden message carrying `app.diddy.key` (which is
 /// end-to-end encrypted in encrypted rooms).
 async fn write_to_room(client: &Client, room: &Room, own: &str, content: &Value) -> Result<()> {
+    write_options_event(client, room, PROFILE_EVENT, own, content).await
+}
+
+async fn write_options_event(
+    client: &Client,
+    room: &Room,
+    event_type: &str,
+    key: &str,
+    content: &Value,
+) -> Result<()> {
     let encrypted = room
         .latest_encryption_state()
         .await
@@ -764,7 +799,7 @@ async fn write_to_room(client: &Client, room: &Room, own: &str, content: &Value)
         .unwrap_or(true);
     if !encrypted && has_marker(client, room).await {
         match room
-            .send_state_event_raw(PROFILE_EVENT, own, content.clone())
+            .send_state_event_raw(event_type, key, content.clone())
             .await
         {
             Ok(_) => return Ok(()),
@@ -777,9 +812,9 @@ async fn write_to_room(client: &Client, room: &Room, own: &str, content: &Value)
     }
     let mut message = content.clone();
     if let Some(map) = message.as_object_mut() {
-        map.insert(KEY_FIELD.into(), json!(own));
+        map.insert(KEY_FIELD.into(), json!(key));
     }
-    room.send_raw(PROFILE_EVENT, message).await?;
+    room.send_raw(event_type, message).await?;
     Ok(())
 }
 

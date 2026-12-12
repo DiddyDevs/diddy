@@ -48,6 +48,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 blurhash = "0.2"
 mime = "0.3"
 mime_guess = "2"
+# Read profile decoration packs in memory. Only stored and deflated entries are needed.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -6,6 +6,9 @@
 //! only preset ids from the fixed lists survive, media must be `mxc://` and
 //! numbers are clamped.
 
+mod pack;
+pub use pack::{Decorations, Slot};
+
 use serde_json::{Map, Value};
 
 use crate::profile::{DiddyProfile, ImagePos, safe_color, safe_mxc};
@@ -210,7 +213,8 @@ pub const DEFAULT_FRAME_INNER_WIDTH: f64 = 1200.;
 
 /// Size of a frame, in the units of its pictures: the card is `inner_width`
 /// wide, the frame sticks out over its edges by the overflows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FrameGeometry {
     pub inner_width: f64,
     pub overflow_top: f64,
@@ -267,7 +271,8 @@ impl FramePreset {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum FrameOrder {
     #[default]
     Front,
@@ -276,7 +281,8 @@ pub enum FrameOrder {
 
 /// Which card edge a frame picture hangs on; `Fill` stretches it over the
 /// card and its overhangs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum FrameAnchor {
     Top,
     Bottom,
@@ -285,7 +291,8 @@ pub enum FrameAnchor {
     Fill,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FrameLayer {
     pub mxc: String,
     pub order: FrameOrder,
@@ -512,13 +519,15 @@ impl EffectPreset {
 
 /// One uploaded layer of an effect: an animated picture in the reference
 /// box, with its own timing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EffectLayer {
     pub mxc: String,
     /// Ms after the card opened until the layer first shows.
     pub start: f64,
     /// Ms one play lasts; 0: the picture loops by itself.
     pub duration: f64,
+    #[serde(rename = "loop")]
     pub looping: bool,
     pub loop_delay: f64,
     pub x: f64,

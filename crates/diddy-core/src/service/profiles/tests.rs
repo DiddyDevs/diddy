@@ -97,6 +97,43 @@ fn a_profile_written_for_somebody_else_is_ignored() {
 }
 
 #[test]
+fn badge_definitions_and_awards_fall_back_to_messages_together() {
+    use crate::profile::badges::{BadgeEdit, prepare};
+    let server = MockServer::start(RoomKind {
+        forbid_state: true,
+        ..RoomKind::default()
+    });
+    let plan = prepare(
+        BadgeEdit::Create {
+            name: "Wave".into(),
+            emoji: "🌊".into(),
+            color: String::new(),
+        },
+        ME,
+        1000,
+        1,
+    )
+    .unwrap();
+    let key = plan.key.clone();
+    let id = plan.id.clone();
+    run(&server, async move |client| {
+        let room = options_rooms(&client, &[]).remove(0);
+        badges::write_badge(&client, &room, &plan).await.unwrap();
+    });
+    assert_eq!(
+        server.writes(),
+        [
+            format!("PUT state/{BADGE_DEF_EVENT}/{id}"),
+            format!("PUT send/{BADGE_DEF_EVENT}"),
+            format!("PUT state/{BADGE_AWARD_EVENT}/{key}"),
+            format!("PUT send/{BADGE_AWARD_EVENT}"),
+        ]
+    );
+    assert_eq!(server.sent()[KEY_FIELD], key);
+    assert_eq!(server.sent()["by"], ME);
+}
+
+#[test]
 fn an_unencrypted_marked_room_gets_a_state_event() {
     let server = MockServer::start(RoomKind::default());
     write(&server);

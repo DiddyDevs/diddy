@@ -149,6 +149,8 @@ pub const INDEX: [Entry; 11] = [
             "Card",
             "Avatar",
             "About",
+            "Badge library",
+            "Create badge",
             "Share your profile with others",
         ],
     },

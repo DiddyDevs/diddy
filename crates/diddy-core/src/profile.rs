@@ -54,7 +54,9 @@
 //! `{"by": "<giver>", "at": <ms>}`; an empty `{}` from the giver or recipient
 //! removes it. Custom ids are `c.<ownerTag>.<time><rand>`, where `ownerTag` is
 //! the cyrb53 hash of the creator's user id, and only that creator may define
-//! them. Badges are read-only in this client.
+//! them. The editor uses the same trust checks as profile cards.
+
+pub mod badges;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -932,6 +934,15 @@ pub enum AvatarUpdate {
     Remove,
 }
 
+/// One joined room where Diddy publishes profile cards.
+#[derive(Clone, Debug)]
+pub struct ProfileDataRoom {
+    pub id: String,
+    pub name: String,
+    pub encrypted: Option<bool>,
+    pub members: u64,
+}
+
 /// What the edit view saves. `None` leaves a part as it is.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileUpdate {
@@ -1073,7 +1084,7 @@ pub fn newest_profile_of(user_id: &str, candidates: &[Candidate]) -> Option<Stor
 // ---------------------------------------------------------------------------
 
 /// `(id, name, emoji, colour)` of the badges that ship with Diddy.
-pub const GLOBAL_BADGES: [(&str, &str, &str, &str); 40] = [
+pub const GLOBAL_BADGES: [(&str, &str, &str, &str); 41] = [
     ("g.star", "Star", "⭐", "#F0C060"),
     ("g.heart", "Heart", "💖", "#E5517C"),
     ("g.fire", "On fire", "🔥", "#F08A3C"),
@@ -1114,6 +1125,7 @@ pub const GLOBAL_BADGES: [(&str, &str, &str, &str); 40] = [
     ("g.matrix", "Matrix", "🟩", "#2FBF71"),
     ("g.linux", "Linux", "🐧", "#E8E8E8"),
     ("g.apple", "Apple", "🍎", "#E5604D"),
+    ("g.opensource", "Open source", "🔓", "#6FCF97"),
 ];
 
 /// A built-in badge by id.
@@ -1357,13 +1369,17 @@ fn custom_badge(id: &str, rooms: &[RoomBadges]) -> Option<Badge> {
         .flatten()
         .cloned()
         .collect();
-    let chosen = pick_definition(id, &all, |c| {
+    let chosen = trusted_definition(id, &all)?;
+    sanitize_badge_def(&chosen.content, id)
+}
+
+fn trusted_definition<'a>(id: &str, all: &'a [Candidate]) -> Option<&'a Candidate> {
+    pick_definition(id, all, |c| {
         sanitize_badge_def(&c.content, id).is_some()
             && c.content
                 .get("createdBy")
                 .is_none_or(|by| by.as_str() == Some(c.sender.as_str()))
-    })?;
-    sanitize_badge_def(&chosen.content, id)
+    })
 }
 
 // ---------------------------------------------------------------------------
