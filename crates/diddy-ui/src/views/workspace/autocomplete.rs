@@ -190,8 +190,8 @@ pub(super) struct Menu {
 }
 
 /// Prefix matches first, then other matches, in the original order within each.
+/// `query` is lowercase already: it is the same for every haystack.
 fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
-    let query = query.to_lowercase();
     if query.is_empty() {
         return Some(1);
     }
@@ -199,9 +199,9 @@ fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
         .iter()
         .filter_map(|text| {
             let text = text.to_lowercase();
-            if text.starts_with(&query) {
+            if text.starts_with(query) {
                 Some(0)
-            } else if text.contains(&query) {
+            } else if text.contains(query) {
                 Some(1)
             } else {
                 None
@@ -213,6 +213,17 @@ fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
 fn ranked<T>(mut items: Vec<(u8, T)>) -> Vec<T> {
     items.sort_by_key(|(rank, _)| *rank);
     items.into_iter().map(|(_, item)| item).collect()
+}
+
+/// The `max` best of `matches` by rank, in their order within a rank: the
+/// first `max` of what [`ranked`] would give, picked before a candidate is
+/// built for any of them. A big room has thousands of members that match a
+/// bare `@`, and the menu shows 30.
+fn best<T>(matches: impl Iterator<Item = (u8, T)>, max: usize) -> Vec<(u8, T)> {
+    let mut matches: Vec<_> = matches.collect();
+    matches.sort_by_key(|(rank, _)| *rank);
+    matches.truncate(max);
+    matches
 }
 
 impl Workspace {
@@ -311,14 +322,15 @@ impl Workspace {
                         },
                     ));
                 }
-                for member in members
+                let typed = query.text.to_lowercase();
+                let matches = members
                     .iter()
                     .filter(|member| member.membership == diddy_core::Membership::Joined)
-                {
+                    .filter_map(|member| {
+                        rank(&[member.name(), &member.user_id], &typed).map(|rank| (rank, member))
+                    });
+                for (rank, member) in best(matches, MAX_ITEMS) {
                     let name = member.name().to_owned();
-                    let Some(rank) = rank(&[&name, &member.user_id], &query.text) else {
-                        continue;
-                    };
                     let label = format!("@{name}");
                     items.push((
                         rank,
@@ -340,10 +352,13 @@ impl Workspace {
                 }
             }
             Trigger::Room => {
-                for room in state.rooms.iter().filter(|room| !room.is_direct) {
-                    let Some(rank) = rank(&[room.title()], &query.text) else {
-                        continue;
-                    };
+                let typed = query.text.to_lowercase();
+                let matches = state
+                    .rooms
+                    .iter()
+                    .filter(|room| !room.is_direct)
+                    .filter_map(|room| rank(&[room.title()], &typed).map(|rank| (rank, room)));
+                for (rank, room) in best(matches, MAX_ITEMS) {
                     let label = format!("#{}", room.title());
                     items.push((
                         rank,
@@ -396,8 +411,9 @@ impl Workspace {
                 return self.bot_candidates(query, cx);
             }
             Trigger::Command => {
+                let typed = query.text.to_lowercase();
                 for command in &COMMANDS {
-                    let Some(rank) = rank(&[command.name], &query.text) else {
+                    let Some(rank) = rank(&[command.name], &typed) else {
                         continue;
                     };
                     items.push((
@@ -779,5 +795,31 @@ mod tests {
         assert_eq!(rank(&["Malice"], "al"), Some(1));
         assert_eq!(rank(&["Bob"], "al"), None);
         assert_eq!(rank(&["Bob"], ""), Some(1));
+    }
+
+    #[test]
+    fn best_keeps_what_sorting_everything_keeps() {
+        let ranks = [1u8, 0, 1, 1, 0, 1, 0, 1, 1, 0];
+        let all: Vec<(u8, usize)> = ranks.iter().copied().zip(0..).collect();
+        for max in [0, 1, 3, 4, 7, 10, 30] {
+            let mut expected = ranked(all.clone());
+            expected.truncate(max);
+            let picked: Vec<usize> = best(all.iter().copied(), max)
+                .into_iter()
+                .map(|(_, index)| index)
+                .collect();
+            assert_eq!(picked, expected, "max {max}");
+        }
+        // A leading entry of rank 0 (`@room`) with the members' best after
+        // it gives the same menu as ranking it among all members.
+        let mut with_room = vec![(0u8, usize::MAX)];
+        with_room.extend(best(all.iter().copied(), 3));
+        let mut everything = vec![(0u8, usize::MAX)];
+        everything.extend(all.iter().copied());
+        let mut expected = ranked(everything);
+        expected.truncate(3);
+        let mut menu = ranked(with_room);
+        menu.truncate(3);
+        assert_eq!(menu, expected);
     }
 }

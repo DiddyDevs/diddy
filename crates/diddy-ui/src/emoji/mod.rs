@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use emojis::{Emoji, Group, SkinTone};
@@ -44,40 +45,9 @@ pub fn search_with_skin_tone(query: &str, limit: usize, tone: SkinTone) -> Vec<E
     }
 
     let mut hits = Vec::new();
-    for emoji in emojis::iter() {
-        let aliases: Vec<_> = emoji.shortcodes().collect();
-        let score = aliases
-            .iter()
-            .filter_map(|code| {
-                let code = code.to_lowercase();
-                if code == query {
-                    Some(0)
-                } else if code.starts_with(&query) {
-                    Some(1)
-                } else {
-                    None
-                }
-            })
-            .min()
-            .or_else(|| {
-                let name = emoji.name().to_lowercase();
-                if name
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|word| word.starts_with(&query))
-                {
-                    Some(2)
-                } else if name.contains(&query)
-                    || aliases
-                        .iter()
-                        .any(|code| code.to_lowercase().contains(&query))
-                {
-                    Some(3)
-                } else {
-                    None
-                }
-            });
-        if let Some(score) = score
-            && let Some(hit) = match_for(emoji, tone, score)
+    for entry in index() {
+        if let Some(score) = entry.score(&query)
+            && let Some(hit) = match_for(entry.emoji, tone, score)
         {
             hits.push(hit);
         }
@@ -85,6 +55,61 @@ pub fn search_with_skin_tone(query: &str, limit: usize, tone: SkinTone) -> Vec<E
     hits.sort_by_key(|hit| hit.score);
     hits.truncate(limit);
     hits
+}
+
+/// An emoji with its shortcodes and name in lowercase. Search runs on every
+/// keystroke after `:` and in the picker, so the lowercasing is done once.
+struct Indexed {
+    emoji: &'static Emoji,
+    codes: Vec<String>,
+    name: String,
+}
+
+impl Indexed {
+    /// How well `query` (lowercase) matches: 0 exact shortcode, 1 shortcode
+    /// prefix, 2 name word prefix, 3 substring of the name or a shortcode.
+    fn score(&self, query: &str) -> Option<u8> {
+        self.codes
+            .iter()
+            .filter_map(|code| {
+                if code == query {
+                    Some(0)
+                } else if code.starts_with(query) {
+                    Some(1)
+                } else {
+                    None
+                }
+            })
+            .min()
+            .or_else(|| {
+                if self
+                    .name
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word.starts_with(query))
+                {
+                    Some(2)
+                } else if self.name.contains(query)
+                    || self.codes.iter().any(|code| code.contains(query))
+                {
+                    Some(3)
+                } else {
+                    None
+                }
+            })
+    }
+}
+
+fn index() -> &'static [Indexed] {
+    static INDEX: OnceLock<Vec<Indexed>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        emojis::iter()
+            .map(|emoji| Indexed {
+                emoji,
+                codes: emoji.shortcodes().map(str::to_lowercase).collect(),
+                name: emoji.name().to_lowercase(),
+            })
+            .collect()
+    })
 }
 
 fn match_for(emoji: &'static Emoji, tone: SkinTone, score: u8) -> Option<EmojiMatch> {
@@ -312,6 +337,49 @@ mod tests {
         );
         assert_eq!(hits.first().map(|hit| hit.score), Some(0));
         assert!(hits.windows(2).all(|pair| pair[0].score <= pair[1].score));
+    }
+
+    #[test]
+    fn the_index_scores_like_lowercasing_each_time() {
+        // The score the search gave before the index, lowercasing every
+        // emoji's shortcodes and name on each call.
+        fn uncached(emoji: &Emoji, query: &str) -> Option<u8> {
+            let codes: Vec<String> = emoji.shortcodes().map(str::to_lowercase).collect();
+            let name = emoji.name().to_lowercase();
+            codes
+                .iter()
+                .filter_map(|code| {
+                    if code == query {
+                        Some(0)
+                    } else if code.starts_with(query) {
+                        Some(1)
+                    } else {
+                        None
+                    }
+                })
+                .min()
+                .or_else(|| {
+                    if name
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|word| word.starts_with(query))
+                    {
+                        Some(2)
+                    } else if name.contains(query) || codes.iter().any(|code| code.contains(query))
+                    {
+                        Some(3)
+                    } else {
+                        None
+                    }
+                })
+        }
+        assert_eq!(index().len(), emojis::iter().count());
+        for query in [
+            "sm", "smile", "thumb", "rocket", "flag", "united", "x", "face",
+        ] {
+            for entry in index() {
+                assert_eq!(entry.score(query), uncached(entry.emoji, query), "{query}");
+            }
+        }
     }
 
     #[test]
