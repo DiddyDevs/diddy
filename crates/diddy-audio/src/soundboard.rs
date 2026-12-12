@@ -30,6 +30,10 @@ pub struct Clip {
     /// for own files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub myinstants: Option<String>,
+    /// The key that plays the clip in a call, as the settings store keys
+    /// (`ctrl+alt+1`). Kept on this device only: keyboards differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
     format: Format,
 }
 
@@ -225,6 +229,7 @@ impl Soundboard {
             volume: 100,
             duration_ms: Some(pcm.duration_ms()),
             myinstants: None,
+            hotkey: None,
             format,
         };
         let _lock = self.lock()?;
@@ -257,6 +262,7 @@ impl Soundboard {
             volume: 100,
             duration_ms: Some(download.pcm.duration_ms()),
             myinstants: Some(source.to_owned()),
+            hotkey: None,
             format: download.format,
         };
         self.store(clips, clip, &download.bytes).map(Added::New)
@@ -291,6 +297,11 @@ impl Soundboard {
 
     pub fn set_volume(&self, id: ClipId, volume: u8) -> Result<()> {
         self.update(id, |clip| clip.volume = volume.min(100))
+    }
+
+    /// Sets or clears the key that plays the clip.
+    pub fn set_hotkey(&self, id: ClipId, hotkey: Option<String>) -> Result<()> {
+        self.update(id, |clip| clip.hotkey = hotkey)
     }
 
     /// Remembers where a clip came from on MyInstants.
@@ -446,9 +457,13 @@ mod tests {
         soundboard.set_volume(clip.id, 255).unwrap();
         assert_eq!(soundboard.list().unwrap()[0].volume, 100);
         soundboard.set_volume(clip.id, 42).unwrap();
+        soundboard
+            .set_hotkey(clip.id, Some("ctrl+alt+1".into()))
+            .unwrap();
         clip.name = "Doorbell".into();
         clip.emoji = Some("🔔".into());
         clip.volume = 42;
+        clip.hotkey = Some("ctrl+alt+1".into());
 
         let reopened = Soundboard::new(dir.path());
         assert_eq!(reopened.list().unwrap(), [clip.clone()]);

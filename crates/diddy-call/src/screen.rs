@@ -4,6 +4,12 @@
 //!
 //! The capturer is polled on its own thread; each frame is converted to I420
 //! and pushed into the published track.
+//!
+//! On Wayland the capturer asks xdg-desktop-portal for a screen over GDBus,
+//! whose replies arrive only while a GLib main loop runs. Diddy has none of its
+//! own, so libwebrtc runs one for the capturer (livekit's `glib-main-loop`
+//! feature); without it the portal's picker never appeared and sharing did
+//! nothing.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,6 +118,9 @@ fn to_i420(data: &[u8], width: u32, height: u32, stride: u32) -> Option<VideoFra
 pub struct ScreenCapture {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// Fires when capturing failed for good: the portal's picker was
+    /// cancelled or refused, or the screen went away.
+    failed: tokio::sync::oneshot::Receiver<()>,
 }
 
 impl ScreenCapture {
@@ -124,14 +133,16 @@ impl ScreenCapture {
     ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let (failed_tx, failed) = tokio::sync::oneshot::channel();
         let thread_stop = stop.clone();
         let thread = std::thread::Builder::new()
             .name("diddy-screen-capture".into())
-            .spawn(move || capture_loop(track, source, thread_stop, ready_tx))
+            .spawn(move || capture_loop(track, source, thread_stop, ready_tx, failed_tx))
             .context("could not start the capture thread")?;
         let capture = Self {
             stop,
             thread: Some(thread),
+            failed,
         };
         match ready_rx.await {
             Ok(Ok(())) => {
@@ -140,6 +151,14 @@ impl ScreenCapture {
             }
             Ok(Err(message)) => bail!(message),
             Err(_) => bail!("the capture thread stopped unexpectedly"),
+        }
+    }
+
+    /// Resolves once capturing failed for good; never while it runs or after
+    /// it was stopped on purpose.
+    pub async fn failed(&mut self) {
+        if (&mut self.failed).await.is_err() {
+            std::future::pending::<()>().await;
         }
     }
 }
@@ -158,6 +177,7 @@ fn capture_loop(
     requested: Option<ShareSource>,
     stop: Arc<AtomicBool>,
     ready: tokio::sync::oneshot::Sender<Result<(), String>>,
+    failed_tx: tokio::sync::oneshot::Sender<()>,
 ) {
     let kind = match &requested {
         Some(source) if source.is_window => DesktopCaptureSourceType::Window,
@@ -199,7 +219,8 @@ fn capture_loop(
 
     while !stop.load(Ordering::Relaxed) {
         if failed.load(Ordering::Relaxed) {
-            warn!("screen capture failed permanently");
+            warn!("screen capture failed permanently (picker cancelled or capture refused)");
+            let _ = failed_tx.send(());
             break;
         }
         capturer.capture_frame();
