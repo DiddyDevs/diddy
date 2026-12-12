@@ -4,15 +4,14 @@
 //! without widening their visibility.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt as _;
 use matrix_sdk::room::Receipts;
-use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
-use matrix_sdk::ruma::{EventId, OwnedRoomId, OwnedTransactionId, RoomId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId};
 use matrix_sdk::{Room, RoomState};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, SendTarget, Timeline, TimelineEventFocusThreadMode, TimelineEventItemId,
@@ -66,7 +65,34 @@ struct Entry {
     last_used: u64,
     /// Forwarding tasks; non-empty while the UI has the room open.
     tasks: Vec<JoinHandle<()>>,
-    read_pending: Arc<AtomicBool>,
+    reads: Arc<ReadQueue>,
+}
+
+/// One batch per room. Take the target *before* starting the request so a
+/// message seen while the network is busy starts the next batch. Only one
+/// request may be on the wire at a time, even on a slow connection.
+#[derive(Default)]
+struct ReadQueue {
+    pending: Mutex<Option<OwnedEventId>>,
+    sending: tokio::sync::Mutex<()>,
+}
+
+impl ReadQueue {
+    /// Returns true for the caller that should schedule the batch.
+    fn enqueue(&self, event: OwnedEventId) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(event)
+            .is_none()
+    }
+
+    fn take(&self) -> Option<OwnedEventId> {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
 }
 
 impl Entry {
@@ -116,7 +142,7 @@ impl Timelines {
                 focused: None,
                 last_used: clock,
                 tasks: Vec::new(),
-                read_pending: Arc::default(),
+                reads: Arc::default(),
             })
             .timeline
             .clone();
@@ -202,10 +228,10 @@ impl Timelines {
         )
     }
 
-    fn read_state(&self, room_id: &RoomId) -> Option<(Arc<Timeline>, Arc<AtomicBool>)> {
+    fn read_state(&self, room_id: &RoomId) -> Option<(Arc<Timeline>, Arc<ReadQueue>)> {
         let cache = self.lock();
         let entry = cache.entries.get(room_id)?;
-        Some((entry.timeline.clone(), entry.read_pending.clone()))
+        Some((entry.timeline.clone(), entry.reads.clone()))
     }
 
     pub(super) fn clear(&self) {
@@ -295,27 +321,42 @@ impl Core {
         Ok(self.timeline_for(room_id).await?.0)
     }
 
-    /// Marks the room's main timeline as read up to its latest event (read
-    /// receipt and fully-read marker). Threads stay unread until they are
-    /// opened, see [`Core::mark_thread_read`]. Calls within a short window are
-    /// coalesced, so the UI may call this on every new item while the user is
-    /// looking at the end.
-    pub fn mark_room_read(&self, room_id: String) -> CoreFuture<()> {
+    /// Marks only the events the user actually saw. A message received after
+    /// switching rooms or losing focus must not advance a pending receipt.
+    pub fn mark_room_read_through(&self, room_id: String, event_id: String) -> CoreFuture<()> {
+        // Enqueue in UI order, before spawning tasks on the worker pool.
+        let room_id = match RoomId::parse(room_id) {
+            Ok(id) => id,
+            Err(err) => return Box::pin(async move { Err(err.into()) }),
+        };
+        let Some((timeline, reads)) = self.inner.timelines.read_state(&room_id) else {
+            return Box::pin(async { Ok(()) });
+        };
+        let event = match EventId::parse(event_id) {
+            Ok(event) => event,
+            Err(err) => return Box::pin(async move { Err(err.into()) }),
+        };
+        if !reads.enqueue(event) {
+            return Box::pin(async { Ok(()) });
+        }
         let core = self.clone();
         self.run(async move {
-            let room_id = RoomId::parse(&room_id)?;
-            let Some((timeline, pending)) = core.inner.timelines.read_state(&room_id) else {
-                return Ok(());
-            };
-            if pending.swap(true, Ordering::AcqRel) {
-                return Ok(());
-            }
             tokio::time::sleep(READ_RECEIPT_DEBOUNCE).await;
-            let public = core.inner.public_receipts.load(Ordering::Relaxed);
-            let result = send_read_receipts(&timeline, public).await;
-            pending.store(false, Ordering::Release);
-            result
+            let _guard = reads.sending.lock().await;
+            if let Some(target) = reads.take() {
+                let public = core.inner.public_receipts.load(Ordering::Relaxed);
+                timeline
+                    .send_multiple_receipts(read_receipts(target, public))
+                    .await?;
+            }
+            Ok(())
         })
+    }
+
+    /// Explicit "Mark as Read" includes everything in the live timeline,
+    /// even while the user is looking at history.
+    pub fn mark_room_read(&self, room_id: String) -> CoreFuture<()> {
+        self.mark_rooms_read(vec![room_id])
     }
 
     /// "Mark as Read" of the room list's menus: [`Core::mark_room_read`] for
@@ -326,21 +367,24 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let public = core.inner.public_receipts.load(Ordering::Relaxed);
             let mut first_error = None;
             for room_id in room_ids {
                 let result = async {
                     let room_id = RoomId::parse(&room_id)?;
-                    let timeline = match core.inner.timelines.get(&room_id) {
-                        Some(timeline) => timeline,
+                    let (timeline, reads) = match core.inner.timelines.read_state(&room_id) {
+                        Some(state) => state,
                         None => {
                             let room = client.get_room(&room_id).context("unknown room")?;
                             if room.state() != RoomState::Joined {
                                 return Ok(());
                             }
-                            Arc::new(build_timeline(&room).await?)
+                            (Arc::new(build_timeline(&room).await?), Arc::default())
                         }
                     };
+                    let _guard = reads.sending.lock().await;
+                    // An explicit read supersedes any queued automatic read.
+                    reads.take();
+                    let public = core.inner.public_receipts.load(Ordering::Relaxed);
                     send_read_receipts(&timeline, public).await
                 }
                 .await;
@@ -579,6 +623,17 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
         .await?)
 }
 
+/// One Matrix request keeps the notification count and the divider on the
+/// same event. Only the receipt's visibility depends on the privacy setting.
+fn read_receipts(target: OwnedEventId, public: bool) -> Receipts {
+    let receipts = Receipts::new().fully_read_marker(target.clone());
+    if public {
+        receipts.public_read_receipt(target)
+    } else {
+        receipts.private_read_receipt(target)
+    }
+}
+
 /// Read receipt and fully-read marker on the latest event. The SDK skips
 /// receipts that would not move forward.
 ///
@@ -587,16 +642,12 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
 /// thread watcher counts such a receipt for every thread, see
 /// [`crate::threads::ThreadReadState::read_up_to_ms`].
 async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
-    let kind = if public {
-        ReceiptType::Read
+    if let Some(target) = timeline.latest_event_id().await {
+        timeline
+            .send_multiple_receipts(read_receipts(target, public))
+            .await?;
     } else {
-        ReceiptType::ReadPrivate
-    };
-    // Without any event this only clears the manual "unread" flag.
-    timeline.mark_as_read(kind).await?;
-    if let Some(event_id) = timeline.latest_event_id().await {
-        let marker = Receipts::new().fully_read_marker(event_id);
-        timeline.send_multiple_receipts(marker).await?;
+        timeline.room().set_unread_flag(false).await?;
     }
     Ok(())
 }
@@ -604,6 +655,37 @@ async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_during_a_send_starts_another_batch() {
+        let queue = ReadQueue::default();
+        let event = |id: &str| EventId::parse(id).unwrap();
+        assert!(queue.enqueue(event("$one")));
+        assert!(!queue.enqueue(event("$two")));
+        assert_eq!(queue.take(), Some(event("$two")));
+        // The previous request is still in flight.
+        assert!(queue.enqueue(event("$three")));
+        assert!(!queue.enqueue(event("$four")));
+        assert_eq!(queue.take(), Some(event("$four")));
+        assert_eq!(queue.take(), None);
+    }
+
+    #[test]
+    fn the_marker_and_exactly_one_receipt_target_the_seen_event() {
+        let target = EventId::parse("$seen").unwrap();
+        for public in [true, false] {
+            let receipts = read_receipts(target.clone(), public);
+            assert_eq!(receipts.fully_read.as_ref(), Some(&target));
+            assert_eq!(
+                receipts.public_read_receipt.as_ref(),
+                public.then_some(&target)
+            );
+            assert_eq!(
+                receipts.private_read_receipt.as_ref(),
+                (!public).then_some(&target)
+            );
+        }
+    }
 
     #[test]
     fn eviction_drops_least_recently_used_idle_rooms() {

@@ -353,6 +353,29 @@ pub fn quote_geometry(indent: f32, avatar: f32) -> QuoteGeometry {
     }
 }
 
+/// The newest event the server knows, to point the read receipt at.
+pub fn latest_event_id(items: &[TimelineItem]) -> Option<&str> {
+    items.iter().rev().find_map(|item| match &item.kind {
+        ItemKind::Event(event) => event.event_id.as_deref(),
+        _ => None,
+    })
+}
+
+/// An incoming event in an inactive window must stay unread. A direct
+/// interaction can acknowledge the live tail even without a focus event.
+pub fn read_target<'a>(
+    items: &'a [TimelineItem],
+    last_requested: Option<&str>,
+    at_live_end: bool,
+    covered: bool,
+    engaged: bool,
+) -> Option<&'a str> {
+    if !at_live_end || covered || !engaged {
+        return None;
+    }
+    latest_event_id(items).filter(|id| Some(*id) != last_requested)
+}
+
 /// Whether the "New Messages" marker at `ix` shows: not above one's own
 /// message, since the user has surely read what they wrote themselves.
 pub fn read_marker_visible(items: &[TimelineItem], ix: usize) -> bool {
@@ -1014,6 +1037,33 @@ mod tests {
         ];
         assert!(!is_shown(&items, 1, ALL));
         assert!(!is_group_start(&items, 2, ALL));
+    }
+
+    #[test]
+    fn only_a_visible_live_tail_with_focus_or_direct_interaction_is_read() {
+        let items = [text("a", "al", 0), text("b", "al", 1)];
+        assert_eq!(read_target(&items, None, true, false, false), None);
+        assert_eq!(read_target(&items, None, false, false, true), None);
+        assert_eq!(read_target(&items, None, true, true, true), None);
+        assert_eq!(read_target(&items, None, true, false, true), Some("$b"));
+        assert_eq!(read_target(&items, Some("$b"), true, false, true), None);
+        assert_eq!(
+            read_target(&items, Some("$a"), true, false, true),
+            Some("$b")
+        );
+    }
+
+    #[test]
+    fn pending_local_echoes_are_never_receipt_targets() {
+        let mut local = text("pending", "me", 1);
+        if let ItemKind::Event(event) = &mut local.kind {
+            event.event_id = None;
+        }
+        assert_eq!(latest_event_id(std::slice::from_ref(&local)), None);
+        assert_eq!(
+            latest_event_id(&[text("seen", "al", 0), local]),
+            Some("$seen")
+        );
     }
 
     #[test]
