@@ -61,7 +61,10 @@ impl EditorTab {
             // Matrix presence is saved separately.
             EditorTab::Status => {}
             EditorTab::Privacy => base.share_version = form.share_version,
-            EditorTab::Avatar => base.avatar = form.avatar.clone(),
+            EditorTab::Avatar => {
+                base.avatar = form.avatar.clone();
+                base.decor = form.decor.clone();
+            }
             EditorTab::About => {
                 base.bio.clone_from(&form.bio);
                 base.links.clone_from(&form.links);
@@ -358,7 +361,7 @@ mod tests {
     fn each_field_marks_its_own_tab() {
         let stored = stored();
         type Change = fn(&mut ProfileForm);
-        let cases: [(Change, EditorTab); 11] = [
+        let cases: [(Change, EditorTab); 12] = [
             (|f| f.header.accent = "#7aa2f7".into(), EditorTab::Card),
             (|f| f.share_version = true, EditorTab::Privacy),
             (|f| f.name = "Alicia".into(), EditorTab::Identity),
@@ -381,6 +384,13 @@ mod tests {
                 EditorTab::About,
             ),
             (|f| f.layout.calm = true, EditorTab::Layout),
+            (
+                |f| {
+                    f.decor
+                        .select(diddy_core::profile_decor::Slot::Frame, Some("gold"))
+                },
+                EditorTab::Avatar,
+            ),
         ];
         for (change, tab) in cases {
             let mut form = ProfileForm::from_profile(&stored);
