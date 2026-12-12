@@ -176,8 +176,8 @@ impl TimelineView {
         })
         .detach();
         // The message menu reads whether a message is saved.
-        cx.observe(&crate::saved_store::store(cx), |_, _, cx| cx.notify())
-            .detach();
+        let saved = crate::saved_store::store(cx);
+        cx.observe(&saved, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
             this.on_core_event(event, window, cx)
         })
