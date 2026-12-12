@@ -195,6 +195,8 @@ impl DiddyRoot {
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = false;
+        self.settings
+            .update(cx, |settings, cx| settings.stop_recording(cx));
         self.workspace
             .update(cx, |workspace, cx| workspace.set_settings_open(false, cx));
         cx.notify();
@@ -383,6 +385,13 @@ impl Render for DiddyRoot {
             .on_action(cx.listener(|this, _: &ToggleQuickSearch, window, cx| {
                 this.toggle_quick_search(window, cx);
             }))
+            // A soundboard key plays its clip wherever the focus is, the
+            // settings included, and goes no further.
+            .capture_key_down(|event, window, cx| {
+                if crate::soundboard_hotkeys::key_down(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))
             .child(self.backdrop.clone())

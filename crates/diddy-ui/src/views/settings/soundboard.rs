@@ -1,17 +1,26 @@
 //! The "Soundboard" section of Settings → Calls & Audio: add, preview,
-//! rename, give an emoji, set the volume of and delete the clips.
+//! rename, give an emoji, set the volume and the key of, and delete the clips.
 
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Focusable as _, SharedString, Window, div, px};
 
+use std::collections::HashMap;
+
 use super::SettingsView;
-use super::kit::{self, Tone, card, error_line, field, pill, row, row_with, section_with};
+use super::calls::{HotkeyTarget, format_hotkey};
+use super::kit::{
+    self, Tone, card, error_line, field, pill, row, row_with, section_with, switch_row,
+};
 use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, Soundboard, import_clips};
 use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
+use crate::settings as prefs;
+use crate::soundboard_hotkeys::rivals;
+use crate::soundboard_hotkeys_model::{Conflict, bindings, conflict_text, conflicts};
 use crate::soundboard_sync;
+use crate::theme::ActiveTheme as _;
 use crate::views::myinstants::OpenMyInstantsImport;
 
 /// Step of the volume buttons, in percent.
@@ -76,6 +85,22 @@ fn library(cx: &gpui::App) -> Soundboard {
     cx.global::<Audio>().soundboard.clone()
 }
 
+const KEYS_BACKGROUND: &str = "While you are in a call, the keys play their sounds when Diddy is not in front. Other apps then no longer get these keys.";
+const KEYS_HINT: &str = "Keys play sounds in calls. In the background they need Ctrl, Alt or Super, or a key such as F13 to F24; on Wayland they work only while a Diddy window has focus.";
+
+/// A line about a problem with a clip's key, in the warning colour.
+fn warning_line(cx: &gpui::App, text: String) -> AnyElement {
+    let color = cx.theme().warning;
+    h_flex()
+        .gap(px(6.))
+        .items_center()
+        .text_size(kit::fs(12.))
+        .text_color(color)
+        .child(icon(Icon::Warning, px(14.)))
+        .child(div().flex_1().min_w_0().child(text))
+        .into_any_element()
+}
+
 /// A length such as `1.4 s`.
 fn duration_label(clip: &Clip) -> String {
     match clip.duration_ms {
@@ -118,7 +143,9 @@ impl SettingsView {
                     Ok(()) => this.soundboard.edit = None,
                     Err(error) => this.soundboard.error = Some(format!("{error:#}").into()),
                 }
-                load(cx);
+                // Whoever shows or uses the library reads it again, this page
+                // and the soundboard's keys included.
+                crate::audio::library_changed(cx);
                 cx.notify();
             });
         })
@@ -145,6 +172,16 @@ impl SettingsView {
         input.focus_handle(cx).focus(window, cx);
         self.soundboard.edit = Some(Edit::Rename(id, input));
         cx.notify();
+    }
+
+    /// Sets or clears the key that plays `id`.
+    pub(super) fn set_clip_hotkey(
+        &mut self,
+        id: ClipId,
+        hotkey: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_clips(move |library| library.set_hotkey(id, hotkey), cx);
     }
 
     fn pick_emoji(&mut self, id: ClipId, window: &mut Window, cx: &mut Context<Self>) {
@@ -204,16 +241,48 @@ impl SettingsView {
                 Some("Add short clips and play them for everyone from a call.".into()),
                 None,
             )],
-            Some(clips) => clips.iter().map(|clip| self.clip_row(clip, cx)).collect(),
+            Some(clips) => {
+                let settings = prefs::current(cx);
+                let keys = bindings(clips.iter().map(|clip| (clip.id, clip.hotkey.as_deref())));
+                let problems = conflicts(&keys, &rivals(&settings));
+                let names: HashMap<ClipId, String> = clips
+                    .iter()
+                    .map(|clip| (clip.id, clip.name.clone()))
+                    .collect();
+                clips
+                    .iter()
+                    .map(|clip| self.clip_row(clip, &problems, &names, cx))
+                    .collect()
+            }
         };
-        let mut children = vec![card(cx, rows), kit::hint(cx, CLIP_FORMATS)];
+        let mut children = vec![card(cx, rows)];
+        if clips.as_ref().is_some_and(|clips| !clips.is_empty()) {
+            children.push(card(
+                cx,
+                vec![switch_row(
+                    cx,
+                    "soundboard-keys-background",
+                    "Keys also in the background",
+                    Some(KEYS_BACKGROUND),
+                    prefs::current(cx).soundboard_hotkeys_background,
+                    |on, _, cx| prefs::edit(cx, |s| s.soundboard_hotkeys_background = on),
+                )],
+            ));
+        }
+        children.push(kit::hint(cx, format!("{CLIP_FORMATS} {KEYS_HINT}")));
         if let Some(error) = self.soundboard.error.clone() {
             children.push(error_line(cx, error));
         }
         section_with("Soundboard", actions, children)
     }
 
-    fn clip_row(&mut self, clip: &Clip, cx: &mut Context<Self>) -> AnyElement {
+    fn clip_row(
+        &mut self,
+        clip: &Clip,
+        problems: &HashMap<ClipId, Vec<Conflict>>,
+        names: &HashMap<ClipId, String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = clip.id;
         let name = clip.name.clone();
         let volume = clip.volume.min(100);
@@ -246,6 +315,27 @@ impl SettingsView {
             "clip-louder",
             Icon::Plus,
             volume.saturating_add(VOLUME_STEP).min(100),
+        );
+        let recording = self.recording == Some(HotkeyTarget::Clip(id));
+        let key = pill(
+            cx,
+            ("clip-key", id.as_u128() as u64),
+            match clip.hotkey.as_deref() {
+                _ if recording => "Press a key…".to_owned(),
+                Some(key) => format_hotkey(key),
+                None => "Set key".to_owned(),
+            },
+            if recording {
+                Tone::Primary
+            } else {
+                Tone::Secondary
+            },
+            cx.listener(move |this, _, _, cx| {
+                let next = (this.recording != Some(HotkeyTarget::Clip(id)))
+                    .then_some(HotkeyTarget::Clip(id));
+                this.set_recording(next, cx);
+                cx.notify();
+            }),
         );
         let rename = pill(
             cx,
@@ -284,16 +374,69 @@ impl SettingsView {
                     .child(format!("{volume}%")),
             )
             .child(louder)
+            .child(key)
             .child(rename)
             .child(emoji)
             .child(delete)
             .into_any_element();
         let description = Some(duration_label(clip).into());
 
-        match self.clip_edit(clip, cx) {
-            Some(below) => row_with(cx, title, description, Some(controls), below),
-            None => row(cx, title, description, Some(controls)),
+        let mut below: Vec<AnyElement> = Vec::new();
+        if recording {
+            below.push(self.key_recording(clip, cx));
         }
+        below.extend(self.clip_edit(clip, cx));
+        for conflict in problems.get(&id).into_iter().flatten() {
+            let other = match conflict {
+                Conflict::Duplicate(other) => names.get(other).map(String::as_str),
+                _ => None,
+            };
+            below.push(warning_line(cx, conflict_text(*conflict, other)));
+        }
+        if below.is_empty() {
+            return row(cx, title, description, Some(controls));
+        }
+        let below = v_flex().gap(px(8.)).children(below).into_any_element();
+        row_with(cx, title, description, Some(controls), below)
+    }
+
+    /// The row's lower part while its key is being recorded.
+    fn key_recording(&mut self, clip: &Clip, cx: &mut Context<Self>) -> AnyElement {
+        let id = clip.id;
+        let cancel = pill(
+            cx,
+            "clip-key-cancel",
+            "Cancel",
+            Tone::Quiet,
+            cx.listener(|this, _, _, cx| {
+                this.set_recording(None, cx);
+                cx.notify();
+            }),
+        );
+        let remove = clip.hotkey.is_some().then(|| {
+            pill(
+                cx,
+                "clip-key-remove",
+                "Remove key",
+                Tone::Secondary,
+                cx.listener(move |this, _, _, cx| {
+                    this.set_clip_hotkey(id, None, cx);
+                    this.set_recording(None, cx);
+                }),
+            )
+        });
+        h_flex()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(kit::fs(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Press the key now (Escape cancels)."),
+            )
+            .children(remove)
+            .child(cancel)
+            .into_any_element()
     }
 
     /// The row's lower part while this clip is being changed.
