@@ -108,6 +108,39 @@ pub fn members_fit(width: f32) -> bool {
     width > TABLET_MAX_WIDTH
 }
 
+pub(super) const CALL_CHAT_WIDTH: f32 = 456.;
+
+/// A drawer that would squeeze the room below its minimum width floats
+/// above it instead. Reserve space for the outermost drawer first.
+#[derive(Clone, Copy)]
+pub(super) struct RoomLayout {
+    pub overlay_thread: bool,
+    pub overlay_chat: bool,
+    pub compact_search: bool,
+}
+
+pub(super) fn room_layout(width: f32, members: bool, thread: bool, chat: bool) -> RoomLayout {
+    let mut spare = width - crate::window_bounds::MIN_SIZE.0 as f32;
+    if members && members_fit(width) {
+        spare -= f32::from(crate::views::member_panel::PANEL_WIDTH);
+    }
+    let thread_width = f32::from(crate::views::thread_list::PANEL_WIDTH);
+    let overlay_thread = thread && spare < thread_width;
+    if thread && !overlay_thread {
+        spare -= thread_width;
+    }
+    let overlay_chat = chat && spare < CALL_CHAT_WIDTH;
+    if chat && !overlay_chat {
+        spare -= CALL_CHAT_WIDTH;
+    }
+    RoomLayout {
+        overlay_thread,
+        overlay_chat,
+        // The narrowest search field needs 100 px more than the button.
+        compact_search: spare < 100.,
+    }
+}
+
 /// The tooltip of the members button.
 pub fn members_tooltip(open: bool) -> &'static str {
     if open { "Hide Members" } else { "Show Members" }
@@ -324,6 +357,23 @@ mod tests {
         assert!(!members_fit(1124.));
         assert!(members_fit(1125.));
         assert!(members_fit(1920.));
+    }
+
+    #[test]
+    fn search_and_drawers_adapt_to_space_left_for_the_room() {
+        assert!(room_layout(700., false, false, false).compact_search);
+        assert!(room_layout(800., true, false, false).compact_search);
+        assert!(!room_layout(900., true, false, false).compact_search);
+        assert!(room_layout(1125., true, false, false).compact_search);
+        assert!(!room_layout(1200., true, false, false).compact_search);
+
+        assert!(room_layout(1199., false, true, false).overlay_thread);
+        let thread = room_layout(1200., false, true, false);
+        assert!(!thread.overlay_thread);
+        assert!(thread.compact_search);
+        assert!(room_layout(1200., false, true, true).overlay_chat);
+        assert!(!room_layout(1256., false, false, true).overlay_chat);
+        assert!(!room_layout(1656., false, true, true).overlay_chat);
     }
 
     #[test]

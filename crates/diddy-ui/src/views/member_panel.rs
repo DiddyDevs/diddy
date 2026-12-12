@@ -33,7 +33,7 @@ use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
 /// The previous client's drawer is 280 px wide (`MembersDrawer.css.ts`).
-const PANEL_WIDTH: Pixels = px(280.);
+pub(super) const PANEL_WIDTH: Pixels = px(280.);
 /// Same as the room header, so the two hairlines line up.
 const HEADER_HEIGHT: Pixels = px(54.);
 /// Headers and members share it: the list is virtualised with uniform rows.

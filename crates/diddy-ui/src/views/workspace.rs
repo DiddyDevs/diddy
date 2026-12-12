@@ -552,6 +552,7 @@ impl Workspace {
         &self,
         room: &diddy_core::RoomSummary,
         wide: bool,
+        compact_search: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -605,18 +606,19 @@ impl Workspace {
             .child(tile)
             .child(
                 v_flex()
-                    .min_w(px(96.))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .gap(px(1.))
                     .child(
                         h_flex()
                             .min_w_0()
                             .gap(px(8.))
                             .child(
-                                // The name keeps its room; the member count
-                                // and topic give way when a drawer is open.
+                                // A long name must give way to the toolbar.
                                 div()
                                     .truncate()
-                                    .flex_shrink_0()
+                                    .min_w_0()
                                     .max_w(px(280.))
                                     .text_size(px(font_size::CALLOUT))
                                     .line_height(px(20.))
@@ -648,10 +650,10 @@ impl Workspace {
                             }))
                     })),
             )
-            .child(div().flex_1())
             .child(self.call_button.clone())
             .child(
                 h_flex()
+                    .flex_none()
                     .gap(px(4.))
                     .children(self.render_pin_button(&room.id, &theme, cx))
                     .child(self.render_threads_button(cx))
@@ -669,53 +671,63 @@ impl Workspace {
                     })
                     .child(self.render_room_menu_button(menu_open, &theme, cx)),
             )
-            .child(
-                h_flex()
-                    .id("room-search")
-                    .w(px(220.))
-                    .min_w(px(128.))
-                    .h(px(32.))
-                    .flex_shrink_1()
-                    .overflow_hidden()
-                    .pl(px(12.))
-                    .pr(px(8.))
-                    .gap(px(8.))
-                    .rounded(radius::CONTROL)
-                    .cursor_pointer()
-                    // `--diddy-hover` with a 6 % ring, a step lighter under
-                    // the pointer, like the previous client's search field.
-                    .bg(hover)
-                    .border_1()
-                    .border_color(theme.foreground.opacity(0.06))
-                    .hover(move |el| el.bg(search_hover))
-                    .child(icon(Icon::Search, px(16.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(font_size::BODY))
-                            .text_color(theme.foreground.opacity(0.5))
-                            .child("Search"),
-                    )
-                    .child(
-                        div()
-                            .px(px(5.))
-                            .h(px(18.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(5.))
-                            // 8 % under the keycap's 75 % opacity.
-                            .bg(theme.foreground.opacity(0.06))
-                            .text_size(px(font_size::CAPTION2))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.foreground.opacity(0.75))
-                            .child(crate::search_model::shortcut_label(cfg!(
-                                target_os = "macos"
-                            ))),
-                    )
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
-                    ),
-            )
+            .when(compact_search, |el| {
+                el.child(
+                    header::header_button("room-search", Icon::Search, "Search", false, &theme)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
+                        ),
+                )
+            })
+            .when(!compact_search, |el| {
+                el.child(
+                    h_flex()
+                        .id("room-search")
+                        .w(px(220.))
+                        .min_w(px(128.))
+                        .h(px(32.))
+                        .flex_shrink_1()
+                        .overflow_hidden()
+                        .pl(px(12.))
+                        .pr(px(8.))
+                        .gap(px(8.))
+                        .rounded(radius::CONTROL)
+                        .cursor_pointer()
+                        // `--diddy-hover` with a 6 % ring, a step lighter under
+                        // the pointer, like the previous client's search field.
+                        .bg(hover)
+                        .border_1()
+                        .border_color(theme.foreground.opacity(0.06))
+                        .hover(move |el| el.bg(search_hover))
+                        .child(icon(Icon::Search, px(16.)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(font_size::BODY))
+                                .text_color(theme.foreground.opacity(0.5))
+                                .child("Search"),
+                        )
+                        .child(
+                            div()
+                                .px(px(5.))
+                                .h(px(18.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(5.))
+                                // 8 % under the keycap's 75 % opacity.
+                                .bg(theme.foreground.opacity(0.06))
+                                .text_size(px(font_size::CAPTION2))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground.opacity(0.75))
+                                .child(crate::search_model::shortcut_label(cfg!(
+                                    target_os = "macos"
+                                ))),
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
+                        ),
+                )
+            })
     }
 
     /// Shows the error of a planned feature (`diddy_core::planned`) under the composer.
@@ -951,7 +963,12 @@ impl Workspace {
             .child(self.render_seen_by(cx))
     }
 
-    fn render_room(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_room(
+        &self,
+        layout: header::RoomLayout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(room) = self.state.read(cx).selected_room().cloned() else {
             return super::welcome::welcome_page(cx);
@@ -963,7 +980,9 @@ impl Workspace {
             (shown, shown && calls.chat_open)
         };
         let wide = header::members_fit(window.viewport_size().width.into());
-        let header = self.render_header(&room, wide, cx).into_any_element();
+        let header = self
+            .render_header(&room, wide, layout.compact_search, cx)
+            .into_any_element();
         // The room's messages: the timeline and what is typed under it (the
         // composer holds the reply bar and the staged files).
         let composer = match self.render_room_bar(cx) {
@@ -1003,7 +1022,15 @@ impl Workspace {
         };
         let chat_column = chat.then(|| {
             v_flex()
-                .w(px(456.))
+                .w(px(header::CALL_CHAT_WIDTH))
+                .when(layout.overlay_chat, |el| {
+                    el.absolute()
+                        .right_0()
+                        .top_0()
+                        .max_w_full()
+                        .bg(theme.card)
+                        .occlude()
+                })
                 .flex_none()
                 .h_full()
                 .border_l_1()
@@ -1096,7 +1123,22 @@ impl Render for Workspace {
             .then(|| crate::desktop::current_window_title(cx));
         let titlebar = super::titlebar::row(title, cx);
         let page = self.page_view(cx);
-        let members_fit = header::members_fit(window.viewport_size().width.into());
+        let width = window.viewport_size().width.into();
+        let members_fit = header::members_fit(width);
+        let thread = self
+            .thread_panel()
+            .map(|panel| super::thread_panel::cached(&panel).into_any_element())
+            .or_else(|| {
+                self.thread_list()
+                    .map(|list| super::thread_list::cached(&list).into_any_element())
+            });
+        let state = self.state.read(cx);
+        let chat = state.calls.chat_open
+            && state
+                .selected_room
+                .as_deref()
+                .is_some_and(|id| state.calls.shows_call_view(id));
+        let layout = header::room_layout(width, state.show_members, thread.is_some(), chat);
         // A lobby has the members drawer beside it, like a room.
         let on_lobby = matches!(self.state.read(cx).page, Some(Page::Lobby(_)));
         v_flex()
@@ -1140,18 +1182,28 @@ impl Render for Workspace {
                             .border_color(theme.border)
                             .bg(theme.card)
                             .shadow(theme.shadow_2())
+                            .relative()
                             .child(super::sidebar::cached(&self.sidebar))
                             .map(|row| match page {
                                 Some(page) => row
                                     .child(page)
                                     .children(on_lobby.then(|| self.member_panel()).flatten()),
                                 None => row
-                                    .child(self.render_room(window, cx))
-                                    .children(self.thread_panel().map(|panel| {
-                                        super::thread_panel::cached(&panel).into_any_element()
-                                    }))
-                                    .children(self.thread_list().map(|list| {
-                                        super::thread_list::cached(&list).into_any_element()
+                                    .child(self.render_room(layout, window, cx))
+                                    .children(thread.map(|panel| {
+                                        if layout.overlay_thread {
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .right_0()
+                                                .h_full()
+                                                .bg(theme.card)
+                                                .occlude()
+                                                .child(panel)
+                                                .into_any_element()
+                                        } else {
+                                            panel
+                                        }
                                     }))
                                     // Like the previous client, only a wide
                                     // window has room for the members.

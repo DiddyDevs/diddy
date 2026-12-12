@@ -21,7 +21,7 @@ use crate::timeline_model::local_day_label;
 
 /// The previous client's thread drawer is 400 px wide; the thread panel next to
 /// this list is too, so opening a thread does not move the room.
-const PANEL_WIDTH: Pixels = px(400.);
+pub(super) const PANEL_WIDTH: Pixels = px(400.);
 /// Every row has the same three lines, so the list can be virtualised.
 const ROW_HEIGHT: Pixels = px(72.);
 
