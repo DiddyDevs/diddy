@@ -68,9 +68,7 @@ impl Page {
     /// Whether the page has content yet. The navigation hides the others.
     fn is_built(self) -> bool {
         match self {
-            Self::General | Self::MediaFiles | Self::Permissions => true,
-            // #253
-            Self::Members => false,
+            Self::General | Self::Members | Self::MediaFiles | Self::Permissions => true,
         }
     }
 
@@ -196,11 +194,16 @@ mod tests {
     fn only_pages_with_content_are_shown() {
         assert_eq!(
             visible_pages(RoomKind::Room),
-            [Page::General, Page::MediaFiles, Page::Permissions]
+            [
+                Page::General,
+                Page::Members,
+                Page::MediaFiles,
+                Page::Permissions
+            ]
         );
         assert_eq!(
             visible_pages(RoomKind::Space),
-            [Page::General, Page::Permissions]
+            [Page::General, Page::Members, Page::Permissions]
         );
     }
 
