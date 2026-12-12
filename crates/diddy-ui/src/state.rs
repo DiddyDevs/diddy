@@ -1342,9 +1342,6 @@ impl AppState {
             CoreEvent::Sync(sync) => self.sync = sync,
             CoreEvent::SpaceOrder(items) => self.space_order = items,
             CoreEvent::Spaces(spaces) => {
-                if repeats(&self.spaces, &spaces, self.pending_room.is_some()) {
-                    return;
-                }
                 if !rail::is_valid(&self.rail, &spaces) {
                     self.rail = RailSelection::default();
                 }
@@ -1374,9 +1371,6 @@ impl AppState {
                 }
             }
             CoreEvent::Invites(invites) => {
-                if self.invites_loaded && repeats(&self.invites, &invites, false) {
-                    return;
-                }
                 let new = new_invite_count(&self.invites, &invites);
                 if self.invites_loaded
                     && new > 0
@@ -1421,22 +1415,8 @@ impl AppState {
                     return;
                 }
             }
-            CoreEvent::LeftRooms(left_rooms) => {
-                if repeats(&self.left_rooms, &left_rooms, false) {
-                    return;
-                }
-                self.left_rooms = left_rooms;
-            }
+            CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
             CoreEvent::Rooms(rooms) => {
-                // The open room is checked below against the list; one that
-                // is not in it (and not a space shown as a room) is closed.
-                let unlisted = self.selected_room.as_ref().is_some_and(|id| {
-                    !rooms.iter().any(|room| &room.id == id)
-                        && self.space_room.as_ref().is_none_or(|room| &room.id != id)
-                });
-                if repeats(&self.rooms, &rooms, self.pending_room.is_some() || unlisted) {
-                    return;
-                }
                 if let Some(id) = self
                     .pending_room
                     .take_if(|id| rooms.iter().any(|r| &r.id == id))
@@ -1608,16 +1588,6 @@ impl AppState {
     }
 }
 
-/// Whether a room-list event repeats what is already shown, so it needs no
-/// redraw. The core reports every list after each sync update, most of the
-/// time unchanged (a read receipt, presence, account data), and each redraw
-/// rebuilds every row of the room list and the space rail. `pending` is work
-/// the event would still do with the same data, like revealing a room that
-/// was just joined.
-fn repeats<T: PartialEq>(shown: &T, reported: &T, pending: bool) -> bool {
-    !pending && shown == reported
-}
-
 /// Tells about an incoming call; `account` names an account in the
 /// background.
 fn announce_incoming_call(account_id: &str, account: Option<&str>, call: &IncomingCall, cx: &App) {
@@ -1650,20 +1620,6 @@ mod tests {
     use diddy_core::InviteKind;
 
     use super::*;
-
-    #[test]
-    fn an_unchanged_room_list_needs_no_redraw_unless_work_is_pending() {
-        let room = |unread| RoomSummary {
-            id: "!a:example.org".to_owned(),
-            unread_notifications: unread,
-            ..Default::default()
-        };
-        assert!(repeats(&vec![room(1)], &vec![room(1)], false));
-        assert!(!repeats(&vec![room(1)], &vec![room(2)], false));
-        assert!(!repeats(&vec![room(1)], &vec![room(1), room(1)], false));
-        // A room that was just joined still has to be revealed.
-        assert!(!repeats(&vec![room(1)], &vec![room(1)], true));
-    }
 
     #[test]
     fn a_space_timeline_is_titled_like_the_space() {

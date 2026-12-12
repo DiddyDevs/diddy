@@ -456,7 +456,7 @@ impl Core {
                         target,
                         num_context_events: CONTEXT_EVENTS,
                         thread_mode: TimelineEventFocusThreadMode::Automatic {
-                            hide_threaded_events: true,
+                            hide_threaded_events: false,
                         },
                     })
                     .event_filter(|event, rules| {
@@ -559,10 +559,10 @@ impl Core {
 async fn build_timeline(room: &Room) -> Result<Timeline> {
     Ok(room
         .timeline_builder()
-        // Replies in a thread live in the thread panel; the room shows the
-        // root with a summary.
+        // Replies in a thread show in the room as well, each under a "Thread"
+        // row that opens the thread panel, as in the previous client.
         .with_focus(TimelineFocus::Live {
-            hide_threaded_events: true,
+            hide_threaded_events: false,
         })
         // Keeps the SDK's default filter and drops call slot and membership
         // events, which would otherwise show as "updated the room settings";
@@ -582,9 +582,10 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
 /// Read receipt and fully-read marker on the latest event. The SDK skips
 /// receipts that would not move forward.
 ///
-/// The timeline hides threaded events, so its receipt is for `thread_id:
-/// "main"` (MSC3771). An unthreaded one, as `/read_markers` sends, would mark
-/// the replies in every thread as read along with it.
+/// The timeline shows the replies of threads too, so its receipt is
+/// unthreaded (MSC3771): reading the room reads the thread replies in it. The
+/// thread watcher counts such a receipt for every thread, see
+/// [`crate::threads::ThreadReadState::read_up_to_ms`].
 async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
     let kind = if public {
         ReceiptType::Read

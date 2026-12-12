@@ -101,7 +101,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .preview
         .as_ref()
         .filter(|_| !hidden && !held)
-        .and_then(|p| media_cache::image(&p.source, p.format, cx));
+        .and_then(|p| media_cache::preview(&p.source, p.format, cx));
     let failed = media
         .preview
         .as_ref()
@@ -293,7 +293,7 @@ fn render_poster<V: 'static>(
         .preview
         .as_ref()
         .filter(|_| !hidden && !held)
-        .and_then(|p| media_cache::image(&p.source, p.format, cx));
+        .and_then(|p| media_cache::preview(&p.source, p.format, cx));
     let blur = (hidden || held)
         .then(|| {
             media
