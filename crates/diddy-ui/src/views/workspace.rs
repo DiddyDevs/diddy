@@ -1,7 +1,9 @@
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{Entity, ExternalPaths, Focusable, FontWeight, SharedString, Window, div, px};
+use gpui::{
+    Entity, ExternalPaths, Focusable, FontWeight, SharedString, StyleRefinement, Window, div, px,
+};
 
 use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
@@ -971,7 +973,14 @@ impl Workspace {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(self.timeline.clone())
+                // Cached: the composer's blinking cursor and typing redraw
+                // the workspace, but not the messages unless the timeline
+                // itself changed (#533).
+                .child(
+                    self.timeline
+                        .clone()
+                        .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
+                )
                 .child(composer),
         );
         let column = if call_view {
@@ -1126,7 +1135,7 @@ impl Render for Workspace {
                             .border_color(theme.border)
                             .bg(theme.card)
                             .shadow(theme.shadow_2())
-                            .child(self.sidebar.clone())
+                            .child(super::sidebar::cached(&self.sidebar))
                             .map(|row| match page {
                                 Some(page) => row
                                     .child(page)

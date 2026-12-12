@@ -17,7 +17,7 @@ use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
     Anchor, Bounds, Div, ElementId, Entity, FocusHandle, FontWeight, MouseButton, Pixels,
-    SharedString, Window, anchored, canvas, deferred, div, point, px,
+    SharedString, StyleRefinement, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use self::membership::{Menu, SidebarMembership};
@@ -1271,6 +1271,18 @@ fn state_display_name(user_id: &str) -> String {
         .next()
         .unwrap_or(user_id)
         .to_owned()
+}
+
+/// The sidebar as a cached view: hovering or typing elsewhere in the window
+/// redraws the workspace, but the room list only when it changed itself
+/// (#533). It reads the app state and its room menu, and notifies on both.
+pub fn cached(sidebar: &Entity<Sidebar>) -> impl IntoElement {
+    sidebar.clone().cached(
+        StyleRefinement::default()
+            .w(px(LIST_WIDTH))
+            .h_full()
+            .flex_none(),
+    )
 }
 
 impl Render for Sidebar {

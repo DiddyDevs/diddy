@@ -169,8 +169,15 @@ impl TimelineView {
             if std::mem::replace(&mut this.covered, covered) && !covered {
                 this.mark_read(window.is_window_active(), cx);
             }
+            // The workspace draws the timeline as a cached view (#533), so it
+            // redraws only when notified: the rows read the app state
+            // (profiles, own ID, permissions).
+            cx.notify();
         })
         .detach();
+        // The message menu reads whether a message is saved.
+        cx.observe(&crate::saved_store::store(cx), |_, _, cx| cx.notify())
+            .detach();
         cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
             this.on_core_event(event, window, cx)
         })
@@ -1793,7 +1800,9 @@ impl Render for TimelineView {
             })
         });
 
+        // Fills the cached view's bounds (see `Workspace::render_room`).
         v_flex()
+            .size_full()
             .flex_1()
             .min_h_0()
             .child(
