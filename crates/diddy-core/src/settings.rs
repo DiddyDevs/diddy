@@ -239,6 +239,8 @@ pub struct Settings {
     pub dynamic_page_title: bool,
     /// A collapsible "Direct Messages" section in every space's room list.
     pub direct_messages_in_spaces: bool,
+    /// "Started in 412 ms · 187 MB RAM" in the window's bottom-right corner.
+    pub show_startup_stats: bool,
     /// Room list categories each account folded, by user ID, like the
     /// previous client's `closedNavCategories` (`home|room`, `space|sub-space`).
     /// A category that starts folded is listed once opened instead.
@@ -345,6 +347,7 @@ impl Default for Settings {
             background_file: None,
             dynamic_page_title: false,
             direct_messages_in_spaces: false,
+            show_startup_stats: true,
             folded_categories: BTreeMap::new(),
             animated_avatars: ANIMATED_AVATAR_PLACES
                 .iter()
@@ -711,6 +714,7 @@ mod tests {
         assert!(settings.send_typing_notifications);
         assert!(settings.send_read_receipts);
         assert!(settings.show_notifications);
+        assert!(settings.show_startup_stats);
     }
 
     #[test]

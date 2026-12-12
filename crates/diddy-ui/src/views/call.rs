@@ -193,6 +193,7 @@ pub(super) enum BarMenu {
     Devices(CallDeviceKind),
     Soundboard,
     Share,
+    Reactions,
     More,
 }
 

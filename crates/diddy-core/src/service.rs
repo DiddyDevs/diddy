@@ -46,11 +46,13 @@ pub use register::{
 
 mod accounts;
 mod cache;
+mod closed_dms;
 mod create_space;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
 pub use devices::{DeviceAccountAction, device_account_url};
 
+mod homeserver;
 mod ignored_users;
 mod member_moderation;
 mod members;
@@ -79,8 +81,8 @@ const REFRESH_BEFORE_LOGOUT: Duration = Duration::from_secs(10);
 /// How long logging out waits for the server before it counts as failed.
 const LOGOUT_WAIT: Duration = Duration::from_secs(30);
 
-/// How long the room list waits after new unread counts before it is rebuilt,
-/// so that the counts of one sync response are shown together.
+/// How long the room list waits after a room update or new unread counts
+/// before it is rebuilt, so that one sync response is shown at once.
 const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 
 mod profiles;
@@ -145,6 +147,8 @@ struct Inner {
     thread_watch: thread_unread::ThreadWatch,
     /// Server counts the thread watcher found out of date.
     stale_counts: room_state::StaleServerCounts,
+    /// The room state last sent to the UI, see [`room_state::RoomStateEcho`].
+    room_state_echo: std::sync::Mutex<room_state::RoomStateEcho>,
     /// Privacy settings; see [`Core::set_privacy`].
     send_typing: AtomicBool,
     public_receipts: AtomicBool,
@@ -165,6 +169,8 @@ struct Inner {
     scheduled: scheduled::ScheduledState,
     /// Set while [`Core::clear_cache`] runs.
     clearing_cache: AtomicBool,
+    /// The direct chats the user closed, see [`Core::close_dm`].
+    closed_dms: closed_dms::ClosedDmCache,
 }
 
 impl Drop for Inner {
@@ -235,6 +241,8 @@ impl Core {
                 threads: Default::default(),
                 thread_watch: Default::default(),
                 stale_counts: Default::default(),
+                room_state_echo: Default::default(),
+                closed_dms: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 update_checks,
@@ -510,8 +518,22 @@ impl Core {
     }
 
     pub(crate) fn emit(&self, event: CoreEvent) {
+        // The UI empties its lists on every session state but signed in, so
+        // the next room state has to go out whole.
+        if matches!(&event, CoreEvent::Session(session) if !matches!(session, SessionState::LoggedIn { .. }))
+        {
+            self.forget_room_state();
+        }
         // An error means the UI is gone; nothing left to tell.
         let _ = self.inner.events.try_send(event);
+    }
+
+    fn forget_room_state(&self) {
+        self.inner
+            .room_state_echo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .forget();
     }
 
     pub(crate) fn calls(&self) -> &crate::call::Calls {
@@ -572,14 +594,13 @@ impl Core {
         let passphrase = session::random_string(32);
 
         let result: Result<(Client, StoredSession)> = async {
-            let client = Client::builder()
-                .server_name_or_homeserver_url(request.homeserver.trim())
+            let homeserver = request.homeserver.trim();
+            let builder = Client::builder()
+                .server_name_or_homeserver_url(homeserver)
                 .sqlite_store(&store_dir, Some(&passphrase))
                 .handle_refresh_tokens()
-                .with_encryption_settings(encryption::encryption_settings())
-                .build()
-                .await
-                .context("homeserver not found")?;
+                .with_encryption_settings(encryption::encryption_settings());
+            let client = homeserver::build(builder, homeserver).await?;
             client
                 .matrix_auth()
                 .login_username(request.username.trim(), &request.password)
@@ -690,7 +711,9 @@ impl Core {
         );
 
         crate::space_order::watch_space_order(&client, self.inner.events.clone()).await;
+        self.watch_closed_dms(&client);
         crate::soundboard_sync::watch(&client, self.inner.events.clone());
+        crate::settings_sync::watch(&client, self.inner.events.clone());
 
         // Off by default in the SDK; without it attachments show no progress.
         client.send_queue().enable_upload_progress(true);
@@ -755,18 +778,22 @@ impl Core {
                 },
                 info = infos.recv() => match info {
                     Ok(info) if !room_state::counts_may_have_changed(info.reasons) => continue,
-                    Ok(_) | Err(RecvError::Lagged(_)) => {
-                        // A sync response changes the counts of many rooms in a
-                        // row; show them once.
-                        tokio::time::sleep(COUNT_UPDATE_DELAY).await;
-                        while !matches!(
-                            infos.try_recv(),
-                            Err(TryRecvError::Empty | TryRecvError::Closed)
-                        ) {}
-                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => break,
                 },
             }
+            // A sync response updates many rooms and their counts in a row,
+            // and the first sync brings hundreds of responses: the room list
+            // is rebuilt once for all of them, not once per room.
+            tokio::time::sleep(COUNT_UPDATE_DELAY).await;
+            while !matches!(
+                updates.try_recv(),
+                Err(TryRecvError::Empty | TryRecvError::Closed)
+            ) {}
+            while !matches!(
+                infos.try_recv(),
+                Err(TryRecvError::Empty | TryRecvError::Closed)
+            ) {}
             self.emit_room_state(&client).await;
         }
     }
@@ -776,11 +803,31 @@ impl Core {
         let show_options_rooms = self.inner.show_options_rooms.load(Ordering::Relaxed);
         let mut state =
             room_state::load(client, show_options_rooms, &self.inner.stale_counts).await;
+        let closed = self.closed_dms(client).await;
+        crate::closed_dms::apply_closed(&mut state.rooms, &closed);
         self.apply_notification_levels(&mut state.rooms).await;
-        self.emit(CoreEvent::Invites(state.invites));
-        self.emit(CoreEvent::LeftRooms(state.left_rooms));
-        self.emit(CoreEvent::Spaces(state.spaces));
-        self.emit(CoreEvent::Rooms(state.rooms));
+        // Held while sending, so concurrent rebuilds cannot interleave.
+        let mut echo = self
+            .inner
+            .room_state_echo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for event in echo.changes(state) {
+            self.emit(event);
+        }
+    }
+
+    /// Sends empty room lists, on sign-out or before the caches are rebuilt.
+    pub(crate) fn emit_no_rooms(&self) {
+        let mut echo = self
+            .inner
+            .room_state_echo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        echo.forget();
+        self.emit(CoreEvent::Invites(Vec::new()));
+        self.emit(CoreEvent::LeftRooms(Vec::new()));
+        self.emit(CoreEvent::Rooms(Vec::new()));
     }
 
     async fn watch_sync(self, sync: Arc<SyncService>) {
@@ -814,6 +861,7 @@ impl Core {
         self.inner.threads.close();
         self.inner.thread_watch.clear();
         self.inner.stale_counts.clear();
+        self.inner.closed_dms.clear();
         self.inner.members.close();
         self.inner.space_listings.clear();
         self.inner.profiles.clear();
@@ -885,9 +933,7 @@ impl Core {
         if let Err(err) = tokio::fs::remove_dir_all(&active.stored.store_dir).await {
             warn!("failed to delete the store: {err}");
         }
-        self.emit(CoreEvent::Invites(Vec::new()));
-        self.emit(CoreEvent::LeftRooms(Vec::new()));
-        self.emit(CoreEvent::Rooms(Vec::new()));
+        self.emit_no_rooms();
         self.emit(CoreEvent::Session(SessionState::LoggedOut));
         self.inner.is_dnd.store(false, Ordering::Relaxed);
         Ok(())
@@ -1004,6 +1050,7 @@ mod tests {
             is_public: false,
             is_call_room: false,
             is_favourite: false,
+            is_closed: false,
         }
     }
 

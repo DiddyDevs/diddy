@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use diddy_core::SessionState;
 use gpui::prelude::*;
-use gpui::{Entity, Window, div};
+use gpui::{Entity, Window, div, px};
 
 use super::backdrop::BackdropView;
 use super::connection_recovery::{self, Recovery};
@@ -12,12 +12,14 @@ use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport}
 use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
+use super::security::VerifySession;
 use super::settings::{
     OpenDevicesSettings, OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView,
 };
 use super::{LoginView, ToastHost, Workspace, auth};
 use crate::idle;
 use crate::settings as prefs;
+use crate::startup_stats;
 use crate::state::AppState;
 use crate::theme::{self, ActiveTheme as _};
 
@@ -86,6 +88,10 @@ impl DiddyRoot {
             cx.notify();
         })
         .detach();
+        // The memory figure of the corner indicator changed.
+        if let Some(stats) = startup_stats::store(cx) {
+            cx.observe(&stats, |_, _, cx| cx.notify()).detach();
+        }
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         let settings = Self::new_settings(&workspace, window, cx);
         Self {
@@ -364,6 +370,10 @@ impl Render for DiddyRoot {
             .on_action(cx.listener(|this, _: &OpenDevicesSettings, window, cx| {
                 this.open_settings(Some(Page::Devices), window, cx);
             }))
+            .on_action(cx.listener(|this, _: &VerifySession, window, cx| {
+                let security = this.workspace.read(cx).security();
+                security.update(cx, |security, cx| security.open_verify(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
                 this.open_connections(window, cx);
             }))
@@ -383,5 +393,20 @@ impl Render for DiddyRoot {
             })
             .children(self.myinstants.clone())
             .child(self.toasts.clone())
+            .when_some(startup_stats::shown_text(cx), |el, text| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(4.))
+                        .right(px(8.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(theme.window_bg.opacity(0.7))
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(theme.muted_foreground)
+                        .child(text),
+                )
+            })
     }
 }

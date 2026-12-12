@@ -51,6 +51,9 @@ pub enum ItemEntry {
     Invite,
     Settings,
     Leave,
+    /// "Leave" of a direct chat: takes it off the list without leaving it
+    /// (#501).
+    CloseDm,
     SetSuggested,
     UnsetSuggested,
     Remove,
@@ -64,6 +67,7 @@ impl ItemEntry {
             Self::Invite => "Invite",
             Self::Settings => "Settings",
             Self::Leave => "Leave",
+            Self::CloseDm => "Close DM",
             Self::SetSuggested => "Set Suggested",
             Self::UnsetSuggested => "Unset Suggested",
             Self::Remove => "Remove",
@@ -81,6 +85,8 @@ pub struct Item {
     pub suggested: bool,
     /// The user may change what the space above lists.
     pub may_edit_parent: bool,
+    /// A direct chat the user is in, which is closed instead of left.
+    pub is_direct: bool,
 }
 
 /// The groups of the menu, split by hairlines. Empty means there is no "⋮".
@@ -94,7 +100,8 @@ pub fn item_menu(item: Item) -> Vec<Vec<ItemEntry>> {
             Some(false) => group.push(Pin),
             None => {}
         }
-        group.extend([Invite, Settings, Leave]);
+        let leave = if item.is_direct { CloseDm } else { Leave };
+        group.extend([Invite, Settings, leave]);
         groups.push(group);
     }
     if item.may_edit_parent {
@@ -285,6 +292,7 @@ mod tests {
             pinned: None,
             suggested: false,
             may_edit_parent: true,
+            is_direct: false,
         };
         assert_eq!(
             labels(item),
@@ -302,6 +310,7 @@ mod tests {
             pinned: Some(false),
             suggested: true,
             may_edit_parent: true,
+            is_direct: false,
         };
         assert_eq!(
             labels(item),
@@ -336,6 +345,15 @@ mod tests {
                 ..item
             }),
             [vec!["Invite", "Settings", "Leave"]]
+        );
+        // A direct chat listed in the space is closed, never left.
+        assert_eq!(
+            labels(Item {
+                joined: true,
+                is_direct: true,
+                ..item
+            }),
+            [vec!["Invite", "Settings", "Close DM"]]
         );
     }
 

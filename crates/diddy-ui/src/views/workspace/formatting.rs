@@ -532,6 +532,28 @@ fn difference(old: &str, new: &str, selection: Range<usize>) -> Edit {
     }
 }
 
+/// Whether `format` is on at the selection, for the pressed look of its
+/// toolbar button like the previous client's: the selection sits in (or
+/// covers) a pair of its markers, the line the selection starts on has its
+/// prefix, or the cursor is inside a fenced code block.
+pub(super) fn is_active(format: Format, value: &str, selection: Range<usize>) -> bool {
+    if selection.start > selection.end
+        || selection.end > value.len()
+        || !value.is_char_boundary(selection.start)
+        || !value.is_char_boundary(selection.end)
+    {
+        return false;
+    }
+    match (format, markers(format)) {
+        (_, Some((open, close))) => inline_removal(value, selection, open, close).is_some(),
+        (Format::CodeBlock, None) => strip_fence(value, selection).is_some(),
+        (_, None) => {
+            let start = line_start(value, selection.start);
+            existing_prefix(format, &value[start..line_end(value, selection.start)]).is_some()
+        }
+    }
+}
+
 /// The heading level of the line the cursor is on, for the heading button.
 pub(super) fn heading_level(value: &str, cursor: usize) -> Option<u8> {
     if cursor > value.len() || !value.is_char_boundary(cursor) {
@@ -770,14 +792,20 @@ impl Workspace {
                 .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
         };
         let tip = |format: Format| format!("{}  {}", title(format), shortcut(format, mac));
-        let button =
-            |index: usize, format: Format, cx: &mut Context<Self>| {
-                base(("format", index), tip(format), false)
-                    .child(icon(glyph(format), px(20.)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+        // Inside a code block the inline formats are off, as in the old editor.
+        let in_code_block = is_active(Format::CodeBlock, &value, selection.clone());
+        let button = |index: usize, format: Format, cx: &mut Context<Self>| {
+            let disabled = in_code_block && markers(format).is_some();
+            let pressed = !disabled && is_active(format, &value, selection.clone());
+            base(("format", index), tip(format), pressed)
+                .child(icon(glyph(format), px(20.)))
+                .when(disabled, |el| el.opacity(0.5).cursor_default())
+                .when(!disabled, |el| {
+                    el.on_click(cx.listener(move |this, _, window, cx| {
                         this.format_selection(format, window, cx)
                     }))
-            };
+                })
+        };
         let inline = [
             Format::Bold,
             Format::Italic,
@@ -1125,5 +1153,43 @@ mod tests {
         assert_eq!(heading_level("a\n# b", 4), Some(1));
         assert_eq!(heading_level("a\n# b", 0), None);
         assert_eq!(heading_level("#nospace", 2), None);
+    }
+
+    #[test]
+    fn inline_buttons_are_pressed_inside_their_markers() {
+        assert!(is_active(Format::Bold, "a **bold** b", 6..6));
+        assert!(is_active(Format::Bold, "a **bold** b", 2..10));
+        assert!(!is_active(Format::Bold, "a **bold** b", 0..0));
+        assert!(is_active(Format::Code, "`x`", 1..1));
+        assert!(is_active(Format::Underline, "<u>u</u>", 3..4));
+    }
+
+    #[test]
+    fn italic_is_not_pressed_inside_bold() {
+        assert!(!is_active(Format::Italic, "**bold**", 4..4));
+        assert!(is_active(Format::Italic, "*it*", 2..2));
+    }
+
+    #[test]
+    fn line_buttons_follow_the_cursor_line() {
+        assert!(is_active(Format::Quote, "a\n> q", 4..4));
+        assert!(!is_active(Format::Quote, "a\n> q", 0..0));
+        assert!(is_active(Format::OrderedList, "1. one", 3..3));
+        assert!(is_active(Format::UnorderedList, "- one", 2..2));
+        assert!(!is_active(Format::OrderedList, "- one", 2..2));
+        assert!(is_active(Format::Heading(2), "## h", 3..3));
+        assert!(!is_active(Format::Heading(1), "## h", 3..3));
+    }
+
+    #[test]
+    fn the_code_block_button_is_pressed_inside_a_fence() {
+        assert!(is_active(Format::CodeBlock, "```\ncode\n```", 5..5));
+        assert!(!is_active(Format::CodeBlock, "text\n```\ncode\n```", 1..1));
+    }
+
+    #[test]
+    fn a_selection_out_of_range_presses_nothing() {
+        assert!(!is_active(Format::Bold, "ab", 1..5));
+        assert!(!is_active(Format::Quote, "ä", 1..1));
     }
 }

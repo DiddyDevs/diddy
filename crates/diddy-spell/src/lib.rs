@@ -11,7 +11,7 @@
 //! [`words`] decides which parts of a text are checked at all (no code, links,
 //! mentions or commands); [`personal`] reads and writes the user's word list.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 pub mod personal;
@@ -115,10 +115,24 @@ impl Speller {
         cursor: Option<usize>,
         own: &BTreeSet<String>,
     ) -> Vec<Range<usize>> {
+        self.misspelled_with(text, cursor, own, &mut WordMemo::default())
+    }
+
+    /// [`Self::misspelled`], asking the dictionaries only about words `memo`
+    /// has no answer for yet. A composer checks its whole text again after
+    /// every keystroke; with the memo of the last check that costs one lookup
+    /// for the word that changed instead of one per word of the text.
+    pub fn misspelled_with(
+        &self,
+        text: &str,
+        cursor: Option<usize>,
+        own: &BTreeSet<String>,
+        memo: &mut WordMemo,
+    ) -> Vec<Range<usize>> {
         words::checkable(text)
             .into_iter()
             .filter(|range| Some(range.end) != cursor)
-            .filter(|range| !self.is_correct(&text[range.clone()], own))
+            .filter(|range| !memo.check(&text[range.clone()], |word| self.is_correct(word, own)))
             .collect()
     }
 
@@ -135,6 +149,41 @@ impl Speller {
             })
             .collect::<Vec<_>>();
         interleave(lists, MAX_SUGGESTIONS)
+    }
+}
+
+/// Most words a [`WordMemo`] keeps; past that it starts over, so a long
+/// session of typing does not grow it without end.
+const MEMO_WORDS: usize = 4096;
+
+/// Which words were spelled right, as far as they have been checked. Only
+/// valid for one [`Speller`] and one word list of the user's: start a new one
+/// when either changes.
+#[derive(Debug, Default)]
+pub struct WordMemo {
+    correct: HashMap<String, bool>,
+    lookups: usize,
+}
+
+impl WordMemo {
+    /// Whether `word` is correct, from the memo or else from `check`, whose
+    /// answer is kept.
+    pub fn check(&mut self, word: &str, check: impl FnOnce(&str) -> bool) -> bool {
+        if let Some(&correct) = self.correct.get(word) {
+            return correct;
+        }
+        if self.correct.len() >= MEMO_WORDS {
+            self.correct.clear();
+        }
+        self.lookups += 1;
+        let correct = check(word);
+        self.correct.insert(word.to_owned(), correct);
+        correct
+    }
+
+    /// How many words were not in the memo and had to be checked.
+    pub fn lookups(&self) -> usize {
+        self.lookups
     }
 }
 
@@ -194,6 +243,61 @@ mod tests {
             .into_iter()
             .map(|range| &text[range])
             .collect()
+    }
+
+    #[test]
+    fn the_memo_checks_each_word_once() {
+        let mut memo = WordMemo::default();
+        let mut asked = Vec::new();
+        let mut check = |memo: &mut WordMemo, word: &str| {
+            memo.check(word, |word| {
+                asked.push(word.to_owned());
+                word != "helo"
+            })
+        };
+        assert!(check(&mut memo, "hello"));
+        assert!(!check(&mut memo, "helo"));
+        assert!(check(&mut memo, "hello"));
+        assert!(!check(&mut memo, "helo"));
+        assert_eq!(asked, ["hello", "helo"]);
+        assert_eq!(memo.lookups(), 2);
+    }
+
+    #[test]
+    fn the_memo_starts_over_when_full() {
+        let mut memo = WordMemo::default();
+        for index in 0..MEMO_WORDS {
+            memo.check(&format!("w{index}"), |_| true);
+        }
+        assert_eq!(memo.correct.len(), MEMO_WORDS);
+        memo.check("one more", |_| false);
+        assert_eq!(memo.correct.len(), 1);
+        // The answer is right after starting over, too.
+        assert!(!memo.check("one more", |_| true));
+    }
+
+    #[test]
+    fn typing_one_more_word_checks_only_that_word() {
+        let text = "Hallo, wie geht's? Ich hab das Strassenbahn-Tikcet, helo. \
+                    Hello, how are you? Die Straßenbahn kommt gleich.";
+        let own = BTreeSet::new();
+        let mut memo = WordMemo::default();
+        let first = speller().misspelled_with(text, None, &own, &mut memo);
+        // The same answer as without a memo.
+        assert_eq!(first, speller().misspelled(text, None, &own));
+        let words = memo.lookups();
+        assert!(words > 10, "{words} distinct words");
+
+        // The next keystroke: the text again with one more word. Without the
+        // memo every word of the text goes to the dictionaries again.
+        let typed = format!("{text} Tschüss");
+        let second = speller().misspelled_with(&typed, None, &own, &mut memo);
+        assert_eq!(second, speller().misspelled(&typed, None, &own));
+        assert_eq!(memo.lookups(), words + 1);
+
+        // Moving the cursor asks nothing new either.
+        speller().misspelled_with(&typed, Some(5), &own, &mut memo);
+        assert_eq!(memo.lookups(), words + 1);
     }
 
     #[test]

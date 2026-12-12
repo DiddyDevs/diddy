@@ -2,9 +2,9 @@
 //!
 //! Pictures load through [`crate::media_cache`]; the row already has its final
 //! height from the sender's dimensions (or a fixed fallback), so a loading
-//! picture never makes the list jump. Videos and audio are shown as cards you
-//! can save; a video's Play opens it in the system's player, since Diddy
-//! cannot play videos itself yet (#211).
+//! picture never makes the list jump. Videos play in place
+//! ([`super::video_message`]); audio files and voice messages have their
+//! players ([`super::audio_player`]); other files are cards you can save.
 
 use crate::theme::img;
 use diddy_core::{Caption, EventItem, MediaContent, MediaKind};
@@ -18,6 +18,8 @@ use super::audio_player;
 use super::file_card::{self, download_label};
 use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
+use super::video_message;
+use crate::animations::{self, Moving};
 use crate::components::{Button, Spinner, Tooltip, h_flex, v_flex};
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
@@ -57,12 +59,12 @@ pub(super) fn render_media<V: EventEmitter<OpenViewer> + 'static>(
     );
     let body = match media.kind {
         MediaKind::Image | MediaKind::Sticker => render_picture(&key, media, max_width, cx),
-        MediaKind::Video if media.preview.is_some() => render_poster(&key, media, max_width, cx),
+        MediaKind::Video => video_message::render_video(&key, media, max_width, cx),
         MediaKind::Audio if media.voice.is_some() => {
             audio_player::render_voice(&key, media, max_width, cx)
         }
         MediaKind::Audio => audio_player::render_audio(&key, media, max_width, cx),
-        MediaKind::Video | MediaKind::File => render_card(&key, media, max_width, cx),
+        MediaKind::File => render_card(&key, media, max_width, cx),
     };
     v_flex()
         .gap_1()
@@ -97,11 +99,21 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     let held = held_back(key, media, cx);
     // A spoiler is not even downloaded until it is clicked open, nor is a
     // picture while "Disable Media Auto Load" holds it back.
-    let image = media
-        .preview
-        .as_ref()
-        .filter(|_| !hidden && !held)
-        .and_then(|p| media_cache::image(&p.source, p.format, cx));
+    let shown = media.preview.as_ref().filter(|_| !hidden && !held);
+    // A GIF or WebP plays at its own pace (`crate::animations`); one that
+    // turns out to have a single frame is shown like any other picture.
+    let moving = shown
+        .filter(|_| media.animated)
+        .map(|p| animations::moving(&p.source, p.format, Some(cx.entity_id()), cx));
+    let frame = match &moving {
+        Some(Moving::Ready(animation)) => Some(animations::current_frame(animation, cx)),
+        _ => None,
+    };
+    let image = shown
+        .filter(|_| matches!(moving, None | Some(Moving::Still)))
+        .and_then(|p| media_cache::preview(&p.source, p.format, Some(cx.entity_id()), cx))
+        .map(ImageSource::from)
+        .or(frame.map(ImageSource::from));
     let failed = media
         .preview
         .as_ref()
@@ -146,16 +158,14 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         })
         .when_some(image, |el, image| {
             el.child(
-                img(ImageSource::from(image))
+                img(image)
                     .rounded(px(PICTURE_RADIUS))
                     .absolute()
                     .top_0()
                     .left_0()
                     .w(px(width))
                     .h(px(height))
-                    .object_fit(ObjectFit::Contain)
-                    // GPUI only animates a GIF or WebP that has an id.
-                    .id("frames"),
+                    .object_fit(ObjectFit::Contain),
             )
         })
         .when(loading, |el| {
@@ -192,7 +202,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
 
 /// Whether "Disable Media Auto Load" holds the media under `key` back until
 /// its "View" button is clicked.
-fn held_back(key: &str, media: &MediaContent, cx: &mut gpui::App) -> bool {
+pub(super) fn held_back(key: &str, media: &MediaContent, cx: &mut gpui::App) -> bool {
     let auto_load = prefs::current(cx).media_auto_load;
     waits_for_view(
         auto_load,
@@ -204,7 +214,7 @@ fn held_back(key: &str, media: &MediaContent, cx: &mut gpui::App) -> bool {
 
 /// The previous client's "View" button in the middle of a picture that is not
 /// loaded by itself; a click anywhere on the picture loads it.
-fn view_cover(theme: &crate::theme::Theme) -> AnyElement {
+pub(super) fn view_cover(theme: &crate::theme::Theme) -> AnyElement {
     div()
         .absolute()
         .top_0()
@@ -237,7 +247,7 @@ fn view_cover(theme: &crate::theme::Theme) -> AnyElement {
 
 /// The "Spoiler" chip in the middle of a hidden picture or video, with the
 /// sender's reason as its tooltip.
-fn spoiler_cover(
+pub(super) fn spoiler_cover(
     key: &str,
     spoiler: Option<&diddy_core::Spoiler>,
     theme: &crate::theme::Theme,
@@ -277,119 +287,6 @@ fn spoiler_cover(
         .into_any_element()
 }
 
-/// A video with a poster frame: the picture, a play glyph that opens the video
-/// in the system's player, and the save button underneath.
-fn render_poster<V: 'static>(
-    key: &str,
-    media: &MediaContent,
-    max_width: f32,
-    cx: &mut Context<V>,
-) -> AnyElement {
-    let theme = cx.theme().clone();
-    let (width, height) = fit_within(inline_box(media), (max_width, f32::MAX));
-    let hidden = media.spoiler.is_some() && !media_cache::is_revealed(key, cx);
-    let held = held_back(key, media, cx);
-    let image = media
-        .preview
-        .as_ref()
-        .filter(|_| !hidden && !held)
-        .and_then(|p| media_cache::image(&p.source, p.format, cx));
-    let blur = (hidden || held)
-        .then(|| {
-            media
-                .blurhash
-                .as_deref()
-                .and_then(|hash| media_cache::blurhash_image(hash, (width, height), cx))
-        })
-        .flatten();
-    let reveal_key = key.to_owned();
-    let play = media_cache::play_state(&media.source, cx);
-    let opening = matches!(play, Some(PlayState::Opening));
-    let owned = media.clone();
-    v_flex()
-        .gap_1()
-        .child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!("poster-{key}"))))
-                .when(hidden || held, |el| {
-                    el.cursor_pointer().on_click(move |_, _, cx| {
-                        let key = if hidden {
-                            reveal_key.clone()
-                        } else {
-                            view_key(&reveal_key)
-                        };
-                        media_cache::reveal(&key, cx)
-                    })
-                })
-                .when(!hidden && !held && media.upload.is_none(), |el| {
-                    el.cursor_pointer()
-                        .tooltip(|_, cx| Tooltip::text("Play in your video player", cx))
-                        .on_click(move |_, _, cx| media_cache::play_externally(&owned, cx))
-                })
-                .when_some(blur, |el, blur| {
-                    el.child(
-                        img(ImageSource::from(blur))
-                            .rounded(px(PICTURE_RADIUS))
-                            .w(px(width))
-                            .h(px(height))
-                            .object_fit(ObjectFit::Fill),
-                    )
-                })
-                .relative()
-                .w(px(width))
-                .h(px(height))
-                .rounded(px(PICTURE_RADIUS))
-                .overflow_hidden()
-                .bg(theme.list_hover)
-                .when_some(image, |el, image| {
-                    el.child(
-                        img(ImageSource::from(image))
-                            .rounded(px(PICTURE_RADIUS))
-                            .w(px(width))
-                            .h(px(height))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                })
-                .when(hidden, |el| {
-                    el.child(spoiler_cover(key, media.spoiler.as_ref(), &theme))
-                })
-                .when(held, |el| el.child(view_cover(&theme)))
-                .when(!hidden && !held, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .size(px(44.))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(gpui::hsla(0., 0., 0., 0.55))
-                                    .text_color(gpui::white())
-                                    .text_lg()
-                                    .map(|el| {
-                                        if opening {
-                                            el.child(
-                                                Spinner::new().size(px(20.)).color(gpui::white()),
-                                            )
-                                        } else {
-                                            el.child("▶")
-                                        }
-                                    }),
-                            ),
-                    )
-                }),
-        )
-        .children(play_failure(play.as_ref(), &theme))
-        .child(file_row(key, media, cx))
-        .into_any_element()
-}
-
 /// The file card: an extension badge, the name and a round download button
 /// on top, a "Download (size)" button below, as the previous client shows it.
 fn render_card<V: EventEmitter<OpenViewer> + 'static>(
@@ -410,32 +307,14 @@ fn render_card<V: EventEmitter<OpenViewer> + 'static>(
                 .bg(theme.list_hover)
                 .child(file_card_content(key, media, cx)),
         )
-        .when(
-            matches!(media.kind, MediaKind::Video) && media.upload.is_none(),
-            |el| {
-                let play = media_cache::play_state(&media.source, cx);
-                let opening = matches!(play, Some(PlayState::Opening));
-                let owned = media.clone();
-                el.child(
-                    Button::new(
-                        ElementId::Name(SharedString::from(format!("play-{key}"))),
-                        if opening {
-                            "Opening\u{2026}"
-                        } else {
-                            "Play in your video player"
-                        },
-                    )
-                    .disabled(opening)
-                    .on_click(move |_, _, cx| media_cache::play_externally(&owned, cx)),
-                )
-                .children(play_failure(play.as_ref(), &theme))
-            },
-        )
         .into_any_element()
 }
 
 /// Why the last Play of a video did not open it.
-fn play_failure(play: Option<&PlayState>, theme: &crate::theme::Theme) -> Option<AnyElement> {
+pub(super) fn play_failure(
+    play: Option<&PlayState>,
+    theme: &crate::theme::Theme,
+) -> Option<AnyElement> {
     let Some(PlayState::Failed(error)) = play else {
         return None;
     };
@@ -448,9 +327,8 @@ fn play_failure(play: Option<&PlayState>, theme: &crate::theme::Theme) -> Option
     )
 }
 
-/// Header with the badge and name (and, for video and audio, a round
-/// download button), then the download button, then the status of the save
-/// or upload. Like the previous client, a plain file has no round button.
+/// The header, then the download button, then the status of the save or
+/// upload. Like the previous client, a plain file has no round button.
 fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
@@ -463,67 +341,8 @@ fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
     let failed = matches!(state, Some(SaveState::Failed(_)));
     let uploading = media.upload.is_some();
     let owned = media.clone();
-    let header_button = matches!(media.kind, MediaKind::Video | MediaKind::Audio).then(|| {
-        let owned = owned.clone();
-        let mut button = div()
-            .id(ElementId::Name(SharedString::from(format!(
-                "download-{key}"
-            ))))
-            .size(px(28.))
-            .flex_none()
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(!saving && !uploading, |el| {
-                el.cursor_pointer()
-                    .hover(|el| el.bg(theme.ghost_hover))
-                    .on_click(move |_, _, cx| media_cache::save(&owned, cx))
-            });
-        button = if saving {
-            button.child(Spinner::new().size(px(14.)).color(theme.foreground))
-        } else {
-            button.child(
-                crate::components::icon(crate::icons::Icon::Download, px(16.)).color(if failed {
-                    theme.danger
-                } else {
-                    theme.foreground
-                }),
-            )
-        };
-        button
-    });
     v_flex()
-        .child(
-            h_flex()
-                .gap_2()
-                .p_3()
-                .items_center()
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(100.))
-                        .truncate()
-                        .h(px(20.))
-                        .px(px(6.))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .bg(theme.secondary)
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(file_badge(media)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .child(media.filename.clone()),
-                )
-                .children(header_button),
-        )
+        .child(file_header(key, media, file_badge(media), cx))
         .when(
             media.kind == MediaKind::File
                 && !uploading
@@ -554,6 +373,81 @@ fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
                 .text_color(color)
                 .child(SharedString::from(text))
         }))
+        .into_any_element()
+}
+
+/// The header of an attachment card, like the previous client's
+/// `FileHeader`: the badge, the name and, for video and audio, a round
+/// download button.
+pub(super) fn file_header(
+    key: &str,
+    media: &MediaContent,
+    badge: String,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let state = media_cache::save_state(&media.source, cx);
+    let saving = matches!(state, Some(SaveState::Saving));
+    let failed = matches!(state, Some(SaveState::Failed(_)));
+    let uploading = media.upload.is_some();
+    let header_button = matches!(media.kind, MediaKind::Video | MediaKind::Audio).then(|| {
+        let owned = media.clone();
+        let mut button = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "download-{key}"
+            ))))
+            .size(px(28.))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!saving && !uploading, |el| {
+                el.cursor_pointer()
+                    .hover(|el| el.bg(theme.ghost_hover))
+                    .on_click(move |_, _, cx| media_cache::save(&owned, cx))
+            });
+        button = if saving {
+            button.child(Spinner::new().size(px(14.)).color(theme.foreground))
+        } else {
+            button.child(
+                crate::components::icon(crate::icons::Icon::Download, px(16.)).color(if failed {
+                    theme.danger
+                } else {
+                    theme.foreground
+                }),
+            )
+        };
+        button
+    });
+    h_flex()
+        .gap_2()
+        .p_3()
+        .items_center()
+        .child(
+            div()
+                .flex_none()
+                .max_w(px(100.))
+                .truncate()
+                .h(px(20.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(theme.secondary)
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(badge),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .child(media.filename.clone()),
+        )
+        .children(header_button)
         .into_any_element()
 }
 
@@ -635,7 +529,11 @@ fn save_status(
     }
 }
 
-fn file_row<V: 'static>(key: &str, media: &MediaContent, cx: &mut Context<V>) -> AnyElement {
+pub(super) fn file_row<V: 'static>(
+    key: &str,
+    media: &MediaContent,
+    cx: &mut Context<V>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let state = media_cache::save_state(&media.source, cx);
     let status = save_status(media, &state, &theme);
@@ -698,7 +596,10 @@ fn file_row<V: 'static>(key: &str, media: &MediaContent, cx: &mut Context<V>) ->
 }
 
 /// A bar at the bottom of a local echo that is still uploading.
-fn upload_overlay(progress: diddy_core::UploadProgress, theme: &crate::theme::Theme) -> AnyElement {
+pub(super) fn upload_overlay(
+    progress: diddy_core::UploadProgress,
+    theme: &crate::theme::Theme,
+) -> AnyElement {
     let fraction = upload_fraction(progress);
     div()
         .absolute()

@@ -69,6 +69,16 @@ pub fn edit(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     store.update(cx, |store, cx| store.change(change, cx));
 }
 
+/// Where this device remembers when it changed the shared settings, next to
+/// the settings file.
+pub fn sync_file(cx: &App) -> PathBuf {
+    cx.global::<GlobalSettings>()
+        .0
+        .read(cx)
+        .path
+        .with_file_name(diddy_core::settings_sync::StampFile::FILE_NAME)
+}
+
 /// The store entity, for views that observe it.
 pub fn store(cx: &App) -> Entity<SettingsStore> {
     cx.global::<GlobalSettings>().0.clone()

@@ -3,7 +3,7 @@
 //! reorder them or to group them into folders (`SpaceTabs.tsx`). The rules
 //! are in [`crate::space_order`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use diddy_core::SpaceSummary;
 use diddy_core::space_order::{RailItem, SpaceFolder, new_folder_id};
@@ -17,8 +17,8 @@ use super::membership::Menu;
 use super::space_rail::{TILE, Tile, rail_badge};
 use crate::components::{Avatar, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::rail::{self, RailSelection, Unread};
-use crate::rail_tiles;
+use crate::rail::{RailSelection, Unread};
+use crate::rail_tiles::{self, SpaceTile};
 use crate::space_order::{self, Dragged, DropTarget, Zone};
 use crate::theme::{ActiveTheme as _, Theme};
 
@@ -41,19 +41,20 @@ impl Sidebar {
         let spaces = state.spaces.clone();
         let items = space_order::rail_items(&state.space_order, &spaces);
         let toggled = state.toggled_categories(cx);
+        let tiles = rail_tiles::space_tiles(&state.rooms, &state.spaces);
         items
             .iter()
             .filter_map(|item| match item {
                 RailItem::Space(id) => {
                     let space = spaces.iter().find(|space| &space.id == id)?;
-                    Some(self.render_space_tile(space, None, selection, theme, cx))
+                    Some(self.render_space_tile(space, None, &tiles, selection, theme, cx))
                 }
                 RailItem::Folder(folder) => {
                     let open = toggled.contains(&space_order::folder_category(&folder.id));
                     Some(if open {
-                        self.render_open_folder(folder, &spaces, selection, theme, cx)
+                        self.render_open_folder(folder, &spaces, &tiles, selection, theme, cx)
                     } else {
-                        self.render_closed_folder(folder, &spaces, selection, theme, cx)
+                        self.render_closed_folder(folder, &spaces, &tiles, selection, theme, cx)
                     })
                 }
             })
@@ -65,14 +66,13 @@ impl Sidebar {
         &self,
         space: &SpaceSummary,
         folder: Option<&SpaceFolder>,
+        tiles: &HashMap<String, SpaceTile>,
         selection: Option<&RailSelection>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let state = self.state.read(cx);
         let target = RailSelection::Space(space.id.clone());
-        let unread = rail::unread_for(&target, &state.rooms, &state.spaces);
-        let tooltip = rail_tiles::space_tooltip(&space.id, &state.rooms, &state.spaces);
+        let SpaceTile { unread, tooltip } = tiles.get(&space.id).cloned().unwrap_or_default();
         let size = if folder.is_some() { FOLDER_TILE } else { TILE };
         let folder_id = folder.map(|folder| folder.id.clone());
         let for_click = target.clone();
@@ -119,18 +119,14 @@ impl Sidebar {
         &self,
         folder: &SpaceFolder,
         spaces: &[SpaceSummary],
+        tiles: &HashMap<String, SpaceTile>,
         selection: Option<&RailSelection>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let state = self.state.read(cx);
         let mut unread = Unread::default();
-        for id in &folder.content {
-            let of_space = rail::unread_for(
-                &RailSelection::Space(id.clone()),
-                &state.rooms,
-                &state.spaces,
-            );
+        for of_space in folder.content.iter().filter_map(|id| tiles.get(id)) {
+            let of_space = of_space.unread;
             unread.notifications = unread.notifications.saturating_add(of_space.notifications);
             unread.highlights = unread.highlights.saturating_add(of_space.highlights);
         }
@@ -164,15 +160,16 @@ impl Sidebar {
         &self,
         folder: &SpaceFolder,
         spaces: &[SpaceSummary],
+        tiles: &HashMap<String, SpaceTile>,
         selection: Option<&RailSelection>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let category = space_order::folder_category(&folder.id);
         let hover = theme.list_hover;
-        let tiles: Vec<_> = folder_spaces(folder, spaces)
+        let elements: Vec<_> = folder_spaces(folder, spaces)
             .into_iter()
-            .map(|space| self.render_space_tile(space, Some(folder), selection, theme, cx))
+            .map(|space| self.render_space_tile(space, Some(folder), tiles, selection, theme, cx))
             .collect();
         let close = div()
             .id(ElementId::Name(
@@ -225,7 +222,7 @@ impl Sidebar {
             .border_1()
             .border_color(folder_line(theme))
             .child(close)
-            .children(tiles)
+            .children(elements)
             .child(top)
             .child(bottom)
             .into_any_element()

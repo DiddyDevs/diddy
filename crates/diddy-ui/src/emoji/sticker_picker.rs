@@ -99,6 +99,7 @@ impl StickerPicker {
 
 impl Render for StickerPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = Some(cx.entity_id());
         let theme = cx.theme().clone();
         let frame = v_flex()
             .w(px(CELL * COLUMNS as f32 + 24.))
@@ -136,7 +137,7 @@ impl Render for StickerPicker {
                 let owner = owner.clone();
                 let picture = pack
                     .avatar_for_stickers()
-                    .and_then(|uri| crate::images::thumbnail(uri, PACK_ICON as u32, cx));
+                    .and_then(|uri| crate::images::thumbnail(uri, PACK_ICON as u32, view, cx));
                 let name = pack.name.clone();
                 div()
                     .id(("sticker-pack", index))
@@ -176,7 +177,8 @@ impl Render for StickerPicker {
                     let owner = owner.clone();
                     let picked = sticker.clone();
                     let label = sticker.body.clone();
-                    let picture = crate::images::thumbnail(&sticker.mxc_uri, PICTURE as u32, cx);
+                    let picture =
+                        crate::images::thumbnail(&sticker.mxc_uri, PICTURE as u32, view, cx);
                     div()
                         .id(("sticker", row * COLUMNS + column))
                         .size(px(CELL))

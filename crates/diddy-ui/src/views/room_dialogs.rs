@@ -105,7 +105,8 @@ impl RoomDialogs {
         cx.notify();
     }
 
-    /// Enter submits and Escape closes, from any of the dialog's fields.
+    /// Enter submits and Escape closes, from any of the dialog's fields, and
+    /// an edit clears the error.
     fn input(
         &self,
         placeholder: &'static str,
@@ -117,6 +118,7 @@ impl RoomDialogs {
             &input,
             window,
             |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => this.edited(cx),
                 InputEvent::PressEnter { .. } => this.submit(cx),
                 InputEvent::PressEscape => this.close(cx),
                 _ => {}
@@ -300,6 +302,13 @@ impl RoomDialogs {
             cx,
         );
         self.error = Some(message.into());
+    }
+
+    /// The user changed a field, so the error about the old value is stale.
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.error.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {

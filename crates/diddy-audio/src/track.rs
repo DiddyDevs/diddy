@@ -15,6 +15,7 @@ use opus_pure::{MAX_PACKET_SAMPLES, OggOpusReader, Trim};
 use rodio::Sink;
 use rodio::source::SeekError;
 use symphonia::core::audio::SampleBuffer;
+use symphonia::core::codecs::CODEC_TYPE_NULL;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
@@ -108,7 +109,13 @@ fn decode_symphonia(bytes: &[u8], extension: &str) -> Result<TrackPcm> {
         .format(&hint, input, &options, &Default::default())
         .context("this audio format is not supported")?
         .format;
-    let track = format.default_track().context("no audio track")?;
+    // The first track with a codec symphonia knows: in a video (or an M4A
+    // with a cover picture) the default track can be the picture's.
+    let track = format
+        .tracks()
+        .iter()
+        .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+        .context("no audio track")?;
     let track_id = track.id;
     let mut decoder = get_codecs()
         .make(&track.codec_params, &Default::default())
@@ -371,6 +378,19 @@ mod tests {
         assert_eq!(track.samples.len(), 48_000 * 2);
         assert!(track.samples.iter().any(|s| s.abs() > 1000));
         assert_eq!(track.duration(), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_sound_of_a_video_decodes() {
+        // H.264 and AAC; the picture track comes first and is skipped.
+        let video = include_bytes!("../../diddy-video/src/fixtures/clip.mp4");
+        let track = decode_track(video, "mp4").expect("decodes");
+        assert_eq!((track.sample_rate, track.channels), (16_000, 1));
+        let length = track.duration();
+        assert!(
+            length >= Duration::from_millis(450) && length <= Duration::from_millis(600),
+            "{length:?}"
+        );
     }
 
     #[test]

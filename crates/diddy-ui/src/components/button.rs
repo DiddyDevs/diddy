@@ -27,6 +27,9 @@ pub enum ButtonVariant {
     /// Pale red with red text (folds critical `fill="Soft"`), for the
     /// drastic alternative next to a [`ButtonVariant::Danger`] one.
     DangerSoft,
+    /// Pale green with green text (folds success `fill="Soft"`), for an
+    /// action that goes somewhere already open, as "Open Old Room".
+    SuccessSoft,
 }
 
 /// The buttons of the previous client's dialogs are all filled: a "Cancel"
@@ -148,6 +151,11 @@ impl Button {
     }
 
     /// Shows a spinner and ignores clicks.
+    pub fn success_soft(mut self) -> Self {
+        self.variant = ButtonVariant::SuccessSoft;
+        self
+    }
+
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
         self
@@ -207,6 +215,12 @@ impl RenderOnce for Button {
                 theme.critical_container.opacity(0.85),
                 theme.critical_container.opacity(0.7),
                 theme.critical_on_container,
+            ),
+            ButtonVariant::SuccessSoft => (
+                theme.success_container,
+                theme.success_container.opacity(0.85),
+                theme.success_container.opacity(0.7),
+                theme.success_on_container,
             ),
         };
 
@@ -285,6 +299,7 @@ mod tests {
             ButtonVariant::Soft,
             ButtonVariant::Danger,
             ButtonVariant::DangerSoft,
+            ButtonVariant::SuccessSoft,
         ] {
             assert_eq!(sheet_variant(variant), variant);
         }

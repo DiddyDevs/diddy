@@ -85,6 +85,26 @@ pub fn file_badge(media: &MediaContent) -> String {
     }
 }
 
+/// The badge on the card of an audio file, as the previous client writes it:
+/// the subtype of its MIME type in capitals ("audio/wav" is "WAV"), else the
+/// file's extension.
+pub fn audio_badge(media: &MediaContent) -> String {
+    let subtype = media
+        .mimetype
+        .as_deref()
+        .map(|mime| mime.split(';').next().unwrap_or(mime).trim())
+        .and_then(|mime| mime.rsplit_once('/'))
+        .map(|(_, subtype)| subtype.trim())
+        .filter(|subtype| !subtype.is_empty());
+    match subtype {
+        Some(subtype) => subtype.to_uppercase(),
+        None => file_badge(&MediaContent {
+            kind: MediaKind::File,
+            ..media.clone()
+        }),
+    }
+}
+
 /// "1.4 MB · 0:32" style detail line of a file card.
 pub fn detail_line(media: &MediaContent) -> String {
     let mut parts = Vec::new();
@@ -443,6 +463,21 @@ mod tests {
         assert_eq!(file_badge(&media(MediaKind::File, "Makefile")), "FILE");
         assert_eq!(file_badge(&media(MediaKind::File, "x.toolong")), "FILE");
         assert_eq!(file_badge(&media(MediaKind::Audio, "a.ogg")), "♪");
+    }
+
+    #[test]
+    fn audio_badges_come_from_the_mime_type() {
+        let mut audio = media(MediaKind::Audio, "LL-Q188_(deu)-Jeuwre-Eppstein.wav");
+        assert_eq!(audio_badge(&audio), "WAV");
+        audio.mimetype = Some("audio/wav".into());
+        assert_eq!(audio_badge(&audio), "WAV");
+        audio.mimetype = Some("audio/ogg; codecs=opus".into());
+        assert_eq!(audio_badge(&audio), "OGG");
+        audio.mimetype = Some("audio/".into());
+        assert_eq!(audio_badge(&audio), "WAV");
+        audio.filename = "track".into();
+        audio.mimetype = None;
+        assert_eq!(audio_badge(&audio), "FILE");
     }
 
     #[test]

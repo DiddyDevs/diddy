@@ -1,6 +1,6 @@
 //! The side panel with one thread: its messages and a composer that sends
-//! into the thread. Opened from a message's "reply in thread" action or its
-//! thread summary; the room's timeline never shows thread replies itself.
+//! into the thread. Opened from a message's "reply in thread" action, the
+//! "Thread" row above a thread's reply in the room or the thread list.
 
 use std::rc::Rc;
 
@@ -11,8 +11,8 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight, ListAlignment,
-    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
-    div, list, px,
+    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
+    StyleRefinement, Window, div, list, px,
 };
 
 use super::media_message::render_media;
@@ -79,6 +79,8 @@ pub struct ThreadPanel {
     viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
     rich: Bodies,
+    /// Polls whose last vote could not be sent.
+    failed_votes: std::collections::HashSet<String>,
     /// The "Message Spacing" setting.
     spacing: diddy_core::settings::MessageSpacing,
 }
@@ -124,6 +126,12 @@ impl ThreadPanel {
             this.mark_read(window.is_window_active(), cx)
         })
         .detach();
+        // The workspace draws the panel as a cached view (#559), so it
+        // redraws only when notified: the rows read profiles from the app
+        // state and the message menu whether a message is saved.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let saved = crate::saved_store::store(cx);
+        cx.observe(&saved, |_, _, cx| cx.notify()).detach();
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -192,6 +200,7 @@ impl ThreadPanel {
             viewer: None,
             picker: None,
             rich: Bodies::default(),
+            failed_votes: Default::default(),
             spacing: crate::settings::current(cx).message_spacing,
         };
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
@@ -209,8 +218,27 @@ impl ThreadPanel {
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.core.data_dir());
         self.menu = Some((position, Box::new(event.clone())));
+        self.load_permissions(cx);
         crate::saved_store::prepare(cx);
         cx.notify();
+    }
+
+    /// Reads what we may do in the room again when the menu opens, so it never
+    /// offers Delete on rights we have lost since the panel opened.
+    fn load_permissions(&self, cx: &mut Context<Self>) {
+        let request = self.core.room_permissions(self.room_id.clone());
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(permissions) => {
+                this.update(cx, |this, cx| {
+                    if this.permissions != permissions {
+                        this.set_permissions(permissions, cx);
+                    }
+                })
+                .ok();
+            }
+            Err(err) => tracing::warn!("loading the room permissions failed: {err:#}"),
+        })
+        .detach();
     }
 
     fn load_senders(&self, cx: &mut Context<Self>) {
@@ -474,6 +502,37 @@ impl ThreadPanel {
         Self::detach(cx, request, "toggling the reaction");
     }
 
+    fn vote(&mut self, event_id: String, answers: Vec<String>, cx: &mut Context<Self>) {
+        self.failed_votes.remove(&event_id);
+        let request = self.core.vote_poll(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            event_id.clone(),
+            answers,
+        );
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("voting failed: {err:#}");
+                this.update(cx, |this, cx| {
+                    this.failed_votes.insert(event_id);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn end_poll(&self, event_id: String, cx: &mut Context<Self>) {
+        let request = self.core.end_poll(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            event_id,
+        );
+        Self::detach(cx, request, "ending the poll");
+    }
+
     fn on_message_action(
         &mut self,
         event: &EventItem,
@@ -507,8 +566,8 @@ impl ThreadPanel {
             MessageAction::Reply => self.begin_reply(event, window, cx),
             // Everything here is in the thread already.
             MessageAction::ReplyInThread | MessageAction::OpenThread | MessageAction::Pin(_) => {}
-            // Polls in threads are shown but not voted on yet.
-            MessageAction::Vote(_) | MessageAction::EndPoll => {}
+            MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
+            MessageAction::EndPoll => self.end_poll(event_id, cx),
             MessageAction::Edit => self.begin_edit(event, window, cx),
             MessageAction::Delete => cx.emit(MessageIntent::Delete {
                 event: Box::new(event.clone()),
@@ -663,8 +722,11 @@ impl ThreadPanel {
                     id: ElementId::named_usize("thread-poll", ix),
                     poll,
                     me: crate::state::AppState::global(cx).read(cx).own_user_id(),
-                    can_vote: false,
-                    failed: false,
+                    can_vote: available.react,
+                    failed: event
+                        .event_id
+                        .as_ref()
+                        .is_some_and(|id| self.failed_votes.contains(id)),
                 }
                 .render(&theme, handler.clone()),
                 EventContent::Placeholder(text) => div()
@@ -690,7 +752,16 @@ impl ThreadPanel {
             .as_ref()
             .filter(|_| group_start)
             .map(|reply| {
-                actions::reply_quote(ix, reply, px(36.), AVATAR_SIZE, &self.senders, &handler, cx)
+                actions::reply_quote(
+                    ix,
+                    reply,
+                    actions::QuoteKind::Reply,
+                    px(36.),
+                    AVATAR_SIZE,
+                    &self.senders,
+                    &handler,
+                    cx,
+                )
             });
         let chips = actions::reaction_chips(
             ix,
@@ -698,6 +769,7 @@ impl ThreadPanel {
             &handler,
             available.react,
             &theme,
+            Some(cx.entity_id()),
             cx,
         );
         let failed = match &event.send_state {
@@ -842,6 +914,17 @@ impl ThreadPanel {
             })
             .into_any_element()
     }
+}
+
+/// The panel as a cached view: typing in the room's composer redraws the
+/// workspace but reuses the thread until the panel notifies (#559).
+pub fn cached(panel: &Entity<ThreadPanel>) -> impl IntoElement {
+    panel.clone().cached(
+        StyleRefinement::default()
+            .w(PANEL_WIDTH)
+            .h_full()
+            .flex_none(),
+    )
 }
 
 impl Render for ThreadPanel {

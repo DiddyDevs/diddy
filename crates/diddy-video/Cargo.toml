@@ -1,0 +1,22 @@
+[package]
+name = "diddy-video"
+description = "Diddy video playback: MP4 demuxing and H.264 decoding into frames"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tracing.workspace = true
+# Pure-Rust MP4 / QuickTime reader for the sample tables and the H.264 samples.
+mp4 = "0.14"
+# Cisco's OpenH264, built from its bundled C sources by `cc` on Linux, macOS
+# and Windows: no system library, and no NASM needed (without it the decoder
+# runs without its assembly).
+openh264 = { version = "0.9.10", default-features = false, features = ["source"] }

@@ -2,6 +2,7 @@
 //! page.
 
 use anyhow::{Context, anyhow};
+use matrix_sdk::config::RequestConfig;
 use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::directory::{PublicRoomsChunk, RoomTypeFilter};
@@ -134,14 +135,27 @@ fn public_room(chunk: PublicRoomsChunk, server: Option<&ServerName>) -> PublicRo
     }
 }
 
-/// `server` is the other server that was asked, if any.
-fn directory_error(kind: Option<&ErrorKind>, server: Option<&str>, description: &str) -> String {
+/// `server` is the other server that was asked, if any; `status` is the
+/// HTTP status of the answer, if there was one.
+fn directory_error(
+    kind: Option<&ErrorKind>,
+    status: Option<u16>,
+    server: Option<&str>,
+    description: &str,
+) -> String {
     let whose = server.unwrap_or("your server");
-    match kind {
-        Some(ErrorKind::Forbidden) => format!("{whose} does not share its room directory."),
-        Some(ErrorKind::LimitExceeded(_)) => {
+    match (kind, status, server) {
+        (Some(ErrorKind::Forbidden), _, _) => format!("{whose} does not share its room directory."),
+        (Some(ErrorKind::LimitExceeded(_)), _, _) => {
             "The server asks you to slow down. Try again in a moment.".to_owned()
         }
+        // The user's server answers for the other one and could not reach
+        // it, e.g. because what was typed is an address, not the server's
+        // name.
+        (_, Some(502 | 504), Some(server)) => format!(
+            "Your server could not reach {server}. Check that this is the server's name, \
+             as in #room:{server}."
+        ),
         _ => format!("Could not load the room directory of {whose}: {description}"),
     }
 }
@@ -163,14 +177,25 @@ impl Core {
             request.filter.generic_search_term = (!term.is_empty()).then(|| term.to_owned());
             request.filter.room_types = query.room_type.filter();
 
-            let response = client.public_rooms_filtered(request).await.map_err(|err| {
-                warn!("loading the room directory failed: {err:#}");
-                anyhow!(directory_error(
-                    err.client_api_error_kind(),
-                    server.as_deref().map(ServerName::as_str),
-                    &err.to_string(),
-                ))
-            })?;
+            // A few tries at most: by default the client retries server
+            // errors again and again, and Explore shows a spinner until this
+            // answers (#430).
+            let response = client
+                .send(request)
+                .with_request_config(RequestConfig::short_retry())
+                .await
+                .map_err(|err| {
+                    warn!("loading the room directory failed: {err:#}");
+                    let status = err
+                        .as_client_api_error()
+                        .map(|error| error.status_code.as_u16());
+                    anyhow!(directory_error(
+                        err.client_api_error_kind(),
+                        status,
+                        server.as_deref().map(ServerName::as_str),
+                        &err.to_string(),
+                    ))
+                })?;
             Ok(DirectoryPage {
                 rooms: response
                     .chunk
@@ -328,12 +353,43 @@ mod tests {
     #[test]
     fn errors_name_the_server() {
         assert_eq!(
-            directory_error(Some(&ErrorKind::Forbidden), Some("other.net"), "403"),
+            directory_error(
+                Some(&ErrorKind::Forbidden),
+                Some(403),
+                Some("other.net"),
+                "403"
+            ),
             "other.net does not share its room directory."
         );
         assert_eq!(
-            directory_error(None, None, "timed out"),
+            directory_error(None, None, None, "timed out"),
             "Could not load the room directory of your server: timed out"
+        );
+    }
+
+    #[test]
+    fn an_unreachable_server_gets_a_readable_error() {
+        // A server that is reached by address but has another name: the
+        // user's server fails to reach it (#430).
+        assert_eq!(
+            directory_error(
+                None,
+                Some(502),
+                Some("127.0.0.1:8612"),
+                "M_CONNECTION_FAILED"
+            ),
+            "Your server could not reach 127.0.0.1:8612. Check that this is the server's name, \
+             as in #room:127.0.0.1:8612."
+        );
+        assert_eq!(
+            directory_error(None, Some(504), Some("other.net"), "gateway timeout"),
+            "Your server could not reach other.net. Check that this is the server's name, \
+             as in #room:other.net."
+        );
+        // The user's own server failing keeps the general message.
+        assert_eq!(
+            directory_error(None, Some(502), None, "bad gateway"),
+            "Could not load the room directory of your server: bad gateway"
         );
     }
 }
