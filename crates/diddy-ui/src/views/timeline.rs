@@ -1258,8 +1258,12 @@ impl TimelineView {
         if self.last_read_event.as_deref() == Some(latest.as_str()) {
             return;
         }
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .mark_room_read_through(room_id, latest.clone());
         self.last_read_event = Some(latest);
-        let request = self.state.read(cx).core().mark_room_read(room_id);
         detach_logged(cx, request, "marking the room as read");
     }
 
