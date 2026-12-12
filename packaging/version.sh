@@ -3,7 +3,7 @@
 # single source for the macOS bundle and the Windows installer; release tags must
 # be `v<this version>`.
 #
-#   packaging/version.sh            0.2.1 or 0.2.1-nightly.20261119.42
+#   packaging/version.sh            0.2.1 or 0.2.1-nightly1
 #   packaging/version.sh --numeric  0.2.1: what Apple bundle versions and Windows
 #                                   VersionInfo accept (no pre-release suffix)
 #
