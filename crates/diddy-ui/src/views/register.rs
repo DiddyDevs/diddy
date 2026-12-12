@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use diddy_core::{
-    LoginOptions, OAuthLoginRequest, RegistrationAction, RegistrationCommand, RegistrationRequest,
-    RegistrationStep, RegistrationVerification, UsernameAvailability,
+    LoginOptions, OAuthLoginRequest, RegistrationAction, RegistrationCommand, RegistrationForm,
+    RegistrationRequest, RegistrationStep, RegistrationVerification, UsernameAvailability,
     normalize_registration_username,
 };
 use gpui::prelude::*;
@@ -13,8 +13,9 @@ use gpui::{
 
 use super::login::ServerPicker;
 use super::{auth, oauth};
-use crate::components::{Button, InputEvent, TextInput, h_flex, v_flex};
-
+use crate::components::{Button, InputEvent, TextInput, h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::register_form_model::{FormInput, browser_notice, form_problem};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
@@ -39,16 +40,23 @@ pub(super) struct RegisterView {
     password: Entity<TextInput>,
     confirmation: Entity<TextInput>,
     token: Entity<TextInput>,
+    /// The terms checkbox.
+    accepted_terms: bool,
     step: Option<RegistrationStep>,
     busy: bool,
     /// What the homeserver offers; `None` if it could not be asked, which
     /// shows the form.
     options: Option<LoginOptions>,
-    /// The lookup is still running, so it is not known yet whether there is a
-    /// form to fill in.
+    /// What the form asks for besides the account details; `None` if the
+    /// server could not be asked, which shows only those.
+    form: Option<RegistrationForm>,
+    /// The lookups are still running, so it is not known yet whether there is a
+    /// form to fill in, or what is on it.
     checking: bool,
     /// The lookup for the homeserver as currently typed.
     discovery: Option<Task<()>>,
+    /// The sign-up flows of that server.
+    form_lookup: Option<Task<()>>,
     /// The browser is open for an OAuth sign-up and Diddy waits for it.
     waiting_for_browser: bool,
     error: Option<SharedString>,
@@ -106,7 +114,11 @@ impl RegisterView {
         }
         cx.subscribe_in(&token, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.submit_token(window, cx);
+                if this.step.is_none() {
+                    this.start(window, cx);
+                } else {
+                    this.submit_token(window, cx);
+                }
             }
         })
         .detach();
@@ -137,11 +149,14 @@ impl RegisterView {
             password,
             confirmation,
             token,
+            accepted_terms: false,
             step: None,
             busy: false,
             options: None,
+            form: None,
             checking: true,
             discovery: None,
+            form_lookup: None,
             waiting_for_browser: false,
             error: None,
         };
@@ -153,8 +168,10 @@ impl RegisterView {
     /// browser, in which case there is no form to fill in.
     fn discover(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.name_lookup = None;
+        self.form_lookup = None;
         self.availability = None;
         self.options = None;
+        self.form = None;
         self.checking = true;
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
         self.discovery = Some(oauth::discover(
@@ -163,12 +180,32 @@ impl RegisterView {
             cx,
             |this, options, cx| {
                 this.options = options;
-                this.checking = false;
-                this.lookup_username(cx);
+                if this.browser_only().is_some() {
+                    this.checking = false;
+                } else {
+                    this.fetch_form(cx);
+                }
                 cx.notify();
             },
         ));
         cx.notify();
+    }
+
+    /// Asks which fields the server's sign-up needs (a token, terms), so they
+    /// are on the form instead of coming up as steps after it.
+    fn fetch_form(&mut self, cx: &mut Context<Self>) {
+        let homeserver = self.homeserver.read(cx).value().trim().to_owned();
+        let core = AppState::global(cx).read(cx).core().clone();
+        self.form_lookup = Some(cx.spawn(async move |this, cx| {
+            let form = core.registration_form(homeserver).await.ok().flatten();
+            this.update(cx, |this, cx| {
+                this.form = form;
+                this.checking = false;
+                this.lookup_username(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Replacing the task cancels a stale result on either field changing.
@@ -248,21 +285,28 @@ impl RegisterView {
         }
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
         let password = self.password.read(cx).value();
-        let confirmation = self.confirmation.read(cx).value();
-        if homeserver.is_empty() || password.is_empty() || confirmation.is_empty() {
-            return self.show_error("Please fill in all fields.", cx);
-        }
-        if password != confirmation {
-            return self.show_error("The passwords do not match.", cx);
-        }
+        let token = self.token.read(cx).value();
+        let form = self.form.clone().unwrap_or_default();
         let username = match normalize_registration_username(self.username.read(cx).value()) {
             Ok(username) => username,
             Err(error) => return self.show_error(error.to_string(), cx),
         };
+        let input = FormInput {
+            homeserver: &homeserver,
+            password,
+            confirmation: self.confirmation.read(cx).value(),
+            token,
+            accepted_terms: self.accepted_terms,
+        };
+        if let Some(problem) = form_problem(&form, &input) {
+            return self.show_error(problem, cx);
+        }
         let request = RegistrationRequest {
             homeserver,
             username,
-            password: password.to_owned(),
+            password: password.to_string(),
+            token: form.token.then(|| token.trim().to_owned()),
+            accept_terms: !form.terms.is_empty() && self.accepted_terms,
         };
         self.send(RegistrationCommand::Start(request), window, cx);
     }
@@ -365,27 +409,7 @@ impl RegisterView {
                         options.oauth_registration,
                         cx,
                     )),
-                    None => content
-                        .child(auth::field(
-                            "Username",
-                            auth::input_row(cx, self.username.clone(), None),
-                        ))
-                        .children(self.availability.map(|status| {
-                            let color = if status == UsernameAvailability::Free {
-                                cx.theme().success
-                            } else {
-                                cx.theme().danger
-                            };
-                            div().text_sm().text_color(color).child(status.message())
-                        }))
-                        .child(auth::field(
-                            "Password",
-                            auth::input_row(cx, self.password.clone(), None),
-                        ))
-                        .child(auth::field(
-                            "Confirm Password",
-                            auth::input_row(cx, self.confirmation.clone(), None),
-                        )),
+                    None => content.child(self.render_form(cx)),
                 };
             }
             Some(RegistrationStep::Token) => {
@@ -438,6 +462,120 @@ impl RegisterView {
                     .map(|error| div().text_sm().text_color(cx.theme().danger).child(error)),
             )
             .children(self.render_continue(cx))
+            .children(self.render_back(cx))
+    }
+
+    /// From a later step back to the form, which starts over with the
+    /// server's flow.
+    fn render_back(&self, cx: &Context<Self>) -> Option<Button> {
+        matches!(
+            self.step,
+            Some(
+                RegistrationStep::Token
+                    | RegistrationStep::Terms { .. }
+                    | RegistrationStep::Fallback { .. }
+            )
+        )
+        .then(|| {
+            Button::new("register-back", "Back")
+                .ghost()
+                .large()
+                .disabled(self.busy || self.waiting_for_browser)
+                .on_click(cx.listener(|this, _, window, cx| this.leave_step(false, window, cx)))
+        })
+    }
+
+    /// The fields in the previous client's order: username with its live
+    /// check, password and its confirmation, then what the server asks for
+    /// besides (a token, the terms).
+    fn render_form(&self, cx: &Context<Self>) -> Div {
+        let form = self.form.clone().unwrap_or_default();
+        let theme = cx.theme();
+        let mut content = v_flex()
+            .gap_3()
+            .child(auth::field(
+                "Username",
+                auth::input_row(cx, self.username.clone(), None),
+            ))
+            .children(self.availability.map(|status| {
+                let color = if status == UsernameAvailability::Free {
+                    theme.success
+                } else {
+                    theme.danger
+                };
+                div().text_sm().text_color(color).child(status.message())
+            }))
+            .child(auth::field(
+                "Password",
+                auth::input_row(cx, self.password.clone(), None),
+            ))
+            .child(auth::field(
+                "Confirm Password",
+                auth::input_row(cx, self.confirmation.clone(), None),
+            ));
+        if form.token {
+            content = content.child(auth::field(
+                "Registration Token",
+                auth::input_row(cx, self.token.clone(), None),
+            ));
+        }
+        if !form.terms.is_empty() {
+            content = content.child(self.render_terms(&form, cx));
+        }
+        content.children(browser_notice(&form).map(|notice| {
+            div()
+                .text_size(px(13.))
+                .text_color(theme.muted_foreground)
+                .child(notice)
+        }))
+    }
+
+    /// "I accept server Terms and Conditions", with a link to each policy.
+    fn render_terms(&self, form: &RegistrationForm, cx: &Context<Self>) -> Div {
+        let theme = cx.theme();
+        let checked = self.accepted_terms;
+        let boxed = div()
+            .id("registration-terms")
+            .role(Role::CheckBox)
+            .flex_none()
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .border_2()
+            .border_color(if checked { theme.primary } else { theme.border })
+            .when(checked, |el| {
+                el.bg(theme.primary)
+                    .child(icon(Icon::Check, px(14.)).color(theme.primary_foreground))
+            })
+            .when(!self.busy, |el| el.cursor_pointer())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.busy {
+                    this.accepted_terms = !this.accepted_terms;
+                    cx.notify();
+                }
+            }));
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex().gap_2().items_center().child(boxed).child(
+                    div()
+                        .text_sm()
+                        .child("I accept server Terms and Conditions"),
+                ),
+            )
+            .child(h_flex().flex_wrap().gap_x_3().pl(px(28.)).children(
+                form.terms.iter().enumerate().map(|(index, policy)| {
+                    browser_link(
+                        ("registration-policy", index),
+                        policy.name.clone(),
+                        &policy.url,
+                        self.busy,
+                    )
+                    .text_color(theme.primary)
+                }),
+            ))
     }
 
     /// Signing up on the server's pages: through Diddy where the issuer can
@@ -481,6 +619,7 @@ impl RegisterView {
         let button = match &self.step {
             None if self.checking || self.browser_only().is_some() => return None,
             None => Button::new("register", "Create Account")
+                .large()
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
             Some(RegistrationStep::Token) => Button::new("register-token", "Continue")
                 .on_click(cx.listener(|this, _, window, cx| this.submit_token(window, cx))),
@@ -505,7 +644,7 @@ impl RegisterView {
                 })),
             Some(RegistrationStep::BrowserSignup { .. } | RegistrationStep::Done) => return None,
         };
-        Some(button.primary().loading(self.busy))
+        Some(button.primary().large().loading(self.busy))
     }
 }
 
@@ -530,31 +669,26 @@ impl Render for RegisterView {
                 ),
         );
         content = content.child(self.render_step(cx));
-        if self.step.is_some() && self.step != Some(RegistrationStep::Done) {
-            content = content.child(
-                account_link(
-                    "edit-account",
-                    "Edit account details",
-                    self.busy || self.waiting_for_browser,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.leave_step(false, window, cx))),
-            );
-        }
         content = content.child(
             h_flex()
                 .justify_center()
                 .gap_1()
-                .text_sm()
+                .text_size(px(14.))
                 .child("Already have an account?")
-                .child(
-                    account_link(
-                        "back-to-login",
-                        "Log in",
-                        self.busy || self.waiting_for_browser,
-                    )
-                    .text_color(theme.primary)
-                    .on_click(cx.listener(|this, _, window, cx| this.leave_step(true, window, cx))),
-                ),
+                .child({
+                    let disabled = self.busy || self.waiting_for_browser;
+                    // Accent coloured, not underlined, as in the previous client.
+                    div()
+                        .id("back-to-login")
+                        .role(Role::Link)
+                        .text_color(theme.primary)
+                        .when(disabled, |el| el.opacity(0.5))
+                        .when(!disabled, |el| el.cursor_pointer())
+                        .child("Log in")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.leave_step(true, window, cx)),
+                        )
+                }),
         );
 
         auth::page(cx, connections.into_any_element(), content)
