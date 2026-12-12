@@ -77,10 +77,13 @@ enum Dialog {
 pub struct SecurityCenter {
     state: Entity<AppState>,
     dialog: Option<Dialog>,
+    /// Settings > Devices embeds the same recovery steps in its Security card.
+    inline_recovery: bool,
     key_input: Entity<TextInput>,
     passphrase_input: Entity<TextInput>,
     password_input: Entity<TextInput>,
     busy: bool,
+    refreshing_choices: bool,
     error: Option<SharedString>,
     /// The server asked for the account password; show its field.
     needs_password: bool,
@@ -108,8 +111,11 @@ impl SecurityCenter {
         })
         .detach();
 
-        let key_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Recovery key or passphrase"));
+        let key_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Recovery key or passphrase")
+                .masked(true)
+        });
         let passphrase_input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Passphrase (optional)")
@@ -132,10 +138,12 @@ impl SecurityCenter {
         Self {
             state,
             dialog: None,
+            inline_recovery: false,
             key_input,
             passphrase_input,
             password_input,
             busy: false,
+            refreshing_choices: false,
             error: None,
             needs_password: false,
             copied: false,
@@ -187,6 +195,9 @@ impl SecurityCenter {
     }
 
     pub fn open_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_recovery {
+            return;
+        }
         self.from_panel = true;
         self.account_url = None;
         let account_url = self.state.read(cx).core().account_management_url();
@@ -204,6 +215,9 @@ impl SecurityCenter {
 
     /// Opens the choice of how to verify this session.
     pub fn open_verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_recovery {
+            return;
+        }
         self.mark_asked(cx);
         self.from_panel = false;
         self.from_choice = false;
@@ -221,6 +235,12 @@ impl SecurityCenter {
     /// Asks whether to sign out, warning in the same dialog if that would
     /// lose encrypted messages.
     pub fn request_logout(&mut self, cx: &mut Context<Self>) {
+        if self.inline_recovery {
+            self.leave_inline_recovery(cx);
+            if self.dialog.is_some() {
+                return;
+            }
+        }
         self.dialog = Some(Dialog::Logout);
         self.busy = false;
         self.logout_check = None;
@@ -305,7 +325,37 @@ impl SecurityCenter {
         }
         self.dialog = Some(dialog);
         self.reset_form_state();
+        if matches!(self.dialog, Some(Dialog::VerifyChoice)) {
+            self.refresh_choices(cx);
+        }
         cx.notify();
+    }
+
+    fn refresh_choices(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing_choices || self.busy {
+            return;
+        }
+        self.refreshing_choices = true;
+        self.error = None;
+        let session = self.session_id(cx);
+        let refresh = self.state.read(cx).core().refresh_verification_devices();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = refresh.await;
+            this.update(cx, |this, cx| {
+                this.refreshing_choices = false;
+                if matches!(this.dialog, Some(Dialog::VerifyChoice))
+                    && this.session_id(cx) == session
+                {
+                    if let Err(err) = result {
+                        this.error = Some(format!("Could not refresh devices: {err:#}").into());
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn reset_form_state(&mut self) {
@@ -317,6 +367,7 @@ impl SecurityCenter {
     fn close(&mut self, cx: &mut Context<Self>) {
         // Drops a shown recovery key from memory.
         self.dialog = None;
+        self.inline_recovery = false;
         self.from_panel = false;
         self.from_choice = false;
         self.prompted = false;
@@ -690,9 +741,20 @@ impl SecurityCenter {
         let key = self.verify_option(
             "choice-key",
             Icon::Lock,
-            "Use recovery key",
+            if options.setup {
+                "Set up recovery"
+            } else {
+                "Use recovery key"
+            },
             options.recovery_key,
-            cx.listener(|this, _, window, cx| this.open_from_choice(Dialog::EnterKey, window, cx)),
+            cx.listener(move |this, _, window, cx| {
+                let next = if options.setup {
+                    Dialog::SetupRecovery
+                } else {
+                    Dialog::EnterKey
+                };
+                this.open_from_choice(next, window, cx)
+            }),
             cx,
         );
         let reset = options.offer_reset.then(|| {
@@ -731,6 +793,18 @@ impl SecurityCenter {
             .children(reset)
             .children(self.error_line(cx))
             .footer(
+                Button::new(
+                    "choice-refresh",
+                    if self.refreshing_choices {
+                        "Refreshing…"
+                    } else {
+                        "Refresh"
+                    },
+                )
+                .disabled(busy || self.refreshing_choices)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_choices(cx))),
+            )
+            .footer(
                 Button::new("choice-close", dismiss)
                     .ghost()
                     .disabled(busy)
@@ -751,8 +825,8 @@ impl SecurityCenter {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let enabled = option.enabled && !self.busy;
-        let loading = self.busy && id == "choice-device";
+        let loading = (self.busy || self.refreshing_choices) && id == "choice-device";
+        let enabled = option.enabled && !self.busy && !loading;
         let hover = theme.list_hover;
         h_flex()
             .id(id)
@@ -837,6 +911,112 @@ impl SecurityCenter {
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
+    }
+
+    pub fn start_inline_recovery(
+        &mut self,
+        setup: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog.is_some() || self.busy {
+            return;
+        }
+        self.inline_recovery = true;
+        self.open(
+            if setup {
+                Dialog::SetupRecovery
+            } else {
+                Dialog::EnterKey
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Preserve a key that has just been generated, even if the user
+    /// navigates away while the request is in flight.
+    pub fn leave_inline_recovery(&mut self, cx: &mut Context<Self>) {
+        if !self.inline_recovery {
+            return;
+        }
+        self.inline_recovery = false;
+        if self.session_id(cx).is_some()
+            && (self.busy || matches!(self.dialog, Some(Dialog::ShowKey { .. })))
+        {
+            cx.notify();
+        } else {
+            self.close(cx);
+        }
+    }
+
+    pub fn inline_recovery(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.inline_recovery {
+            return None;
+        }
+        let mut content = v_flex().gap_2().px(px(16.)).py(px(14.)).text_sm();
+        let mut actions = h_flex().gap_2().justify_end();
+        match self.dialog.as_ref()? {
+            Dialog::EnterKey | Dialog::SetupRecovery => {
+                let setup = matches!(self.dialog, Some(Dialog::SetupRecovery));
+                content = if setup {
+                    content.child("Create a recovery key to restore your encrypted history. A passphrase is optional.")
+                        .child(self.passphrase_input.clone()).children(self.password_field())
+                } else {
+                    content.child(self.key_input.clone())
+                };
+                actions = actions.child(self.cancel_button(cx)).child(
+                    Button::new(
+                        "inline-recovery-submit",
+                        if setup {
+                            "Create recovery key"
+                        } else {
+                            "Unlock"
+                        },
+                    )
+                    .primary()
+                    .loading(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                );
+            }
+            Dialog::ShowKey { key, .. } => {
+                content = content.child(div().font_weight(FontWeight::SEMIBOLD).child("Save your new recovery key"))
+                    .child("Store it somewhere safe. Anyone with this key can read your encrypted history.")
+                    .child(div().p_3().rounded_md().bg(cx.theme().input_background)
+                        .font_family(MONO_FONT).child(key.clone()));
+                actions = actions.child(
+                    Button::new(
+                        "inline-copy-key",
+                        if self.copied { "Copied" } else { "Copy key" },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(Dialog::ShowKey { key, .. }) = &this.dialog {
+                            cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
+                            this.copied = true;
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            Dialog::Recovered => content = content.child("Recovery unlocked."),
+            _ => return None,
+        }
+        if matches!(
+            self.dialog,
+            Some(Dialog::Recovered | Dialog::ShowKey { .. })
+        ) {
+            actions = actions.child(
+                Button::new("inline-key-done", "Done")
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            );
+        }
+        Some(
+            content
+                .children(self.error_line(cx))
+                .child(actions)
+                .into_any_element(),
+        )
     }
 
     fn render_setup(&self, cx: &mut Context<Self>) -> Modal {
@@ -1040,7 +1220,7 @@ impl SecurityCenter {
             let state = self.state.read(cx);
             (state.core().clone(), state.encryption)
         };
-        let subject = flow_subject(flow, encryption.needs_verification());
+        let subject = flow_subject(flow, encryption.device != DeviceVerification::Verified);
         let text = flow_text(flow, subject);
         let id = SharedString::from(format!("verification-{}", flow.flow_id));
         let finished = flow.stage.is_finished();
@@ -1178,7 +1358,17 @@ impl SecurityCenter {
             VerificationStage::Done => {
                 let close_id = flow_id.clone();
                 modal = modal
-                    .child(result_badge(true, "Verified", &theme))
+                    .child(result_badge(
+                        true,
+                        if flow.is_self_verification
+                            && encryption.device != DeviceVerification::Verified
+                        {
+                            "Comparison complete"
+                        } else {
+                            "Verified"
+                        },
+                        &theme,
+                    ))
                     .child(div().child(text.lead))
                     .footer(Button::new("flow-done", "Done").primary().on_click(
                         cx.listener(move |this, _, _, cx| this.close_flow(&close_id, cx)),
@@ -1409,6 +1599,9 @@ impl Render for SecurityCenter {
         };
         if let Some(flow) = flow {
             return self.render_flow(&flow, cx).into_any_element();
+        }
+        if self.inline_recovery {
+            return div().into_any_element();
         }
         match &self.dialog {
             None => div().into_any_element(),

@@ -174,6 +174,12 @@ impl SettingsView {
     ) -> Self {
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
+        cx.observe(&security, |this, _, cx| {
+            if this.page == Page::Devices {
+                cx.notify();
+            }
+        })
+        .detach();
         // Sounds imported or synced while the page is open.
         cx.observe_global::<crate::audio::Audio>(|_, cx| soundboard::load(cx))
             .detach();
@@ -182,6 +188,7 @@ impl SettingsView {
             // A session transition invalidates the settings on screen.
             let signed_in = matches!(state.read(cx).session, SessionState::LoggedIn { .. });
             if this.appearance_only == signed_in {
+                this.appearance_only = !signed_in;
                 this.close(cx);
             }
             cx.notify();
@@ -221,11 +228,11 @@ impl SettingsView {
         let account = account::AccountState::new(window, cx);
         let developer = developer::DeveloperState::new(window, cx);
         Self {
+            appearance_only: !matches!(state.read(cx).session, SessionState::LoggedIn { .. }),
             state,
             security,
             focus: cx.focus_handle(),
             page: Page::Appearance,
-            appearance_only: false,
             search,
             recording: None,
             devices: cx.new(DevicePicker::for_settings),
@@ -275,6 +282,10 @@ impl SettingsView {
 
     /// Switches to `page`, loading what it needs.
     pub fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Devices && page != self.page {
+            self.security
+                .update(cx, |security, cx| security.leave_inline_recovery(cx));
+        }
         self.page = page;
         if page == Page::Profile {
             self.refresh_profile(window, cx);
@@ -303,6 +314,8 @@ impl SettingsView {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.security
+            .update(cx, |security, cx| security.leave_inline_recovery(cx));
         cx.emit(SettingsEvent::Close);
     }
 

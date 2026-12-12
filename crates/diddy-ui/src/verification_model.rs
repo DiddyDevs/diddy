@@ -103,9 +103,14 @@ pub fn flow_text(flow: &VerificationFlow, subject: FlowSubject) -> FlowText {
             note: Some("If you did not ask for this, decline."),
         },
         VerificationStage::Requested => FlowText {
-            lead: "Open Diddy or Element on another session that is already verified, such as \
+            lead: if subject == FlowSubject::OtherSession {
+                "Open Diddy or Element on the device you selected and accept the request there."
+                    .to_owned()
+            } else {
+                "Open Diddy or Element on another session that is already verified, such as \
                    your phone, and accept the request there."
-                .to_owned(),
+                    .to_owned()
+            },
             waiting: Some("Waiting for your other session\u{2026}".to_owned()),
             note: Some("The request expires after 10 minutes."),
         },
@@ -142,9 +147,7 @@ pub fn flow_text(flow: &VerificationFlow, subject: FlowSubject) -> FlowText {
             note: None,
         },
         VerificationStage::Done => text(match subject {
-            FlowSubject::ThisSession => "This session is verified. Your encrypted messages \
-                                         appear as their keys arrive."
-                .to_owned(),
+            FlowSubject::ThisSession => "The comparison succeeded. Check Settings > Devices for this session’s verification status as the signing keys arrive.".to_owned(),
             FlowSubject::OtherSession => format!("{other} is verified now."),
             FlowSubject::OtherUser => format!("You verified {other}."),
         }),
@@ -372,6 +375,11 @@ mod tests {
             FlowSubject::ThisSession,
         );
         assert!(requested.waiting.is_some());
+        let invited = flow_text(
+            &at(VerificationStage::Requested, true),
+            FlowSubject::OtherSession,
+        );
+        assert!(invited.lead.contains("device you selected"));
         assert_eq!(
             requested.note,
             Some("The request expires after 10 minutes.")
@@ -417,7 +425,7 @@ mod tests {
         assert!(
             flow_text(&done, FlowSubject::ThisSession)
                 .lead
-                .starts_with("This session is verified")
+                .starts_with("The comparison succeeded")
         );
         assert_eq!(
             flow_text(&done, FlowSubject::OtherSession).lead,

@@ -25,24 +25,40 @@ pub struct VerifyOption {
 pub struct VerifyOptions {
     pub other_device: VerifyOption,
     pub recovery_key: VerifyOption,
+    pub setup: bool,
     /// "Can't use either?" leads to resetting the identity, the last resort.
     pub offer_reset: bool,
 }
 
 pub fn verify_options(status: &EncryptionStatus) -> VerifyOptions {
-    let other_device = if status.other_sessions {
+    let other_device = if status.has_identity && status.other_sessions {
         VerifyOption {
             enabled: true,
             hint: "Compare emojis with a session that is already verified, such as Element on \
                    your phone.",
         }
+    } else if status.recovery == RecoveryStatus::Disabled {
+        VerifyOption {
+            enabled: false,
+            hint: if status.can_set_up_recovery() {
+                "Set up recovery before verifying another device."
+            } else {
+                "No other verified session was found. Open a verified session and refresh. Two unverified sessions cannot verify each other."
+            },
+        }
     } else {
         VerifyOption {
             enabled: false,
-            hint: "No other verified session of your account was found.",
+            hint: "No other verified session was found. Two unverified sessions cannot verify each other. Unlock a session with your recovery key, then refresh.",
         }
     };
-    let recovery_key = if status.recovery == RecoveryStatus::Disabled {
+    let setup = status.can_set_up_recovery();
+    let recovery_key = if setup {
+        VerifyOption {
+            enabled: true,
+            hint: "Create a recovery key and save it somewhere safe.",
+        }
+    } else if status.recovery == RecoveryStatus::Disabled {
         VerifyOption {
             enabled: false,
             hint: "Recovery is not set up for this account.",
@@ -56,6 +72,7 @@ pub fn verify_options(status: &EncryptionStatus) -> VerifyOptions {
     VerifyOptions {
         other_device,
         recovery_key,
+        setup,
         offer_reset: status.has_identity,
     }
 }
@@ -129,6 +146,10 @@ mod tests {
 
         status.has_identity = false;
         assert!(!verify_options(&status).offer_reset);
+        status.recovery = RecoveryStatus::Disabled;
+        let fresh = verify_options(&status);
+        assert!(fresh.setup && fresh.recovery_key.enabled);
+        assert!(!fresh.other_device.enabled);
     }
 
     #[test]

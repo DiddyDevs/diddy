@@ -2,8 +2,8 @@
 //! encryption keys (recovery, backup, local backup).
 
 use diddy_core::{
-    BackupStatus, DeviceAccountAction, DeviceInfo, DeviceVerification, RecoveryStatus,
-    is_password_required,
+    BackupStatus, DeviceAccountAction, DeviceInfo, DeviceVerification, EncryptionStatus,
+    RecoveryStatus, is_password_required,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -40,6 +40,9 @@ pub struct DevicesState {
     /// The issuer's device list for OAuth sessions, which log devices out
     /// there ("Device Dashboard").
     dashboard: Option<String>,
+    refreshing: bool,
+    inviting: bool,
+    security_error: Option<SharedString>,
 }
 
 impl DevicesState {
@@ -90,7 +93,177 @@ fn last_activity(device: &DeviceInfo) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SecurityAction {
+    Verify,
+    Continue,
+    SetUp,
+    Unlock,
+    Enable,
+    Manage,
+}
+
+impl SecurityAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Verify => "Verify this session",
+            Self::Continue => "Continue",
+            Self::SetUp => "Set up",
+            Self::Unlock => "Unlock",
+            Self::Enable => "Enable",
+            Self::Manage => "Manage",
+        }
+    }
+}
+
+type SecurityRow = (&'static str, &'static str, Option<SecurityAction>);
+
+fn security_rows(status: EncryptionStatus) -> [SecurityRow; 4] {
+    use SecurityAction::*;
+    let verification = match status.device {
+        DeviceVerification::Verified => ("This device is verified.", None),
+        DeviceVerification::Unverified => (
+            "Verify this session to restore access to your encrypted messages.",
+            Some(Verify),
+        ),
+        DeviceVerification::Unknown => ("Checking…", None),
+    };
+    let signing = if status.cross_signing.is_complete() {
+        ("Set up on this device.", None)
+    } else if status.has_identity {
+        ("This device still needs the signing keys.", Some(Continue))
+    } else if status.can_set_up_recovery() {
+        ("Set up cross-signing and recovery together.", Some(SetUp))
+    } else {
+        ("Checking…", None)
+    };
+    let backup = match status.backup {
+        BackupStatus::Enabled => "Server backup: On",
+        BackupStatus::Downloading => "Server backup: Downloading keys…",
+        BackupStatus::Busy => "Server backup: Working…",
+        BackupStatus::Inactive => "Server backup: Inactive",
+    };
+    let recovery = match status.recovery {
+        RecoveryStatus::Enabled => ("Recovery is enabled on this device.", Some(Manage)),
+        RecoveryStatus::Incomplete => ("Enter your recovery key or passphrase.", Some(Unlock)),
+        RecoveryStatus::Disabled if status.can_set_up_recovery() => (
+            "Back up your keys to recover encrypted messages.",
+            Some(Enable),
+        ),
+        RecoveryStatus::Disabled => ("Verify this session before enabling recovery.", None),
+        RecoveryStatus::Unknown => ("Checking…", None),
+    };
+    [
+        ("Device verification", verification.0, verification.1),
+        ("Cross-signing", signing.0, signing.1),
+        ("Key backup", backup, None),
+        ("Recovery", recovery.0, recovery.1),
+    ]
+}
+
 impl SettingsView {
+    fn refresh_security(&mut self, cx: &mut Context<Self>) {
+        if self.devices_page.refreshing {
+            return;
+        }
+        self.devices_page.refreshing = true;
+        self.devices_page.security_error = None;
+        let refresh = self.state.read(cx).core().refresh_verification_devices();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = refresh.await;
+            this.update(cx, |this, cx| {
+                this.devices_page.refreshing = false;
+                this.devices_page.security_error =
+                    result.err().map(|err| format!("{err:#}").into());
+                this.devices_page.refresh(&this.state, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn invite_device(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.devices_page.inviting {
+            return;
+        }
+        self.devices_page.inviting = true;
+        self.devices_page.error = None;
+        let request = self.state.read(cx).core().request_device_verification(id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.devices_page.inviting = false;
+                this.devices_page.error = result.err().map(|err| format!("{err:#}").into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn device_security(&self, cx: &mut Context<Self>) -> AnyElement {
+        let status = self.state.read(cx).encryption;
+        let inline = self
+            .security
+            .update(cx, |security, cx| security.inline_recovery(cx));
+        let refresh = if self.devices_page.refreshing {
+            disabled_button(cx, "security-refresh", "Refreshing…", Tone::Secondary)
+        } else {
+            button(
+                cx,
+                "security-refresh",
+                "Refresh",
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| this.refresh_security(cx)),
+            )
+        };
+        let mut rows = vec![row(
+            cx,
+            "Encryption & Recovery",
+            None,
+            Some(refresh.into_any_element()),
+        )];
+        for (i, (name, description, action)) in security_rows(status).into_iter().enumerate() {
+            let after = action.filter(|_| inline.is_none()).map(|action| {
+                button(
+                    cx,
+                    ("security-action", i),
+                    action.label(),
+                    if action == SecurityAction::Verify {
+                        Tone::Primary
+                    } else {
+                        Tone::Secondary
+                    },
+                    cx.listener(move |this, _, window, cx| {
+                        this.security.update(cx, |security, cx| match action {
+                            SecurityAction::Verify | SecurityAction::Continue => {
+                                security.open_verify(window, cx)
+                            }
+                            SecurityAction::SetUp | SecurityAction::Enable => {
+                                security.start_inline_recovery(true, window, cx)
+                            }
+                            SecurityAction::Unlock => {
+                                security.start_inline_recovery(false, window, cx)
+                            }
+                            SecurityAction::Manage => security.open_panel(window, cx),
+                        });
+                    }),
+                )
+                .into_any_element()
+            });
+            rows.push(row(cx, name, Some(description.into()), after));
+        }
+        rows.extend(inline);
+        let mut cards = vec![card(cx, rows)];
+        if let Some(error) = &self.devices_page.security_error {
+            cards.push(error_line(cx, error.clone()));
+        }
+        section("Security", cards)
+    }
+
     fn start_device_rename(
         &mut self,
         device: &DeviceInfo,
@@ -457,6 +630,22 @@ impl SettingsView {
                 .children(edit)
                 .into_any_element()
         } else {
+            let verify = (!selected
+                && !page.inviting
+                && device.verified == Some(false)
+                && self.state.read(cx).encryption.can_verify_another_device())
+            .then(|| {
+                pill(
+                    cx,
+                    ("device-verify", index),
+                    "Verify",
+                    Tone::Secondary,
+                    cx.listener({
+                        let id = id.clone();
+                        move |this, _, _, cx| this.invite_device(id.clone(), cx)
+                    }),
+                )
+            });
             let oauth = page.dashboard.is_some();
             let delete = (if selected {
                 div()
@@ -496,6 +685,7 @@ impl SettingsView {
             }));
             h_flex()
                 .gap(px(8.))
+                .children(verify)
                 .child(delete)
                 .children(edit)
                 .into_any_element()
@@ -580,45 +770,7 @@ impl SettingsView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
-        let status = self.state.read(cx).encryption;
-
-        // Security: device verification.
-        let verify_row = match status.device {
-            DeviceVerification::Verified => row(
-                cx,
-                "Device Verification",
-                Some("This device is verified and can read your encrypted messages.".into()),
-                Some(
-                    h_flex()
-                        .gap(px(6.))
-                        .text_size(fs(13.))
-                        .text_color(theme.success)
-                        .child(icon(Icon::Check, px(16.)))
-                        .child("Verified")
-                        .into_any_element(),
-                ),
-            ),
-            _ => row(
-                cx,
-                "Device Verification",
-                Some("To verify device identity and grant access to encrypted messages.".into()),
-                Some(
-                    button(
-                        cx,
-                        "verify-device",
-                        "Enable",
-                        Tone::Primary,
-                        cx.listener(|this, _, window, cx| {
-                            this.security
-                                .update(cx, |security, cx| security.open_verify(window, cx));
-                        }),
-                    )
-                    .into_any_element(),
-                ),
-            ),
-        };
-        let security = section("Security", vec![card(cx, vec![verify_row])]);
+        let security = self.device_security(cx);
 
         // This device and the others.
         let (this_device, others) = match &self.devices_page.devices {
@@ -689,93 +841,48 @@ impl SettingsView {
         }
         let other_devices = section("Other Devices", other_cards);
 
-        // Encryption and recovery.
-        let manage = |cx: &mut Context<Self>, id: &'static str, label: &'static str| {
-            button(
-                cx,
-                id,
-                label,
-                Tone::Secondary,
-                cx.listener(|this, _, window, cx| {
-                    this.security
-                        .update(cx, |security, cx| security.open_panel(window, cx));
-                }),
-            )
-            .into_any_element()
-        };
-        let recovery_text = match status.recovery {
-            RecoveryStatus::Enabled => "On: this device has the recovery secrets.",
-            RecoveryStatus::Incomplete => "On, but this device still needs the recovery key.",
-            RecoveryStatus::Disabled => "Not set up.",
-            RecoveryStatus::Unknown => "Checking…",
-        };
-        let backup_text = match status.backup {
-            BackupStatus::Enabled | BackupStatus::Downloading => {
-                "On: your room keys are backed up."
-            }
-            BackupStatus::Busy => "Working on it…",
-            BackupStatus::Inactive => "Off.",
-        };
-        let cross_text = if status.cross_signing.is_complete() {
-            "Set up."
-        } else if status.has_identity {
-            "Set up, but this device lacks the keys."
-        } else {
-            "Not set up."
-        };
-        let manage_button = manage(cx, "manage-recovery", "Manage");
-        let verify_button = status.needs_verification().then(|| {
-            button(
-                cx,
-                "verify-device-2",
-                "Verify",
-                Tone::Secondary,
-                cx.listener(|this, _, window, cx| {
-                    this.security
-                        .update(cx, |security, cx| security.open_verify(window, cx));
-                }),
-            )
-            .into_any_element()
-        });
-        let encryption_rows = vec![
-            row(
-                cx,
-                "Verify this device",
-                Some(
-                    if status.needs_verification() {
-                        "Compare emoji or scan a code with another device."
-                    } else {
-                        "Verified."
-                    }
-                    .into(),
-                ),
-                verify_button,
-            ),
-            row(cx, "Cross-signing", Some(cross_text.into()), None),
-            row(cx, "Key backup", Some(backup_text.into()), None),
-            row(
-                cx,
-                "Recovery (Secret Storage)",
-                Some(recovery_text.into()),
-                Some(manage_button),
-            ),
-        ];
-        let encryption = section("Encryption & Recovery", vec![card(cx, encryption_rows)]);
-
         let local_backup = self.local_backup_section(cx);
-        vec![
-            security,
-            this_device,
-            other_devices,
-            encryption,
-            local_backup,
-        ]
+        vec![security, this_device, other_devices, local_backup]
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::sign_out_summary;
+    use super::*;
+
+    #[test]
+    fn security_actions_follow_key_availability() {
+        let mut status = EncryptionStatus {
+            device: DeviceVerification::Unverified,
+            recovery: RecoveryStatus::Disabled,
+            ..Default::default()
+        };
+        let rows = security_rows(status);
+        assert_eq!(
+            rows.map(|row| row.0),
+            [
+                "Device verification",
+                "Cross-signing",
+                "Key backup",
+                "Recovery"
+            ]
+        );
+        assert_eq!(rows[1].2, Some(SecurityAction::SetUp));
+        assert_eq!(rows[3].2, Some(SecurityAction::Enable));
+
+        status.has_identity = true;
+        assert_eq!(security_rows(status)[1].2, Some(SecurityAction::Continue));
+        assert_eq!(security_rows(status)[3].2, None);
+        status.recovery = RecoveryStatus::Incomplete;
+        assert_eq!(security_rows(status)[3].2, Some(SecurityAction::Unlock));
+        status.recovery = RecoveryStatus::Enabled;
+        status.device = DeviceVerification::Verified;
+        status.backup = BackupStatus::Downloading;
+        let rows = security_rows(status);
+        assert_eq!(rows[0].2, None);
+        assert!(rows[2].1.contains("Downloading"));
+        assert_eq!(rows[3].2, Some(SecurityAction::Manage));
+    }
 
     #[test]
     fn sign_out_bar_names_the_count_or_the_error() {
