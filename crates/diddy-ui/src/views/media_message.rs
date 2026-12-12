@@ -448,9 +448,8 @@ fn play_failure(play: Option<&PlayState>, theme: &crate::theme::Theme) -> Option
     )
 }
 
-/// Header with the badge and name (and, for video and audio, a round
-/// download button), then the download button, then the status of the save
-/// or upload. Like the previous client, a plain file has no round button.
+/// The header, then the download button, then the status of the save or
+/// upload. Like the previous client, a plain file has no round button.
 fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
@@ -463,67 +462,8 @@ fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
     let failed = matches!(state, Some(SaveState::Failed(_)));
     let uploading = media.upload.is_some();
     let owned = media.clone();
-    let header_button = matches!(media.kind, MediaKind::Video | MediaKind::Audio).then(|| {
-        let owned = owned.clone();
-        let mut button = div()
-            .id(ElementId::Name(SharedString::from(format!(
-                "download-{key}"
-            ))))
-            .size(px(28.))
-            .flex_none()
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(!saving && !uploading, |el| {
-                el.cursor_pointer()
-                    .hover(|el| el.bg(theme.ghost_hover))
-                    .on_click(move |_, _, cx| media_cache::save(&owned, cx))
-            });
-        button = if saving {
-            button.child(Spinner::new().size(px(14.)).color(theme.foreground))
-        } else {
-            button.child(
-                crate::components::icon(crate::icons::Icon::Download, px(16.)).color(if failed {
-                    theme.danger
-                } else {
-                    theme.foreground
-                }),
-            )
-        };
-        button
-    });
     v_flex()
-        .child(
-            h_flex()
-                .gap_2()
-                .p_3()
-                .items_center()
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(100.))
-                        .truncate()
-                        .h(px(20.))
-                        .px(px(6.))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .bg(theme.secondary)
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(file_badge(media)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .child(media.filename.clone()),
-                )
-                .children(header_button),
-        )
+        .child(file_header(key, media, file_badge(media), cx))
         .when(
             media.kind == MediaKind::File
                 && !uploading
@@ -554,6 +494,81 @@ fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
                 .text_color(color)
                 .child(SharedString::from(text))
         }))
+        .into_any_element()
+}
+
+/// The header of an attachment card, like the previous client's
+/// `FileHeader`: the badge, the name and, for video and audio, a round
+/// download button.
+pub(super) fn file_header(
+    key: &str,
+    media: &MediaContent,
+    badge: String,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let state = media_cache::save_state(&media.source, cx);
+    let saving = matches!(state, Some(SaveState::Saving));
+    let failed = matches!(state, Some(SaveState::Failed(_)));
+    let uploading = media.upload.is_some();
+    let header_button = matches!(media.kind, MediaKind::Video | MediaKind::Audio).then(|| {
+        let owned = media.clone();
+        let mut button = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "download-{key}"
+            ))))
+            .size(px(28.))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!saving && !uploading, |el| {
+                el.cursor_pointer()
+                    .hover(|el| el.bg(theme.ghost_hover))
+                    .on_click(move |_, _, cx| media_cache::save(&owned, cx))
+            });
+        button = if saving {
+            button.child(Spinner::new().size(px(14.)).color(theme.foreground))
+        } else {
+            button.child(
+                crate::components::icon(crate::icons::Icon::Download, px(16.)).color(if failed {
+                    theme.danger
+                } else {
+                    theme.foreground
+                }),
+            )
+        };
+        button
+    });
+    h_flex()
+        .gap_2()
+        .p_3()
+        .items_center()
+        .child(
+            div()
+                .flex_none()
+                .max_w(px(100.))
+                .truncate()
+                .h(px(20.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(theme.secondary)
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(badge),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .child(media.filename.clone()),
+        )
+        .children(header_button)
         .into_any_element()
 }
 
