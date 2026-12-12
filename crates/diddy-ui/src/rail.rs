@@ -697,6 +697,22 @@ pub fn shows_typing(typing: bool, active: bool, unread: Unread) -> bool {
     typing && !active && unread.notifications == 0
 }
 
+/// The picture of a direct chat's row: the other person's profile picture,
+/// as the previous client shows it (`getDirectRoomAvatarUrl`), else the
+/// room's own, which a direct chat rarely has. Any other room keeps its own.
+pub fn dm_row_picture<'a>(
+    room: &'a RoomSummary,
+    partner_picture: Option<&'a str>,
+) -> Option<&'a str> {
+    if room.is_direct {
+        partner_picture
+            .filter(|uri| !uri.is_empty())
+            .or(room.avatar_url.as_deref())
+    } else {
+        room.avatar_url.as_deref()
+    }
+}
+
 /// The shield at the bottom of the rail, as in the previous client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnverifiedShield {
@@ -786,6 +802,43 @@ mod tests {
         assert!(!shows_typing(false, false, quiet));
         assert!(!shows_typing(true, true, quiet));
         assert!(!shows_typing(true, false, unread));
+    }
+
+    #[test]
+    fn a_direct_chat_row_shows_the_other_persons_picture() {
+        let dm = super::RoomSummary {
+            is_direct: true,
+            dm_user_id: Some("@bob:x".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::dm_row_picture(&dm, Some("mxc://x/bob")),
+            Some("mxc://x/bob")
+        );
+        // Their picture wins over a room picture; without either, the letter.
+        let with_room_picture = super::RoomSummary {
+            avatar_url: Some("mxc://x/room".into()),
+            ..dm.clone()
+        };
+        assert_eq!(
+            super::dm_row_picture(&with_room_picture, Some("mxc://x/bob")),
+            Some("mxc://x/bob")
+        );
+        assert_eq!(
+            super::dm_row_picture(&with_room_picture, None),
+            Some("mxc://x/room")
+        );
+        assert_eq!(super::dm_row_picture(&dm, Some("")), None);
+        assert_eq!(super::dm_row_picture(&dm, None), None);
+        // A group keeps its own picture.
+        let group = super::RoomSummary {
+            is_direct: false,
+            ..with_room_picture
+        };
+        assert_eq!(
+            super::dm_row_picture(&group, Some("mxc://x/bob")),
+            Some("mxc://x/room")
+        );
     }
 
     use super::*;
