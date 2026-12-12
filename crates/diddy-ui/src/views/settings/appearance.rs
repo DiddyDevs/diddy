@@ -790,6 +790,9 @@ impl SettingsView {
             ));
         }
         let mut children = vec![card(cx, rows)];
+        if let Some(error) = crate::views::backdrop::video_error(file.as_deref(), cx) {
+            children.push(kit::error_line(cx, error.to_owned()));
+        }
         children.extend(file_hint(file.as_deref()).map(|hint| kit::hint(cx, hint)));
         children.push(kit::hint(cx, "Shown behind the app with any theme."));
         section("Background", children)

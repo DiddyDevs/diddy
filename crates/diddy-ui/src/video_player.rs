@@ -355,7 +355,7 @@ fn play(
     cx.refresh_windows();
 }
 
-fn to_image(frame: VideoFrame) -> Option<Arc<RenderImage>> {
+pub(crate) fn to_image(frame: VideoFrame) -> Option<Arc<RenderImage>> {
     // The decoder hands over BGRA, which is what GPUI paints.
     let buffer = RgbaImage::from_raw(frame.width, frame.height, frame.bgra)?;
     Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))

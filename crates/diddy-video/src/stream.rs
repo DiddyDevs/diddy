@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{
-    self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError,
-};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::thread;
 use std::time::Duration;
 
@@ -16,10 +14,11 @@ use crate::present::VideoFrame;
 /// Frames decoded ahead: enough to ride out a slow frame, few enough that a
 /// paused 1080p video does not hold much memory.
 const AHEAD: usize = 4;
-/// How often a thread with a full queue looks for new commands.
-const POLL: Duration = Duration::from_millis(5);
 
 enum Command {
+    /// Wake a decoder with a full queue only when a slot is freed. No
+    /// polling while a background video is paused in an inactive window.
+    Consumed,
     Seek(u64, Duration),
     MaxSize((u32, u32)),
 }
@@ -39,7 +38,19 @@ impl VideoStream {
     /// Starts decoding at the frame on screen at `start`, each frame fitting
     /// within `max_size` pixels.
     pub fn start(file: VideoFile, start: Duration, max_size: (u32, u32)) -> Result<Self> {
-        let decoder = VideoDecoder::new(file, start, max_size)?;
+        Self::start_sampled(file, start, max_size, Duration::ZERO)
+    }
+
+    /// As in [`Self::start`], but skip colour conversion and output of
+    /// pictures closer together than `min_interval`.
+    pub fn start_sampled(
+        file: VideoFile,
+        start: Duration,
+        max_size: (u32, u32),
+        min_interval: Duration,
+    ) -> Result<Self> {
+        let mut decoder = VideoDecoder::new(file, start, max_size)?;
+        decoder.min_interval = min_interval;
         let info = decoder.info();
         let (commands, command_rx) = mpsc::channel();
         let (frame_tx, frames) = mpsc::sync_channel(AHEAD);
@@ -65,8 +76,10 @@ impl VideoStream {
     /// Throws away what was decoded ahead and goes on from `to`.
     pub fn seek(&mut self, to: Duration) {
         self.generation += 1;
-        let _ = self.commands.send(Command::Seek(self.generation, to));
+        // Drain before sending the command so even a fast restart keeps
+        // the first frame of the new generation.
         while self.frames.try_recv().is_ok() {}
+        let _ = self.commands.send(Command::Seek(self.generation, to));
     }
 
     pub fn set_max_size(&self, max: (u32, u32)) {
@@ -77,8 +90,12 @@ impl VideoStream {
     pub fn try_frame(&self) -> Option<VideoFrame> {
         loop {
             match self.frames.try_recv() {
-                Ok((generation, frame)) if generation == self.generation => return Some(frame),
-                Ok(_) => continue,
+                Ok((generation, frame)) => {
+                    let _ = self.commands.send(Command::Consumed);
+                    if generation == self.generation {
+                        return Some(frame);
+                    }
+                }
                 Err(_) => return None,
             }
         }
@@ -106,6 +123,7 @@ fn run(
                  done: &mut bool|
      -> bool {
         match command {
+            Command::Consumed => false,
             Command::Seek(next, to) => {
                 *generation = next;
                 *done = false;
@@ -150,14 +168,13 @@ fn run(
                         Err(TrySendError::Disconnected(_)) => return,
                         Err(TrySendError::Full(back)) => {
                             item = back;
-                            match commands.recv_timeout(POLL) {
+                            match commands.recv() {
                                 Ok(command) => {
                                     if apply(&mut decoder, command, &mut generation, &mut done) {
                                         break;
                                     }
                                 }
-                                Err(RecvTimeoutError::Timeout) => {}
-                                Err(RecvTimeoutError::Disconnected) => return,
+                                Err(_) => return,
                             }
                         }
                     }
@@ -190,6 +207,22 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "no frame came");
             thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn sampling_skips_intermediate_frames_and_starts_over_on_loop() {
+        let file = VideoFile::open(Arc::new(test_video(15, (64, 48), 10))).unwrap();
+        let mut stream =
+            VideoStream::start_sampled(file, Duration::ZERO, (32, 24), Duration::from_millis(80))
+                .unwrap();
+        for _ in 0..2 {
+            for ms in (0..600).step_by(80) {
+                let frame = wait_for(&stream);
+                assert_eq!(frame.pts, Duration::from_millis(ms));
+                assert_eq!((frame.width, frame.height), (32, 24));
+            }
+            stream.seek(Duration::ZERO);
         }
     }
 

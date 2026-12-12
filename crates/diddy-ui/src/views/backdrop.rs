@@ -14,8 +14,11 @@
 //! does not redraw.
 //!
 //! A background the user chose (Settings → Appearance → Background) takes
-//! the place of the theme's: the gradient, a picture or GIF over it, or both
+//! the place of the theme's: the gradient, a picture, GIF or video over it, or both
 //! ([`crate::background_model`]).
+
+mod video;
+pub(crate) use video::video_error;
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -198,6 +201,8 @@ impl Pictures {
 /// for themes without one. Put it first into a full-size, relative parent.
 pub struct BackdropView {
     pictures: Option<Pictures>,
+    video: Option<video::Video>,
+    volume: f32,
     steps: u64,
     ticker: Option<Task<()>>,
 }
@@ -208,6 +213,8 @@ impl BackdropView {
             .detach();
         Self {
             pictures: None,
+            video: None,
+            volume: 0.,
             steps: 0,
             ticker: None,
         }
@@ -237,9 +244,13 @@ impl BackdropView {
     }
 }
 
-/// The user's background: the gradient, then the picture or GIF stretched
+/// The user's background: the gradient, then the picture, GIF or video stretched
 /// to cover the window, as the previous client's `object-fit: cover`.
-fn user_background(background: AppBackground, cx: &App) -> AnyElement {
+fn user_background(
+    background: AppBackground,
+    frame: Option<Arc<gpui::RenderImage>>,
+    cx: &App,
+) -> AnyElement {
     let monochrome = cx.theme().monochrome;
     let color = |hex: u32| {
         let color = Hsla::from(rgb(hex));
@@ -256,6 +267,13 @@ fn user_background(background: AppBackground, cx: &App) -> AnyElement {
                 linear_color_stop(color(gradient.to), 1.),
             ))
         })
+        .children(frame.map(|frame| {
+            img(frame)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+        }))
         .children(background.image.map(|path| {
             img(std::path::PathBuf::from(path))
                 .absolute()
@@ -268,11 +286,13 @@ fn user_background(background: AppBackground, cx: &App) -> AnyElement {
 
 impl Render for BackdropView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let chosen = app_background(&settings::current(cx));
+        let chosen = app_background(settings::store(cx).read(cx).settings());
+        self.volume = chosen.volume;
+        let frame = self.video_frame(&chosen, window, cx);
         if chosen.is_shown() {
             self.pictures = None;
             self.ticker = None;
-            return user_background(chosen, cx);
+            return user_background(chosen, frame, cx);
         }
         let theme_id = cx.theme().id;
         let Some(backdrop) = backdrop(theme_id) else {

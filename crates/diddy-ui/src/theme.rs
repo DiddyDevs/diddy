@@ -709,10 +709,10 @@ mod tests {
         assert_eq!(resolved.card, resolved.background);
         settings.gradient_background = true;
         assert!(Theme::resolve(&settings, WindowAppearance::Dark).card.a < 1.);
-        // A video draws nothing, so nothing turns translucent.
+        // A video shows through the same panels as a picture.
         settings.gradient_background = false;
         settings.background_file = Some("/a/clip.mp4".into());
-        assert_eq!(Theme::resolve(&settings, WindowAppearance::Dark).card.a, 1.);
+        assert!(Theme::resolve(&settings, WindowAppearance::Dark).card.a < 1.);
         settings.background_file = Some("/a/wall.png".into());
         assert!(
             Theme::resolve(&settings, WindowAppearance::Dark)

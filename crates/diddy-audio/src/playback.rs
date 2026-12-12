@@ -68,6 +68,16 @@ impl AudioPlayer {
         handle
     }
 
+    /// Plays a video background independently of message playback and
+    /// previews. The view owns the handle, so closing it stops the sound.
+    pub fn play_background(&self, pcm: TrackPcm, start: Duration, volume: f32) -> TrackHandle {
+        let handle = TrackHandle::default();
+        let _ = self
+            .0
+            .send(Command::PlayBackground(handle.clone(), pcm, start, volume));
+        handle
+    }
+
     /// Plays a sound that is not in the library yet at the app's volume,
     /// replacing the one heard before. A track of a message goes on.
     pub fn play_preview(&self, pcm: TrackPcm) -> TrackHandle {
@@ -92,6 +102,7 @@ enum Command {
     Reload(AppSound),
     PlayTrack(TrackHandle, TrackPcm, Duration, f32),
     PlayPreview(TrackHandle, TrackPcm),
+    PlayBackground(TrackHandle, TrackPcm, Duration, f32),
 }
 
 struct Output {
@@ -223,6 +234,15 @@ fn run(commands: Receiver<Command>) {
                 sink.append(TrackSource::new(pcm, start));
                 handle.attach(sink);
                 _track = Some(handle);
+            }
+            Command::PlayBackground(handle, pcm, start, volume) => {
+                let Some(output) = output.get_or_init(Output::open) else {
+                    handle.fail();
+                    continue;
+                };
+                let sink = output.sink(volume.clamp(0., 1.));
+                sink.append(TrackSource::new(pcm, start));
+                handle.attach(sink);
             }
             Command::PlayPreview(handle, pcm) => {
                 if let Some(old) = listening.take() {

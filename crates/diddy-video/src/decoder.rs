@@ -153,6 +153,10 @@ pub struct VideoDecoder {
     /// Pictures shown before this are decoded (they are references) but not
     /// converted or handed over.
     skip_before: i64,
+    /// Optional sampling for ambient video. Decode references normally,
+    /// but avoid scaling and converting frames we will never display.
+    pub(crate) min_interval: Duration,
+    next_picture: Duration,
     needs_headers: bool,
     /// Pictures left in the decoder at the end of the stream.
     flushed: Option<VecDeque<VideoFrame>>,
@@ -178,6 +182,8 @@ impl VideoDecoder {
             next: 0,
             pending: BinaryHeap::new(),
             skip_before: 0,
+            min_interval: Duration::ZERO,
+            next_picture: Duration::ZERO,
             needs_headers: true,
             flushed: None,
             max_size,
@@ -203,6 +209,7 @@ impl VideoDecoder {
         self.next = self.file.table.start_for(to);
         self.skip_before = self.file.table.shown_at(to);
         self.pending.clear();
+        self.next_picture = Duration::ZERO;
         self.needs_headers = true;
         self.flushed = None;
         Ok(())
@@ -261,11 +268,12 @@ impl VideoDecoder {
             if pts < self.skip_before {
                 continue;
             }
-            return Ok(Some(to_frame(
-                &picture,
-                self.file.table.time(pts),
-                self.max_size,
-            )));
+            let time = self.file.table.time(pts);
+            if time < self.next_picture {
+                continue;
+            }
+            self.next_picture = time.saturating_add(self.min_interval);
+            return Ok(Some(to_frame(&picture, time, self.max_size)));
         }
     }
 
@@ -279,8 +287,10 @@ impl VideoDecoder {
             let Some(Reverse(pts)) = self.pending.pop() else {
                 break;
             };
-            if pts >= self.skip_before {
-                rest.push_back(to_frame(&picture, self.file.table.time(pts), self.max_size));
+            let time = self.file.table.time(pts);
+            if pts >= self.skip_before && time >= self.next_picture {
+                self.next_picture = time.saturating_add(self.min_interval);
+                rest.push_back(to_frame(&picture, time, self.max_size));
             }
         }
         self.flushed = Some(rest);
