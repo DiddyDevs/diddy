@@ -252,7 +252,7 @@ impl RoomSettingsDialog {
         let hidden = item.media.spoiler.is_some() && !media_cache::is_revealed(&spoiler_key, cx);
         let preview = item.media.preview.as_ref().filter(|_| load && !hidden);
         let picture =
-            preview.and_then(|preview| media_cache::image(&preview.source, preview.format, cx));
+            preview.and_then(|preview| media_cache::preview(&preview.source, preview.format, cx));
         let loading = picture.is_none()
             && preview
                 .is_some_and(|preview| !media_cache::failed(&preview.source, preview.format, cx));

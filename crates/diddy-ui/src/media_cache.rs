@@ -60,9 +60,17 @@ enum Decoded {
     Unknown,
 }
 
+/// How much of a picture is kept: all of it (the image viewer, frames) or
+/// no more than an inline preview shows ([`crate::preview_shrink`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Fit {
+    Whole,
+    Preview,
+}
+
 #[derive(Default)]
 struct MediaUi {
-    images: HashMap<(MediaSourceRef, FetchFormat), Entry>,
+    images: HashMap<(MediaSourceRef, FetchFormat, Fit), Entry>,
     /// Few and small (nameplates), so kept for the session.
     moving: HashMap<MediaSourceRef, Moving>,
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
@@ -76,7 +84,22 @@ impl Global for MediaUi {}
 
 /// The decoded picture, or `None` while it loads or if it failed.
 pub fn image(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Option<Arc<Image>> {
-    let key = (source.clone(), format);
+    load(source, format, Fit::Whole, cx)
+}
+
+/// [`image`] for a picture shown inline in the timeline: a big still one is
+/// scaled down to what the timeline can show before GPUI decodes it.
+pub fn preview(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Option<Arc<Image>> {
+    load(source, format, Fit::Preview, cx)
+}
+
+fn load(
+    source: &MediaSourceRef,
+    format: FetchFormat,
+    fit: Fit,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
+    let key = (source.clone(), format, fit);
     let ui = cx.default_global::<MediaUi>();
     match ui.images.get(&key) {
         Some(Entry::Ready(image)) => return Some(image.clone()),
@@ -105,7 +128,23 @@ pub fn image(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Opti
     cx.spawn(async move |cx| {
         let entry = match request.await {
             Ok(bytes) => match sniff_format(&bytes) {
-                Some(format) => Entry::Ready(Arc::new(Image::from_bytes(format, bytes.to_vec()))),
+                Some(format) => {
+                    let (format, bytes) = match fit {
+                        Fit::Whole => (format, bytes.to_vec()),
+                        Fit::Preview => {
+                            cx.background_spawn(async move {
+                                crate::preview_shrink::shrink(
+                                    format,
+                                    &bytes,
+                                    crate::preview_shrink::PREVIEW_MAX_SIDE,
+                                )
+                                .unwrap_or_else(|| (format, bytes.to_vec()))
+                            })
+                            .await
+                        }
+                    };
+                    Entry::Ready(Arc::new(Image::from_bytes(format, bytes)))
+                }
                 None => Entry::Failed,
             },
             Err(err) => {
@@ -181,12 +220,13 @@ fn decode_moving(bytes: &[u8]) -> Decoded {
 
 /// Whether loading the picture failed for good, e.g. because it is an SVG.
 pub fn failed(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> bool {
-    matches!(
-        cx.default_global::<MediaUi>()
-            .images
-            .get(&(source.clone(), format)),
-        Some(Entry::Failed)
-    )
+    let images = &cx.default_global::<MediaUi>().images;
+    [Fit::Whole, Fit::Preview].into_iter().any(|fit| {
+        matches!(
+            images.get(&(source.clone(), format, fit)),
+            Some(Entry::Failed)
+        )
+    })
 }
 
 /// A blurred stand-in for a picture, decoded once per hash and box size.
