@@ -1,0 +1,8 @@
+# Only what Cargo needs. rust-toolchain.toml stays out so the image's own Rust is used
+# instead of rustup downloading another stable with clippy and rustfmt.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!vendor
+**/target
