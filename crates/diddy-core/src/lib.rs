@@ -132,7 +132,7 @@ pub use message_actions::{
 };
 pub use message_preview::MessagePreview;
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
-pub use oauth::LoginOptions;
+pub use oauth::{LoginOptions, SsoProvider};
 pub use onboarding::Onboarding;
 pub use outgoing::{Mention, Outgoing, ROOM_MENTION, TextKind, link_mentions, mention_spans};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
@@ -171,8 +171,8 @@ pub use service::{
     BackgroundAccount, Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest,
     PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand, RegistrationPolicy,
     RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,
-    RoomAvatar, RoutePreview, ScheduleOutcome, ScheduleRequest, SwitchedAccount,
-    normalize_registration_username,
+    RoomAvatar, RoutePreview, ScheduleOutcome, ScheduleRequest, SsoAuthorization, SsoLoginRequest,
+    SwitchedAccount, normalize_registration_username,
 };
 pub use service::{DeviceAccountAction, device_account_url};
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
