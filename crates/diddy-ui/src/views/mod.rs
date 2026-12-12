@@ -14,6 +14,7 @@ mod file_card;
 mod image_viewer;
 mod inbox;
 mod incoming_call;
+mod intro;
 mod jump_to_time;
 mod link_cards;
 mod lobby;

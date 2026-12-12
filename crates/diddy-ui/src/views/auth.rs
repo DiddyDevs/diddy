@@ -12,7 +12,7 @@ use gpui::{
     SharedString, Stateful, Styled, Window, canvas, div, fill, point, px, size, svg,
 };
 
-use super::connections::OpenConnections;
+use super::connections::OpenConnectionsMenu;
 use crate::assets::LOGO_MARK;
 use crate::components::{Glyph, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -109,7 +109,7 @@ pub fn centred_on_dots(cx: &App, content: Div) -> Div {
         )
 }
 
-/// Opens "Your connections", in the card header and on the splash: the
+/// Opens the account menu, in the card header and on the splash: the
 /// previous client's 40 px pill with an 18 px link icon and 12 px text.
 pub fn connections_button(cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
@@ -129,7 +129,7 @@ pub fn connections_button(cx: &App) -> Stateful<Div> {
         .child("Connections")
         .on_click(|_, window, cx| {
             cx.stop_propagation();
-            window.dispatch_action(Box::new(OpenConnections), cx);
+            window.dispatch_action(Box::new(OpenConnectionsMenu), cx);
         })
 }
 

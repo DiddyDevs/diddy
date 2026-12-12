@@ -1,23 +1,24 @@
-//! "Your connections": the saved accounts with Open and Delete, and a field to
-//! add a login on another server (issue #58).
-//!
-//! The previous client (Lndr2501/diddy,
-//! `cinny/src/app/components/connection-recovery/ConnectionRecovery.tsx`)
-//! opens every connection in a window of its own. Diddy switches accounts in
-//! the one window instead, so its wording says "account" where the previous
-//! client says "window". Deleting takes two clicks ("Really delete?") as
-//! there. Reached from the "Connections" button of the sign-in card and from
-//! the account menu in the sidebar footer; `DiddyRoot` shows it as a modal.
+//! The account menu and "Your connections" manager share the same saved
+//! profiles. Explicit management actions skip the menu. Switching accounts
+//! keeps a single window and deleting an account requires confirmation.
 
 use diddy_core::ConnectionProfile;
 use gpui::prelude::*;
-use gpui::{Entity, EventEmitter, FontWeight, SharedString, Window, actions, div, px};
+use gpui::{
+    Entity, EventEmitter, Focusable as _, FontWeight, Pixels, Point, SharedString, Window, actions,
+    div, px,
+};
 
-use crate::components::{Button, InputEvent, Modal, TextInput, h_flex, unread_badge, v_flex};
+use super::intro::OpenIntro;
+use super::settings::OpenSettings;
+use crate::components::{
+    Button, ContextMenu, InputEvent, Modal, TextInput, h_flex, icon, unread_badge, v_flex,
+};
+use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
-actions!(diddy, [OpenConnections]);
+actions!(diddy, [OpenConnections, OpenConnectionsMenu]);
 
 /// Address of a homeserver running on this machine, for testing.
 const LOCAL_TEST_SERVER: &str = "http://127.0.0.1:8008";
@@ -27,6 +28,8 @@ pub enum ConnectionsEvent {
 }
 
 pub struct ConnectionsView {
+    /// The pill's click position until the user chooses to manage accounts.
+    menu: Option<Point<Pixels>>,
     /// `None` while loading.
     profiles: Option<Vec<ConnectionProfile>>,
     server: Entity<TextInput>,
@@ -40,7 +43,7 @@ pub struct ConnectionsView {
 impl EventEmitter<ConnectionsEvent> for ConnectionsView {}
 
 impl ConnectionsView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(menu: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let server = cx.new(|cx| {
             TextInput::new(window, cx).placeholder("matrix.example.org or http://127.0.0.1:8008")
         });
@@ -55,6 +58,7 @@ impl ConnectionsView {
         )
         .detach();
         let mut view = Self {
+            menu: menu.then(|| window.mouse_position()),
             profiles: None,
             server,
             busy: false,
@@ -176,6 +180,101 @@ impl ConnectionsView {
         cx.notify();
     }
 
+    fn menu(&self, position: Point<Pixels>, cx: &mut Context<Self>) -> ContextMenu {
+        let theme = cx.theme().clone();
+        let accounts = v_flex()
+            .id("connection-profiles")
+            .w(px(380.))
+            .max_h(px(240.))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Connections"),
+            )
+            .when(self.profiles.is_none(), |el| {
+                el.child(div().p_2().child("Loading accounts …"))
+            })
+            .children(self.profiles.iter().flatten().map(|profile| {
+                let id = profile.id.clone();
+                h_flex()
+                    .id(SharedString::from(format!("switch-account-{id}")))
+                    .flex_none()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .when(!profile.current && !self.busy, |el| {
+                        el.cursor_pointer()
+                            .hover(|el| el.bg(theme.list_hover))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open(id.clone(), cx)))
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(profile.name.clone()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(menu_hint(profile)),
+                            ),
+                    )
+                    .child(if profile.current {
+                        div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(theme.primary)
+                            .into_any_element()
+                    } else {
+                        icon(Icon::ArrowRight, px(16.)).into_any_element()
+                    })
+            }))
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| div().p_2().text_color(theme.danger).child(error)),
+            );
+        let view = cx.weak_entity();
+        ContextMenu::new(position, move |_, cx| {
+            view.update(cx, |this, cx| {
+                if !this.busy {
+                    cx.emit(ConnectionsEvent::Close);
+                }
+            })
+            .ok();
+        })
+        .align_end()
+        .max_width(px(400.))
+        .header(accounts)
+        .item_with_icon(
+            "Add an account or server …",
+            Icon::Plus,
+            cx.listener(|this, _, window, cx| {
+                this.menu = None;
+                this.server.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            }),
+        )
+        .keep_open()
+        .disabled(self.busy)
+        .item_with_icon("Settings", Icon::Setting, |_, window, cx| {
+            window.dispatch_action(Box::new(OpenSettings), cx);
+        })
+        .disabled(self.busy)
+        .item_with_icon(
+            format!("Introduction: {}", super::intro::TITLE),
+            Icon::Info,
+            |_, window, cx| {
+                window.dispatch_action(Box::new(OpenIntro), cx);
+            },
+        )
+        .disabled(self.busy)
+    }
+
     fn render_row(&self, profile: &ConnectionProfile, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let hint = row_hint(profile);
@@ -249,6 +348,14 @@ impl ConnectionsView {
     }
 }
 
+fn menu_hint(profile: &ConnectionProfile) -> String {
+    if profile.current {
+        "This window".to_owned()
+    } else {
+        row_hint(profile)
+    }
+}
+
 /// The second line of a row, as in the previous client's list.
 pub fn row_hint(profile: &ConnectionProfile) -> String {
     if profile.current {
@@ -267,7 +374,10 @@ pub fn row_hint(profile: &ConnectionProfile) -> String {
 }
 
 impl Render for ConnectionsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(position) = self.menu {
+            return self.menu(position, cx).into_any_element();
+        }
         let theme = cx.theme().clone();
         let rows: Vec<_> = self
             .profiles
@@ -324,7 +434,14 @@ impl Render for ConnectionsView {
                      own; your account is not moved. Deleting an entry removes its stored login \
                      together with its keys from this device.",
             ))
-            .children(rows)
+            .child(
+                v_flex()
+                    .id("connection-rows")
+                    .gap_2()
+                    .max_h((window.viewport_size().height - px(390.)).max(px(96.)))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
             .child(form)
             .children(
                 self.error
@@ -337,6 +454,7 @@ impl Render for ConnectionsView {
                     .disabled(self.busy)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ConnectionsEvent::Close))),
             )
+            .into_any_element()
     }
 }
 
@@ -354,6 +472,22 @@ mod tests {
             original,
             current,
         }
+    }
+
+    #[test]
+    fn menu_only_marks_the_current_window() {
+        assert_eq!(
+            menu_hint(&profile("main", true, true, false)),
+            "This window"
+        );
+        assert_eq!(
+            menu_hint(&profile("other", false, true, true)),
+            "This window"
+        );
+        assert_eq!(
+            menu_hint(&profile("main", true, false, true)),
+            "Your existing login"
+        );
     }
 
     #[test]

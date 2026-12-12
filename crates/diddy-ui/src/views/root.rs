@@ -2,11 +2,12 @@ use std::time::Instant;
 
 use diddy_core::SessionState;
 use gpui::prelude::*;
-use gpui::{Entity, Window, div, px};
+use gpui::{DismissEvent, Entity, Window, div, px};
 
 use super::backdrop::BackdropView;
 use super::connection_recovery::{self, Recovery};
-use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections};
+use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections, OpenConnectionsMenu};
+use super::intro::{Intro, OpenIntro};
 use super::login::{CreateAccount, ResetPassword};
 use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport};
 use super::quick_search::ToggleQuickSearch;
@@ -32,7 +33,8 @@ pub struct DiddyRoot {
     workspace: Entity<Workspace>,
     settings: Entity<SettingsView>,
     settings_open: bool,
-    /// The "Your connections" dialog, while open.
+    intro: Option<Entity<Intro>>,
+    /// The account menu or the "Your connections" dialog.
     connections: Option<Entity<ConnectionsView>>,
     /// The "Import from MyInstants" dialog, while open.
     myinstants: Option<Entity<MyInstantsImport>>,
@@ -103,6 +105,7 @@ impl DiddyRoot {
             workspace,
             settings,
             settings_open: false,
+            intro: (!prefs::current(cx).matrix_intro_seen).then(|| Self::intro(window, cx)),
             connections: None,
             myinstants: None,
             core_generation,
@@ -178,8 +181,8 @@ impl DiddyRoot {
 
     /// Opens the settings, on their first page or on `page`.
     fn open_settings(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
-        // Settings are the signed-in user's.
-        if !matches!(self.state.read(cx).session, SessionState::LoggedIn { .. }) {
+        // Only device appearance is available before signing in.
+        if page.is_some() && !matches!(self.state.read(cx).session, SessionState::LoggedIn { .. }) {
             return;
         }
         self.settings_open = true;
@@ -291,11 +294,29 @@ impl DiddyRoot {
         cx.notify();
     }
 
-    fn open_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn intro(window: &mut Window, cx: &mut Context<Self>) -> Entity<Intro> {
+        let before = window.focused(cx);
+        let intro = cx.new(|cx| Intro::new(window, cx));
+        cx.subscribe_in(
+            &intro,
+            window,
+            move |this, _, _: &DismissEvent, window, cx| {
+                this.intro = None;
+                if let Some(before) = &before {
+                    before.focus(window, cx);
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        intro
+    }
+
+    fn open_connections(&mut self, menu: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.connections.is_some() {
             return;
         }
-        let connections = cx.new(|cx| ConnectionsView::new(window, cx));
+        let connections = cx.new(|cx| ConnectionsView::new(menu, window, cx));
         cx.subscribe(&connections, |this, _, event: &ConnectionsEvent, cx| {
             match event {
                 ConnectionsEvent::Close => this.connections = None,
@@ -313,7 +334,7 @@ impl DiddyRoot {
     /// the settings are open.
     pub fn toggle_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let signed_in = matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
-        if signed_in && !self.settings_open {
+        if signed_in && !self.settings_open && self.intro.is_none() {
             self.workspace.update(cx, |workspace, cx| {
                 workspace.toggle_quick_search(window, cx)
             });
@@ -387,7 +408,14 @@ impl Render for DiddyRoot {
                 security.update(cx, |security, cx| security.open_verify(window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
-                this.open_connections(window, cx);
+                this.open_connections(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenConnectionsMenu, window, cx| {
+                this.open_connections(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenIntro, window, cx| {
+                this.intro = Some(Self::intro(window, cx));
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenMyInstantsImport, window, cx| {
                 this.open_myinstants(window, cx);
@@ -412,6 +440,7 @@ impl Render for DiddyRoot {
                 el.child(connections)
             })
             .children(self.myinstants.clone())
+            .children(self.intro.clone())
             .child(self.toasts.clone())
             .when_some(startup_stats::shown_text(cx), |el, text| {
                 el.child(

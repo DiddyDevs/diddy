@@ -172,13 +172,19 @@ impl SettingsView {
                     row(
                         cx,
                         "Welcome guide",
-                        Some("The setup walkthrough is not available yet (#45).".into()),
+                        Some(crate::views::intro::TITLE.into()),
                         Some(
-                            kit::disabled_button(
+                            kit::button(
                                 cx,
                                 "welcome-guide",
                                 "Show again",
                                 Tone::Secondary,
+                                |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(crate::views::intro::OpenIntro),
+                                        cx,
+                                    )
+                                },
                             )
                             .into_any_element(),
                         ),

@@ -143,6 +143,8 @@ pub struct SettingsView {
     pub(super) security: Entity<SecurityCenter>,
     focus: FocusHandle,
     page: Page,
+    /// Settings opened from the sign-in screen have no account to query.
+    appearance_only: bool,
     search: Entity<TextInput>,
     /// The hotkey the next key press sets.
     pub(super) recording: Option<calls::HotkeyTarget>,
@@ -177,8 +179,9 @@ impl SettingsView {
             .detach();
         let state = AppState::global(cx);
         cx.observe(&state, |this, state, cx| {
-            // Signed out or expired: nothing of this window applies any more.
-            if !matches!(state.read(cx).session, SessionState::LoggedIn { .. }) {
+            // A session transition invalidates the settings on screen.
+            let signed_in = matches!(state.read(cx).session, SessionState::LoggedIn { .. });
+            if this.appearance_only == signed_in {
                 this.close(cx);
             }
             cx.notify();
@@ -222,6 +225,7 @@ impl SettingsView {
             security,
             focus: cx.focus_handle(),
             page: Page::Appearance,
+            appearance_only: false,
             search,
             recording: None,
             devices: cx.new(DevicePicker::for_settings),
@@ -253,6 +257,12 @@ impl SettingsView {
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.focus.focus(window, cx);
+        self.appearance_only =
+            !matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
+        if self.appearance_only {
+            cx.notify();
+            return;
+        }
         self.devices.update(cx, DevicePicker::refresh);
         self.account.refresh(&self.state, window, cx);
         self.devices_page.refresh(&self.state, cx);
@@ -314,7 +324,7 @@ impl SettingsView {
             "escape" if self.page == Page::Calls && self.soundboard.cancel_edit() => cx.notify(),
             "escape" => self.close(cx),
             // "/" jumps to the search field, unless something else is being typed in.
-            "/" if !modified && self.focus.is_focused(window) => {
+            "/" if !self.appearance_only && !modified && self.focus.is_focused(window) => {
                 self.search.focus_handle(cx).focus(window, cx);
                 cx.stop_propagation();
             }
@@ -604,7 +614,7 @@ impl Render for SettingsView {
             .key_context("Settings")
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.sidebar(cx))
+            .when(!self.appearance_only, |el| el.child(self.sidebar(cx)))
             .child(
                 v_flex()
                     .flex_1()
@@ -625,6 +635,6 @@ impl Render for SettingsView {
             )
             .child(panel)
             // Dialogs of the security centre (verification, recovery) opened from the pages.
-            .child(self.security.clone())
+            .when(!self.appearance_only, |el| el.child(self.security.clone()))
     }
 }

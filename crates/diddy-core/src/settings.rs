@@ -296,6 +296,8 @@ pub struct Settings {
     pub font_scale: u16,
     /// Interface language: `system` or a language code.
     pub language: String,
+    /// This device has shown the introductory Matrix tour.
+    pub matrix_intro_seen: bool,
     pub monochrome_mode: bool,
     /// Colours of the "Custom" theme as `#RRGGBB`.
     pub custom_accent: String,
@@ -429,6 +431,7 @@ impl Default for Settings {
             accent: Accent::default(),
             font_scale: FONT_SCALE_DEFAULT,
             language: LANGUAGE_SYSTEM.into(),
+            matrix_intro_seen: false,
             monochrome_mode: false,
             custom_accent: CUSTOM_ACCENT_DEFAULT.into(),
             custom_background: CUSTOM_BACKGROUND_DEFAULT.into(),
@@ -838,6 +841,7 @@ mod tests {
     fn save_and_load_round_trip() {
         let path = temp_path();
         let settings = Settings {
+            matrix_intro_seen: true,
             theme_mode: ThemeMode::Dark,
             accent: Accent::Violet,
             font_scale: 120,

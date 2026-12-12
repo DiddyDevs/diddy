@@ -78,6 +78,7 @@ enum Entry {
 #[derive(IntoElement)]
 pub struct ContextMenu {
     position: Point<Pixels>,
+    max_width: Pixels,
     header: Option<AnyElement>,
     entries: Vec<Entry>,
     on_dismiss: Dismiss,
@@ -96,12 +97,19 @@ impl ContextMenu {
     ) -> Self {
         Self {
             position,
+            max_width: MAX_WIDTH,
             header: None,
             entries: Vec::new(),
             on_dismiss: Rc::new(on_dismiss),
             above: false,
             align_end: false,
         }
+    }
+
+    /// Allows longer labels, such as the introduction in the account menu.
+    pub fn max_width(mut self, width: Pixels) -> Self {
+        self.max_width = width;
+        self
     }
 
     /// A row with a label and an optional shortcut text at the end.
@@ -416,7 +424,7 @@ impl RenderOnce for ContextMenu {
                         .id("context-menu")
                         .occlude()
                         .min_w(MENU_WIDTH)
-                        .max_w(MAX_WIDTH)
+                        .max_w(self.max_width)
                         .overflow_hidden()
                         .rounded(radius::ROW)
                         .border_1()
