@@ -1867,15 +1867,23 @@ impl Render for TimelineView {
                         )
                     })
                     // The typing pill hangs over the bottom edge of the list and
-                    // takes no room of its own.
+                    // takes no room of its own. It sits in the composer's column
+                    // (centred, at most 900 px, 16 px inside) so that it starts
+                    // where the composer starts.
                     .children(typing.map(|pill| {
                         h_flex()
                             .absolute()
                             .bottom(px(4.))
                             .left_0()
                             .right_0()
-                            .px(px(16.))
-                            .child(pill)
+                            .justify_center()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .max_w(px(model::COMPOSER_COLUMN_WIDTH))
+                                    .px(px(16.))
+                                    .child(pill),
+                            )
                     })),
             )
             .children(menu)
