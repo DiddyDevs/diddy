@@ -203,6 +203,71 @@ impl CallDevicePreferences {
     }
 }
 
+/// Id of the "Custom" theme: its colours come from `custom_accent`,
+/// `custom_background` and `custom_text`.
+pub const THEME_CUSTOM: &str = "custom";
+/// The previous client's default colours of the Custom theme
+/// (`DEFAULT_CUSTOM_THEME` in its `state/customTheme.ts`).
+pub const CUSTOM_ACCENT_DEFAULT: &str = "#FF4FA3";
+pub const CUSTOM_BACKGROUND_DEFAULT: &str = "#0E0E12";
+pub const CUSTOM_TEXT_DEFAULT: &str = "#F2F2F5";
+/// Its default gradient: from `#1B0B2E` to `#0B1F3A` at 135°.
+pub const GRADIENT_FROM_DEFAULT: &str = "#1B0B2E";
+pub const GRADIENT_TO_DEFAULT: &str = "#0B1F3A";
+pub const GRADIENT_ANGLE_DEFAULT: u16 = 135;
+pub const GRADIENT_ANGLE_MAX: u16 = 360;
+/// The angle slider moves in steps of this many degrees.
+pub const GRADIENT_ANGLE_STEP: u16 = 5;
+/// How opaque the panels are over a background, in percent.
+pub const PANEL_OPACITY_MIN: u8 = 30;
+pub const PANEL_OPACITY_MAX: u8 = 100;
+pub const PANEL_OPACITY_DEFAULT: u8 = 80;
+/// Volume of a background video in percent.
+pub const BACKGROUND_VOLUME_DEFAULT: u8 = 50;
+
+/// `#RRGGBB` (or `#RGB`, with or without the `#`) as `0xRRGGBB`.
+pub fn parse_hex_color(text: &str) -> Option<u32> {
+    let digits = text.trim().trim_start_matches('#');
+    if !digits.is_ascii() {
+        return None;
+    }
+    match digits.len() {
+        6 => u32::from_str_radix(digits, 16).ok(),
+        3 => {
+            let short = u32::from_str_radix(digits, 16).ok()?;
+            let channel = |shift: u32| {
+                let nibble = (short >> shift) & 0xf;
+                (nibble << 4) | nibble
+            };
+            Some((channel(8) << 16) | (channel(4) << 8) | channel(0))
+        }
+        _ => None,
+    }
+}
+
+/// `0xRRGGBB` as `#RRGGBB`, the form stored in the settings.
+pub fn format_hex_color(color: u32) -> String {
+    format!("#{:06X}", color & 0xff_ff_ff)
+}
+
+/// The stored colour `text`, `fallback` if a hand-edited file holds
+/// something that is not a colour.
+pub fn stored_color(text: &str, fallback: &str) -> u32 {
+    parse_hex_color(text)
+        .or_else(|| parse_hex_color(fallback))
+        .unwrap_or(0)
+}
+
+/// Clamps a gradient angle to 0..=[`GRADIENT_ANGLE_MAX`] degrees.
+pub fn clamp_gradient_angle(degrees: i32) -> u16 {
+    degrees.clamp(0, GRADIENT_ANGLE_MAX.into()) as u16
+}
+
+/// Clamps the panel opacity to [`PANEL_OPACITY_MIN`]..=[`PANEL_OPACITY_MAX`].
+pub fn clamp_panel_opacity(percent: i32) -> u8 {
+    percent.clamp(PANEL_OPACITY_MIN.into(), PANEL_OPACITY_MAX.into()) as u8
+}
+
 /// Id of the previous client's default dark theme.
 pub const THEME_DARK: &str = "dark";
 /// Id of the previous client's default light theme.
@@ -232,9 +297,25 @@ pub struct Settings {
     /// Interface language: `system` or a language code.
     pub language: String,
     pub monochrome_mode: bool,
+    /// Colours of the "Custom" theme as `#RRGGBB`.
+    pub custom_accent: String,
+    pub custom_background: String,
+    pub custom_text: String,
     pub gradient_background: bool,
+    /// The two ends of the gradient as `#RRGGBB`, and its angle in degrees.
+    pub gradient_from: String,
+    pub gradient_to: String,
+    #[serde(deserialize_with = "deserialize_gradient_angle")]
+    pub gradient_angle: u16,
     /// Image, GIF or video shown behind the app, as a path on this device.
     pub background_file: Option<String>,
+    /// A background video plays with sound, at `background_volume` percent.
+    pub background_video_sound: bool,
+    #[serde(deserialize_with = "deserialize_volume")]
+    pub background_volume: u8,
+    /// How opaque the panels are over a gradient or file, in percent.
+    #[serde(deserialize_with = "deserialize_panel_opacity")]
+    pub panel_opacity: u8,
     /// The window title names the open room and space.
     pub dynamic_page_title: bool,
     /// A collapsible "Direct Messages" section in every space's room list.
@@ -343,8 +424,17 @@ impl Default for Settings {
             font_scale: FONT_SCALE_DEFAULT,
             language: LANGUAGE_SYSTEM.into(),
             monochrome_mode: false,
+            custom_accent: CUSTOM_ACCENT_DEFAULT.into(),
+            custom_background: CUSTOM_BACKGROUND_DEFAULT.into(),
+            custom_text: CUSTOM_TEXT_DEFAULT.into(),
             gradient_background: false,
+            gradient_from: GRADIENT_FROM_DEFAULT.into(),
+            gradient_to: GRADIENT_TO_DEFAULT.into(),
+            gradient_angle: GRADIENT_ANGLE_DEFAULT,
             background_file: None,
+            background_video_sound: false,
+            background_volume: BACKGROUND_VOLUME_DEFAULT,
+            panel_opacity: PANEL_OPACITY_DEFAULT,
             dynamic_page_title: false,
             direct_messages_in_spaces: false,
             show_startup_stats: true,
@@ -477,6 +567,18 @@ impl Settings {
 fn deserialize_font_scale<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
     let percent = i32::deserialize(deserializer)?;
     Ok(clamp_font_scale(percent))
+}
+
+fn deserialize_gradient_angle<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    Ok(clamp_gradient_angle(
+        i64::deserialize(deserializer)?.clamp(0, 1000) as i32,
+    ))
+}
+
+fn deserialize_panel_opacity<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    Ok(clamp_panel_opacity(
+        i64::deserialize(deserializer)?.clamp(0, 1000) as i32,
+    ))
 }
 
 // Likewise a volume over 100 %.
@@ -750,6 +852,10 @@ mod tests {
             push_to_talk_key: "ctrl+shift+space".into(),
             agent_voice_mute: AgentMute::FullMute,
             background_file: Some("/pictures/wall.png".into()),
+            custom_accent: "#12AB34".into(),
+            gradient_angle: 45,
+            panel_opacity: 55,
+            background_video_sound: true,
             check_updates_at_start: false,
             folded_categories: BTreeMap::from([(
                 "@a:x".to_owned(),
@@ -761,6 +867,50 @@ mod tests {
         assert_eq!(load(&path).unwrap(), settings);
         assert!(!path.with_extension("json.tmp").exists());
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn colours_are_read_in_short_and_long_form() {
+        assert_eq!(parse_hex_color("#FF4FA3"), Some(0xff4fa3));
+        assert_eq!(parse_hex_color("ff4fa3"), Some(0xff4fa3));
+        assert_eq!(parse_hex_color("  #0e0e12 "), Some(0x0e0e12));
+        assert_eq!(parse_hex_color("#f0a"), Some(0xff00aa));
+        for bad in ["", "#", "#12345", "#1234567", "#gggggg", "red", "#ÄÄÄ"] {
+            assert_eq!(parse_hex_color(bad), None, "{bad:?}");
+        }
+        assert_eq!(format_hex_color(0x0e0e12), "#0E0E12");
+        assert_eq!(format_hex_color(0xff4fa3), "#FF4FA3");
+        assert_eq!(stored_color("nonsense", CUSTOM_TEXT_DEFAULT), 0xf2f2f5);
+        assert_eq!(stored_color("#112233", CUSTOM_TEXT_DEFAULT), 0x112233);
+    }
+
+    #[test]
+    fn the_defaults_are_valid_colours() {
+        let settings = Settings::default();
+        for text in [
+            &settings.custom_accent,
+            &settings.custom_background,
+            &settings.custom_text,
+            &settings.gradient_from,
+            &settings.gradient_to,
+        ] {
+            assert!(parse_hex_color(text).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn background_values_out_of_range_are_clamped() {
+        assert_eq!(clamp_gradient_angle(-5), 0);
+        assert_eq!(clamp_gradient_angle(400), GRADIENT_ANGLE_MAX);
+        assert_eq!(clamp_panel_opacity(0), PANEL_OPACITY_MIN);
+        assert_eq!(clamp_panel_opacity(1000), PANEL_OPACITY_MAX);
+        let settings: Settings = serde_json::from_str(
+            r#"{"gradient_angle":9000,"panel_opacity":3,"background_volume":250}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.gradient_angle, GRADIENT_ANGLE_MAX);
+        assert_eq!(settings.panel_opacity, PANEL_OPACITY_MIN);
+        assert_eq!(settings.background_volume, 100);
     }
 
     #[test]
