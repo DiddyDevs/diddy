@@ -30,6 +30,7 @@ use crate::call_permissions::{
 };
 use crate::events::CoreEvent;
 use crate::media_message::{check_upload_size, guess_mime};
+use crate::room_access::Tombstone;
 use crate::room_address::{AddressChange, PublishedAddresses, change_published};
 use crate::room_permissions::{NewRole, Permission, RoomRoles, with_permissions, with_role};
 use crate::senders::{POWER_LEVEL_TAGS_EVENT, creators};
@@ -55,10 +56,12 @@ pub enum RoomSetting {
     Permissions,
     /// The names and colours of the power levels.
     Roles,
+    /// Replacing the room by a new one of another version: a tombstone.
+    Upgrade,
 }
 
 impl RoomSetting {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Name,
         Self::Topic,
         Self::Avatar,
@@ -70,6 +73,7 @@ impl RoomSetting {
         Self::Directory,
         Self::Permissions,
         Self::Roles,
+        Self::Upgrade,
     ];
 
     /// The state event a change sends, which is what power levels govern.
@@ -86,6 +90,7 @@ impl RoomSetting {
             Self::HistoryVisibility => StateEventType::RoomHistoryVisibility,
             Self::Calls | Self::Permissions => StateEventType::RoomPowerLevels,
             Self::Roles => StateEventType::from(POWER_LEVEL_TAGS_EVENT),
+            Self::Upgrade => StateEventType::RoomTombstone,
         }
     }
 
@@ -103,6 +108,7 @@ impl RoomSetting {
             Self::Directory => "change the directory listing",
             Self::Permissions => "change permissions",
             Self::Roles => "edit power levels",
+            Self::Upgrade => "upgrade the room",
         }
     }
 }
@@ -274,6 +280,10 @@ pub struct RoomSettings {
     /// Boxed to keep the events that carry the settings small.
     pub roles: Box<RoomRoles>,
     pub access: SettingsAccess,
+    /// The room's version, e.g. `10`; `None` if the server has not told us.
+    pub room_version: Option<String>,
+    /// Set once the room was upgraded: what replaced it.
+    pub tombstone: Option<Tombstone>,
 }
 
 /// One change made in the dialog.
@@ -389,7 +399,7 @@ async fn server_content(client: &Client, room: &Room, event_type: &str) -> Resul
 }
 
 /// The creators who are above every power level (room version 12 on).
-async fn founders(room: &Room) -> Vec<String> {
+pub(crate) async fn founders(room: &Room) -> Vec<String> {
     let create = room
         .get_state_event(StateEventType::RoomCreate, "")
         .await
@@ -462,6 +472,11 @@ async fn load(room: &Room, role_tags: &Value) -> RoomSettings {
         everybody_may_call: everybody_may_call(&levels),
         roles: Box::new(load_roles(room, role_tags).await),
         access: settings_access(&levels, room.own_user_id()),
+        room_version: room.clone_info().room_version().map(ToString::to_string),
+        tombstone: room.tombstone_content().map(|content| Tombstone {
+            body: content.body.filter(|body| !body.trim().is_empty()),
+            replacement_room_id: content.replacement_room.map(|id| id.to_string()),
+        }),
     }
 }
 
@@ -764,6 +779,7 @@ mod tests {
                 RoomSetting::Directory,
                 RoomSetting::Permissions,
                 RoomSetting::Roles,
+                RoomSetting::Upgrade,
             ]
         );
         assert_eq!(

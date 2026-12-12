@@ -9,6 +9,7 @@ mod media;
 mod members;
 mod pages;
 mod permissions;
+mod upgrade;
 
 use diddy_core::{CoreEvent, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch};
 use gpui::prelude::*;
@@ -50,6 +51,7 @@ pub struct RoomSettingsDialog {
     permissions: permissions::PermissionsState,
     media: media::MediaState,
     members: members::MembersState,
+    upgrade: upgrade::UpgradeState,
     /// Stops the updates when the sheet goes.
     _watch: RoomSettingsWatch,
 }
@@ -101,6 +103,7 @@ impl RoomSettingsDialog {
             permissions,
             media: media::MediaState::default(),
             members,
+            upgrade: upgrade::UpgradeState::default(),
             _watch: watch,
         };
         this.load_directory_listing(cx);
@@ -199,7 +202,11 @@ impl RoomSettingsDialog {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let in_field = !self.focus.is_focused(window);
         if event.keystroke.key == "escape" {
-            if self.general.confirm_encryption {
+            if self.upgrade.is_open() {
+                // The version picker closes before anything else.
+                self.upgrade.close_dialog();
+                cx.notify();
+            } else if self.general.confirm_encryption {
                 self.general.confirm_encryption = false;
                 cx.notify();
             } else if in_field {
@@ -501,6 +508,7 @@ impl Render for RoomSettingsDialog {
             )
             .child(panel)
             .children(self.encryption_dialog(cx))
+            .children(self.upgrade_dialog(cx))
             .children(viewer)
     }
 }

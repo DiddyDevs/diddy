@@ -124,6 +124,8 @@ pub enum GeneralPart {
     Calls,
     Addresses,
     RoomId,
+    /// Replacing the room with one of a newer room version.
+    Upgrade,
 }
 
 impl GeneralPart {
@@ -137,7 +139,7 @@ impl GeneralPart {
                 "Options"
             }
             Self::Addresses => "Addresses",
-            Self::RoomId => "Advanced Options",
+            Self::RoomId | Self::Upgrade => "Advanced Options",
         }
     }
 }
@@ -160,9 +162,10 @@ pub fn general_parts(kind: RoomKind) -> Vec<GeneralPart> {
             Calls,
             Addresses,
             RoomId,
+            Upgrade,
         ],
         RoomKind::Space => vec![
-            Profile, JoinRule, History, Encryption, Directory, Calls, Addresses, RoomId,
+            Profile, JoinRule, History, Encryption, Directory, Calls, Addresses, RoomId, Upgrade,
         ],
         RoomKind::Direct => vec![Partner, Notifications, Encryption, RoomId],
     }
@@ -285,10 +288,12 @@ mod tests {
                 Directory,
                 Calls,
                 Addresses,
-                RoomId
+                RoomId,
+                Upgrade
             ]
         );
         assert!(!general_parts(RoomKind::Space).contains(&Notifications));
+        assert!(general_parts(RoomKind::Space).contains(&Upgrade));
         assert!(general_parts(RoomKind::Space).contains(&Profile));
     }
 
@@ -310,6 +315,7 @@ mod tests {
             assert_eq!(part.section(), "Options", "{part:?}");
         }
         assert_eq!(RoomId.section(), "Advanced Options");
+        assert_eq!(Upgrade.section(), "Advanced Options");
     }
 
     #[test]
