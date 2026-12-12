@@ -34,6 +34,16 @@ impl Core {
                 && let Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) =
                     raw.deserialize()
             {
+                // Deprecated in the spec, but servers still send it, and the
+                // previous client opens the old room at that event.
+                #[allow(deprecated)]
+                let last_event = event
+                    .content
+                    .predecessor
+                    .as_ref()
+                    .filter(|old| info.predecessor_room_id.as_deref() == Some(old.room_id.as_str()))
+                    .and_then(|old| old.event_id.as_ref());
+                info.predecessor_event_id = last_event.map(ToString::to_string);
                 let creator = event.sender;
                 let name = match room.get_member_no_sync(&creator).await {
                     Ok(Some(member)) => member.display_name().map(str::to_owned),

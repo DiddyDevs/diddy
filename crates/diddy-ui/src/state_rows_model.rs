@@ -174,6 +174,13 @@ where
     )
 }
 
+/// Where "@creator" stands in [`created_by_line`], which the previous client
+/// sets in bold.
+pub fn created_by_name_range(creator: &str) -> std::ops::Range<usize> {
+    let start = "Created by ".len();
+    start..start + 1 + creator.len()
+}
+
 /// [`created_by_line`] for a millisecond timestamp in local time.
 pub fn created_by_text(creator: &str, timestamp_ms: u64) -> Option<String> {
     let time = Local
@@ -446,6 +453,15 @@ mod tests {
             created_by_line("ava", &time),
             "Created by @ava on 9 December 2026 9:43 AM"
         );
+    }
+
+    #[test]
+    fn created_by_bolds_the_creator() {
+        let time = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 9, 43, 0).unwrap();
+        for creator in ["ava", "Zoë Müller"] {
+            let line = created_by_line(creator, &time);
+            assert_eq!(&line[created_by_name_range(creator)], format!("@{creator}"));
+        }
     }
 
     #[test]
