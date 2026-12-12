@@ -51,6 +51,7 @@ use crate::timeline_model::{
     typing_visible, unread_chips_visible, wants_newer_page,
 };
 
+mod cover;
 mod state_rows;
 
 /// Back-pagination starts when this many rows or fewer are above the viewport.
