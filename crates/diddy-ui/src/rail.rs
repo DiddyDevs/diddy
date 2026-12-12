@@ -20,8 +20,8 @@ pub enum RailSelection {
     #[default]
     Home,
     Space(String),
-    /// Notifications, invites and saved messages; always offered, like the
-    /// previous client's Inbox.
+    /// Notifications, invites and saved messages. The rail has no tile for
+    /// it: an invite's notification or toast opens it on the Invites page.
     Inbox,
 }
 
@@ -564,39 +564,6 @@ pub fn inbox_page_title(page: &Page) -> Option<&'static str> {
         Page::Invites => Some("Invites"),
         Page::Saved => Some("Saved"),
         _ => None,
-    }
-}
-
-/// What the Inbox tile opens: the Inbox page shown last, as the previous
-/// client remembers it; the first time, Invites while there are any and
-/// Notifications otherwise.
-pub fn inbox_page_to_open(last: Option<&Page>, invites: usize) -> Page {
-    match last {
-        Some(page) if is_inbox_page(page) => page.clone(),
-        _ if invites > 0 => Page::Invites,
-        _ => Page::Notifications,
-    }
-}
-
-/// The badge of the Inbox tile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InboxBadge {
-    None,
-    /// The number of invites, in the mention colour.
-    Invites(usize),
-    /// No invites, but a mention is unread somewhere.
-    MentionDot,
-}
-
-/// The Inbox badge of the previous client: the invite count, or without
-/// invites a dot for an unread mention in any room, muted ones included.
-pub fn inbox_badge(invites: usize, rooms: &[RoomSummary]) -> InboxBadge {
-    if invites > 0 {
-        InboxBadge::Invites(invites)
-    } else if rooms.iter().any(|room| room.unread_highlights > 0) {
-        InboxBadge::MentionDot
-    } else {
-        InboxBadge::None
     }
 }
 
@@ -1514,40 +1481,6 @@ mod tests {
         assert!(!is_inbox_page(&Page::Explore));
         assert!(!is_inbox_page(&Page::Lobby("!s".into())));
         assert_eq!(inbox_page_title(&Page::Explore), None);
-    }
-
-    #[test]
-    fn inbox_opens_invites_while_there_are_any() {
-        assert_eq!(inbox_page_to_open(None, 0), Page::Notifications);
-        assert_eq!(inbox_page_to_open(None, 3), Page::Invites);
-        // The page shown last wins, invites or not.
-        assert_eq!(inbox_page_to_open(Some(&Page::Saved), 3), Page::Saved);
-        assert_eq!(
-            inbox_page_to_open(Some(&Page::Notifications), 1),
-            Page::Notifications
-        );
-        assert_eq!(inbox_page_to_open(Some(&Page::Invites), 0), Page::Invites);
-        // A page outside the Inbox is not remembered for it.
-        assert_eq!(inbox_page_to_open(Some(&Page::Explore), 2), Page::Invites);
-    }
-
-    #[test]
-    fn inbox_badge_counts_invites_else_marks_a_mention() {
-        let rooms = vec![
-            room("!quiet", &[], false, (4, 0)),
-            room("!mention", &["!top"], false, (2, 1)),
-        ];
-        assert_eq!(inbox_badge(2, &rooms), InboxBadge::Invites(2));
-        assert_eq!(inbox_badge(0, &rooms), InboxBadge::MentionDot);
-        // Plain unread messages are no news for the Inbox.
-        assert_eq!(inbox_badge(0, &rooms[..1]), InboxBadge::None);
-        assert_eq!(inbox_badge(0, &[]), InboxBadge::None);
-        // A muted room's mention still counts.
-        let muted = RoomSummary {
-            notification_level: NotificationLevel::Mute,
-            ..room("!muted", &[], true, (1, 1))
-        };
-        assert_eq!(inbox_badge(0, &[muted]), InboxBadge::MentionDot);
     }
 
     #[test]
