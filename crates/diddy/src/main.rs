@@ -9,6 +9,7 @@ use gpui::{App, KeyBinding, Menu, MenuItem, actions};
 
 mod desktop;
 mod logging;
+mod memory;
 mod single_instance;
 
 actions!(diddy, [Quit]);
@@ -17,6 +18,7 @@ fn main() -> Result<()> {
     // The "Started in" time of the corner indicator counts from here.
     diddy_ui::startup_stats::record_process_start();
     logging::init();
+    memory::start_trimming();
 
     // A separate profile, e.g. to run two instances side by side.
     let root = match std::env::var_os("DIDDY_PROFILE_DIR") {
