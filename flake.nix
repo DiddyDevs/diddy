@@ -78,6 +78,7 @@
       # System libraries Diddy links against or loads at runtime; the same
       # list as the build packages in README.md, mapped to nixpkgs names.
       # mesa provides libEGL/libGLESv2, which the GPU backend dlopens.
+      # libwebrtc dlopens libpipewire-0.3 for screen sharing on Wayland.
       libraries = pkgs: with pkgs; [
         wayland
         libxkbcommon
@@ -89,6 +90,7 @@
         xorg.libX11
         libxcb
         mesa
+        pipewire
       ];
     in
     {

@@ -57,6 +57,10 @@ pub(crate) const SLOT_ID: &str = "m.call#room";
 /// whether the system still lets us use it.
 const MIC_CHECK_EVERY: Duration = Duration::from_secs(1);
 const APPLICATION: &str = "m.call";
+/// Shown when our screen share ended without us stopping it: the picker was
+/// cancelled, or the system refused or lost the capture.
+const SCREEN_SHARE_ENDED: &str =
+    "The screen share ended: no screen was chosen, or the system stopped the capture.";
 
 #[derive(Clone, Debug, Default)]
 pub struct JoinOptions {
@@ -415,6 +419,7 @@ pub async fn join(
         camera_device: options.camera_device,
         camera: None,
         camera_notice: None,
+        screen_notice: None,
     };
     tokio::spawn(actor.run(commands_rx));
     Ok(CallHandle {
@@ -559,6 +564,8 @@ struct Actor {
     camera_device: Option<String>,
     camera: Option<CameraTrack>,
     camera_notice: Option<&'static str>,
+    /// Why our screen share ended by itself.
+    screen_notice: Option<&'static str>,
 }
 
 impl Actor {
@@ -663,6 +670,16 @@ impl Actor {
                         camera.finish().await;
                     }
                     self.camera_notice = Some("The camera stopped. Turn it on to try again.");
+                    self.publish();
+                }
+                () = async {
+                    match self.screen.as_mut() {
+                        Some(screen) => screen.capture.failed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.stop_screen_share().await;
+                    self.screen_notice = Some(SCREEN_SHARE_ENDED);
                     self.publish();
                 }
             }
@@ -994,6 +1011,7 @@ impl Actor {
         if self.screen.is_some() {
             return Ok(());
         }
+        self.screen_notice = None;
         let Some(call) = self.call.as_ref() else {
             bail!("the call has ended");
         };
@@ -1306,6 +1324,7 @@ impl Actor {
         }
         view.notice = self
             .camera_notice
+            .or(self.screen_notice)
             .map(str::to_owned)
             .or_else(|| self.notice.clone());
         Some(view)
