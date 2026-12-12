@@ -82,6 +82,9 @@ pub struct RoomSummary {
     pub is_call_room: bool,
     /// Tagged `m.favourite`, so it shows under "Favourites" in Home.
     pub is_favourite: bool,
+    /// A direct chat the user closed ("Close DM", #501) that has had no new
+    /// activity since: it stays joined but is left out of the room list.
+    pub is_closed: bool,
 }
 
 impl RoomSummary {

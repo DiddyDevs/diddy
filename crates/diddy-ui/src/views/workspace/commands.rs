@@ -183,6 +183,32 @@ impl Workspace {
                 }
                 Ok(batch_summary("Joined", "room", joined, &failures))
             }),
+            SlashCommand::Leave { rooms }
+                if rooms.is_empty()
+                    && self
+                        .state
+                        .read(cx)
+                        .selected_room()
+                        .is_some_and(|room| room.is_direct) =>
+            {
+                // A direct chat is closed, never left, as its menu's "Close
+                // DM" does (#501).
+                let request = self
+                    .state
+                    .update(cx, |state, cx| state.close_dm(room_id, cx));
+                // The chat is gone from the screen: only a failure has
+                // something to say.
+                cx.spawn(async move |this, cx| {
+                    if let Err(err) = request.await {
+                        this.update(cx, |this, cx| {
+                            this.set_notice(format!("Could not close the DM: {err:#}"), false, cx)
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+                return;
+            }
             SlashCommand::Leave { rooms } if rooms.is_empty() => {
                 // The same check and dialog as the room menu's "Leave".
                 let name = self
