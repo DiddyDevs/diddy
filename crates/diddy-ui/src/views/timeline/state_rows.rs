@@ -99,12 +99,21 @@ impl TimelineView {
         .detach();
     }
 
-    /// "Open Old Room" selects the room we upgraded from; "Join Old Room"
-    /// joins it first.
-    pub(super) fn open_old_room(&mut self, old_id: String, joined: bool, cx: &mut Context<Self>) {
+    /// "Open Old Room" opens the room we upgraded from at its last event;
+    /// "Join Old Room" joins it, after which the button opens it, as in the
+    /// previous client.
+    pub(super) fn open_old_room(
+        &mut self,
+        old_id: String,
+        last_event: Option<String>,
+        joined: bool,
+        cx: &mut Context<Self>,
+    ) {
         if joined {
-            self.state
-                .update(cx, |state, cx| state.select_room(old_id, cx));
+            self.state.update(cx, |state, cx| match last_event {
+                Some(event_id) => state.open_event(old_id, event_id, cx),
+                None => state.select_room(old_id, cx),
+            });
             return;
         }
         if self.joining_old_room {
@@ -113,16 +122,22 @@ impl TimelineView {
         self.joining_old_room = true;
         self.list.remeasure_items(0..1);
         cx.notify();
-        let request = self.state.read(cx).core().join_room(old_id);
+        let request = self.state.read(cx).core().join_room(old_id.clone());
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.joining_old_room = false;
                 this.list.remeasure_items(0..1);
                 match result {
-                    Ok(room_id) => this.state.update(cx, |state, cx| {
-                        state.select_room_when_available(room_id, cx)
-                    }),
+                    Ok(_) => {
+                        if let Some(intro) = this
+                            .intro
+                            .as_mut()
+                            .filter(|intro| intro.predecessor_room_id.as_ref() == Some(&old_id))
+                        {
+                            intro.predecessor_joined = true;
+                        }
+                    }
                     Err(err) => tracing::warn!("joining the old room failed: {err:#}"),
                 }
                 cx.notify();
@@ -184,8 +199,7 @@ impl TimelineView {
                     .child(SharedString::from(run.summary.clone())),
             )
             .child(
-                Button::new(ElementId::named_usize("run-toggle", ix), label)
-                    .ghost()
+                run_toggle(ix, label, &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(&key, cx))),
             );
         let row = state_row_shell(
@@ -195,10 +209,12 @@ impl TimelineView {
             timestamp_ms,
             &theme,
         );
+        // The summary keeps the gap above a group of messages, which the
+        // message spacing setting moves, as the previous client's row does.
         div()
             .w_full()
             .px(px(8.))
-            .pt(px(12.))
+            .pt(px(model::group_gap(12., self.spacing)))
             .child(row)
             .into_any_element()
     }
@@ -277,19 +293,22 @@ impl TimelineView {
     }
 
     /// Three grey placeholder messages above the first row while older
-    /// history loads.
+    /// history loads, below the column's own `S600` at the top.
     pub(super) fn render_skeleton(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let bar = |width: f32| {
+        let fill = cx.theme().surface_variant;
+        let bar = move |width: f32| {
             div()
-                .h(px(12.))
+                .h(px(16.))
                 .w(px(width))
-                .rounded_full()
-                .bg(theme.muted_foreground.opacity(0.12))
+                .flex_none()
+                .rounded(px(4.))
+                .bg(fill)
         };
         v_flex()
             .w_full()
-            .children((0..3).map(|n| {
+            .pt(px(24.))
+            .children((0..rows::SKELETON_ROWS).map(|n| {
+                let widths = rows::skeleton_row(n);
                 h_flex()
                     .w_full()
                     .px(px(20.))
@@ -297,19 +316,27 @@ impl TimelineView {
                     .pb(px(4.))
                     .gap(px(12.))
                     .items_start()
-                    .child(
-                        div()
-                            .size(px(36.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(theme.muted_foreground.opacity(0.12)),
-                    )
+                    .child(div().size(px(36.)).flex_none().rounded_full().bg(fill))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .gap(px(8.))
-                            .pt(px(4.))
-                            .child(bar(110.))
-                            .child(bar(if n == 1 { 320. } else { 240. })),
+                            .pt(px(3.))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(bar(widths.name))
+                                    .child(bar(widths.time)),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap(px(8.))
+                                    .children(widths.message.map(bar)),
+                            ),
                     )
             }))
             .into_any_element()
@@ -332,18 +359,17 @@ impl TimelineView {
             .seed(seed.unwrap_or_default())
             .image(image)
             .tinted()
-            .size(px(64.));
-        let avatar = if is_direct {
-            avatar.person()
-        } else {
-            avatar.radius(px(16.))
+            .size(px(rows::intro::AVATAR));
+        let avatar = match rows::intro_avatar_radius(is_direct) {
+            Some(radius) => avatar.radius(px(radius)),
+            None => avatar,
         };
 
         let created = info
             .creator_name
             .as_deref()
             .zip(info.created_ms)
-            .and_then(|(creator, ts)| rows::created_by_text(creator, ts));
+            .and_then(|(creator, ts)| created_by(creator, ts));
 
         let room_id = self.room_id.clone().unwrap_or_default();
         let invite = info.can_invite.then(|| {
@@ -354,24 +380,29 @@ impl TimelineView {
                     cx.emit(MessageIntent::InviteToRoom(room_id.clone()))
                 }))
         });
-        let old_room =
-            info.predecessor_room_id.clone().map(|old_id| {
-                let joined = info.predecessor_joined;
-                Button::new("intro-old-room", rows::old_room_label(joined))
-                    .soft()
-                    .loading(self.joining_old_room)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_old_room(old_id.clone(), joined, cx)
-                    }))
-            });
+        let old_room = info.predecessor_room_id.clone().map(|old_id| {
+            let joined = info.predecessor_joined;
+            let last_event = info.predecessor_event_id.clone();
+            let button = Button::new("intro-old-room", rows::old_room_label(joined));
+            // The previous client: a green soft button to open, a grey soft one
+            // with a spinner to join.
+            let button = if joined {
+                button.success_soft()
+            } else {
+                button.secondary().loading(self.joining_old_room)
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                this.open_old_room(old_id.clone(), last_event.clone(), joined, cx)
+            }))
+        });
 
         v_flex()
             .w_full()
             .gap(px(20.))
-            .pl(px(64.))
-            .pr(px(16.))
-            .pt(px(24.))
-            .pb(px(20.))
+            .pl(px(rows::intro::LEFT))
+            .pr(px(rows::intro::RIGHT))
+            .pt(px(rows::intro::TOP))
+            .pb(px(rows::intro::BOTTOM))
             .child(avatar)
             .child(
                 v_flex()
@@ -381,19 +412,27 @@ impl TimelineView {
                             .gap(px(4.))
                             .child(
                                 div()
-                                    .text_size(px(font_size::TITLE2))
+                                    .text_size(px(rows::intro::NAME_SIZE))
+                                    .line_height(px(rows::intro::NAME_LINE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
                                     .child(SharedString::from(name)),
                             )
-                            .child(div().text_size(px(14.)).text_color(theme.foreground).child(
-                                SharedString::from(rows::intro_topic(topic.as_deref()).to_owned()),
-                            ))
+                            .child(
+                                div()
+                                    .text_size(px(rows::intro::TOPIC_SIZE))
+                                    .line_height(px(rows::intro::TOPIC_LINE))
+                                    .text_color(theme.foreground)
+                                    .child(SharedString::from(
+                                        rows::intro_topic(topic.as_deref()).to_owned(),
+                                    )),
+                            )
                             .children(created.map(|line| {
                                 div()
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(px(rows::intro::CREATED_SIZE))
+                                    .line_height(px(rows::intro::CREATED_LINE))
                                     .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(line))
+                                    .child(line)
                             })),
                     )
                     .child(
@@ -447,4 +486,41 @@ fn state_row_shell(
                 .text_color(theme.muted_foreground)
                 .child(model::local_message_time_label(timestamp_ms)),
         )
+}
+
+/// "Created by @ava on …" with the creator in bold, as the previous client.
+fn created_by(creator: &str, timestamp_ms: u64) -> Option<StyledText> {
+    let line = rows::created_by_text(creator, timestamp_ms)?;
+    let bold = HighlightStyle {
+        font_weight: Some(FontWeight::BOLD),
+        ..Default::default()
+    };
+    Some(StyledText::new(line).with_highlights([(rows::created_by_name_range(creator), bold)]))
+}
+
+/// Show/Hide of a folded run: the previous client's small text button
+/// (folds `Button size="300" fill="None"` with `B300` text, made 22 px high
+/// with 6 px padding), at 80 % until hovered.
+fn run_toggle(
+    ix: usize,
+    label: &'static str,
+    theme: &crate::theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let hover_bg = theme.ghost_hover;
+    let active_bg = theme.ghost_active;
+    h_flex()
+        .id(ElementId::named_usize("run-toggle", ix))
+        .flex_none()
+        .h(px(22.))
+        .px(px(6.))
+        .items_center()
+        .rounded(px(6.))
+        .opacity(0.8)
+        .text_size(px(font_size::CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.foreground)
+        .cursor_pointer()
+        .hover(move |style| style.opacity(1.).bg(hover_bg))
+        .active(move |style| style.bg(active_bg))
+        .child(label)
 }

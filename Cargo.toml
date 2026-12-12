@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "vendor/*"]
 default-members = ["crates/diddy"]
 
 [workspace.package]
@@ -86,6 +86,15 @@ incremental = false
 
 [profile.ci.package."*"]
 opt-level = 0
+
+# Diddy's copy of the RTC SDK's matrix-rust-sdk host, with the dead man's switch
+# of the spec-current call format that upstream still leaves out (#38): see the
+# "Diddy:" comments in vendor/matrix-rtc-matrix-sdk/src/sdk.rs. Taken from the
+# matrix-rust-rtc rev pinned above; when that pin moves, copy the crate again
+# from the new rev and re-apply those changes, or drop this patch once upstream
+# sends the delayed sticky leave itself.
+[patch."https://github.com/element-hq/matrix-rust-rtc"]
+matrix-rtc-matrix-sdk = { path = "vendor/matrix-rtc-matrix-sdk" }
 
 # Linux fixes GPUI recommends for applications (see its README); no release has them yet.
 [patch.crates-io]

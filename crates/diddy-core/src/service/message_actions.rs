@@ -401,6 +401,7 @@ impl Core {
                     .event_filter(|event, rules| {
                         default_event_filter(event, rules)
                             || crate::timeline::is_unknown_message_type(event)
+                            || crate::timeline::is_stable_poll_event(event)
                     })
                     .build()
                     .await?,
@@ -491,7 +492,7 @@ impl Core {
         timeline: Arc<Timeline>,
         room: Room,
     ) {
-        let (items, stream) = timeline.subscribe().await;
+        let (mut items, stream) = timeline.subscribe().await;
         let mut names = NameCache::new(room);
         let snapshot = names.map_items(items.iter()).await;
         self.fetch_reply_details(&timeline, &mut names);
@@ -503,7 +504,11 @@ impl Core {
         });
         let mut stream = Box::pin(stream);
         while let Some(diffs) = stream.next().await {
-            let diffs = names.map_diffs(diffs).await;
+            for diff in &diffs {
+                diff.clone().apply(&mut items);
+            }
+            let mut diffs = names.map_diffs(diffs).await;
+            diffs.extend(names.refresh_stable_polls(&items));
             self.fetch_reply_details(&timeline, &mut names);
             self.emit(CoreEvent::Thread {
                 room_id: room.clone(),

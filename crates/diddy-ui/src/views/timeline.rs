@@ -169,8 +169,15 @@ impl TimelineView {
             if std::mem::replace(&mut this.covered, covered) && !covered {
                 this.mark_read(window.is_window_active(), cx);
             }
+            // The workspace draws the timeline as a cached view (#533), so it
+            // redraws only when notified: the rows read the app state
+            // (profiles, own ID, permissions).
+            cx.notify();
         })
         .detach();
+        // The message menu reads whether a message is saved.
+        let saved = crate::saved_store::store(cx);
+        cx.observe(&saved, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
             this.on_core_event(event, window, cx)
         })
@@ -1793,7 +1800,9 @@ impl Render for TimelineView {
             })
         });
 
+        // Fills the cached view's bounds (see `Workspace::render_room`).
         v_flex()
+            .size_full()
             .flex_1()
             .min_h_0()
             .child(
@@ -1867,15 +1876,23 @@ impl Render for TimelineView {
                         )
                     })
                     // The typing pill hangs over the bottom edge of the list and
-                    // takes no room of its own.
+                    // takes no room of its own. It sits in the composer's column
+                    // (centred, at most 900 px, 16 px inside) so that it starts
+                    // where the composer starts.
                     .children(typing.map(|pill| {
                         h_flex()
                             .absolute()
                             .bottom(px(4.))
                             .left_0()
                             .right_0()
-                            .px(px(16.))
-                            .child(pill)
+                            .justify_center()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .max_w(px(model::COMPOSER_COLUMN_WIDTH))
+                                    .px(px(16.))
+                                    .child(pill),
+                            )
                     })),
             )
             .children(menu)

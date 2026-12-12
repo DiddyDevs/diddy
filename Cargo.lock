@@ -4997,7 +4997,6 @@ dependencies = [
 [[package]]
 name = "matrix-rtc-matrix-sdk"
 version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
 dependencies = [
  "async-trait",
  "log",
