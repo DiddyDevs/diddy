@@ -149,17 +149,34 @@ fn core_has_no_target_os_branches() {
 
 #[test]
 fn one_matrix_sdk_and_one_gpui() {
-    let lock = std::fs::read_to_string(workspace_root().join("Cargo.lock")).expect("Cargo.lock");
-    for name in ["matrix-sdk", "gpui"] {
-        let copies = lock
-            .lines()
-            .filter(|line| *line == format!("name = \"{name}\""))
-            .count();
-        assert_eq!(
-            copies, 1,
-            "Cargo.lock has {copies} copies of {name}; matrix-sdk must stay on the rev \
-             matrix-rust-rtc pins, and GPUI is upstream Zed GPUI only"
-        );
+    let lock = read_toml("Cargo.lock");
+    let packages = lock["package"].as_array().expect("lockfile packages");
+    for name in ["matrix-sdk", "matrix-sdk-ui", "gpui"] {
+        let mut copies = packages
+            .iter()
+            .filter(|pkg| pkg["name"].as_str() == Some(name));
+        let upstream = copies
+            .clone()
+            .filter(|pkg| pkg.get("source").is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(upstream.len(), 1, "expected one upstream {name}");
+        // MatrixRTC's local compatibility crates may only re-export the
+        // exact SDK used by the app. A second implementation fails this check.
+        if let Some(local) = copies.find(|pkg| pkg.get("source").is_none()) {
+            assert_ne!(name, "gpui");
+            let version = upstream[0]["version"].as_str().unwrap();
+            let deps = local["dependencies"].as_array().unwrap();
+            assert_eq!(deps.len(), 1);
+            assert_eq!(deps[0].as_str().unwrap(), format!("{name} {version}"));
+            let source =
+                std::fs::read_to_string(workspace_root().join(format!("vendor/{name}/lib.rs")))
+                    .unwrap();
+            let code = source
+                .lines()
+                .filter(|line| !line.starts_with("//"))
+                .collect::<String>();
+            assert_eq!(code, format!("pub use {}::*;", name.replace('-', "_")));
+        }
     }
 }
 

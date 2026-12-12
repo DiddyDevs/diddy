@@ -1754,9 +1754,9 @@ dependencies = [
 
 [[package]]
 name = "decancer"
-version = "3.3.3"
+version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9244323129647178bf41ac861a2cdb9d9c81b9b09d3d0d1de9cd302b33b8a1d"
+checksum = "453589e364ce786381e7bcbf0d659088ff7e4d3e77f948dd1cf861344acf7a86"
 
 [[package]]
 name = "delegate-display"
@@ -1912,7 +1912,7 @@ dependencies = [
  "matrix-rtc-call-sdk",
  "matrix-rtc-core",
  "matrix-rtc-transport",
- "matrix-sdk",
+ "matrix-sdk 0.20.0",
  "objc2 0.6.5",
  "objc2-av-foundation",
  "objc2-foundation 0.3.2",
@@ -1940,9 +1940,9 @@ dependencies = [
  "image",
  "keyring",
  "matrix-rtc-call",
- "matrix-sdk",
+ "matrix-sdk 0.20.0",
  "matrix-sdk-base",
- "matrix-sdk-ui",
+ "matrix-sdk-ui 0.20.0",
  "mime",
  "mime_guess",
  "rand 0.9.5",
@@ -2695,6 +2695,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs4"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
+dependencies = [
+ "rustix",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2922,7 +2932,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3117,7 +3127,7 @@ dependencies = [
  "image",
  "inventory",
  "itertools 0.14.0",
- "jiff",
+ "jiff 0.2.46",
  "libc",
  "log",
  "lyon_path",
@@ -3695,12 +3705,13 @@ dependencies = [
 
 [[package]]
 name = "hpke"
-version = "0.14.1"
+version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5324110b02044183df000f0bd7d2d7e61f1000631508627e77f63983b6fdffb"
+checksum = "34d620bb85b79e01a3447fa82ac496a7b8e1c4e63d961c18593f0a80f2f4741b"
 dependencies = [
  "aead",
  "chacha20poly1305",
+ "curve25519-dalek",
  "getrandom 0.4.4",
  "hkdf",
  "hybrid-array",
@@ -4217,8 +4228,8 @@ version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
- "jiff-core",
- "jiff-static",
+ "jiff-core 0.1.8",
+ "jiff-static 0.2.46",
  "jiff-tzdb-platform",
  "js-sys",
  "log",
@@ -4226,6 +4237,21 @@ dependencies = [
  "portable-atomic-util",
  "serde_core",
  "wasm-bindgen",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core 1.1.1",
+ "jiff-static 1.1.1",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
  "windows-link 0.2.1",
 ]
 
@@ -4239,15 +4265,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "jiff-static"
 version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
 dependencies = [
- "jiff-core",
+ "jiff-core 0.1.8",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core 1.1.1",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4528,9 +4575,9 @@ dependencies = [
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.39.1"
+version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
+checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
  "cc",
  "pkg-config",
@@ -5096,8 +5143,8 @@ dependencies = [
  "matrix-rtc-livekit",
  "matrix-rtc-matrix-sdk",
  "matrix-rtc-transport",
- "matrix-sdk",
- "matrix-sdk-ui",
+ "matrix-sdk 0.19.1",
+ "matrix-sdk-ui 0.19.1",
  "reqwest 0.12.28",
  "thiserror 2.0.21",
  "tokio",
@@ -5153,7 +5200,7 @@ dependencies = [
  "async-trait",
  "log",
  "matrix-rtc-core",
- "matrix-sdk",
+ "matrix-sdk 0.20.0",
  "matrix-sdk-base",
  "ruma",
  "serde",
@@ -5182,7 +5229,14 @@ dependencies = [
 [[package]]
 name = "matrix-sdk"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=1278a0d747d772b387fd301afbf7ac788c3dfae8#1278a0d747d772b387fd301afbf7ac788c3dfae8"
+dependencies = [
+ "matrix-sdk 0.20.0",
+]
+
+[[package]]
+name = "matrix-sdk"
+version = "0.20.0"
+source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "anymap3",
  "as_variant",
@@ -5233,8 +5287,8 @@ dependencies = [
 
 [[package]]
 name = "matrix-sdk-base"
-version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=1278a0d747d772b387fd301afbf7ac788c3dfae8#1278a0d747d772b387fd301afbf7ac788c3dfae8"
+version = "0.20.0"
+source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "as_variant",
  "async-trait",
@@ -5261,8 +5315,8 @@ dependencies = [
 
 [[package]]
 name = "matrix-sdk-common"
-version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=1278a0d747d772b387fd301afbf7ac788c3dfae8#1278a0d747d772b387fd301afbf7ac788c3dfae8"
+version = "0.20.0"
+source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "eyeball-im",
  "futures-core",
@@ -5284,8 +5338,8 @@ dependencies = [
 
 [[package]]
 name = "matrix-sdk-crypto"
-version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=1278a0d747d772b387fd301afbf7ac788c3dfae8#1278a0d747d772b387fd301afbf7ac788c3dfae8"
+version = "0.20.0"
+source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "aes",
  "as_variant",
@@ -5323,8 +5377,8 @@ dependencies = [
 
 [[package]]
 name = "matrix-sdk-indexeddb"
-version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=1278a0d747d772b387fd301afbf7ac788c3dfae8#1278a0d747d772b387fd301afbf7ac788c3dfae8"
+version = "0.20.0"
+source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5332,6 +5386,7 @@ dependencies = [
  "getrandom 0.4.4",
  "gloo-utils",
  "hkdf",
+ "itertools 0.15.0",
  "js-sys",
  "matrix-sdk-base",
  "matrix-sdk-crypto",
@@ -5355,8 +5410,8 @@ dependencies = [
 
 [[package]]
 name = "matrix-sdk-qrcode"
-version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=1278a0d747d772b387fd301afbf7ac788c3dfae8#1278a0d747d772b387fd301afbf7ac788c3dfae8"
+version = "0.20.0"
+source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "byteorder",
  "qrcode",
@@ -5367,14 +5422,15 @@ dependencies = [
 
 [[package]]
 name = "matrix-sdk-sqlite"
-version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=1278a0d747d772b387fd301afbf7ac788c3dfae8#1278a0d747d772b387fd301afbf7ac788c3dfae8"
+version = "0.20.0"
+source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "as_variant",
  "async-trait",
  "base64 0.23.1",
  "deadpool",
  "deadpool-sync",
+ "fs4",
  "itertools 0.15.0",
  "matrix-sdk-base",
  "matrix-sdk-crypto",
@@ -5395,8 +5451,8 @@ dependencies = [
 
 [[package]]
 name = "matrix-sdk-store-encryption"
-version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=1278a0d747d772b387fd301afbf7ac788c3dfae8#1278a0d747d772b387fd301afbf7ac788c3dfae8"
+version = "0.20.0"
+source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -5418,14 +5474,20 @@ dependencies = [
 [[package]]
 name = "matrix-sdk-ui"
 version = "0.19.1"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=1278a0d747d772b387fd301afbf7ac788c3dfae8#1278a0d747d772b387fd301afbf7ac788c3dfae8"
+dependencies = [
+ "matrix-sdk-ui 0.20.0",
+]
+
+[[package]]
+name = "matrix-sdk-ui"
+version = "0.20.0"
+source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "as_variant",
  "async-rx",
  "async-stream",
  "async_cell",
  "bitflags 2.13.2",
- "chrono",
  "emojis",
  "eyeball",
  "eyeball-im",
@@ -5437,7 +5499,8 @@ dependencies = [
  "imbl",
  "indexmap",
  "itertools 0.15.0",
- "matrix-sdk",
+ "jiff 1.1.1",
+ "matrix-sdk 0.20.0",
  "matrix-sdk-base",
  "matrix-sdk-common",
  "mime",
@@ -7083,9 +7146,9 @@ dependencies = [
 
 [[package]]
 name = "qrcode"
-version = "0.14.1"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"
@@ -7655,8 +7718,9 @@ checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 
 [[package]]
 name = "ruma"
-version = "0.17.2"
-source = "git+https://github.com/ruma/ruma?rev=5133d4ec2846884b1d80a3769004524c34273c02#5133d4ec2846884b1d80a3769004524c34273c02"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b23460f628d871a98817fb3464137a0ca4fe3ca0eb4c208af763e8197ceb46b"
 dependencies = [
  "assign",
  "js_int",
@@ -7671,8 +7735,9 @@ dependencies = [
 
 [[package]]
 name = "ruma-client-api"
-version = "0.25.2"
-source = "git+https://github.com/ruma/ruma?rev=5133d4ec2846884b1d80a3769004524c34273c02#5133d4ec2846884b1d80a3769004524c34273c02"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b5683c0721fbb60a312a3800750a5fcd771989ae114a1c7db9057d5aa5520b0"
 dependencies = [
  "as_variant",
  "assign",
@@ -7693,8 +7758,9 @@ dependencies = [
 
 [[package]]
 name = "ruma-common"
-version = "0.20.2"
-source = "git+https://github.com/ruma/ruma?rev=5133d4ec2846884b1d80a3769004524c34273c02#5133d4ec2846884b1d80a3769004524c34273c02"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74abf470717970204715ca459e6262bfa2914661742a1b76666d393c302a67b7"
 dependencies = [
  "as_variant",
  "base64 0.23.1",
@@ -7726,8 +7792,9 @@ dependencies = [
 
 [[package]]
 name = "ruma-events"
-version = "0.35.2"
-source = "git+https://github.com/ruma/ruma?rev=5133d4ec2846884b1d80a3769004524c34273c02#5133d4ec2846884b1d80a3769004524c34273c02"
+version = "0.36.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d67250468a5e7395ec8f24ab0f7e582ac1c7405272a6c0bbdc387f7172684e9"
 dependencies = [
  "as_variant",
  "indexmap",
@@ -7748,8 +7815,9 @@ dependencies = [
 
 [[package]]
 name = "ruma-federation-api"
-version = "0.16.1"
-source = "git+https://github.com/ruma/ruma?rev=5133d4ec2846884b1d80a3769004524c34273c02#5133d4ec2846884b1d80a3769004524c34273c02"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9d8d98d10fdecbfc006d67c38b1e5f7c4568f6ffb151298227543353532a459"
 dependencies = [
  "http",
  "http-auth",
@@ -7766,8 +7834,9 @@ dependencies = [
 
 [[package]]
 name = "ruma-html"
-version = "0.9.0"
-source = "git+https://github.com/ruma/ruma?rev=5133d4ec2846884b1d80a3769004524c34273c02#5133d4ec2846884b1d80a3769004524c34273c02"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f430da060178156ce1ef19cb77d7144a3d120455607696343fa24449a2f3d7b"
 dependencies = [
  "as_variant",
  "html5ever 0.39.0",
@@ -7777,8 +7846,9 @@ dependencies = [
 
 [[package]]
 name = "ruma-identifiers-validation"
-version = "0.14.0"
-source = "git+https://github.com/ruma/ruma?rev=5133d4ec2846884b1d80a3769004524c34273c02#5133d4ec2846884b1d80a3769004524c34273c02"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "298498dd2676dc94ffb81649531a37984ec21788cb1735c2ea9c85cbfa462247"
 dependencies = [
  "js_int",
  "thiserror 2.0.21",
@@ -7786,8 +7856,9 @@ dependencies = [
 
 [[package]]
 name = "ruma-macros"
-version = "0.20.2"
-source = "git+https://github.com/ruma/ruma?rev=5133d4ec2846884b1d80a3769004524c34273c02#5133d4ec2846884b1d80a3769004524c34273c02"
+version = "0.20.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4625d3bef3388bc04377ba9fa2fcb81d12ddc001047b5f2f52be7aa58651e15"
 dependencies = [
  "as_variant",
  "cfg-if",
@@ -7802,8 +7873,9 @@ dependencies = [
 
 [[package]]
 name = "ruma-signatures"
-version = "0.22.1"
-source = "git+https://github.com/ruma/ruma?rev=5133d4ec2846884b1d80a3769004524c34273c02#5133d4ec2846884b1d80a3769004524c34273c02"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dbacddc59e931d0349bdee7de3d4eb26135b83461b03e21df27994d6f421682c"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -7818,9 +7890,9 @@ dependencies = [
 
 [[package]]
 name = "rusqlite"
-version = "0.41.1"
+version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da9bba6f3506135e120a6586df05be18b48d18896600646a4bec8f993d91a594"
+checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
 dependencies = [
  "bitflags 2.13.2",
  "fallible-iterator",
@@ -9720,9 +9792,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vodozemac"
-version = "0.11.2"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cafdb6875115a436251b280d741286a9cec7fc4daab0588ea26481dd8e2bab2f"
+checksum = "141746cd3ef502533da3937f1cab5290e88f3c7331d195da8f222ccf5e2dc6ce"
 dependencies = [
  "aes",
  "arrayvec",

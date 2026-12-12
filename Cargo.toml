@@ -27,19 +27,18 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 unicode-segmentation = "1"
 
-# matrix-sdk and matrix-sdk-ui come from the git rev that Element's MatrixRTC SDK
-# (matrix-rust-rtc) pins: all three must share one copy of matrix-sdk or the
-# `Client` and `Room` types of one crate are not the other's. Keep the rev in
-# step with the matrix-rust-rtc pin below.
+# Includes matrix-rust-sdk#7576: delayed 401s reuse the new access token.
+# The MatrixRTC adapter must share these Client and Room types. Remove the
+# forwarding crates below once MatrixRTC pins an SDK with that fix.
 # Windows has no system SQLite.
-matrix-sdk = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "1278a0d747d772b387fd301afbf7ac788c3dfae8", features = ["bundled-sqlite", "markdown", "qrcode"] }
+matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["bundled-sqlite", "markdown", "qrcode"] }
 # Only for `RoomInfoNotableUpdateReasons`, which matrix-sdk does not re-export.
-matrix-sdk-base = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "1278a0d747d772b387fd301afbf7ac788c3dfae8" }
+matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069" }
 # `unstable-msc4354` makes sliding sync request sticky events, which carry MatrixRTC memberships.
-matrix-sdk-ui = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "1278a0d747d772b387fd301afbf7ac788c3dfae8", features = ["unstable-msc4354"] }
+matrix-sdk-ui = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["unstable-msc4354"] }
 # Element's MatrixRTC SDK (matrix-rust-rtc, AGPL-3.0-only OR commercial): MSC4143
 # membership, key exchange over Olm, SFU tokens and the media engine. Not on
-# crates.io; pinned (v0.6.1 plus later fixes) to the commit whose matrix-sdk rev is the one above.
+# crates.io; pinned to v0.6.1 plus later fixes.
 matrix-rtc-call-sdk = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554", default-features = false }
 matrix-rtc-call = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
 matrix-rtc-core = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
@@ -108,3 +107,9 @@ matrix-rtc-matrix-sdk = { path = "vendor/matrix-rtc-matrix-sdk" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 # Returns an error instead of panicking on EGL drivers that misreport failures.
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+
+# MatrixRTC still names the previous SDK revision. Cargo cannot patch a Git
+# source with another revision of itself, so forward its two SDK imports.
+[patch."https://github.com/matrix-org/matrix-rust-sdk"]
+matrix-sdk = { path = "vendor/matrix-sdk" }
+matrix-sdk-ui = { path = "vendor/matrix-sdk-ui" }

@@ -96,12 +96,9 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-    # Pinned to Element's MatrixRTC rev so matrix-sdk and the RTC SDK share one
-    # copy of matrix-sdk (see Cargo.toml).
+    # Element's MatrixRTC and the shared Matrix SDK (see Cargo.toml).
     "https://github.com/element-hq/matrix-rust-rtc",
     "https://github.com/matrix-org/matrix-rust-sdk",
-    # matrix-sdk pulls ruma from a pinned rev.
-    "https://github.com/ruma/ruma",
     # Zed's forks of crates.io crates (see [patch.crates-io] in Cargo.toml).
     "https://github.com/zed-industries/calloop",
     "https://github.com/zed-industries/khronos-egl",

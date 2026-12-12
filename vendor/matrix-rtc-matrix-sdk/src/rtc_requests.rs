@@ -38,7 +38,7 @@ pub async fn transports(client: &Client) -> Result<Option<Value>, BackendError> 
 
 async fn get(client: &Client, path: &str, field: &str) -> Result<Option<Value>, BackendError> {
     let url = client.homeserver().join(path).map_err(error)?;
-    let mut request = client.http_client().get(url);
+    let mut request = client.http_client().raw().get(url);
     if let Some(token) = client.access_token() {
         request = request.bearer_auth(token);
     }

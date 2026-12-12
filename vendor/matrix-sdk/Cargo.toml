@@ -1,0 +1,20 @@
+[package]
+name = "matrix-sdk"
+version = "0.19.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+# This re-export has no examples. Rustdoc passes both same-name crates as --extern.
+doctest = false
+
+[dependencies]
+matrix-sdk.workspace = true
+
+[features]
+experimental-send-custom-to-device = ["matrix-sdk/experimental-send-custom-to-device"]
