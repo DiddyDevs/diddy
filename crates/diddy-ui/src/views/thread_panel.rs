@@ -11,8 +11,8 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight, ListAlignment,
-    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
-    div, list, px,
+    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
+    StyleRefinement, Window, div, list, px,
 };
 
 use super::media_message::render_media;
@@ -126,6 +126,12 @@ impl ThreadPanel {
             this.mark_read(window.is_window_active(), cx)
         })
         .detach();
+        // The workspace draws the panel as a cached view (#559), so it
+        // redraws only when notified: the rows read profiles from the app
+        // state and the message menu whether a message is saved.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let saved = crate::saved_store::store(cx);
+        cx.observe(&saved, |_, _, cx| cx.notify()).detach();
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -907,6 +913,17 @@ impl ThreadPanel {
             })
             .into_any_element()
     }
+}
+
+/// The panel as a cached view: typing in the room's composer redraws the
+/// workspace but reuses the thread until the panel notifies (#559).
+pub fn cached(panel: &Entity<ThreadPanel>) -> impl IntoElement {
+    panel.clone().cached(
+        StyleRefinement::default()
+            .w(PANEL_WIDTH)
+            .h_full()
+            .flex_none(),
+    )
 }
 
 impl Render for ThreadPanel {

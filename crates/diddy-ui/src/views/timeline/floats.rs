@@ -2,8 +2,6 @@
 //! the "Jump to ..." chips (`RoomViewTyping.tsx`, `RoomTimeline.tsx`,
 //! `RoomTimeline.css.ts` of the previous client).
 
-use std::time::Duration;
-
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, FontWeight, SharedString, Window,
@@ -14,8 +12,8 @@ use crate::components::{Tooltip, h_flex, icon};
 use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::timeline_model::{
-    TYPING_PILL_HEIGHT, TYPING_PILL_RISE, TypingPart, css_ease, typing_dot_opacity,
-    typing_pill_rise,
+    TYPING_DOTS_CYCLE, TYPING_DOTS_FPS, TYPING_PILL_HEIGHT, TYPING_PILL_RISE, TypingPart, css_ease,
+    typing_dot_opacity, typing_pill_rise,
 };
 
 /// The previous client's `--diddy-shadow-2` of the floating capsules.
@@ -30,7 +28,8 @@ fn capsule_shadow() -> Vec<gpui::BoxShadow> {
     vec![layer(1., 2., 0.12), layer(6., 18., 0.18)]
 }
 
-/// Three 4 px dots that pulse one after another.
+/// Three 4 px dots that pulse one after another, at [`TYPING_DOTS_FPS`]
+/// rather than at the display's rate.
 fn typing_dots(theme: &Theme) -> AnyElement {
     h_flex()
         .gap(px(2.))
@@ -41,7 +40,9 @@ fn typing_dots(theme: &Theme) -> AnyElement {
                 .bg(theme.foreground.opacity(0.7))
                 .with_animation(
                     ("typing-dot", index),
-                    Animation::new(Duration::from_millis(1200)).repeat(),
+                    Animation::new(TYPING_DOTS_CYCLE)
+                        .repeat()
+                        .with_max_fps(TYPING_DOTS_FPS),
                     move |dot, phase| dot.opacity(typing_dot_opacity(phase, index)),
                 )
         }))

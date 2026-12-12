@@ -184,8 +184,8 @@ impl Workspace {
     pub(super) fn member_panel(&self) -> Option<AnyElement> {
         self.membership
             .panel
-            .clone()
-            .map(IntoElement::into_any_element)
+            .as_ref()
+            .map(|panel| crate::views::member_panel::cached(panel).into_any_element())
     }
 
     /// Opens a room someone mentioned: one we are in is shown, any other (or an

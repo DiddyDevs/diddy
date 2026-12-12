@@ -7,7 +7,7 @@ use diddy_core::{Core, RoomThreads, ThreadListEntry, ThreadListState};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Entity, EventEmitter, FontWeight, Pixels, SharedString,
-    WeakEntity, Window, div, px, uniform_list,
+    StyleRefinement, WeakEntity, Window, div, px, uniform_list,
 };
 
 use super::message_actions::thread_unread_badge;
@@ -206,6 +206,18 @@ fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use
                     el.text_color(theme.muted_foreground)
                 }),
         )
+}
+
+/// The list as a cached view: typing in the composer redraws the workspace
+/// but reuses the list until it notifies, which it does on every app state
+/// change (#559).
+pub fn cached(list: &Entity<ThreadList>) -> impl IntoElement {
+    list.clone().cached(
+        StyleRefinement::default()
+            .w(PANEL_WIDTH)
+            .h_full()
+            .flex_none(),
+    )
 }
 
 impl Render for ThreadList {

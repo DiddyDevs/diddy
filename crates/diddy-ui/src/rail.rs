@@ -59,6 +59,15 @@ impl Unread {
         unread
     }
 
+    /// The sum over the rooms below a space, as on its rail tile.
+    pub fn of_listed(rooms: &[&RoomSummary]) -> Self {
+        let mut unread = Self::default();
+        for room in rooms {
+            unread.add(room);
+        }
+        unread
+    }
+
     fn add(&mut self, room: &RoomSummary) {
         let room = Self::of(room);
         self.notifications += room.notifications;
@@ -512,17 +521,33 @@ pub fn rooms_of<'a>(
                 .filter(|room| is_home_room(room, &known))
                 .collect()
         }
-        RailSelection::Space(id) => {
-            let rooms_by_id: HashMap<&str, &RoomSummary> =
-                rooms.iter().map(|r| (r.id.as_str(), r)).collect();
-            let spaces_by_id: HashMap<&str, &SpaceSummary> =
-                spaces.iter().map(|s| (s.id.as_str(), s)).collect();
-            spaces_by_id
-                .get(id.as_str())
-                .map(|space| rooms_below(space, &rooms_by_id, &spaces_by_id))
-                .unwrap_or_default()
-        }
+        RailSelection::Space(id) => SpaceIndex::new(rooms, spaces).rooms_below(id),
         RailSelection::Inbox => Vec::new(),
+    }
+}
+
+/// Rooms and spaces by ID, built once so that every space on the rail finds
+/// its rooms without indexing all of them again.
+pub struct SpaceIndex<'r, 's> {
+    rooms: HashMap<&'r str, &'r RoomSummary>,
+    spaces: HashMap<&'s str, &'s SpaceSummary>,
+}
+
+impl<'r, 's> SpaceIndex<'r, 's> {
+    pub fn new(rooms: &'r [RoomSummary], spaces: &'s [SpaceSummary]) -> Self {
+        Self {
+            rooms: rooms.iter().map(|r| (r.id.as_str(), r)).collect(),
+            spaces: spaces.iter().map(|s| (s.id.as_str(), s)).collect(),
+        }
+    }
+
+    /// The rooms of a space as [`rooms_of`] lists them; none for an unknown
+    /// space.
+    pub fn rooms_below(&self, space_id: &str) -> Vec<&'r RoomSummary> {
+        self.spaces
+            .get(space_id)
+            .map(|space| rooms_below(space, &self.rooms, &self.spaces))
+            .unwrap_or_default()
     }
 }
 
