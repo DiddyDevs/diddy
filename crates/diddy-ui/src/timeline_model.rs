@@ -377,6 +377,50 @@ pub fn typing_dot_opacity(phase: f32, index: usize) -> f32 {
     1. - 0.6 * t
 }
 
+/// How long the typing pill takes to slide into place when it appears (the
+/// previous client's `SlideUpAnime`, 160 ms).
+pub const TYPING_PILL_RISE: Duration = Duration::from_millis(160);
+
+/// Height of the typing pill in px.
+pub const TYPING_PILL_HEIGHT: f32 = 24.;
+
+/// Widest the composer column gets, in px; the typing pill sits in the same
+/// centred column so that it starts at the composer's left edge.
+pub const COMPOSER_COLUMN_WIDTH: f32 = 900.;
+
+/// CSS `ease` (`cubic-bezier(0.25, 0.1, 0.25, 1)`, the previous client's
+/// `--diddy-ease`) at `t` (0 to 1).
+pub fn css_ease(t: f32) -> f32 {
+    const X1: f32 = 0.25;
+    const Y1: f32 = 0.1;
+    const X2: f32 = 0.25;
+    const Y2: f32 = 1.;
+    let bezier = |p1: f32, p2: f32, s: f32| {
+        let inv = 1. - s;
+        3. * inv * inv * s * p1 + 3. * inv * s * s * p2 + s * s * s
+    };
+    let t = t.clamp(0., 1.);
+    // x(s) rises monotonically, so halving finds the s that gives x = t.
+    let (mut low, mut high) = (0f32, 1f32);
+    for _ in 0..24 {
+        let mid = (low + high) / 2.;
+        if bezier(X1, X2, mid) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    bezier(Y1, Y2, (low + high) / 2.)
+}
+
+/// The typing pill at `progress` (0 to 1, eased) of its slide-up: its opacity
+/// and how far below its place it still sits, in px. It starts transparent
+/// half its height down and ends opaque in place.
+pub fn typing_pill_rise(progress: f32) -> (f32, f32) {
+    let progress = progress.clamp(0., 1.);
+    (progress, TYPING_PILL_HEIGHT / 2. * (1. - progress))
+}
+
 /// Whether "Jump to Unread" and "Mark as Read" float over the list: the room
 /// has unread messages and the "New Messages" marker is not on screen, either
 /// not loaded or above the first visible row.
@@ -1026,6 +1070,34 @@ mod tests {
         // Nobody typing any more: the next time someone does, it shows again
         // only if the caller forgot the dismissal, which it does on change.
         assert!(!typing_visible(&[], Some(&ava)));
+    }
+
+    #[test]
+    fn css_ease_matches_the_browser_curve() {
+        assert!(css_ease(0.).abs() < 1e-4);
+        assert!((css_ease(1.) - 1.).abs() < 1e-4);
+        // Reference values of cubic-bezier(0.25, 0.1, 0.25, 1).
+        assert!((css_ease(0.25) - 0.4085).abs() < 2e-3);
+        assert!((css_ease(0.5) - 0.8024).abs() < 2e-3);
+        assert!((css_ease(0.75) - 0.9605).abs() < 2e-3);
+        // Out of range is clamped, and the curve never goes back.
+        assert!(css_ease(-1.).abs() < 1e-4);
+        assert!((css_ease(2.) - 1.).abs() < 1e-4);
+        let mut last = 0.;
+        for step in 0..=100 {
+            let value = css_ease(step as f32 / 100.);
+            assert!(value >= last - 1e-5);
+            last = value;
+        }
+    }
+
+    #[test]
+    fn the_typing_pill_slides_up_from_half_its_height() {
+        assert_eq!(typing_pill_rise(0.), (0., 12.));
+        assert_eq!(typing_pill_rise(0.5), (0.5, 6.));
+        assert_eq!(typing_pill_rise(1.), (1., 0.));
+        assert_eq!(typing_pill_rise(3.), (1., 0.));
+        assert_eq!(TYPING_PILL_RISE, Duration::from_millis(160));
     }
 
     #[test]

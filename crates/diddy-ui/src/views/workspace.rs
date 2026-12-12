@@ -26,7 +26,7 @@ use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size, radius};
-use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
+use crate::timeline_model::{COMPOSER_COLUMN_WIDTH, TYPING_IDLE, TypingNotifier};
 
 mod actions;
 mod autocomplete;
@@ -921,7 +921,7 @@ impl Workspace {
                 v_flex()
                     .relative()
                     .w_full()
-                    .max_w(px(900.))
+                    .max_w(px(COMPOSER_COLUMN_WIDTH))
                     .mx_auto()
                     .px(px(16.))
                     .child(self.attachments.clone())

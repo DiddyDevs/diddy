@@ -185,6 +185,24 @@ fn gap_between(previous: &Block, next: &Block) -> f32 {
     margins(previous).1.max(margins(next).0)
 }
 
+/// The space between two items of a list. Items sit right below each other,
+/// but a nested list keeps 8 px above and below it (`List` in the previous
+/// client's `CustomHtml.css.ts`), so an item that ends or starts with a nested
+/// list is set apart from its neighbour. A nested list in the last item gets
+/// no space below; the list's own margin follows there.
+fn item_gap(previous: &[Block], next: &[Block]) -> f32 {
+    let ends_with_list = matches!(previous.last(), Some(Block::List { .. }));
+    let starts_with_list = matches!(next.first(), Some(Block::List { .. }));
+    if ends_with_list || starts_with_list {
+        NESTED_LIST_MARGIN
+    } else {
+        0.
+    }
+}
+
+/// The space above and below a nested list (`S200`).
+const NESTED_LIST_MARGIN: f32 = 8.;
+
 /// The blocks of a message, or of a quote or list item, one below the other.
 fn column(blocks: &[Block], ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
     let mut root = div().flex().flex_col();
@@ -248,8 +266,12 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
                 let mut here = path.to_vec();
                 here.push(item_index);
                 let marker = list_marker(*ordered, *start, item_index, path.len() / 2);
+                let gap = item_index
+                    .checked_sub(1)
+                    .map_or(0., |before| item_gap(&items[before], item));
                 list = list.child(
                     div()
+                        .when(gap > 0., |el| el.mt(px(gap)))
                         .flex()
                         .items_start()
                         // The marker sits in the indent, so wrapped lines line up with the text.
@@ -594,6 +616,34 @@ mod tests {
 
     fn paragraph_block() -> Block {
         Block::Paragraph(vec![])
+    }
+
+    fn nested_list() -> Block {
+        Block::List {
+            ordered: false,
+            start: 1,
+            items: vec![vec![paragraph_block()]],
+        }
+    }
+
+    #[test]
+    fn list_items_touch_unless_a_nested_list_sits_between() {
+        let plain = vec![paragraph_block()];
+        let with_sublist = vec![paragraph_block(), nested_list()];
+        let only_sublist = vec![nested_list()];
+        assert_eq!(item_gap(&plain, &plain), 0.);
+        // "• one / ◦ sub / • two": 8 px between the sub-list and "two".
+        assert_eq!(item_gap(&with_sublist, &plain), 8.);
+        // An item that is only a nested list keeps its 8 px above.
+        assert_eq!(item_gap(&plain, &only_sublist), 8.);
+        // The margins meet and collapse into one.
+        assert_eq!(item_gap(&with_sublist, &only_sublist), 8.);
+        // A code block at the end of an item is its last child: no margin.
+        let code = vec![Block::CodeBlock {
+            language: None,
+            text: String::new(),
+        }];
+        assert_eq!(item_gap(&code, &plain), 0.);
     }
 
     #[test]
