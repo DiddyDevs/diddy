@@ -669,9 +669,12 @@ impl NameCache {
             mentions_me: mentions_me(event.content(), &self.own_user_id),
             card: card.map(Arc::new),
             card_action,
-            relations: message_actions::map_relations(event, &self.own_user_id, &|user| {
-                self.cached(user).name
-            }),
+            relations: message_actions::map_relations(
+                event,
+                &self.own_user_id,
+                &|user| self.cached(user).name,
+                &|user| self.cached(user).avatar_url,
+            ),
         }
     }
 }

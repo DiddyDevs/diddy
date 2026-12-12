@@ -11,9 +11,10 @@ use gpui::{
 };
 
 use super::message_actions::reaction_key_element;
+use crate::avatar_motion_model::AvatarPlace;
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::message_model::{reaction_viewer_title, viewer_selection};
+use crate::message_model::{reaction_viewer_title, viewer_people, viewer_selection};
 use crate::theme::{ActiveTheme as _, radius};
 
 /// Which message's reactions are open and which one is selected.
@@ -101,18 +102,18 @@ pub fn render(
                 .on_click(move |_, window, cx| select(ix, window, cx))
         }));
 
-    let people = selected
-        .sender_ids
-        .iter()
-        .zip(&selected.senders)
+    let people = viewer_people(selected)
+        .into_iter()
         .enumerate()
-        .map(|(ix, (id, name))| {
+        .map(|(ix, user)| {
             let profile = handlers.profile.clone();
-            let user = UserRef {
-                id: id.clone(),
-                name: name.clone(),
-                avatar_url: None,
-            };
+            let avatar = Avatar::new(user.name.clone())
+                .seed(user.id.clone())
+                .place(AvatarPlace::MemberList)
+                .image(user.avatar_url.clone())
+                .person()
+                .size(px(24.));
+            let name = user.name.clone();
             let hover = theme.list_hover;
             h_flex()
                 .id(ElementId::NamedInteger("viewer-person".into(), ix as u64))
@@ -124,19 +125,8 @@ pub fn render(
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .on_click(move |_, window, cx| profile(user.clone(), window, cx))
-                .child(
-                    Avatar::new(name.clone())
-                        .seed(id.clone())
-                        .person()
-                        .size(px(24.)),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(14.))
-                        .child(name.clone()),
-                )
+                .child(avatar)
+                .child(div().min_w_0().truncate().text_size(px(14.)).child(name))
         });
 
     let close = handlers.close.clone();

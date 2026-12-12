@@ -12,6 +12,9 @@ pub struct RoomIntroInfo {
     pub created_ms: Option<u64>,
     /// The room this one replaced after an upgrade.
     pub predecessor_room_id: Option<String>,
+    /// The last event of the predecessor, where "Open Old Room" lands, if
+    /// the `m.room.create` event names it.
+    pub predecessor_event_id: Option<String>,
     /// We are in the predecessor already (it can be opened, not joined).
     pub predecessor_joined: bool,
     pub can_invite: bool,
