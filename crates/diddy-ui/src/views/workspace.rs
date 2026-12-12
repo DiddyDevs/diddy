@@ -1117,7 +1117,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.rail.clone())
+                    .child(super::sidebar::cached_rail(&self.rail))
                     // The card of the previous client: list, room and side
                     // panels on one raised surface, with the window colour
                     // showing around it.
@@ -1142,8 +1142,12 @@ impl Render for Workspace {
                                     .children(on_lobby.then(|| self.member_panel()).flatten()),
                                 None => row
                                     .child(self.render_room(window, cx))
-                                    .children(self.thread_panel())
-                                    .children(self.thread_list())
+                                    .children(self.thread_panel().map(|panel| {
+                                        super::thread_panel::cached(&panel).into_any_element()
+                                    }))
+                                    .children(self.thread_list().map(|list| {
+                                        super::thread_list::cached(&list).into_any_element()
+                                    }))
                                     // Like the previous client, only a wide
                                     // window has room for the members.
                                     .children(members_fit.then(|| self.member_panel()).flatten()),
