@@ -419,6 +419,19 @@ pub fn leave_label(status: &CallStatus) -> &'static str {
     }
 }
 
+/// Whether our own hand is up, as our roster entry says.
+pub fn own_hand_raised(session: &CallSessionView) -> bool {
+    session
+        .participants
+        .iter()
+        .any(|p| p.is_local && p.hand_raised)
+}
+
+/// The row of the reactions menu that raises or lowers our hand.
+pub fn hand_label(raised: bool) -> &'static str {
+    if raised { "Lower hand" } else { "Raise hand" }
+}
+
 /// The hint above the call bar about a microphone that does not work.
 pub fn mic_problem_text(problem: MicProblem) -> &'static str {
     match problem {
@@ -1015,6 +1028,19 @@ mod tests {
             hand_raised: false,
             undecryptable: false,
         }
+    }
+
+    #[test]
+    fn our_hand_is_read_from_our_own_entry() {
+        let mut call = session("!a:x", CallStatus::Connected);
+        let mut other = person("@b:x", false);
+        other.hand_raised = true;
+        call.participants = vec![person("@a:x", true), other];
+        assert!(!own_hand_raised(&call));
+        call.participants[0].hand_raised = true;
+        assert!(own_hand_raised(&call));
+        assert_eq!(hand_label(false), "Raise hand");
+        assert_eq!(hand_label(true), "Lower hand");
     }
 
     #[test]
