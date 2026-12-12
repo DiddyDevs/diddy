@@ -930,9 +930,9 @@ impl TimelineView {
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
-        self.last_read_event = latest_event_id(&self.items).map(str::to_owned);
-        let request = self.state.read(cx).core().mark_room_read(room_id);
-        detach_logged(cx, request, "marking the room as read");
+        self.last_read_event = model::latest_event_id(&self.items).map(str::to_owned);
+        let request = self.state.read(cx).core().mark_room_read(room_id.clone());
+        self.track_read(room_id, request, cx);
         cx.notify();
     }
 
@@ -1241,30 +1241,49 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Marks the room as read when the newest message is on screen. The core
-    /// debounces; the check against the last marked event avoids even asking
-    /// again while nothing new arrived.
-    fn mark_read(&mut self, window_active: bool, cx: &mut Context<Self>) {
-        let covered = self.state.read(cx).page.is_some();
-        if !(self.at_bottom && window_active && self.loaded) || covered || self.focused {
+    /// A click on the messages also counts as engagement: some window
+    /// managers deliver clicks without reporting keyboard focus to GPUI.
+    fn mark_read(&mut self, engaged: bool, cx: &mut Context<Self>) {
+        let Some(latest) = model::read_target(
+            &self.items,
+            self.last_read_event.as_deref(),
+            self.loaded && self.at_bottom && !self.focused,
+            self.state.read(cx).page.is_some(),
+            engaged,
+        ) else {
             return;
-        }
+        };
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
-        let Some(latest) = latest_event_id(&self.items).map(str::to_owned) else {
-            return;
-        };
-        if self.last_read_event.as_deref() == Some(latest.as_str()) {
-            return;
-        }
+        self.last_read_event = Some(latest.to_owned());
         let request = self
             .state
             .read(cx)
             .core()
-            .mark_room_read_through(room_id, latest.clone());
-        self.last_read_event = Some(latest);
-        detach_logged(cx, request, "marking the room as read");
+            .mark_room_read_through(room_id.clone(), latest.to_owned());
+        self.track_read(room_id, request, cx);
+    }
+
+    fn track_read(
+        &self,
+        room_id: String,
+        request: diddy_core::CoreFuture<()>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("marking the room as read failed: {err:#}");
+                // Allow the next click, scroll or activation to retry the batch.
+                this.update(cx, |this, _| {
+                    if this.is_current(&room_id) {
+                        this.last_read_event = None;
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn retry(&mut self, transaction_id: String, cx: &mut Context<Self>) {
@@ -1685,14 +1704,6 @@ fn bubble(
         .into_any_element()
 }
 
-/// The newest event the server knows, to point the read receipt at.
-fn latest_event_id(items: &[TimelineItem]) -> Option<&str> {
-    items.iter().rev().find_map(|item| match &item.kind {
-        ItemKind::Event(event) => event.event_id.as_deref(),
-        _ => None,
-    })
-}
-
 fn render_content(
     event: &EventItem,
     text: Option<(Rc<RichText>, MentionContext)>,
@@ -1850,7 +1861,15 @@ impl Render for TimelineView {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(rows)
+                    .child(
+                        div()
+                            .size_full()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.mark_read(true, cx)),
+                            )
+                            .child(rows),
+                    )
                     .when(busy, |el| {
                         el.child(
                             h_flex()
@@ -1910,7 +1929,11 @@ impl Render for TimelineView {
                                     Icon::ArrowBottom,
                                     "Jump to Latest",
                                     false,
-                                    cx.listener(|this, _, _, cx| this.jump_to_latest(cx)),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.jump_to_latest(cx);
+                                        // Changing follow mode does not emit a scroll event.
+                                        this.mark_read(true, cx);
+                                    }),
                                     &theme,
                                 )),
                         )

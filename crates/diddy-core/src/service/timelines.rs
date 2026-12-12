@@ -11,7 +11,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use futures_util::StreamExt as _;
 use matrix_sdk::room::Receipts;
-use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId};
 use matrix_sdk::{Room, RoomState};
 use matrix_sdk_ui::timeline::{
@@ -326,10 +325,11 @@ impl Core {
     /// switching rooms or losing focus must not advance a pending receipt.
     pub fn mark_room_read_through(&self, room_id: String, event_id: String) -> CoreFuture<()> {
         // Enqueue in UI order, before spawning tasks on the worker pool.
-        let state = RoomId::parse(room_id)
-            .ok()
-            .and_then(|id| self.inner.timelines.read_state(&id));
-        let Some((timeline, reads)) = state else {
+        let room_id = match RoomId::parse(room_id) {
+            Ok(id) => id,
+            Err(err) => return Box::pin(async move { Err(err.into()) }),
+        };
+        let Some((timeline, reads)) = self.inner.timelines.read_state(&room_id) else {
             return Box::pin(async { Ok(()) });
         };
         let event = match EventId::parse(event_id) {
@@ -367,7 +367,6 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let public = core.inner.public_receipts.load(Ordering::Relaxed);
             let mut first_error = None;
             for room_id in room_ids {
                 let result = async {
@@ -383,7 +382,9 @@ impl Core {
                         }
                     };
                     let _guard = reads.sending.lock().await;
+                    // An explicit read supersedes any queued automatic read.
                     reads.take();
+                    let public = core.inner.public_receipts.load(Ordering::Relaxed);
                     send_read_receipts(&timeline, public).await
                 }
                 .await;
@@ -641,16 +642,12 @@ fn read_receipts(target: OwnedEventId, public: bool) -> Receipts {
 /// thread watcher counts such a receipt for every thread, see
 /// [`crate::threads::ThreadReadState::read_up_to_ms`].
 async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
-    let kind = if public {
-        ReceiptType::Read
+    if let Some(target) = timeline.latest_event_id().await {
+        timeline
+            .send_multiple_receipts(read_receipts(target, public))
+            .await?;
     } else {
-        ReceiptType::ReadPrivate
-    };
-    // Without any event this only clears the manual "unread" flag.
-    timeline.mark_as_read(kind).await?;
-    if let Some(event_id) = timeline.latest_event_id().await {
-        let marker = Receipts::new().fully_read_marker(event_id);
-        timeline.send_multiple_receipts(marker).await?;
+        timeline.room().set_unread_flag(false).await?;
     }
     Ok(())
 }
