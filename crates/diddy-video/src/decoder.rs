@@ -1,0 +1,470 @@
+//! Reading the H.264 track of an MP4 or QuickTime file and decoding it into
+//! frames, from any point.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use mp4::{MediaType, Mp4Reader, TrackType};
+use openh264::OpenH264API;
+use openh264::decoder::{Decoder, DecoderConfig, Flush};
+
+use crate::convert::{Matrix, YuvPlanes, fit_size, yuv_to_bgra};
+use crate::nal::{avcc_to_annexb, parameter_sets};
+use crate::present::VideoFrame;
+use crate::table::SampleTable;
+
+/// What the player needs to know before the first frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoInfo {
+    pub width: u32,
+    pub height: u32,
+    pub duration: Duration,
+}
+
+/// The file's bytes, shared with the audio decoder and the media cache.
+#[derive(Clone)]
+struct Bytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+/// An opened video: its H.264 track, ready to decode.
+pub struct VideoFile {
+    reader: Mp4Reader<Cursor<Bytes>>,
+    track_id: u32,
+    table: SampleTable,
+    length_size: usize,
+    /// SPS and PPS as Annex B, fed before the first sample after a reset.
+    headers: Vec<u8>,
+    info: VideoInfo,
+}
+
+/// The message for anything that is not H.264 in MP4 or QuickTime.
+const UNSUPPORTED: &str = "Diddy can only play H.264 videos in MP4 or MOV files itself";
+
+impl VideoFile {
+    /// Reads the file's header and sample tables. Fails with a short reason
+    /// for files Diddy cannot play itself (another codec or container).
+    pub fn open(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        // The MP4 reader parses whatever a sender put in the file; a panic in
+        // it must not take the app down.
+        catch_unwind(AssertUnwindSafe(|| Self::read(bytes)))
+            .map_err(|_| anyhow!("this video file is damaged"))?
+    }
+
+    fn read(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        let size = bytes.len() as u64;
+        let reader = Mp4Reader::read_header(Cursor::new(Bytes(bytes)), size)
+            .map_err(|_| anyhow!(UNSUPPORTED))?;
+        let mut videos = reader
+            .tracks()
+            .values()
+            .filter(|track| matches!(track.track_type(), Ok(TrackType::Video)))
+            .collect::<Vec<_>>();
+        videos.sort_by_key(|track| track.track_id());
+        let Some(track) = videos
+            .iter()
+            .find(|track| matches!(track.media_type(), Ok(MediaType::H264)))
+        else {
+            bail!(UNSUPPORTED);
+        };
+        let stbl = &track.trak.mdia.minf.stbl;
+        let Some(avc1) = stbl.stsd.avc1.as_ref() else {
+            bail!(UNSUPPORTED);
+        };
+        let stts: Vec<_> = stbl
+            .stts
+            .entries
+            .iter()
+            .map(|e| (e.sample_count, e.sample_delta))
+            .collect();
+        let ctts: Vec<_> = stbl
+            .ctts
+            .iter()
+            .flat_map(|ctts| ctts.entries.iter())
+            .map(|e| (e.sample_count, e.sample_offset))
+            .collect();
+        let table = SampleTable::new(
+            track.timescale(),
+            stbl.stsz.sample_count,
+            &stts,
+            &ctts,
+            stbl.stss.as_ref().map(|stss| stss.entries.as_slice()),
+        );
+        if table.len() == 0 {
+            // Fragmented files keep their samples outside the tables.
+            bail!(UNSUPPORTED);
+        }
+        let avcc = &avc1.avcc;
+        let mut sets: Vec<&[u8]> = Vec::new();
+        sets.extend(avcc.sequence_parameter_sets.iter().map(|s| s.bytes.as_slice()));
+        sets.extend(avcc.picture_parameter_sets.iter().map(|s| s.bytes.as_slice()));
+        let headers = parameter_sets(&sets);
+        let info = VideoInfo {
+            width: u32::from(track.width()),
+            height: u32::from(track.height()),
+            duration: table.duration(track.duration()),
+        };
+        Ok(Self {
+            track_id: track.track_id(),
+            length_size: usize::from(avcc.length_size_minus_one & 3) + 1,
+            headers,
+            table,
+            info,
+            reader,
+        })
+    }
+
+    pub fn info(&self) -> VideoInfo {
+        self.info
+    }
+}
+
+/// Most pictures the decoder holds back to reorder B-frames; beyond this the
+/// oldest presentation time is taken for lost.
+const MAX_PENDING: usize = 16;
+
+/// Decodes frames in display order from a start position on, each scaled to
+/// fit the size it is shown at.
+pub struct VideoDecoder {
+    file: VideoFile,
+    decoder: Decoder,
+    /// Next sample to feed, in decode order.
+    next: usize,
+    /// Presentation times of samples fed whose picture has not come out yet.
+    /// Pictures come out in display order, so each takes the earliest.
+    pending: BinaryHeap<Reverse<i64>>,
+    /// Pictures shown before this are decoded (they are references) but not
+    /// converted or handed over.
+    skip_before: i64,
+    needs_headers: bool,
+    /// Pictures left in the decoder at the end of the stream.
+    flushed: Option<VecDeque<VideoFrame>>,
+    max_size: (u32, u32),
+    scratch: Vec<u8>,
+}
+
+fn new_decoder() -> Result<Decoder> {
+    // No flush after each sample: that would push out B-frame pictures
+    // before the ones they come after.
+    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+    Decoder::with_api_config(OpenH264API::from_source(), config)
+        .map_err(|error| anyhow!("the video decoder could not start: {error}"))
+}
+
+impl VideoDecoder {
+    /// Starts decoding `file` so that the first frame is the one on screen
+    /// at `start`.
+    pub fn new(file: VideoFile, start: Duration, max_size: (u32, u32)) -> Result<Self> {
+        let mut decoder = Self {
+            file,
+            decoder: new_decoder()?,
+            next: 0,
+            pending: BinaryHeap::new(),
+            skip_before: 0,
+            needs_headers: true,
+            flushed: None,
+            max_size,
+            scratch: Vec::new(),
+        };
+        decoder.seek(start)?;
+        Ok(decoder)
+    }
+
+    pub fn info(&self) -> VideoInfo {
+        self.file.info
+    }
+
+    /// Frames from now on fit within `max` pixels.
+    pub fn set_max_size(&mut self, max: (u32, u32)) {
+        self.max_size = max;
+    }
+
+    /// Goes back to the key frame before `to`; the next frame handed over is
+    /// the one on screen at `to`.
+    pub fn seek(&mut self, to: Duration) -> Result<()> {
+        self.decoder = new_decoder()?;
+        self.next = self.file.table.start_for(to);
+        self.skip_before = self.file.table.shown_at(to);
+        self.pending.clear();
+        self.needs_headers = true;
+        self.flushed = None;
+        Ok(())
+    }
+
+    /// The next frame in display order, `None` at the end of the video.
+    pub fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+        loop {
+            if let Some(rest) = &mut self.flushed {
+                return Ok(rest.pop_front());
+            }
+            if self.next >= self.file.table.len() {
+                self.flush()?;
+                continue;
+            }
+            let index = self.next;
+            self.next += 1;
+            let sample = catch_unwind(AssertUnwindSafe(|| {
+                self.file
+                    .reader
+                    .read_sample(self.file.track_id, index as u32 + 1)
+            }))
+            .map_err(|_| anyhow!("this video file is damaged"))?
+            .context("could not read the video")?;
+            let Some(sample) = sample else {
+                continue;
+            };
+            self.scratch.clear();
+            if std::mem::take(&mut self.needs_headers) {
+                self.scratch.extend_from_slice(&self.file.headers);
+            }
+            if let Err(error) =
+                avcc_to_annexb(&sample.bytes, self.file.length_size, &mut self.scratch)
+            {
+                tracing::debug!(%error, index, "skipping a damaged video sample");
+                continue;
+            }
+            self.pending.push(Reverse(self.file.table.pts[index]));
+            while self.pending.len() > MAX_PENDING {
+                self.pending.pop();
+            }
+            let picture = match self.decoder.decode(&self.scratch) {
+                Ok(picture) => picture,
+                Err(error) => {
+                    // Damaged pictures are skipped, as players do.
+                    tracing::debug!(%error, index, "skipping a picture that did not decode");
+                    continue;
+                }
+            };
+            let Some(picture) = picture else {
+                continue;
+            };
+            let Some(Reverse(pts)) = self.pending.pop() else {
+                continue;
+            };
+            if pts < self.skip_before {
+                continue;
+            }
+            return Ok(Some(to_frame(
+                &picture,
+                self.file.table.time(pts),
+                self.max_size,
+            )));
+        }
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        let mut rest = VecDeque::new();
+        let pictures = self.decoder.flush_remaining().unwrap_or_else(|error| {
+            tracing::debug!(%error, "flushing the video decoder failed");
+            Vec::new()
+        });
+        for picture in pictures {
+            let Some(Reverse(pts)) = self.pending.pop() else {
+                break;
+            };
+            if pts >= self.skip_before {
+                rest.push_back(to_frame(&picture, self.file.table.time(pts), self.max_size));
+            }
+        }
+        self.flushed = Some(rest);
+        Ok(())
+    }
+}
+
+fn to_frame(picture: &impl openh264::formats::YUVSource, pts: Duration, max: (u32, u32)) -> VideoFrame {
+    let (width, height) = picture.dimensions();
+    let (width_u32, height_u32) = (
+        u32::try_from(width).unwrap_or(u32::MAX),
+        u32::try_from(height).unwrap_or(u32::MAX),
+    );
+    let target = fit_size((width_u32, height_u32), max);
+    let planes = YuvPlanes {
+        y: picture.y(),
+        u: picture.u(),
+        v: picture.v(),
+        strides: picture.strides(),
+        size: (width, height),
+    };
+    VideoFrame {
+        pts,
+        width: target.0,
+        height: target.1,
+        bgra: yuv_to_bgra(&planes, target, Matrix::for_height(height)),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::nal::split_annexb;
+    use openh264::encoder::Encoder;
+    use openh264::formats::YUVBuffer;
+
+    /// An MP4 file with `frames` frames of `size` at 25 fps, every
+    /// `key_every`-th a key frame, encoded by OpenH264 itself. Frame `i` is
+    /// a flat grey of brightness `20 + 8 * (i % 25)`, so a decoded frame
+    /// tells which one it is.
+    pub(crate) fn test_video(frames: usize, size: (usize, usize), key_every: usize) -> Vec<u8> {
+        let mut encoder = Encoder::new().expect("encoder");
+        let mut samples = Vec::new();
+        let mut sps = Vec::new();
+        let mut pps = Vec::new();
+        for i in 0..frames {
+            if i % key_every == 0 {
+                encoder.force_intra_frame();
+            }
+            let level = (20 + 8 * (i % 25)) as u8;
+            let mut yuv = vec![level; size.0 * size.1];
+            yuv.extend(vec![128; size.0 * size.1 / 2]);
+            let source = YUVBuffer::from_vec(yuv, size.0, size.1);
+            let stream = encoder.encode(&source).expect("encodes").to_vec();
+            let mut sample = Vec::new();
+            let mut key = false;
+            for unit in split_annexb(&stream) {
+                match unit.first().map(|b| b & 0x1f) {
+                    Some(7) => sps = unit.to_vec(),
+                    Some(8) => pps = unit.to_vec(),
+                    Some(kind) => {
+                        key |= kind == 5;
+                        sample.extend_from_slice(&(unit.len() as u32).to_be_bytes());
+                        sample.extend_from_slice(unit);
+                    }
+                    None => {}
+                }
+            }
+            samples.push((sample, key));
+        }
+        let config = mp4::Mp4Config {
+            major_brand: str::parse("isom").expect("brand"),
+            minor_version: 512,
+            compatible_brands: vec![str::parse("isom").expect("brand")],
+            timescale: 1000,
+        };
+        let mut writer =
+            mp4::Mp4Writer::write_start(Cursor::new(Vec::new()), &config).expect("writer");
+        writer
+            .add_track(&mp4::TrackConfig {
+                track_type: TrackType::Video,
+                timescale: 25,
+                language: "und".into(),
+                media_conf: mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
+                    width: size.0 as u16,
+                    height: size.1 as u16,
+                    seq_param_set: sps,
+                    pic_param_set: pps,
+                }),
+            })
+            .expect("track");
+        for (index, (bytes, key)) in samples.into_iter().enumerate() {
+            writer
+                .write_sample(
+                    1,
+                    &mp4::Mp4Sample {
+                        start_time: index as u64,
+                        duration: 1,
+                        rendering_offset: 0,
+                        is_sync: key,
+                        bytes: bytes.into(),
+                    },
+                )
+                .expect("sample");
+        }
+        writer.write_end().expect("end");
+        writer.into_writer().into_inner()
+    }
+
+    /// The brightness a frame was encoded with, from its middle pixel.
+    pub(crate) fn level(frame: &VideoFrame) -> u8 {
+        let middle = ((frame.height / 2 * frame.width + frame.width / 2) * 4) as usize;
+        frame.bgra[middle + 1]
+    }
+
+    fn expected_level(index: usize) -> u8 {
+        // Limited-range luma 20 + 8i shown as full-range grey.
+        let luma = f32::from((20 + 8 * (index % 25)) as u8);
+        (1.164 * (luma - 16.)).round() as u8
+    }
+
+    fn close(a: u8, b: u8) -> bool {
+        a.abs_diff(b) <= 6
+    }
+
+    #[test]
+    fn a_video_decodes_every_frame_in_order() {
+        let bytes = test_video(30, (64, 48), 10);
+        let file = VideoFile::open(Arc::new(bytes)).expect("opens");
+        assert_eq!(
+            file.info(),
+            VideoInfo {
+                width: 64,
+                height: 48,
+                duration: Duration::from_millis(1200),
+            }
+        );
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (32, 32)).expect("decoder");
+        let mut frames = Vec::new();
+        while let Some(frame) = decoder.next_frame().expect("decodes") {
+            frames.push(frame);
+        }
+        assert_eq!(frames.len(), 30);
+        for (index, frame) in frames.iter().enumerate() {
+            assert_eq!(frame.pts, Duration::from_millis(40 * index as u64));
+            assert_eq!((frame.width, frame.height), (32, 24));
+            assert_eq!(frame.bgra.len(), 32 * 24 * 4);
+            assert!(close(level(frame), expected_level(index)), "frame {index}: {}", level(frame));
+        }
+        assert_eq!(decoder.next_frame().expect("ends"), None);
+    }
+
+    #[test]
+    fn seeking_lands_on_the_frame_on_screen_at_the_target() {
+        let bytes = test_video(30, (64, 48), 10);
+        let file = VideoFile::open(Arc::new(bytes)).expect("opens");
+        // 0.5 s is frame 12 (shown 480..520 ms); decoding starts at key frame 10.
+        let mut decoder =
+            VideoDecoder::new(file, Duration::from_millis(500), (64, 48)).expect("decoder");
+        let first = decoder.next_frame().expect("decodes").expect("a frame");
+        assert_eq!(first.pts, Duration::from_millis(480));
+        assert!(close(level(&first), expected_level(12)));
+        decoder.seek(Duration::from_millis(80)).expect("seeks");
+        let again = decoder.next_frame().expect("decodes").expect("a frame");
+        assert_eq!(again.pts, Duration::from_millis(80));
+        assert!(close(level(&again), expected_level(2)));
+        decoder.seek(Duration::from_secs(60)).expect("seeks past the end");
+        let last = decoder.next_frame().expect("decodes").expect("the last frame");
+        assert_eq!(last.pts, Duration::from_millis(29 * 40));
+        assert_eq!(decoder.next_frame().expect("ends"), None);
+    }
+
+    #[test]
+    fn a_phone_style_video_with_b_frames_and_sound_decodes_in_display_order() {
+        // 64×48 at 10 fps, H.264 High with B-frames and an AAC track, by x264.
+        let bytes = include_bytes!("fixtures/clip.mp4").to_vec();
+        let file = VideoFile::open(Arc::new(bytes)).expect("opens");
+        assert_eq!((file.info().width, file.info().height), (64, 48));
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (64, 48)).expect("decoder");
+        let mut times = Vec::new();
+        while let Some(frame) = decoder.next_frame().expect("decodes") {
+            times.push(frame.pts.as_millis());
+        }
+        assert_eq!(times, vec![0, 100, 200, 300, 400]);
+    }
+
+    #[test]
+    fn other_files_are_refused_with_a_reason() {
+        let error = VideoFile::open(Arc::new(b"not a video at all".to_vec()))
+            .err()
+            .expect("refused");
+        assert_eq!(error.to_string(), UNSUPPORTED);
+        assert!(VideoFile::open(Arc::new(Vec::new())).is_err());
+    }
+}
