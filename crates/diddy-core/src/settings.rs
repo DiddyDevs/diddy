@@ -313,6 +313,8 @@ pub struct Settings {
     pub agent_voice_background: bool,
     pub agent_voice_mute: AgentMute,
     pub agent_voice_show_others: bool,
+    /// The soundboard's keys also work while Diddy is in the background.
+    pub soundboard_hotkeys_background: bool,
     /// Watch together: skip sponsor segments.
     pub watch_together_sponsorblock: bool,
     pub call_devices: CallDevicePreferences,
@@ -392,6 +394,7 @@ impl Default for Settings {
             agent_voice_background: false,
             agent_voice_mute: AgentMute::default(),
             agent_voice_show_others: true,
+            soundboard_hotkeys_background: false,
             watch_together_sponsorblock: false,
             call_devices: CallDevicePreferences::default(),
             auto_join_spaces: Default::default(),

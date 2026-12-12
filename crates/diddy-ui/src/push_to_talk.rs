@@ -3,16 +3,16 @@
 //!
 //! The key is read in two ways. In the window, the workspace passes on its
 //! key events. In the background the system reports it through
-//! `global-hotkey`, registered only while push to talk is on in a call
-//! (Windows, macOS and Linux on X11; Wayland has no global keys for apps, so
-//! there push to talk works while a Diddy window has focus).
+//! `global-hotkey` (see [`crate::system_hotkeys`]), registered only while push
+//! to talk is on in a call (Windows, macOS and Linux on X11; Wayland has no
+//! global keys for apps, so there push to talk works while a Diddy window has
+//! focus).
 
 use std::time::Instant;
 
 use diddy_core::CallAudio;
 use diddy_core::settings::InputMode;
-use global_hotkey::hotkey::HotKey;
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Global, KeyDownEvent, KeyUpEvent,
     ModifiersChangedEvent,
@@ -22,16 +22,13 @@ use crate::audio::{AppSound, Audio};
 use crate::push_to_talk_model::{Hotkey, PushToTalk, Source, Step, parse_hotkey, should_send_mic};
 use crate::settings;
 use crate::state::AppState;
+use crate::system_hotkeys::{self, Owner};
 
 #[derive(Default)]
 struct PushToTalkUi {
     machine: PushToTalk,
     /// The key while push to talk is on in the call we are in.
     active: Option<Hotkey>,
-    /// Made on first use; `None` after it failed (Wayland without X).
-    manager: Option<GlobalHotKeyManager>,
-    manager_failed: bool,
-    registered: Option<HotKey>,
     /// The last microphone state we asked for (muted) and when.
     last_sent: Option<(bool, Instant)>,
 }
@@ -41,16 +38,6 @@ impl Global for PushToTalkUi {}
 /// Call once, after the app state exists.
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(PushToTalkUi::default());
-    let (sender, receiver) = async_channel::unbounded();
-    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-        let _ = sender.try_send(event);
-    }));
-    cx.spawn(async move |cx| {
-        while let Ok(event) = receiver.recv().await {
-            cx.update(|cx| system_key(event, cx));
-        }
-    })
-    .detach();
     let state = AppState::global(cx);
     cx.observe(&state, |_, cx| sync(cx)).detach();
     cx.observe(&settings::store(cx), |_, cx| sync(cx)).detach();
@@ -73,7 +60,6 @@ fn sync(cx: &mut App) {
             steps.push(ui.machine.reset());
             ui.active = wanted.clone();
             ui.last_sent = None;
-            ui.register(wanted.as_ref().and_then(Hotkey::system_hotkey));
         }
         if ui.active.is_some()
             && let Some(audio) = audio
@@ -82,6 +68,14 @@ fn sync(cx: &mut App) {
         }
         steps
     });
+    system_hotkeys::set(
+        Owner::PushToTalk,
+        wanted
+            .and_then(|hotkey| hotkey.system_hotkey())
+            .into_iter()
+            .collect(),
+        cx,
+    );
     for step in steps {
         apply(step, cx);
     }
@@ -101,39 +95,6 @@ impl PushToTalkUi {
             None => (None, None),
         };
         should_send_mic(wanted_muted, audio.muted, last, since).then_some(wanted_muted)
-    }
-
-    /// Registers `hotkey` with the system in place of the one before.
-    fn register(&mut self, hotkey: Option<HotKey>) {
-        if self.registered == hotkey {
-            return;
-        }
-        if let (Some(old), Some(manager)) = (self.registered.take(), &self.manager)
-            && let Err(err) = manager.unregister(old)
-        {
-            tracing::warn!("releasing the push-to-talk key failed: {err}");
-        }
-        let Some(hotkey) = hotkey else {
-            return;
-        };
-        if self.manager.is_none() && !self.manager_failed {
-            match GlobalHotKeyManager::new() {
-                Ok(manager) => self.manager = Some(manager),
-                Err(err) => {
-                    self.manager_failed = true;
-                    tracing::info!("push to talk works only while Diddy has focus here: {err}");
-                }
-            }
-        }
-        let Some(manager) = &self.manager else {
-            return;
-        };
-        match manager.register(hotkey) {
-            Ok(()) => self.registered = Some(hotkey),
-            Err(err) => {
-                tracing::warn!("the push-to-talk key could not be read in the background: {err}")
-            }
-        }
     }
 }
 
@@ -198,12 +159,9 @@ pub(crate) fn window_deactivated(cx: &mut App) {
     }
 }
 
-fn system_key(event: GlobalHotKeyEvent, cx: &mut App) {
-    let ours = cx
-        .try_global::<PushToTalkUi>()
-        .and_then(|ui| ui.registered)
-        .is_some_and(|hotkey| hotkey.id() == event.id());
-    if ours {
+/// A key of the system, pressed or let go of; ours if push to talk asked for it.
+pub(crate) fn system_key(event: &GlobalHotKeyEvent, cx: &mut App) {
+    if system_hotkeys::owns(Owner::PushToTalk, event.id(), cx) {
         held(Source::System, event.state() == HotKeyState::Pressed, cx);
     }
 }
