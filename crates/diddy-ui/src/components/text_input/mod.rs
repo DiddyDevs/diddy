@@ -20,7 +20,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use super::blink::BlinkCursor;
+use super::blink::{BlinkCursor, caret_shown, should_blink};
 use super::context_menu::ContextMenu;
 use super::undo::{EditKind, UndoStack};
 use crate::spelling;
@@ -228,7 +228,7 @@ pub struct TextInput {
     spelling_cache: RefCell<Option<SpellingCache>>,
     /// The misspelled word the open context menu is for.
     spelling_menu: Option<SpellingMenu>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 /// What undo restores.
@@ -264,13 +264,32 @@ impl TextInput {
         let blink = cx.new(BlinkCursor::new);
         let _subscriptions = [
             cx.observe(&blink, |_, _, cx| cx.notify()),
-            cx.on_focus(&focus_handle, window, |this, _, cx| {
-                this.blink.update(cx, |blink, cx| blink.start(cx));
+            cx.on_focus(&focus_handle, window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.blink.update(cx, |blink, cx| blink.start(cx));
+                }
             }),
             cx.on_blur(&focus_handle, window, |this, _, cx| {
                 this.blink.update(cx, |blink, cx| blink.stop(cx));
                 this.undo.close_group();
                 this.context_menu = None;
+                cx.notify();
+            }),
+            // An inactive window keeps no timer running and shows no cursor,
+            // so a focused field doesn't repaint the window twice a second
+            // while the app is in the background (#533).
+            cx.observe_window_activation(window, |this, window, cx| {
+                let blinks = should_blink(
+                    this.focus_handle.is_focused(window),
+                    window.is_window_active(),
+                );
+                this.blink.update(cx, |blink, cx| {
+                    if blinks {
+                        blink.start(cx)
+                    } else {
+                        blink.stop(cx)
+                    }
+                });
                 cx.notify();
             }),
         ];
@@ -504,7 +523,10 @@ impl TextInput {
     /// Keeps the cursor visible while the user is doing something.
     fn activity(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.follow_cursor = true;
-        if self.focus_handle.is_focused(window) {
+        if should_blink(
+            self.focus_handle.is_focused(window),
+            window.is_window_active(),
+        ) {
             self.blink.update(cx, |blink, cx| blink.start(cx));
         }
     }
@@ -1878,10 +1900,13 @@ impl Element for TextElement {
             {
                 tracing::warn!("painting text input failed: {err:#}");
             }
-            if focus_handle.is_focused(window)
-                && !self.input.read(cx).read_only
-                && !self.input.read(cx).blink.read(cx).hidden()
-                && let Some(cursor) = prepaint.cursor.take()
+            let input = self.input.read(cx);
+            if caret_shown(
+                focus_handle.is_focused(window),
+                window.is_window_active(),
+                input.read_only,
+                input.blink.read(cx).hidden(),
+            ) && let Some(cursor) = prepaint.cursor.take()
             {
                 window.paint_quad(cursor);
             }
