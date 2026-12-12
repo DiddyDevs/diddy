@@ -40,7 +40,7 @@ use crate::update::{self, UpdateAsset, UpdateOutcome};
 mod register;
 pub use register::{
     RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
-    RegistrationRequest, RegistrationStep, RegistrationVerification,
+    RegistrationRequest, RegistrationStep, RegistrationVerification, UsernameAvailability,
     normalize_registration_username,
 };
 
