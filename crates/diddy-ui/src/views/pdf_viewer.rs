@@ -1,0 +1,483 @@
+//! PDF overlay of "Open File" (#271): one page at a time on a panel over the
+//! whole window, with zoom, previous and next page, and "Download". The page
+//! is rendered by `pdf_render` on a background thread at the size the zoom and
+//! the display ask for; the rules are in `pdf_model`. Closes on Escape or a
+//! click next to the panel.
+
+use std::sync::Arc;
+
+use diddy_core::{FetchFormat, MediaContent};
+use gpui::prelude::*;
+use gpui::{
+    Context, EventEmitter, FocusHandle, Focusable, FontWeight, ImageSource, KeyDownEvent,
+    MouseButton, Point, RenderImage, ScrollHandle, SharedString, Window, div, hsla, px,
+};
+use image::{Frame, RgbaImage};
+
+use crate::components::{Button, Spinner, Tooltip, h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::media_cache::{self, SaveState};
+use crate::pdf_model::{
+    MAX_PDF_BYTES, ZOOM_DEFAULT, drawn_size, page_label, page_scale, pdf_too_big, step_page,
+    zoom_in, zoom_label, zoom_out,
+};
+use crate::pdf_render::{self, PdfInfo};
+use crate::state::AppState;
+use crate::theme::{ActiveTheme as _, img};
+
+pub enum PdfViewerEvent {
+    Closed,
+}
+
+enum Load {
+    Loading,
+    Ready {
+        bytes: Arc<Vec<u8>>,
+        info: Arc<PdfInfo>,
+    },
+    Failed(SharedString),
+}
+
+/// What a rendered page was rendered for. A new key means the picture on
+/// screen is out of date.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PageKey {
+    page: usize,
+    zoom: f32,
+    fit_width: f32,
+    device_scale: f32,
+}
+
+struct Shown {
+    image: Arc<RenderImage>,
+    /// The size to draw it at, in logical pixels.
+    size: (f32, f32),
+}
+
+pub struct PdfViewer {
+    media: MediaContent,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    load: Load,
+    page: usize,
+    zoom: f32,
+    /// The picture on screen; it stays until the next one is there.
+    shown: Option<Shown>,
+    /// The picture being rendered, if any.
+    requested: Option<PageKey>,
+    /// The error of rendering a page.
+    page_error: Option<SharedString>,
+}
+
+impl EventEmitter<PdfViewerEvent> for PdfViewer {}
+
+impl Focusable for PdfViewer {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl PdfViewer {
+    pub fn new(media: MediaContent, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let load = if pdf_too_big(media.size) {
+            Load::Failed(too_big_message().into())
+        } else {
+            Load::Loading
+        };
+        let mut this = Self {
+            media,
+            focus,
+            scroll: ScrollHandle::new(),
+            load,
+            page: 0,
+            zoom: ZOOM_DEFAULT,
+            shown: None,
+            requested: None,
+            page_error: None,
+        };
+        if matches!(this.load, Load::Loading) {
+            this.fetch(cx);
+        }
+        this
+    }
+
+    fn fetch(&mut self, cx: &mut Context<Self>) {
+        let core = AppState::global(cx).read(cx).core().clone();
+        let request = core.fetch_media_source(self.media.source.clone(), FetchFormat::File);
+        cx.spawn(async move |this, cx| {
+            let result = match request.await {
+                Ok(bytes) if bytes.len() as u64 > MAX_PDF_BYTES => Err(too_big_message()),
+                Ok(bytes) => {
+                    let opened = {
+                        let bytes = bytes.clone();
+                        cx.background_spawn(async move { pdf_render::open(&bytes) })
+                            .await
+                    };
+                    match opened {
+                        Ok(info) => Ok((bytes, Arc::new(info))),
+                        Err(error) => Err(error.message().to_owned()),
+                    }
+                }
+                Err(err) => Err(format!("The file could not be loaded: {err:#}")),
+            };
+            this.update(cx, |this, cx| {
+                this.load = match result {
+                    Ok((bytes, info)) => Load::Ready { bytes, info },
+                    Err(message) => Load::Failed(message.into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        cx.emit(PdfViewerEvent::Closed);
+    }
+
+    fn page_count(&self) -> usize {
+        match &self.load {
+            Load::Ready { info, .. } => info.page_sizes.len(),
+            _ => 0,
+        }
+    }
+
+    fn go_to(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let page = step_page(self.page, self.page_count(), delta);
+        self.set_page(page, cx);
+    }
+
+    fn set_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        if page != self.page {
+            self.page = page;
+            // The next page starts at its top.
+            self.scroll.set_offset(Point::default());
+            cx.notify();
+        }
+    }
+
+    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if (zoom - self.zoom).abs() > f32::EPSILON {
+            self.zoom = zoom;
+            cx.notify();
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => self.close(cx),
+            "left" | "pageup" => self.go_to(-1, cx),
+            "right" | "pagedown" => self.go_to(1, cx),
+            "home" => self.set_page(0, cx),
+            "end" => {
+                let last = self.page_count().saturating_sub(1);
+                self.set_page(last, cx);
+            }
+            "+" | "=" => self.set_zoom(zoom_in(self.zoom), cx),
+            "-" => self.set_zoom(zoom_out(self.zoom), cx),
+            "0" => self.set_zoom(ZOOM_DEFAULT, cx),
+            _ => {}
+        }
+    }
+
+    /// Renders the page the state asks for if the picture on screen is not it.
+    fn ensure_page(&mut self, key: PageKey, cx: &mut Context<Self>) {
+        let Load::Ready { bytes, info } = &self.load else {
+            return;
+        };
+        if self.requested == Some(key) {
+            return;
+        }
+        let Some(&(width, height)) = info.page_sizes.get(key.page) else {
+            return;
+        };
+        self.requested = Some(key);
+        self.page_error = None;
+        let scale = page_scale(width, height, key.fit_width, key.zoom, key.device_scale);
+        let bytes = bytes.clone();
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_spawn(
+                    async move { pdf_render::render_page(&bytes, key.page, scale.scale) },
+                )
+                .await;
+            this.update(cx, |this, cx| {
+                // Another page or zoom was asked for meanwhile.
+                if this.requested != Some(key) {
+                    return;
+                }
+                match rendered {
+                    Ok(page) => {
+                        let size = drawn_size((page.width, page.height), key.device_scale);
+                        match RgbaImage::from_raw(page.width, page.height, page.bgra) {
+                            Some(buffer) => {
+                                this.shown = Some(Shown {
+                                    image: Arc::new(RenderImage::new(vec![Frame::new(buffer)])),
+                                    size,
+                                });
+                            }
+                            None => {
+                                this.page_error = Some("This page could not be drawn.".into());
+                            }
+                        }
+                    }
+                    Err(error) => this.page_error = Some(error.message().into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+fn too_big_message() -> String {
+    format!(
+        "This file is too big to open here (more than {} MiB). Download it instead.",
+        MAX_PDF_BYTES / (1024 * 1024)
+    )
+}
+
+impl Render for PdfViewer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let viewport = window.viewport_size();
+        let width = (f32::from(viewport.width) - 48.).clamp(280., 1100.);
+        let height = (f32::from(viewport.height) * 0.94).max(240.);
+        // The page's room: the panel less the padding around the page.
+        let fit_width = width - 48.;
+        self.ensure_page(
+            PageKey {
+                page: self.page,
+                zoom: self.zoom,
+                fit_width,
+                device_scale: window.scale_factor().max(1.),
+            },
+            cx,
+        );
+
+        let state = media_cache::save_state(&self.media.source, cx);
+        let saving = matches!(state, Some(SaveState::Saving));
+        let status = match &state {
+            Some(SaveState::Saving) => Some(("Saving…".to_owned(), theme.muted_foreground)),
+            Some(SaveState::Saved(path)) => {
+                Some((format!("Saved to {}", path.display()), theme.success))
+            }
+            Some(SaveState::Failed(error)) => {
+                Some((format!("Could not save: {error}"), theme.danger))
+            }
+            None => None,
+        };
+        let media = self.media.clone();
+        let ready = matches!(self.load, Load::Ready { .. });
+        let count = self.page_count();
+
+        let body = match &self.load {
+            Load::Loading => h_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(Spinner::new())
+                .into_any_element(),
+            Load::Failed(message) => div()
+                .flex_1()
+                .p_6()
+                .text_color(theme.danger)
+                .child(message.clone())
+                .into_any_element(),
+            Load::Ready { .. } => {
+                let page: gpui::AnyElement = match (&self.shown, &self.page_error) {
+                    (_, Some(error)) => div()
+                        .p_6()
+                        .text_color(theme.danger)
+                        .child(error.clone())
+                        .into_any_element(),
+                    (Some(shown), None) => div()
+                        .flex_none()
+                        .w(px(shown.size.0))
+                        .h(px(shown.size.1))
+                        .border_1()
+                        .border_color(theme.card_line)
+                        .shadow_md()
+                        .child(img(ImageSource::Render(shown.image.clone())).size_full())
+                        .into_any_element(),
+                    (None, None) => h_flex().p_6().child(Spinner::new()).into_any_element(),
+                };
+                div()
+                    .id("pdf-viewer-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .track_scroll(&self.scroll)
+                    .bg(theme.window)
+                    .child(
+                        div()
+                            .min_w_full()
+                            .flex()
+                            .justify_center()
+                            .p(px(24.))
+                            .child(page),
+                    )
+                    .into_any_element()
+            }
+        };
+
+        let round_button = |id: &'static str, glyph: Icon, label: &'static str| {
+            div()
+                .id(id)
+                .size(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.ghost_hover))
+                .child(icon(glyph, px(16.)))
+                .tooltip(move |_, cx| Tooltip::text(label, cx))
+        };
+
+        div()
+            .id("pdf-viewer")
+            .track_focus(&self.focus)
+            .key_context("PdfViewer")
+            .on_key_down(cx.listener(Self::on_key))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0., 0., 0., 0.55))
+            .occlude()
+            // A click on the dark area around the panel closes the viewer.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close(cx)),
+            )
+            .child(
+                v_flex()
+                    .w(px(width))
+                    .h(px(height))
+                    .rounded(px(16.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(theme.card_line)
+                    .bg(theme.background)
+                    .text_color(theme.foreground)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        h_flex()
+                            .h(px(52.))
+                            .flex_none()
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .border_b_1()
+                            .border_color(theme.card_line)
+                            .child(
+                                div()
+                                    .id("pdf-viewer-close")
+                                    .size(px(36.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .hover(|el| el.bg(theme.ghost_hover))
+                                    .child(icon(Icon::ArrowLeft, px(20.)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(self.media.filename.clone()),
+                                    )
+                                    .children(status.map(|(text, color)| {
+                                        div().truncate().text_xs().text_color(color).child(text)
+                                    })),
+                            )
+                            .children(ready.then(|| {
+                                h_flex()
+                                    .flex_none()
+                                    .gap(px(4.))
+                                    .items_center()
+                                    .child(
+                                        round_button("pdf-zoom-out", Icon::Minus, "Zoom out")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_zoom(zoom_out(this.zoom), cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("pdf-zoom-reset", zoom_label(self.zoom))
+                                            .ghost()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_zoom(
+                                                    if (this.zoom - ZOOM_DEFAULT).abs() < 0.001 {
+                                                        2.
+                                                    } else {
+                                                        ZOOM_DEFAULT
+                                                    },
+                                                    cx,
+                                                )
+                                            })),
+                                    )
+                                    .child(
+                                        round_button("pdf-zoom-in", Icon::Plus, "Zoom in")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_zoom(zoom_in(this.zoom), cx)
+                                            })),
+                                    )
+                            }))
+                            .child(
+                                Button::new("pdf-viewer-save", "Download")
+                                    .ghost()
+                                    .disabled(saving)
+                                    .on_click(move |_, _, cx| media_cache::save(&media, cx)),
+                            ),
+                    )
+                    .child(body)
+                    .children(ready.then(|| {
+                        h_flex()
+                            .h(px(48.))
+                            .flex_none()
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .justify_center()
+                            .items_center()
+                            .border_t_1()
+                            .border_color(theme.card_line)
+                            .child(
+                                Button::new("pdf-previous", "Previous")
+                                    .ghost()
+                                    .disabled(self.page == 0)
+                                    .on_click(cx.listener(|this, _, _, cx| this.go_to(-1, cx))),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(110.))
+                                    .flex()
+                                    .justify_center()
+                                    .text_size(px(13.))
+                                    .child(page_label(self.page, count)),
+                            )
+                            .child(
+                                Button::new("pdf-next", "Next")
+                                    .ghost()
+                                    .disabled(self.page + 1 >= count)
+                                    .on_click(cx.listener(|this, _, _, cx| this.go_to(1, cx))),
+                            )
+                    })),
+            )
+    }
+}

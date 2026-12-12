@@ -246,6 +246,25 @@ pub fn is_readable_text(mimetype: Option<&str>, filename: &str) -> bool {
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("sql"))
 }
 
+/// The in-app viewer "Open File" opens a file in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileViewer {
+    Text,
+    Pdf,
+}
+
+/// Which viewer a plain file opens in, if any. A PDF is checked first: it is
+/// not text, whatever its name.
+pub fn file_viewer(mimetype: Option<&str>, filename: &str) -> Option<FileViewer> {
+    if crate::pdf_model::is_pdf(mimetype, filename) {
+        Some(FileViewer::Pdf)
+    } else if is_readable_text(mimetype, filename) {
+        Some(FileViewer::Text)
+    } else {
+        None
+    }
+}
+
 /// What the text viewer shows of a file.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TextPage {
@@ -566,6 +585,21 @@ mod tests {
         let page = text_page(text.as_bytes());
         assert_eq!(page.lines.len(), MAX_TEXT_LINES);
         assert_eq!(page.hidden_lines, 7);
+    }
+
+    #[test]
+    fn plain_files_open_in_the_viewer_that_fits() {
+        assert_eq!(
+            file_viewer(Some("application/pdf"), "a.pdf"),
+            Some(FileViewer::Pdf)
+        );
+        assert_eq!(file_viewer(None, "scan.PDF"), Some(FileViewer::Pdf));
+        assert_eq!(
+            file_viewer(Some("text/plain"), "notes.txt"),
+            Some(FileViewer::Text)
+        );
+        assert_eq!(file_viewer(None, "query.sql"), Some(FileViewer::Text));
+        assert_eq!(file_viewer(Some("application/zip"), "a.zip"), None);
     }
 
     #[test]

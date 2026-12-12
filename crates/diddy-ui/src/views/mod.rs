@@ -32,6 +32,7 @@ mod myinstants;
 mod oauth;
 mod onboarding;
 mod page_kit;
+mod pdf_viewer;
 mod poll_card;
 mod poll_dialog;
 mod profile_card;
