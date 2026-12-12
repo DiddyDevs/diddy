@@ -237,6 +237,20 @@ fn invite_notification(count: usize) -> (String, String) {
     )
 }
 
+/// Whether a presence update changes nothing on screen: only the state and
+/// the status message are shown. Servers repeat a user's presence each time
+/// their last activity moves, and every redraw for it renders the whole window.
+fn presence_shows_the_same(known: &UserPresence, reported: &UserPresence) -> bool {
+    known.state == reported.state && known.status_msg == reported.status_msg
+}
+
+/// Whether a profile answer repeats the one already known. Each visible
+/// sender, member and room-list partner is asked for again every
+/// [`PROFILE_TTL`], and the answer is mostly the same.
+fn profile_repeats(known: Option<&UserProfile>, reported: &UserProfile) -> bool {
+    known.is_some_and(|known| known == reported)
+}
+
 /// Timeline and typing events are forwarded as they come, so the timeline view
 /// can update its list incrementally instead of re-reading all of the state.
 /// Member lists go straight to the member panel.
@@ -1553,7 +1567,14 @@ impl AppState {
                 self.notification_defaults = Some(defaults);
             }
             CoreEvent::Presence(presence) => {
+                let unchanged = self
+                    .presences
+                    .get(&presence.user_id)
+                    .is_some_and(|known| presence_shows_the_same(known, &presence));
                 self.presences.insert(presence.user_id.clone(), presence);
+                if unchanged {
+                    return;
+                }
             }
             CoreEvent::RoomThreads { room_id, threads } => {
                 // A late report for a room we left must not replace the
@@ -1566,10 +1587,16 @@ impl AppState {
             CoreEvent::Profile { user_id, profile } => {
                 // No avatar can also mean the server did not answer, then the
                 // known one stays.
+                let mut unchanged =
+                    profile_repeats(self.profiles.get(&user_id).map(Arc::as_ref), &profile);
                 if self.own_user_id() == Some(user_id.as_str()) && profile.matrix_loaded {
+                    unchanged &= self.own_avatar_url == profile.avatar_url;
                     self.own_avatar_url = profile.avatar_url.clone();
                 }
                 self.profiles.insert(user_id, profile);
+                if unchanged {
+                    return;
+                }
             }
             CoreEvent::Timeline { .. }
             | CoreEvent::Typing { .. }
@@ -1617,7 +1644,7 @@ fn play_message_sound(is_highlight: bool, cx: &App) {
 
 #[cfg(test)]
 mod tests {
-    use diddy_core::InviteKind;
+    use diddy_core::{InviteKind, Presence};
 
     use super::*;
 
@@ -1677,5 +1704,41 @@ mod tests {
             invite_notification(3).1,
             "You have 3 new invitation request."
         );
+    }
+
+    #[test]
+    fn only_a_shown_presence_change_redraws() {
+        let presence = |state, status_msg: Option<&str>, last_active_ago| UserPresence {
+            user_id: "@ava:example.org".to_owned(),
+            state,
+            status_msg: status_msg.map(str::to_owned),
+            last_active_ago,
+        };
+        let known = presence(Presence::Online, Some("lunch"), Some(1_000));
+        // Only the last activity moved: nothing shows it.
+        assert!(presence_shows_the_same(
+            &known,
+            &presence(Presence::Online, Some("lunch"), Some(61_000))
+        ));
+        assert!(!presence_shows_the_same(
+            &known,
+            &presence(Presence::Idle, Some("lunch"), Some(1_000))
+        ));
+        assert!(!presence_shows_the_same(
+            &known,
+            &presence(Presence::Online, None, Some(1_000))
+        ));
+    }
+
+    #[test]
+    fn a_repeated_profile_needs_no_redraw() {
+        let profile = |name: &str| UserProfile {
+            display_name: Some(name.to_owned()),
+            ..UserProfile::default()
+        };
+        assert!(profile_repeats(Some(&profile("Ava")), &profile("Ava")));
+        assert!(!profile_repeats(Some(&profile("Ava")), &profile("Leo")));
+        // The first answer always shows.
+        assert!(!profile_repeats(None, &profile("Ava")));
     }
 }
