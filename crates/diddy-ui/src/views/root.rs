@@ -16,6 +16,7 @@ use super::security::VerifySession;
 use super::settings::{
     OpenDevicesSettings, OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView,
 };
+use super::titlebar;
 use super::{LoginView, ToastHost, Workspace, auth};
 use crate::idle;
 use crate::settings as prefs;
@@ -322,6 +323,8 @@ impl Render for DiddyRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         window.set_rem_size(theme::rem_size(prefs::current(cx).font_scale));
+        // Without the workspace's own row, a strip on top still drags the window.
+        let mut workspace_shown = false;
         let content = match &self.state.read(cx).session {
             SessionState::LoggedOut => {
                 if let Some(register) = &self.register {
@@ -345,11 +348,18 @@ impl Render for DiddyRoot {
                             cx.notify();
                         }),
                     ),
-                    None => self.workspace.clone().into_any_element(),
+                    None => {
+                        workspace_shown = true;
+                        self.workspace.clone().into_any_element()
+                    }
                 }
             }
             SessionState::Restoring => auth::splash(cx).into_any_element(),
         };
+        let drag_strip = (!workspace_shown)
+            .then(|| titlebar::row(None, cx))
+            .flatten()
+            .map(|row| row.absolute().top_0().left_0());
         div()
             .relative()
             .size_full()
@@ -387,6 +397,7 @@ impl Render for DiddyRoot {
             .child(idle::mouse_activity(self.state.clone()))
             .child(self.backdrop.clone())
             .child(content)
+            .children(drag_strip)
             .when(self.settings_open, |el| el.child(self.settings.clone()))
             .when_some(self.connections.clone(), |el, connections| {
                 el.child(connections)

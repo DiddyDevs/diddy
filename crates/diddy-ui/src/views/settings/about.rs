@@ -3,11 +3,16 @@
 use gpui::prelude::*;
 use std::time::Duration;
 
-use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, Task, Window, div, px};
+use diddy_core::{
+    DEFAULT_UPDATE_REPOSITORY, effective_update_repository, is_valid_update_repository,
+};
+use gpui::{
+    AnyElement, ClipboardItem, Context, Entity, FontWeight, SharedString, Task, Window, div, px,
+};
 
 use super::SettingsView;
 use super::kit::{self, Tone, card, error_line, fs, hint, pill, row, section, switch_row};
-use crate::components::{h_flex, v_flex};
+use crate::components::{InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -15,11 +20,70 @@ use crate::theme::ActiveTheme as _;
 use crate::views::auth::TAGLINE;
 use crate::views::welcome::{REPO_URL, releases_url};
 
-#[derive(Default)]
 pub struct AboutState {
     error: Option<SharedString>,
     /// "Copy Path" reads "Copied" until this task ends.
     copied: Option<Task<()>>,
+    /// The update repository as typed; a valid one is saved at once.
+    repository: Entity<TextInput>,
+}
+
+impl AboutState {
+    pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let repository = cx.new(|cx| TextInput::new(window, cx).bare(true).text_size(13.));
+        cx.subscribe_in(
+            &repository,
+            window,
+            |_, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let typed = input.read(cx).value().to_string();
+                    if let Some(stored) = repository_setting(&typed)
+                        && prefs::current(cx).update_repository != stored
+                    {
+                        prefs::edit(cx, |s| s.update_repository = stored);
+                    }
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        let state = Self {
+            error: None,
+            copied: None,
+            repository,
+        };
+        state.show_saved_repository(window, cx);
+        state
+    }
+
+    /// Clears the page's transient state when the settings open again.
+    pub fn reset(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
+        self.error = None;
+        self.copied = None;
+        self.show_saved_repository(window, cx);
+    }
+
+    fn show_saved_repository(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
+        let saved = effective_update_repository(&prefs::current(cx).update_repository);
+        self.repository
+            .update(cx, |input, cx| input.set_value(saved, window, cx));
+    }
+}
+
+/// What to store for a typed update repository: `None` while it is not a valid
+/// `owner/name`, an empty string for Diddy's own (the default).
+fn repository_setting(typed: &str) -> Option<String> {
+    if !is_valid_update_repository(typed) {
+        return None;
+    }
+    let repository = typed.trim();
+    Some(
+        if repository.eq_ignore_ascii_case(DEFAULT_UPDATE_REPOSITORY) {
+            String::new()
+        } else {
+            repository.to_owned()
+        },
+    )
 }
 
 /// How long "Copy Path" reads "Copied", as in the previous client.
@@ -175,6 +239,56 @@ impl SettingsView {
                 ],
             )],
         );
+        let typed = self.about.repository.read(cx).value().to_string();
+        let repository_valid = is_valid_update_repository(&typed);
+        let is_default =
+            repository_valid && typed.trim().eq_ignore_ascii_case(DEFAULT_UPDATE_REPOSITORY);
+        let repository_field = h_flex()
+            .gap(px(8.))
+            .items_center()
+            .child(
+                h_flex()
+                    .w(px(200.))
+                    .h(px(32.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if repository_valid {
+                        theme.secondary_line
+                    } else {
+                        theme.danger
+                    })
+                    .bg(theme.secondary)
+                    .text_size(fs(13.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.about.repository.clone()),
+                    ),
+            )
+            .child(
+                kit::pill(
+                    cx,
+                    "update-repository-default",
+                    "Default",
+                    Tone::Secondary,
+                    {
+                        let view = view.clone();
+                        move |_, window, cx| {
+                            prefs::edit(cx, |s| s.update_repository = String::new());
+                            view.update(cx, |this, cx| {
+                                this.about.show_saved_repository(window, cx)
+                            })
+                            .ok();
+                        }
+                    },
+                )
+                .h(px(32.))
+                .px(px(16.))
+                .when(is_default, |pill| pill.opacity(0.5).cursor_default()),
+            )
+            .into_any_element();
         let updates = section(
             "Updates",
             vec![
@@ -192,18 +306,22 @@ impl SettingsView {
                         row(
                             cx,
                             "Update repository",
-                            Some("GitHub owner/name that publishes the releases.".into()),
                             Some(
-                                div()
-                                    .text_size(fs(13.))
-                                    .text_color(theme.muted_foreground)
-                                    .child("DiddyDevs/diddy")
-                                    .into_any_element(),
+                                if repository_valid {
+                                    "GitHub owner/name that publishes the releases."
+                                } else {
+                                    "Use the form owner/name."
+                                }
+                                .into(),
                             ),
+                            Some(repository_field),
                         ),
                     ],
                 ),
-                hint(cx, "Diddy shows a notice when a newer release exists."),
+                hint(
+                    cx,
+                    "Diddy shows a notice when a newer release exists. Releases of another repository open their page in the browser.",
+                ),
             ],
         );
         let diagnostics = self.diagnostics_section(cx);
@@ -331,5 +449,27 @@ impl SettingsView {
                 ),
             ],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_valid_repository_is_stored_and_the_default_as_empty() {
+        assert_eq!(
+            repository_setting("owner/fork").as_deref(),
+            Some("owner/fork")
+        );
+        assert_eq!(
+            repository_setting(" owner/fork ").as_deref(),
+            Some("owner/fork")
+        );
+        assert_eq!(repository_setting("DiddyDevs/diddy").as_deref(), Some(""));
+        assert_eq!(repository_setting("diddydevs/DIDDY").as_deref(), Some(""));
+        assert_eq!(repository_setting("owner"), None);
+        assert_eq!(repository_setting("owner/"), None);
+        assert_eq!(repository_setting(""), None);
     }
 }

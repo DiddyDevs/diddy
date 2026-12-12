@@ -1542,7 +1542,8 @@ impl AppState {
                 notes_url,
                 asset,
             } => {
-                self.updates.announce(version, notes_url, asset);
+                let skipped = crate::settings::current(cx).skipped_update_version;
+                self.updates.announce(version, notes_url, asset, &skipped);
             }
             CoreEvent::OwnPresence(settings) => {
                 self.own_presence = settings;

@@ -185,7 +185,11 @@ pub use timeline::{
     EventCategory, EventContent, EventItem, ItemKind, MessageCard, MessageStyle, SendState,
     TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
-pub use update::{UpdateAsset, UpdateOutcome};
+pub use update::{
+    DEFAULT_REPOSITORY as DEFAULT_UPDATE_REPOSITORY, UpdateAsset, UpdateOutcome,
+    effective_repository as effective_update_repository, is_skipped as is_skipped_update,
+    is_valid_repository as is_valid_update_repository,
+};
 pub use user_directory::UserSuggestion;
 pub use voice::{
     VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, VoiceDetails, WAVEFORM_BINS, waveform_from_levels,

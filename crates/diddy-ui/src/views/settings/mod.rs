@@ -231,7 +231,7 @@ impl SettingsView {
             developer,
             appearance: appearance::AppearanceState::new(window, cx),
             chat: chat::ChatState::new(window, cx),
-            about: about::AboutState::default(),
+            about: about::AboutState::new(window, cx),
             emojis: emojis::EmojisState::default(),
             plugins: plugins::PluginsState::new(window, cx),
             profile: profile::ProfileState::new(window, cx),
@@ -245,7 +245,7 @@ impl SettingsView {
     pub fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::Appearance;
         self.recording = None;
-        self.about = about::AboutState::default();
+        self.about.reset(window, cx);
         self.appearance.error = None;
         self.plugins.error = None;
         self.profile.reset();
