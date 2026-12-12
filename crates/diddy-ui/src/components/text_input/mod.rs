@@ -1404,6 +1404,13 @@ impl Focusable for TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The dictionaries load with the first text that asks for them
+        // (#594), not at start: a session that never types never parses
+        // them. A restored draft counts as typed, and so does turning
+        // "Spell Checking" on later.
+        if checks_spelling(self.spell_check, self.masked, &self.content) {
+            spelling::ensure_dictionaries(cx);
+        }
         let menu = self
             .context_menu
             .map(|position| self.render_context_menu(position, window, cx));
@@ -1558,7 +1565,7 @@ impl TextInput {
     /// Byte ranges of the misspelled words, empty while spell checking is off,
     /// the dictionaries are still loading or the field is masked.
     fn misspelled(&self, cx: &App) -> Rc<Vec<Range<usize>>> {
-        if !self.spell_check || self.masked || self.content.is_empty() {
+        if !checks_spelling(self.spell_check, self.masked, &self.content) {
             return Rc::default();
         }
         let Some(checker) = spelling::checker(cx) else {
@@ -2027,6 +2034,15 @@ fn utf8_to_utf16(text: &str, offset: usize) -> usize {
     text[..offset.min(text.len())].encode_utf16().count()
 }
 
+/// Whether a field's `text` gets its spelling checked, which is also when
+/// it asks for the dictionaries to load (#594): only fields that check
+/// spelling, never a masked one (a password), and only once there is text,
+/// typed or restored as a draft. The "Spell Checking" setting is asked
+/// separately, by [`spelling`].
+fn checks_spelling(spell_check: bool, masked: bool, text: &str) -> bool {
+    spell_check && !masked && !text.is_empty()
+}
+
 /// Offset in the masked text for a byte offset in `text`.
 fn masked_offset(text: &str, offset: usize) -> usize {
     text[..offset].chars().count() * MASK.len_utf8()
@@ -2042,6 +2058,17 @@ fn unmasked_offset(text: &str, masked: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spelling_is_checked_in_unmasked_fields_with_text_only() {
+        // A restored draft is text like any typed one.
+        assert!(checks_spelling(true, false, "a draft"));
+        // An empty field does not load the dictionaries yet.
+        assert!(!checks_spelling(true, false, ""));
+        // Neither do passwords nor fields that never check spelling.
+        assert!(!checks_spelling(true, true, "secret"));
+        assert!(!checks_spelling(false, false, "a search"));
+    }
 
     #[test]
     fn graphemes_stay_whole() {

@@ -353,7 +353,10 @@ impl LoginStore {
             let passphrase = session::random_string(32);
             let builder = Client::builder()
                 .server_name_or_homeserver_url(&homeserver)
-                .sqlite_store(store.path(), Some(&passphrase))
+                .sqlite_store_with_config_and_cache_path(
+                    super::store_config(store.path(), &passphrase),
+                    None::<PathBuf>,
+                )
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
             let client = super::homeserver::build(builder, &homeserver).await?;
