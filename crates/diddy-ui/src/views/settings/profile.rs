@@ -33,8 +33,9 @@ use crate::onboarding_profile_model::NAME_FONTS;
 use crate::profile_card_model::{CARD_WIDTH, LARGE_CARD_WIDTH};
 use crate::profile_editor_model::{
     COLUMN_GAP, ColourField, EditorLayout, EditorTab, PREVIEW_COLUMN, PreviewTarget, badge_summary,
-    bio_count, changed_tabs, colour_fields, link_removable, preview_target_for_layout_change,
-    preview_target_for_tab, sticky_editor_layout, tab_rows,
+    bio_count, changed_tabs, colour_fields, link_removable, module_hint, modules_apply,
+    preview_target_for_layout_change, preview_target_for_tab, sticky_editor_layout, tab_rows,
+    unsaved_line,
 };
 use crate::profile_model::{
     COLOR_PRESETS, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS, PROFILE_FILE_NAME, PictureEdit,
@@ -371,19 +372,6 @@ fn colour_input(cx: &App, input: Entity<TextInput>, fallback: Option<Hsla>) -> A
         .into_any_element()
 }
 
-fn labelled(cx: &App, label: &'static str, child: AnyElement) -> AnyElement {
-    v_flex()
-        .gap(px(4.))
-        .child(
-            div()
-                .text_size(fs(12.))
-                .text_color(cx.theme().muted_foreground)
-                .child(label),
-        )
-        .child(child)
-        .into_any_element()
-}
-
 impl SettingsView {
     /// Loads the profile for the editor. Unsaved changes stay.
     pub(super) fn refresh_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -654,8 +642,10 @@ impl SettingsView {
                         form.apply_import(&imported);
                         this.fill_fields(form, window, cx);
                         this.add_link_row(window, cx);
-                        this.profile.notice =
-                            Some("Imported. Check the preview, then press Save to keep it.".into());
+                        this.profile.notice = Some(
+                            "Imported. Check the preview, then press Save changes to keep it."
+                                .into(),
+                        );
                     }
                     Err(message) => this.profile.error = Some(message.into()),
                 }
@@ -910,20 +900,13 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let body = match self.profile.tab {
-            EditorTab::Identity => return self.identity_cards(stored, compact, window, cx),
-            EditorTab::Card => return self.card_cards(stored, compact, cx),
-            EditorTab::Avatar => return self.avatar_cards(stored, compact, cx),
-            EditorTab::About => return self.about_cards(stored, compact, cx),
-            EditorTab::Layout => self.layout_tab(cx),
-        };
-        let (title, description) = tab_heading(self.profile.tab);
-        vec![
-            panel(cx, compact)
-                .child(heading(cx, Icon::Eye, title, description))
-                .child(body)
-                .into_any_element(),
-        ]
+        match self.profile.tab {
+            EditorTab::Identity => self.identity_cards(stored, compact, window, cx),
+            EditorTab::Card => self.card_cards(stored, compact, cx),
+            EditorTab::Avatar => self.avatar_cards(stored, compact, cx),
+            EditorTab::About => self.about_cards(stored, compact, cx),
+            EditorTab::Layout => self.layout_cards(compact, cx),
+        }
     }
 
     /// Changes the card layout settings of the editor.
@@ -943,8 +926,9 @@ impl SettingsView {
     }
 
     /// The Layout tab, as the previous client's `LayoutEditor`: the four
-    /// layouts, the card's look, the big profile and the modules.
-    fn layout_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// layouts, the card's look, the big profile and the modules, each in
+    /// its own card.
+    fn layout_cards(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let settings = self.profile.layout.clone();
         let view = cx.weak_entity();
@@ -960,53 +944,75 @@ impl SettingsView {
                     .ok();
                 }
             };
+        // Calls `change` on the editor's settings when a switch flips.
+        let flip =
+            |view: &gpui::WeakEntity<SettingsView>,
+             change: fn(&CardLayoutSettings, bool) -> CardLayoutSettings| {
+                let view = view.clone();
+                move |on: bool, _: &mut Window, cx: &mut App| {
+                    view.update(cx, |this, cx| {
+                        this.edit_layout(|settings| change(settings, on), cx)
+                    })
+                    .ok();
+                }
+            };
 
-        let tiles =
-            h_flex()
-                .flex_wrap()
-                .gap(px(8.))
-                .children(CardLayout::ALL.iter().enumerate().map(|(index, layout)| {
-                    let (label, text) = layout_info(*layout);
-                    let selected = settings.layout == *layout;
-                    div()
-                        .id(ElementId::named_usize("card-layout", index))
-                        .w(px(160.))
-                        .p(px(12.))
-                        .gap(px(4.))
-                        .flex()
-                        .flex_col()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.border
-                        })
-                        .when(selected, |el| el.bg(theme.primary_container))
-                        .cursor_pointer()
-                        .hover(|el| el.bg(theme.ghost_hover))
-                        .child(
-                            div()
-                                .text_size(fs(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(label),
+        let tiles = h_flex().w_full().flex_wrap().gap(px(8.)).children(
+            CardLayout::ALL.iter().enumerate().map(|(index, layout)| {
+                let (label, text) = layout_info(*layout);
+                let selected = settings.layout == *layout;
+                div()
+                    .id(ElementId::named_usize("card-layout", index))
+                    .flex_1()
+                    .min_w(px(140.))
+                    .p(px(12.))
+                    .gap(px(4.))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if selected {
+                        theme.primary
+                    } else {
+                        theme.border
+                    })
+                    .when(selected, |el| el.bg(theme.primary_container))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.ghost_hover))
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .text_size(fs(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label)
+                            .when(selected, |el| el.child(icon(Icon::Check, px(14.)))),
+                    )
+                    .child(
+                        div()
+                            .text_size(fs(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(text),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_layout(
+                            |settings| CardLayoutSettings {
+                                layout: CardLayout::ALL[index],
+                                ..settings.clone()
+                            },
+                            cx,
                         )
-                        .child(
-                            div()
-                                .text_size(fs(12.))
-                                .text_color(theme.muted_foreground)
-                                .child(text),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.edit_layout(
-                                |settings| CardLayoutSettings {
-                                    layout: CardLayout::ALL[index],
-                                    ..settings.clone()
-                                },
-                                cx,
-                            )
-                        }))
-                }));
+                    }))
+            }),
+        );
+        let layout_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Category,
+                "Card layout",
+                "How your card shows when someone clicks your name.",
+            ))
+            .child(tiles)
+            .into_any_element();
 
         let theme_ix = match settings.theme {
             CardTheme::Auto => 0,
@@ -1023,50 +1029,53 @@ impl SettingsView {
                 ..settings.clone()
             }),
         );
-        let glass = kit::switch_row(
+        let glass = kit::switch(
             cx,
             "card-glass",
-            "Glass effect",
-            Some("Translucent card with blur, in clients that can blur"),
             settings.glass,
-            {
-                let view = view.clone();
-                move |on, _, cx| {
-                    view.update(cx, |this, cx| {
-                        this.edit_layout(
-                            |settings| CardLayoutSettings {
-                                glass: on,
-                                ..settings.clone()
-                            },
-                            cx,
-                        )
-                    })
-                    .ok();
-                }
-            },
+            flip(&view, |settings, on| CardLayoutSettings {
+                glass: on,
+                ..settings.clone()
+            }),
         );
-        let calm = kit::switch_row(
+        let calm = kit::switch(
             cx,
             "card-calm",
-            "Calm card",
-            Some("No hover animations"),
             settings.calm,
-            {
-                let view = view.clone();
-                move |on, _, cx| {
-                    view.update(cx, |this, cx| {
-                        this.edit_layout(
-                            |settings| CardLayoutSettings {
-                                calm: on,
-                                ..settings.clone()
-                            },
-                            cx,
-                        )
-                    })
-                    .ok();
-                }
-            },
+            flip(&view, |settings, on| CardLayoutSettings {
+                calm: on,
+                ..settings.clone()
+            }),
         );
+        let look_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Sun,
+                "Look",
+                "Colours and motion of your card, for everyone who opens it.",
+            ))
+            .child(field_row(
+                cx,
+                "Card theme",
+                Some("Keep your card light or dark in every app theme."),
+                card_theme,
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                "Glass effect",
+                Some("Translucent card with blur, in clients that can blur."),
+                glass,
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                "Calm card",
+                Some("No hover animations."),
+                calm,
+                compact,
+            ))
+            .into_any_element();
 
         let big_layout = kit::segmented(
             cx,
@@ -1106,7 +1115,19 @@ impl SettingsView {
                 next
             }),
         );
+        let big_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Fullscreen,
+                "Big profile",
+                "The large window that opens from the picture on your card.",
+            ))
+            .child(field_row(cx, "Layout", None, big_layout, compact))
+            .child(field_row(cx, "Banner", None, big_banner, compact))
+            .child(field_row(cx, "Picture", None, big_avatar, compact))
+            .into_any_element();
 
+        let apply = modules_apply(settings.layout);
         let modules = ordered_modules(&settings, settings.layout);
         let count = modules.len();
         let rows: Vec<AnyElement> = modules
@@ -1146,7 +1167,9 @@ impl SettingsView {
                 h_flex()
                     .w_full()
                     .gap(px(8.))
-                    .py(px(4.))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .when(index > 0, |el| el.border_t_1().border_color(theme.border))
                     .child(
                         div()
                             .flex_1()
@@ -1167,32 +1190,27 @@ impl SettingsView {
                     .into_any_element()
             })
             .collect();
-        let module_hint = match settings.layout {
-            CardLayout::Compact => {
-                Some("The compact layout only shows the bio. Pick another layout for more modules.")
-            }
-            CardLayout::Tabs => Some(
-                "In the tab layout the modules are grouped into tabs; the order applies inside a tab.",
-            ),
-            _ => None,
-        };
-
-        v_flex()
-            .gap(px(16.))
-            .child(tiles)
-            .child(labelled(cx, "Card theme", card_theme))
-            .child(glass)
-            .child(calm)
-            .child(labelled(cx, "Big profile layout", big_layout))
-            .child(labelled(cx, "Big profile banner", big_banner))
-            .child(labelled(cx, "Big profile picture", big_avatar))
-            .child(labelled(
+        let modules_card = panel(cx, compact)
+            .child(heading(
                 cx,
+                Icon::OrderList,
                 "Modules",
-                v_flex().children(rows).into_any_element(),
+                "What your card shows below the bio, and in which order.",
             ))
-            .children(module_hint.map(|hint| kit::hint(cx, hint)))
-            .into_any_element()
+            .child(
+                v_flex()
+                    .w_full()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .when(!apply, |el| el.opacity(0.55))
+                    .children(rows),
+            )
+            .children(module_hint(settings.layout).map(|hint| kit::hint(cx, hint)))
+            .into_any_element();
+
+        vec![layout_card, look_card, big_card, modules_card]
     }
 
     /// The Identity tab: the name as others see it, its style and its
@@ -1934,12 +1952,12 @@ impl SettingsView {
 
     /// The bar at the bottom while something is unsaved: what is wrong, or
     /// that there are changes, with Discard and Save.
-    fn save_bar(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn save_bar(&self, changed: &[EditorTab], compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let saving = self.profile.saving;
         let (text, color): (SharedString, _) = match &self.profile.error {
             Some(error) => (error.clone(), theme.danger),
-            None => ("You have unsaved changes".into(), theme.foreground),
+            None => (unsaved_line(changed).into(), theme.foreground),
         };
         let discard = if saving {
             disabled_button(cx, "profile-discard", "Discard", Tone::Secondary).into_any_element()
@@ -2117,21 +2135,9 @@ impl SettingsView {
                 .flex()
                 .justify_center()
                 .child(columns)
-                .when(bar, |el| el.child(self.save_bar(compact, cx)))
+                .when(bar, |el| el.child(self.save_bar(&changed, compact, cx)))
                 .into_any_element(),
         ]
-    }
-}
-
-/// The title and the line under it of a tab's card.
-fn tab_heading(tab: EditorTab) -> (&'static str, &'static str) {
-    match tab {
-        // Drawn in their own cards.
-        EditorTab::Identity | EditorTab::Card | EditorTab::Avatar | EditorTab::About => ("", ""),
-        EditorTab::Layout => (
-            "Layout variants",
-            "How your profile card is shown to others. The preview shows it right away.",
-        ),
     }
 }
 
