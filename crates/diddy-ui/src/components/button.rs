@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, prelude::*, px,
+    App, ClickEvent, ElementId, FontWeight, Image, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, Window, img, prelude::*, px,
 };
 
 use super::{Spinner, h_flex};
@@ -50,6 +52,8 @@ pub struct Button {
     pill: bool,
     sheet: bool,
     before: Option<Glyph>,
+    /// A picture before the label, such as a sign-in provider's logo.
+    before_image: Option<Arc<Image>>,
     on_click: Option<ClickHandler>,
 }
 
@@ -66,6 +70,7 @@ impl Button {
             pill: false,
             sheet: false,
             before: None,
+            before_image: None,
             on_click: None,
         }
     }
@@ -116,6 +121,12 @@ impl Button {
     /// client have.
     pub fn before(mut self, glyph: Glyph) -> Self {
         self.before = Some(glyph);
+        self
+    }
+
+    /// A picture before the label, 18 px square.
+    pub fn before_image(mut self, image: Arc<Image>) -> Self {
+        self.before_image = Some(image);
         self
     }
 
@@ -245,6 +256,9 @@ impl RenderOnce for Button {
                 el.child(Spinner::new().size(px(14.)).color(fg))
             })
             .when_some(self.before, |el, glyph| el.child(glyph))
+            .when_some(self.before_image, |el, image| {
+                el.child(img(image).size(px(18.)).flex_none())
+            })
             .child(self.label)
             .when_some(self.on_click.filter(|_| !inert), |el, handler| {
                 el.on_click(move |event, window, cx| {
