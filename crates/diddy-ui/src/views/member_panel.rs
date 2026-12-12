@@ -13,8 +13,8 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Entity, EventEmitter, Focusable as _, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, Stateful, UniformListScrollHandle, WeakEntity,
-    Window, div, px, uniform_list,
+    MouseDownEvent, Pixels, Point, SharedString, Stateful, StyleRefinement,
+    UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
 };
 
 use super::user_menu::user_menu;
@@ -54,6 +54,18 @@ enum Menu {
     Filter(Point<Pixels>),
     Sort(Point<Pixels>),
     User(Point<Pixels>, UserRef),
+}
+
+/// The panel as a cached view: typing in the composer redraws the workspace
+/// but reuses the members until the panel notifies (#559). It notifies on
+/// every app state change, which holds presence and profiles.
+pub fn cached(panel: &Entity<MemberPanel>) -> impl IntoElement {
+    panel.clone().cached(
+        StyleRefinement::default()
+            .w(PANEL_WIDTH)
+            .h_full()
+            .flex_none(),
+    )
 }
 
 pub struct MemberPanel {

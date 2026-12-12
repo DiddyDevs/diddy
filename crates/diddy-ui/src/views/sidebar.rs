@@ -1320,6 +1320,17 @@ impl SpaceRail {
     }
 }
 
+/// The rail as a cached view: typing and the cursor blink redraw the
+/// workspace but reuse the rail until the room list notifies (#559).
+pub fn cached_rail(rail: &Entity<SpaceRail>) -> impl IntoElement {
+    rail.clone().cached(
+        StyleRefinement::default()
+            .w(px(RAIL_WIDTH))
+            .h_full()
+            .flex_none(),
+    )
+}
+
 impl Render for SpaceRail {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sidebar
