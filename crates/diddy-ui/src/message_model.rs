@@ -162,6 +162,11 @@ pub fn preview_text(event: &EventItem) -> Option<String> {
         EventContent::Media(media) => Some(media_summary(media)),
         // The previous client's `pollPreview`.
         EventContent::Poll(poll) => Some(format!("📊 {}", poll.question)),
+        EventContent::Message {
+            body,
+            formatted_html,
+            ..
+        } => Some(diddy_core::quote_text(body, formatted_html.as_deref())),
         _ => message_text(event),
     }
 }
@@ -530,6 +535,23 @@ mod tests {
         assert_eq!(snippet, "[File] report.pdf");
         // There is no text to copy or to edit.
         assert_eq!(message_text(&file), None);
+    }
+
+    #[test]
+    fn a_reply_to_markdown_quotes_the_rendered_text() {
+        let mut message = event_of(event("x", false, true));
+        message.content = EventContent::Message {
+            style: MessageStyle::Text,
+            body: "Hallo **fett**".into(),
+            formatted_html: Some("Hallo <strong>fett</strong>".into()),
+            edited: false,
+        };
+        let Some(ComposerMode::Reply { snippet, .. }) = ComposerMode::reply_to(&message) else {
+            panic!("expected a reply");
+        };
+        assert_eq!(snippet, "Hallo fett");
+        // Copying and editing still start from what was typed.
+        assert_eq!(message_text(&message).as_deref(), Some("Hallo **fett**"));
     }
 
     #[test]
