@@ -4,6 +4,7 @@
 mod animation_model;
 mod animations;
 mod apng;
+pub mod app_icon;
 pub mod assets;
 pub mod audio;
 mod audio_model;
@@ -17,6 +18,7 @@ mod custom_theme_model;
 mod decor_picker_model;
 mod desktop;
 pub mod emoji;
+mod emoji_font_model;
 pub mod explore_model;
 pub mod icons;
 mod idle;
@@ -203,6 +205,7 @@ pub fn open_main_window(cx: &mut App) {
         // The title bar's drag row moves the window itself (macOS only).
         app_owns_titlebar_drag: views::titlebar::OVERLAY,
         app_id: Some(APP_ID.into()),
+        icon: window_icon(cx),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
@@ -214,6 +217,20 @@ pub fn open_main_window(cx: &mut App) {
         })
     })
     .detach_and_log_err(cx);
+}
+
+/// The window icon of the chosen app icon, which GPUI puts on an X11 window
+/// when it is created (other systems ignore it; the desktop integration in
+/// the `diddy` crate changes it afterwards). The installed icon is left alone
+/// while the default is chosen.
+fn window_icon(cx: &App) -> Option<std::sync::Arc<image::RgbaImage>> {
+    let icon = app_icon::current(cx);
+    if !cfg!(target_os = "linux") || !app_icon::should_apply(icon, true) {
+        return None;
+    }
+    image::load_from_memory_with_format(icon.png, image::ImageFormat::Png)
+        .ok()
+        .map(|picture| std::sync::Arc::new(picture.into_rgba8()))
 }
 
 pub fn show_main_window(cx: &mut App) {

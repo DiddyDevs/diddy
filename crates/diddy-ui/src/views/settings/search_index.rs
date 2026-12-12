@@ -79,7 +79,7 @@ pub const INDEX: [Entry; 11] = [
     },
     Entry {
         page: Page::Appearance,
-        keywords: "theme dark light colour color font app icon wallpaper animation animated gif language sprache langue idioma translate translation startup ram memory performance",
+        keywords: "theme dark light colour color font emoji app icon dock taskbar tray wallpaper animation animated gif language sprache langue idioma translate translation startup ram memory performance",
         titles: &[
             "Language",
             "Translate Diddy",
@@ -106,6 +106,8 @@ pub const INDEX: [Entry; 11] = [
             "Dynamic Page Title",
             "Direct Messages in Spaces",
             "Startup Time & Memory",
+            "Emoji",
+            "App Icon",
             "Animated profile pictures",
             "Pictures move in",
             "Only while speaking",

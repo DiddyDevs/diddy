@@ -9,7 +9,7 @@ use gpui::{App, QuitMode};
 use ksni::{Icon, MenuItem, TrayMethods as _, menu::StandardItem};
 use zbus::{Connection, zvariant::Value};
 
-use super::{ICON_SIZE, TrayAction, observe_unread, tray_icons};
+use super::{ICON_SIZE, SetTrayIcon, TrayAction, observe_unread, tray_icons};
 
 struct DiddyTray {
     actions: Sender<TrayAction>,
@@ -68,15 +68,16 @@ impl ksni::Tray for DiddyTray {
     }
 }
 
-pub(super) fn init(actions: Sender<TrayAction>, cx: &mut App) {
+pub(super) fn init(actions: Sender<TrayAction>, png: &'static [u8], cx: &mut App) -> SetTrayIcon {
     let (counts, unread) = async_channel::bounded(1);
+    let (icons, new_icons) = async_channel::unbounded::<&'static [u8]>();
     observe_unread(cx, move |count| {
         let _ = counts.force_send(count);
     });
 
     cx.spawn(async move |cx| {
         let watcher_available = Arc::new(AtomicBool::new(true));
-        let tray = match start_tray(actions, watcher_available.clone()).await {
+        let tray = match start_tray(actions, png, watcher_available.clone()).await {
             Ok(tray) => {
                 cx.update(|cx| {
                     if watcher_available.load(Ordering::Relaxed) {
@@ -90,6 +91,25 @@ pub(super) fn init(actions: Sender<TrayAction>, cx: &mut App) {
                 None
             }
         };
+
+        // Another app icon was chosen.
+        if let Some(tray) = tray.clone() {
+            cx.spawn(async move |_| {
+                while let Ok(png) = new_icons.recv().await {
+                    match tray_icons(png) {
+                        Ok((regular, unread)) => {
+                            tray.update(|item| {
+                                item.regular_icon = sni_icon(regular);
+                                item.unread_icon = sni_icon(unread);
+                            })
+                            .await;
+                        }
+                        Err(error) => tracing::debug!(%error, "could not render the tray icon"),
+                    }
+                }
+            })
+            .detach();
+        }
 
         // LauncherEntry is independent of StatusNotifierItem support.
         let bus = Connection::session().await.ok();
@@ -109,13 +129,17 @@ pub(super) fn init(actions: Sender<TrayAction>, cx: &mut App) {
         }
     })
     .detach();
+    Box::new(move |png| {
+        let _ = icons.try_send(png);
+    })
 }
 
 async fn start_tray(
     actions: Sender<TrayAction>,
+    png: &'static [u8],
     watcher_available: Arc<AtomicBool>,
 ) -> anyhow::Result<ksni::Handle<DiddyTray>> {
-    let (regular, unread) = tray_icons()?;
+    let (regular, unread) = tray_icons(png)?;
     let tray = DiddyTray {
         actions,
         watcher_available,
