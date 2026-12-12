@@ -64,6 +64,9 @@ pub struct Sidebar {
     _options_rooms: Entity<OptionsRoomsUpkeep>,
     /// Provides the entries of a room's menu.
     room_menu: Entity<RoomMenu>,
+    /// The room row under the pointer: it shows its "⋮" button in place of
+    /// its badges.
+    hovered_room: Option<String>,
     /// An anchor for actions dispatched from here: with nothing focused they
     /// would never reach the handlers on the window's root view.
     focus_handle: FocusHandle,
@@ -97,6 +100,7 @@ impl Sidebar {
             membership: SidebarMembership::new(dialogs, cx.new(SpaceAutoJoin::new)),
             _options_rooms: cx.new(OptionsRoomsUpkeep::new),
             room_menu,
+            hovered_room: None,
             focus_handle: cx.focus_handle(),
             explore_nav: cx.new(super::explore_nav::ExploreNav::new),
             rail_tiles: Default::default(),
@@ -834,25 +838,10 @@ impl Sidebar {
         };
         let menu_open = self.room_menu_open() == Some(room.id.as_str());
         // Like the previous client, hovering a row or opening its menu swaps
-        // its badges and bell for the "⋮" button. The hover is a style of the
-        // row's group, so moving the pointer over the list redraws nothing
-        // but the rows it crosses, not the whole list.
+        // its badges and bell for the "⋮" button.
+        let options = menu_open || self.hovered_room.as_deref() == Some(room.id.as_str());
+        let hovered_id = room.id.clone();
         let hover = theme.list_hover;
-        let badges = (unread.notifications > 0
-            || rail::shows_typing(typing, active, unread)
-            || bell.is_some())
-        .then(|| {
-            h_flex()
-                .flex_none()
-                .gap(px(8.))
-                .when(menu_open, |el| el.hidden())
-                .group_hover(ROOM_ROW_GROUP, |style| style.hidden())
-                .children((unread.notifications > 0).then(|| room_badge(unread, &theme)))
-                .when(rail::shows_typing(typing, active, unread), |el| {
-                    el.child(typing_badge(&theme))
-                })
-                .children(bell.map(|bell| icon(bell, px(16.)).color(theme.foreground)))
-        });
         // Unread rooms are set in semibold, like the previous client.
         let weight = if unread.notifications > 0 {
             FontWeight::SEMIBOLD
@@ -929,14 +918,8 @@ impl Sidebar {
             .cursor_pointer()
             .text_size(px(font_size::BODY))
             .font_weight(weight)
-            .group(ROOM_ROW_GROUP)
             .when(active, |el| el.bg(theme.list_active))
-            .when(menu_open, |el| el.pr(px(8.)))
-            .hover(move |el| {
-                // The "⋮" button sits 8 px from the edge, the badges 12.
-                let el = el.pr(px(8.));
-                if active { el } else { el.bg(hover) }
-            })
+            .when(!active, |el| el.hover(move |el| el.bg(hover)))
             // Rooms without unread messages are set in a softer colour.
             .text_color(if unread.notifications > 0 || active {
                 theme.foreground
@@ -947,20 +930,29 @@ impl Sidebar {
             .children(plate)
             .child(leading)
             .child(div().flex_1().min_w_0().truncate().child(title))
-            .children(badges)
+            .when(!options, |el| {
+                el.children((unread.notifications > 0).then(|| room_badge(unread, &theme)))
+                    .when(rail::shows_typing(typing, active, unread), |el| {
+                        el.child(typing_badge(&theme))
+                    })
+                    .children(bell.map(|bell| icon(bell, px(16.)).color(theme.foreground)))
+            })
             // Unlike the badges, it stays while the "⋮" button shows.
             .when(in_call > 0, |el| {
                 el.child(live::live_badge(in_call, &theme))
             })
-            .child(
-                div()
-                    .flex_none()
-                    .when(!menu_open, |el| {
-                        el.hidden()
-                            .group_hover(ROOM_ROW_GROUP, |style| style.block())
-                    })
-                    .child(room_options_button(&room.id, menu_open, menu.clone(), cx)),
-            )
+            .when(options, |el| {
+                el.pr(px(8.))
+                    .child(room_options_button(&room.id, menu_open, menu.clone(), cx))
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.hovered_room = Some(hovered_id.clone());
+                } else if this.hovered_room.as_ref() == Some(&hovered_id) {
+                    this.hovered_room = None;
+                }
+                cx.notify();
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
                 this.state
@@ -1280,10 +1272,6 @@ fn state_display_name(user_id: &str) -> String {
         .unwrap_or(user_id)
         .to_owned()
 }
-
-/// The group of a room row, for the hover that swaps its badges for the
-/// "⋮" button (see `render_room_row`).
-const ROOM_ROW_GROUP: &str = "room-row";
 
 /// The sidebar as a cached view: hovering or typing elsewhere in the window
 /// redraws the workspace, but the room list only when it changed itself
