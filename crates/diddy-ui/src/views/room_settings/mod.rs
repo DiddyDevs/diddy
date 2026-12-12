@@ -4,9 +4,11 @@
 //! module; [`pages`] decides which ones the navigation offers.
 
 mod addresses;
+mod developer;
 mod general;
 mod media;
 mod members;
+mod packs;
 mod pages;
 mod permissions;
 mod upgrade;
@@ -47,6 +49,8 @@ pub struct RoomSettingsDialog {
     busy: Option<RoomSetting>,
     /// Why the last change failed.
     error: Option<SharedString>,
+    developer: developer::Developer,
+    packs: packs::PacksState,
     general: general::GeneralState,
     permissions: permissions::PermissionsState,
     media: media::MediaState,
@@ -72,6 +76,8 @@ impl RoomSettingsDialog {
         // The notification mode comes with the room list.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
 
+        let developer = developer::Developer::new(window, cx);
+        let packs = packs::PacksState::new(window, cx);
         let general = general::GeneralState::new(window, cx);
         let permissions = permissions::PermissionsState::new(window, cx);
         let members = members::MembersState::new(window, cx);
@@ -99,6 +105,8 @@ impl RoomSettingsDialog {
             focus,
             busy: None,
             error: None,
+            developer,
+            packs,
             general,
             permissions,
             media: media::MediaState::default(),
@@ -194,6 +202,7 @@ impl RoomSettingsDialog {
         match page {
             Page::MediaFiles => self.open_media_page(cx),
             Page::Members => self.open_members_page(cx),
+            Page::Packs => self.open_packs_page(cx),
             _ => {}
         }
         cx.notify();
@@ -280,11 +289,17 @@ impl RoomSettingsDialog {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let is_space = kind == RoomKind::Space;
-        match shown_page(self.page, kind) {
+        match shown_page(
+            self.page,
+            kind,
+            crate::settings::current(cx).developer_tools,
+        ) {
             Page::General => self.general_page(settings, kind, partner, window, cx),
             Page::MediaFiles => self.media_page(cx),
             Page::Permissions => self.permissions_page(settings, is_space, window, cx),
             Page::Members => self.members_page(settings, window, cx),
+            Page::Developer => self.developer_page(cx),
+            Page::Packs => self.packs_page(settings, window, cx),
         }
     }
 
@@ -332,11 +347,16 @@ impl RoomSettingsDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             );
-        let shown = shown_page(self.page, kind);
-        let rows: Vec<AnyElement> = visible_pages(kind)
-            .into_iter()
-            .map(|page| self.nav_row(page, page == shown, cx))
-            .collect();
+        let shown = shown_page(
+            self.page,
+            kind,
+            crate::settings::current(cx).developer_tools,
+        );
+        let rows: Vec<AnyElement> =
+            visible_pages(kind, crate::settings::current(cx).developer_tools)
+                .into_iter()
+                .map(|page| self.nav_row(page, page == shown, cx))
+                .collect();
 
         v_flex()
             .w(px(270.))
@@ -398,7 +418,11 @@ impl Render for RoomSettingsDialog {
         let theme = cx.theme().clone();
         let kind = self.kind(cx);
         let partner = self.partner(cx);
-        let page_shown = shown_page(self.page, kind);
+        let page_shown = shown_page(
+            self.page,
+            kind,
+            crate::settings::current(cx).developer_tools,
+        );
         let sections = match self.settings.clone() {
             Some(settings) => self.page_body(&settings, kind, partner.as_ref(), window, cx),
             None => vec![

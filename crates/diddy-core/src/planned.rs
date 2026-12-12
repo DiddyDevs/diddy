@@ -26,7 +26,6 @@ pub mod issue {
     pub const PLUGINS: u32 = 107;
     pub const DEVICES: u32 = 75;
     pub const CONTACT_INFO: u32 = 77;
-    pub const EMOJI_PACKS: u32 = 80;
     pub const TRANSLATIONS: u32 = 82;
     pub const AGENT_WATCH: u32 = 83;
     pub const PUSH_TO_TALK: u32 = 84;
@@ -64,11 +63,6 @@ pub struct DeviceInfo {
 }
 
 impl Core {
-    /// Turns a room's pack on or off for every room (#80).
-    pub fn set_global_pack(&self, _room_id: String, _enabled: bool) -> CoreFuture<()> {
-        planned("Global emoji packs", issue::EMOJI_PACKS)
-    }
-
     /// Writes a template with every interface text for translators (#82).
     pub fn export_translation_template(&self, _path: std::path::PathBuf) -> CoreFuture<()> {
         planned("Translating the interface", issue::TRANSLATIONS)

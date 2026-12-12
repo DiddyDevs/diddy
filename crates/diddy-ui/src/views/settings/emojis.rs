@@ -2,7 +2,8 @@
 //! in every room.
 
 use diddy_core::StickerPack;
-use diddy_core::stickers::PERSONAL_PACK;
+use diddy_core::room_pack::{GlobalPack, RoomPacks};
+use diddy_core::stickers::{PERSONAL_PACK, PackUsage};
 use diddy_core::user_pack::{PackImage, suggest_shortcode};
 use gpui::prelude::*;
 use gpui::{
@@ -13,7 +14,7 @@ use super::SettingsView;
 use super::kit::{
     self, Tone, button, card, disabled_button, error_line, fs, hint, row, row_between, section,
 };
-use crate::components::{h_flex, icon};
+use crate::components::{InputEvent, TextInput, h_flex, icon};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::img;
@@ -25,6 +26,10 @@ const PICTURE: f32 = 32.;
 pub struct EmojisState {
     /// `None` while loading.
     packs: Option<Result<Vec<StickerPack>, SharedString>>,
+    favorites: Option<Result<Vec<GlobalPack>, SharedString>>,
+    search: Option<Entity<TextInput>>,
+    browsed: Option<(String, RoomPacks)>,
+    usage: PackUsage,
     error: Option<SharedString>,
     /// The user's pack is open for editing ("View").
     editing: bool,
@@ -37,6 +42,17 @@ pub struct EmojisState {
 
 impl EmojisState {
     pub fn refresh(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
+        self.favorites = None;
+        let request = state.read(cx).core().global_pack_rooms();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.emojis.favorites = Some(result.map_err(|e| format!("{e:#}").into()));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         self.packs = None;
         self.error = None;
         let request = state.read(cx).core().sticker_packs(None);
@@ -106,11 +122,11 @@ impl SettingsView {
                 };
                 let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
                 let shortcode = suggest_shortcode(&file_name, &taken);
-                let request = this
-                    .state
-                    .read(cx)
-                    .core()
-                    .add_user_pack_image(shortcode, path);
+                let request = this.state.read(cx).core().add_user_pack_image(
+                    shortcode,
+                    path,
+                    this.emojis.usage,
+                );
                 this.run_pack_edit(request, cx);
             })
             .ok();
@@ -131,6 +147,7 @@ impl SettingsView {
                 this.emojis.refresh(&state, cx);
                 // After the refresh, which clears the error line.
                 this.emojis.error = result.err().map(|e| format!("{e:#}").into());
+                cx.notify();
             })
             .ok();
         })
@@ -157,6 +174,17 @@ impl SettingsView {
             Some("PNG, JPG, GIF or WebP. The file name becomes its shortcode.".into()),
             Some(upload.into_any_element()),
         )];
+        let usage = kit::segmented(
+            cx,
+            "personal-pack-usage",
+            &PackUsage::LABELS,
+            self.emojis.usage.index(),
+            Self::index_handler(cx, |this, index, cx| {
+                this.emojis.usage = PackUsage::ALL[index];
+                cx.notify();
+            }),
+        );
+        rows.push(row(cx, "Use new images as", None, Some(usage)));
         match &self.emojis.images {
             None => rows.push(hint(cx, "Loading…")),
             Some(Err(_)) => {}
@@ -203,13 +231,206 @@ impl SettingsView {
                         cx,
                         Some(before),
                         format!(":{}:", image.shortcode),
-                        None,
+                        Some(PackUsage::LABELS[image.usage.index()].into()),
                         Some(remove.into_any_element()),
                     ));
                 }
             }
         }
         card(cx, rows)
+    }
+
+    fn browse_pack_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+        if self.emojis.busy {
+            return;
+        }
+        self.emojis.busy = true;
+        self.emojis.error = None;
+        self.emojis.browsed = None;
+        let request = self.state.read(cx).core().room_packs(room_id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.emojis.busy = false;
+                match result {
+                    Ok(packs) => this.emojis.browsed = Some((room_id, packs)),
+                    Err(err) => this.emojis.error = Some(format!("{err:#}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn favorite_rows(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(favorites) = &self.emojis.favorites else {
+            return vec![hint(cx, "Loading favorite packs…")];
+        };
+        let favorites = match favorites {
+            Ok(packs) => packs,
+            Err(err) => return vec![error_line(cx, err.clone()).into_any_element()],
+        };
+        let browse = button(
+            cx,
+            "pack-browse",
+            if self.emojis.search.is_some() {
+                "Close"
+            } else {
+                "Browse"
+            },
+            Tone::Secondary,
+            cx.listener(|this, _, window, cx| {
+                this.emojis.browsed = None;
+                if this.emojis.search.take().is_none() {
+                    let input = cx.new(|cx| {
+                        TextInput::new(window, cx)
+                            .placeholder("Search rooms and spaces")
+                            .text_size(13.)
+                    });
+                    cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.emojis.browsed = None;
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    input.focus_handle(cx).focus(window, cx);
+                    this.emojis.search = Some(input);
+                }
+                cx.notify();
+            }),
+        );
+        let mut rows = vec![row(
+            cx,
+            "Select Pack",
+            Some("Choose packs from rooms and spaces to use everywhere.".into()),
+            Some(browse.into_any_element()),
+        )];
+        if let Some(input) = &self.emojis.search {
+            rows.push(
+                div()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .child(input.clone())
+                    .into_any_element(),
+            );
+            if self.emojis.busy {
+                rows.push(hint(cx, "Loading…"));
+            } else if let Some((id, room)) = &self.emojis.browsed {
+                let back = button(
+                    cx,
+                    "pack-back",
+                    "Back",
+                    Tone::Secondary,
+                    cx.listener(|this, _, _, cx| {
+                        this.emojis.browsed = None;
+                        cx.notify();
+                    }),
+                );
+                rows.push(row(cx, id.clone(), None, Some(back.into_any_element())));
+                if room.packs.is_empty() {
+                    rows.push(hint(cx, "No packs here."));
+                }
+                for (index, pack) in room.packs.iter().enumerate() {
+                    let chosen = favorites
+                        .iter()
+                        .any(|entry| entry.room_id == *id && entry.state_key == pack.key);
+                    let room_id = id.clone();
+                    let key = pack.key.clone();
+                    let add = if chosen {
+                        disabled_button(cx, ("pack-add", index), "Added", Tone::Secondary)
+                    } else {
+                        button(
+                            cx,
+                            ("pack-add", index),
+                            "Add",
+                            Tone::Primary,
+                            cx.listener(move |this, _, _, cx| {
+                                let request = this.state.read(cx).core().set_global_pack(
+                                    room_id.clone(),
+                                    key.clone(),
+                                    true,
+                                );
+                                this.run_pack_edit(request, cx);
+                            }),
+                        )
+                    };
+                    rows.push(row(
+                        cx,
+                        pack.name.clone(),
+                        Some(format!("{} images", pack.images.len()).into()),
+                        Some(add.into_any_element()),
+                    ));
+                }
+            } else {
+                let state = self.state.read(cx);
+                let choices = matching_rooms(
+                    state
+                        .rooms
+                        .iter()
+                        .map(|r| (r.title(), r.id.as_str()))
+                        .chain(
+                            state
+                                .spaces
+                                .iter()
+                                .map(|s| (s.name.as_str(), s.id.as_str())),
+                        ),
+                    input.read(cx).value(),
+                );
+                if choices.is_empty() {
+                    rows.push(hint(cx, "No matching rooms."));
+                }
+                for (index, (name, id)) in choices.into_iter().enumerate() {
+                    let room_id = id.clone();
+                    let view = button(
+                        cx,
+                        ("pack-choose", index),
+                        "View",
+                        Tone::Secondary,
+                        cx.listener(move |this, _, _, cx| {
+                            this.browse_pack_room(room_id.clone(), cx)
+                        }),
+                    );
+                    rows.push(row(
+                        cx,
+                        name,
+                        Some(id.into()),
+                        Some(view.into_any_element()),
+                    ));
+                }
+            }
+        }
+        for (index, pack) in favorites.iter().enumerate() {
+            let id = pack.room_id.clone();
+            let key = pack.state_key.clone();
+            let remove = if self.emojis.busy {
+                disabled_button(cx, ("pack-unfavorite", index), "Remove", Tone::Critical)
+            } else {
+                button(
+                    cx,
+                    ("pack-unfavorite", index),
+                    "Remove",
+                    Tone::Critical,
+                    cx.listener(move |this, _, _, cx| {
+                        let request = this.state.read(cx).core().set_global_pack(
+                            id.clone(),
+                            key.clone(),
+                            false,
+                        );
+                        this.run_pack_edit(request, cx);
+                    }),
+                )
+            };
+            rows.push(row(
+                cx,
+                pack.name.clone(),
+                Some(pack.room_id.clone().into()),
+                Some(remove.into_any_element()),
+            ));
+        }
+        rows
     }
 
     pub(super) fn emojis_page(
@@ -222,8 +443,6 @@ impl SettingsView {
             _ => Vec::new(),
         };
         let user_pack = packs.iter().find(|pack| pack.room_id.is_none());
-        let room_packs: Vec<&StickerPack> =
-            packs.iter().filter(|pack| pack.room_id.is_some()).collect();
 
         let pack_name = default_pack_name(user_pack);
         let view = button(
@@ -266,50 +485,7 @@ impl SettingsView {
         }
         let default_pack = section("Default Pack", default_cards);
 
-        let options: Vec<SharedString> = if room_packs.is_empty() {
-            vec!["Select".into()]
-        } else {
-            room_packs
-                .iter()
-                .map(|pack| pack.name.clone().into())
-                .collect()
-        };
-        let ids: Vec<Option<String>> = room_packs.iter().map(|pack| pack.room_id.clone()).collect();
-        let view = cx.weak_entity();
-        let select = kit::select(
-            cx,
-            window,
-            "pack-select",
-            &options,
-            usize::MAX,
-            move |index, _, cx| {
-                let Some(Some(room_id)) = ids.get(index).cloned() else {
-                    return;
-                };
-                view.update(cx, |this, cx| {
-                    let request = this.state.read(cx).core().set_global_pack(room_id, true);
-                    cx.spawn(async move |this, cx| {
-                        let result = request.await;
-                        this.update(cx, |this, cx| {
-                            this.emojis.error = result.err().map(|e| format!("{e:#}").into());
-                            cx.notify();
-                        })
-                        .ok();
-                    })
-                    .detach();
-                })
-                .ok();
-            },
-        );
-        let mut favorites = vec![row(
-            cx,
-            "Select Pack",
-            Some("Pick emojis and stickers pack from rooms to use in all rooms.".into()),
-            Some(select),
-        )];
-        for pack in room_packs.iter().filter(|pack| pack.global) {
-            favorites.push(row(cx, pack.name.clone(), None, None));
-        }
+        let favorites = self.favorite_rows(window, cx);
         let mut sections = vec![
             default_pack,
             section("Favorite Packs", vec![card(cx, favorites)]),
@@ -349,9 +525,33 @@ fn default_pack_name(user_pack: Option<&StickerPack>) -> String {
         .to_owned()
 }
 
+/// Keep the initial list short. Searching by ID disambiguates rooms
+/// with the same display name.
+fn matching_rooms<'a>(
+    rooms: impl Iterator<Item = (&'a str, &'a str)>,
+    query: &str,
+) -> Vec<(String, String)> {
+    let query = query.trim().to_lowercase();
+    rooms
+        .filter(|(name, id)| {
+            name.to_lowercase().contains(&query) || id.to_lowercase().contains(&query)
+        })
+        .take(10)
+        .map(|(name, id)| (name.to_owned(), id.to_owned()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn favorites_match_rooms_by_display_name_or_id_before_limiting_results() {
+        let rooms = [("Cats", "!abc:s"), ("Cats", "!def:s"), ("Dogs", "!g:s")];
+        assert_eq!(matching_rooms(rooms.into_iter(), " CAT ").len(), 2);
+        assert_eq!(matching_rooms(rooms.into_iter(), "DEF")[0].1, "!def:s");
+        assert_eq!(matching_rooms(rooms.into_iter().cycle(), "").len(), 10);
+    }
 
     #[test]
     fn the_default_pack_is_named_personal_pack_until_it_has_a_name() {

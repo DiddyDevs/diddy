@@ -1,6 +1,9 @@
 //! The settings of one room: the plain-data snapshot behind the settings
 //! dialog, who may change what, and the changes themselves.
 
+mod developer;
+pub use developer::EditableState;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};

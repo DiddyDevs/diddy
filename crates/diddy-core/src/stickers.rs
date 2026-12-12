@@ -108,32 +108,45 @@ impl StickerInfo {
     }
 }
 
-/// What one image is good for.
+/// What one image is good for. An image without a usage inherits the
+/// pack's setting, and a pack without one defaults to both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Usage {
-    sticker: bool,
-    emoticon: bool,
+pub enum PackUsage {
+    #[default]
+    Both,
+    Emoji,
+    Sticker,
 }
 
-impl Usage {
-    const BOTH: Self = Self {
-        sticker: true,
-        emoticon: true,
-    };
+impl PackUsage {
+    pub const ALL: [Self; 3] = [Self::Both, Self::Emoji, Self::Sticker];
+    pub const LABELS: [&'static str; 3] = ["Both", "Emoji", "Sticker"];
 
-    /// The known values of a `usage` array; `None` if there are none (missing,
-    /// not an array, or only unknown strings), as Cinny's readers do.
-    fn parse(value: Option<&Value>) -> Option<Self> {
-        let list = value?.as_array()?;
-        let mut usage = Self::default();
-        for item in list {
-            match item.as_str() {
-                Some("sticker") => usage.sticker = true,
-                Some("emoticon") => usage.emoticon = true,
-                _ => {}
-            }
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|usage| *usage == self)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn json(self) -> Value {
+        match self {
+            Self::Both => serde_json::json!(["emoticon", "sticker"]),
+            Self::Emoji => serde_json::json!(["emoticon"]),
+            Self::Sticker => serde_json::json!(["sticker"]),
         }
-        (usage.sticker || usage.emoticon).then_some(usage)
+    }
+
+    pub(crate) fn parse(value: Option<&Value>) -> Option<Self> {
+        let list = value?.as_array()?;
+        let emoji = list.iter().any(|item| item == "emoticon");
+        let sticker = list.iter().any(|item| item == "sticker");
+        match (emoji, sticker) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Emoji),
+            (false, true) => Some(Self::Sticker),
+            (false, false) => None,
+        }
     }
 }
 
@@ -181,7 +194,7 @@ fn parse_info(value: Option<&Value>) -> StickerInfo {
 pub(crate) fn parse_pack(content: &Value) -> ParsedPack {
     let meta = content.get("pack").and_then(Value::as_object);
     let meta_field = |key: &str| meta.and_then(|m| m.get(key));
-    let pack_usage = Usage::parse(meta_field("usage")).unwrap_or(Usage::BOTH);
+    let pack_usage = PackUsage::parse(meta_field("usage")).unwrap_or_default();
 
     let mut pack = ParsedPack {
         display_name: string(meta_field("display_name")),
@@ -201,17 +214,17 @@ pub(crate) fn parse_pack(content: &Value) -> ParsedPack {
             .and_then(Value::as_str)
             .filter(|body| !body.is_empty())
             .unwrap_or(shortcode);
-        let usage = Usage::parse(image.get("usage")).unwrap_or(pack_usage);
+        let usage = PackUsage::parse(image.get("usage")).unwrap_or(pack_usage);
         let image = StickerRef {
             shortcode: shortcode.clone(),
             body: body.to_owned(),
             mxc_uri: url.to_owned(),
             info: parse_info(image.get("info")),
         };
-        if usage.emoticon {
+        if usage != PackUsage::Sticker {
             pack.emoticons.push(image.clone());
         }
-        if usage.sticker {
+        if usage != PackUsage::Emoji {
             pack.stickers.push(image);
         }
     }
@@ -228,7 +241,7 @@ pub(crate) fn parse_pack(content: &Value) -> ParsedPack {
 
 /// JavaScript truthiness, which is what Cinny checks the per-state-key value
 /// of `im.ponies.emote_rooms` with (`{}` enables a pack, `false` does not).
-fn is_truthy(value: &Value) -> bool {
+pub(crate) fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(b) => *b,
@@ -396,7 +409,8 @@ async fn room_pack_events(room: &Room, keep: impl Fn(&str) -> bool) -> Result<Ve
         .get_state_events(StateEventType::from(ROOM_EMOTES))
         .await?;
     let room_name = Some(crate::room_state::room_name(room).await);
-    Ok(events
+    let stored = crate::room_pack::cached_packs(room).await;
+    let mut packs: Vec<_> = events
         .into_iter()
         .filter_map(|event| {
             let value: Value = match &event {
@@ -404,14 +418,26 @@ async fn room_pack_events(room: &Room, keep: impl Fn(&str) -> bool) -> Result<Ve
                 RawAnySyncOrStrippedState::Stripped(raw) => raw.deserialize_as_unchecked().ok()?,
             };
             let state_key = value.get("state_key")?.as_str()?.to_owned();
-            keep(&state_key).then(|| RoomPackEvent {
+            (keep(&state_key) && !stored.contains_key(&state_key)).then(|| RoomPackEvent {
                 room_id: room.room_id().to_string(),
                 room_name: room_name.clone(),
                 state_key,
                 content: value.get("content").cloned().unwrap_or(Value::Null),
             })
         })
-        .collect())
+        .collect();
+    packs.extend(
+        stored
+            .into_iter()
+            .filter(|(key, _)| keep(key))
+            .map(|(state_key, content)| RoomPackEvent {
+                room_id: room.room_id().to_string(),
+                room_name: room_name.clone(),
+                state_key,
+                content,
+            }),
+    );
+    Ok(packs)
 }
 
 async fn account_data(client: &Client, event_type: &str) -> Result<Option<Value>> {
