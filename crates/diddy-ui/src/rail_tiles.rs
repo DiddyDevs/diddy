@@ -9,10 +9,9 @@ use crate::icons::Icon;
 use crate::list_menu::SpaceEntry;
 use crate::rail::{self, RailSelection, Unread};
 
-/// The previous client's tooltips (`nav.home.home`, `nav.inbox.inbox`,
+/// The previous client's tooltips (`nav.home.home`,
 /// `nav.explore.exploreCommunity`, `nav.create.addSpace`).
 pub const HOME_TOOLTIP: &str = "Home";
-pub const INBOX_TOOLTIP: &str = "Inbox";
 pub const EXPLORE_TOOLTIP: &str = "Explore Community";
 pub const ADD_TOOLTIP: &str = "Add Space";
 
