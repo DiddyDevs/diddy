@@ -848,19 +848,28 @@ impl Sidebar {
         } else {
             FontWeight::MEDIUM
         };
-        // The DM partner's nameplate behind the row.
-        let plate = room
-            .dm_user_id
-            .as_ref()
-            .filter(|_| room.is_direct)
-            .and_then(|user_id| {
-                self.state
-                    .update(cx, |state, cx| state.ensure_profile(user_id, cx));
-                super::profile_decor::nameplate_of(self.state.read(cx).profile(user_id), cx)
-            })
-            .map(|plate| {
-                super::profile_decor::nameplate_backdrop(&plate, theme.sidebar, radius::ROW, cx)
-            });
+        // The DM partner's profile: their picture and nameplate.
+        let partner = room.dm_user_id.as_ref().filter(|_| room.is_direct);
+        if let Some(user_id) = partner {
+            self.state
+                .update(cx, |state, cx| state.ensure_profile(user_id, cx));
+        }
+        let (picture, plate) = {
+            let state = self.state.read(cx);
+            let profile = partner.and_then(|user_id| state.profile(user_id));
+            let picture = rail::dm_row_picture(
+                room,
+                profile.and_then(|profile| profile.avatar_url.as_deref()),
+            )
+            .map(str::to_owned);
+            // The nameplate behind the row.
+            let plate =
+                profile.and_then(|profile| super::profile_decor::nameplate_of(Some(profile), cx));
+            (picture, plate)
+        };
+        let plate = plate.map(|plate| {
+            super::profile_decor::nameplate_backdrop(&plate, theme.sidebar, radius::ROW, cx)
+        });
         let leading = if room.is_direct {
             let seed = room.dm_user_id.clone().unwrap_or_else(|| room.id.clone());
             // The partner's presence, ringed in the room list's tone (the
@@ -872,7 +881,7 @@ impl Sidebar {
                 .map(|presence| presence.state);
             let avatar = Avatar::new(title.clone())
                 .seed(seed)
-                .image(room.avatar_url.clone())
+                .image(picture)
                 .tinted()
                 .size(px(24.));
             match presence {
