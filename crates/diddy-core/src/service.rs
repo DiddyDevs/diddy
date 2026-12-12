@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -192,6 +193,15 @@ struct Active {
 
 pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
+/// The store configuration every client of this process opens (#594): the
+/// SDK's low-memory defaults — a smaller connection pool, a
+/// 500 KB page cache and a 2 MB journal limit — where `sqlite_store`
+/// would take the machine-wide defaults. The path, the passphrase and the
+/// encryption settings stay as they were.
+pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
+    matrix_sdk::SqliteStoreConfig::with_low_memory_config(path).passphrase(Some(passphrase))
+}
+
 impl Core {
     pub(crate) fn downgrade(&self) -> WeakCore {
         WeakCore(Arc::downgrade(&self.inner))
@@ -199,7 +209,14 @@ impl Core {
 
     /// The receiver must be drained by the UI for as long as the app runs.
     pub fn new(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
-        Self::with_workers(paths, None)
+        // #594: the foreground core caps its runtime threads; every worker
+        // thread costs stack and allocator memory. If the CPU count is
+        // unknown, use the cap.
+        let workers = std::thread::available_parallelism()
+            .map_or(crate::accounts::FOREGROUND_WORKERS, |cpus| {
+                crate::accounts::foreground_workers(cpus.get())
+            });
+        Self::with_workers(paths, Some(workers))
     }
 
     /// Like [`Core::new`], with at most `workers` runtime threads (`None`:
@@ -576,7 +593,10 @@ impl Core {
 
         let client = Client::builder()
             .homeserver_url(&stored.homeserver)
-            .sqlite_store(&stored.store_dir, Some(&stored.store_passphrase))
+            .sqlite_store_with_config_and_cache_path(
+                store_config(&stored.store_dir, &stored.store_passphrase),
+                None::<PathBuf>,
+            )
             .handle_refresh_tokens()
             .with_encryption_settings(encryption::encryption_settings())
             .build()
@@ -607,7 +627,10 @@ impl Core {
             let homeserver = request.homeserver.trim();
             let builder = Client::builder()
                 .server_name_or_homeserver_url(homeserver)
-                .sqlite_store(&store_dir, Some(&passphrase))
+                .sqlite_store_with_config_and_cache_path(
+                    store_config(&store_dir, &passphrase),
+                    None::<PathBuf>,
+                )
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
             let client = homeserver::build(builder, homeserver).await?;

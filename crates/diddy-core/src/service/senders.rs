@@ -45,6 +45,18 @@ impl Core {
     /// sees role changes too, independently of the visible event filter.
     pub(super) async fn forward_senders(self, room: Room) {
         let mut updates = MemberUpdates::new(&room).await;
+        // The eager call observation that used to run for every joined room
+        // synced the whole member list (#594 gates it on calls alone). This
+        // open room fetches it itself and reports again once it lands, so the
+        // via servers and the name disambiguation see the whole room. The
+        // first report does not wait for it: until then the via servers come
+        // from the members sync already delivered. The fetch runs inside this
+        // task, so closing the room cancels it, and every report reads the
+        // current role tags, so a late member list never brings back older
+        // ones. Skip the second report if the member list is already complete.
+        let sync_members = room.sync_members();
+        tokio::pin!(sync_members);
+        let mut members_pending = !room.are_members_synced();
         loop {
             let tags = updates.tags();
             let senders = senders_with_tags(&room, &tags).await;
@@ -52,8 +64,21 @@ impl Core {
                 room_id: room.room_id().to_string(),
                 senders,
             });
-            if !updates.changed().await {
-                return;
+            loop {
+                tokio::select! {
+                    synced = &mut sync_members, if members_pending => {
+                        members_pending = false;
+                        if synced.is_ok() {
+                            break;
+                        }
+                    }
+                    changed = updates.changed() => {
+                        if !changed {
+                            return;
+                        }
+                        break;
+                    }
+                }
             }
         }
     }

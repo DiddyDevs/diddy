@@ -1,8 +1,9 @@
-//! The spell checker as a GPUI global: the dictionaries, loaded once in the
-//! background at start, and the user's own words ("Add to dictionary"), kept
-//! in a text file next to the settings. Text inputs that check spelling ask
-//! [`checker`] while drawing; it is `None` until the dictionaries are loaded
-//! and while "Spell Checking" is off.
+//! The spell checker as a GPUI global: the user's own words ("Add to
+//! dictionary"), kept in a text file next to the settings, and the
+//! dictionaries, loaded once in the background with the first text that
+//! asks for spell checking (#594), not at start. Text inputs that check
+//! spelling ask [`checker`] while drawing; it is `None` until the
+//! dictionaries are loaded and while "Spell Checking" is off.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -20,6 +21,9 @@ struct Spelling {
     path: PathBuf,
     /// Bumped whenever the answer for some word can change.
     generation: u64,
+    /// Whether the dictionaries are loading or loaded, so the background
+    /// load starts once (#594).
+    loading: bool,
 }
 
 impl Global for Spelling {}
@@ -34,8 +38,9 @@ pub struct Checker {
     pub generation: u64,
 }
 
-/// Reads the user's word list from `path` and loads the dictionaries of the
-/// system language (and English) in the background.
+/// Reads the user's word list from `path`. The dictionaries of the system
+/// language (and English) load with the first text that asks for spell
+/// checking, see [`ensure_dictionaries`].
 pub fn init(path: PathBuf, cx: &mut App) {
     let own = std::fs::read_to_string(&path)
         .map(|text| personal::parse(&text))
@@ -45,7 +50,31 @@ pub fn init(path: PathBuf, cx: &mut App) {
         own: Arc::new(own),
         path,
         generation: 0,
+        loading: false,
     });
+}
+
+/// Loads the dictionaries once, the first time spell checking is on (#594):
+/// parsing them costs a few megabytes of memory and time, and many sessions
+/// never type. Until they arrive [`checker`] answers `None`, so nothing is
+/// underlined; when they do, the generation moves on and every window
+/// redraws, so text already there — a restored draft, say — gets checked.
+/// Inputs call this while rendering text that would be checked; the settings
+/// decide, and a later turn-on of "Spell Checking" loads them then.
+pub fn ensure_dictionaries(cx: &mut App) {
+    let Some(store) = cx.try_global::<settings::GlobalSettings>() else {
+        return;
+    };
+    if !store.0.read(cx).settings().spell_check {
+        return;
+    }
+    let Some(spelling) = cx.try_global::<Spelling>() else {
+        return;
+    };
+    if spelling.speller.is_some() || spelling.loading {
+        return;
+    }
+    cx.global_mut::<Spelling>().loading = true;
     let load = cx.background_spawn(async move {
         let locale = diddy_spell::system_locale();
         Speller::load(&diddy_spell::languages_for(locale.as_deref()))

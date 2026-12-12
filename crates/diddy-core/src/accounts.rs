@@ -51,6 +51,18 @@ pub const MAX_BACKGROUND_ACCOUNTS: usize = 5;
 /// so it needs no thread per CPU core.
 pub const BACKGROUND_WORKERS: usize = 2;
 
+/// Runtime threads of the core of the account on screen, at most (#594): a
+/// memory probe measured four workers holding the idle footprint a few MiB
+/// below one per CPU core.
+pub const FOREGROUND_WORKERS: usize = 4;
+
+/// The number of runtime threads of the foreground core: never more than
+/// [`FOREGROUND_WORKERS`], never fewer than one. `available` is how many
+/// CPUs the process may use.
+pub fn foreground_workers(available: usize) -> usize {
+    available.clamp(1, FOREGROUND_WORKERS)
+}
+
 /// Serialises read-modify-write cycles of the registry within the process.
 static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
 
@@ -499,6 +511,16 @@ mod tests {
         assert!(keep_in_background(0));
         assert!(keep_in_background(MAX_BACKGROUND_ACCOUNTS - 1));
         assert!(!keep_in_background(MAX_BACKGROUND_ACCOUNTS));
+    }
+
+    #[test]
+    fn the_foreground_core_gets_at_most_four_threads() {
+        assert_eq!(foreground_workers(1), 1);
+        assert_eq!(foreground_workers(3), 3);
+        assert_eq!(foreground_workers(4), 4);
+        assert_eq!(foreground_workers(24), FOREGROUND_WORKERS);
+        // A machine reporting nothing still runs one thread.
+        assert_eq!(foreground_workers(0), 1);
     }
 
     fn registry_with(ids: &[&str]) -> Registry {

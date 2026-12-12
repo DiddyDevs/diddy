@@ -30,7 +30,7 @@ use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
 use std::collections::HashMap;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::task::JoinHandle;
 #[cfg(not(feature = "livekit"))]
 use tracing::{debug, warn};
@@ -318,7 +318,13 @@ impl Core {
         self.reset_call_observation();
         let mut updates = client.subscribe_to_all_room_updates();
         // Rooms restored from the store are known before sync touches them.
+        // Every room gets its gated observation here as well (#594): an
+        // encrypted membership can be decrypted after sync delivered it,
+        // then without a room update arriving, and only an installed
+        // observation notices it. Until a membership is live the observation
+        // waits on the room's sticky events and does no I/O.
         for room in client.joined_rooms() {
+            self.watch_call(&room);
             self.refresh_call_access(&room).await;
         }
         loop {
@@ -552,8 +558,18 @@ impl Core {
 
     /// Sends who joins and leaves `room`'s current-format call into the
     /// core's state, republishing the room every time.
+    ///
+    /// The observation only starts once the room actually carries a
+    /// current-format membership (#594): observing every joined room made
+    /// each login read the state and the member list of all of them through
+    /// the MatrixRTC SDK, calls or not. The wait runs inside this task, so
+    /// leaving the room, rejoining or a new login ends it like the
+    /// observation itself.
     #[cfg(feature = "livekit")]
     async fn watch_room_call(&self, room: Room, observer: diddy_call::observe::CallObserver) {
+        if !Self::wait_for_call_membership(&room).await {
+            return;
+        }
         let (sender, receiver) = async_channel::unbounded();
         let watch = observer.observe(room.clone(), sender);
         let forward = async {
@@ -565,6 +581,30 @@ impl Core {
         if let Err(err) = watched {
             tracing::warn!("watching the call in {} failed: {err:#}", room.room_id());
         }
+    }
+
+    /// Waits until `room` carries a current-format call membership, the
+    /// MSC4143 event as a sticky event (MSC4354), which is all
+    /// [`diddy_call::observe::CallObserver::observe`] reads to see a call.
+    ///
+    /// Subscribes first and looks after, so a membership landing in between
+    /// cannot be missed. A lagged receiver only means the map changed;
+    /// looking again reads its whole current state. `false` once the client
+    /// goes away and no membership can arrive any more.
+    #[cfg(feature = "livekit")]
+    async fn wait_for_call_membership(room: &Room) -> bool {
+        let sticky = room.sticky_events();
+        let mut updates = sticky.subscribe();
+        wait_for_membership(
+            || {
+                sticky
+                    .live()
+                    .iter()
+                    .any(|event| is_call_membership(&event.key.event_type.to_string()))
+            },
+            &mut updates,
+        )
+        .await
     }
 
     #[cfg(feature = "livekit")]
@@ -658,6 +698,39 @@ pub(crate) fn plan_join(
     JoinPlan {
         legacy_format: true,
         announce: true,
+    }
+}
+
+/// The event types a current-format (MSC4143) call membership arrives as:
+/// the stable and the unstable spelling, carried as a sticky event (MSC4354).
+const MEMBERSHIP_EVENT_TYPES: [&str; 2] = ["m.rtc.member", "org.matrix.msc4143.rtc.member"];
+
+/// Whether a sticky event of this type is a current-format call membership,
+/// the one signal `wait_for_call_membership` waits for before starting the
+/// MatrixRTC observation (#594). The pre-2026 membership is room state
+/// matrix-sdk reads by itself and does not appear here.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+fn is_call_membership(event_type: &str) -> bool {
+    MEMBERSHIP_EVENT_TYPES.contains(&event_type)
+}
+
+/// Waits until `live()` says a call membership is there: once before the
+/// first change, then after every change of the sticky map. `updates` yields
+/// those changes; lagging only means something changed, and the next `live()`
+/// reads the whole current state. Ends `false` once the source closes.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+async fn wait_for_membership<T: Clone>(
+    live: impl Fn() -> bool,
+    updates: &mut broadcast::Receiver<T>,
+) -> bool {
+    loop {
+        if live() {
+            return true;
+        }
+        match updates.recv().await {
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return false,
+        }
     }
 }
 
@@ -965,5 +1038,55 @@ mod tests {
         assert_eq!(plan_join(Some(true), false, false), quiet(true));
         assert_eq!(plan_join(Some(false), false, false), quiet(false));
         assert_eq!(plan_join(Some(false), true, false), quiet(false));
+    }
+
+    #[test]
+    fn both_membership_spellings_are_a_call_and_nothing_else_is() {
+        assert!(is_call_membership("m.rtc.member"));
+        assert!(is_call_membership("org.matrix.msc4143.rtc.member"));
+        // The spelling the call SDK sends is one of them, whichever it is.
+        assert!(is_call_membership(diddy_call::event_types::member()));
+        // The pre-2026 membership is room state matrix-sdk reads itself.
+        assert!(!is_call_membership(diddy_call::event_types::LEGACY_MEMBER));
+        assert!(!is_call_membership("org.matrix.msc3401.call.member"));
+        assert!(!is_call_membership("m.room.message"));
+        assert!(!is_call_membership(""));
+    }
+
+    #[tokio::test]
+    async fn the_membership_gate_passes_on_a_live_membership_only() {
+        // A membership already live passes at once, before any change.
+        let (_sender, mut receiver) = tokio::sync::broadcast::channel::<()>(1);
+        assert!(wait_for_membership(|| true, &mut receiver).await);
+
+        // While none is live, changes and lagging behind keep it waiting.
+        let live = std::sync::Arc::new(AtomicBool::new(false));
+        let (sender, mut receiver) = tokio::sync::broadcast::channel::<()>(2);
+        let gate_live = std::sync::Arc::clone(&live);
+        let gate = tokio::spawn(async move {
+            wait_for_membership(move || gate_live.load(Ordering::Relaxed), &mut receiver).await
+        });
+        sender.send(()).unwrap();
+        for _ in 0..4 {
+            // More changes than the channel keeps: the receiver lags.
+            sender.send(()).unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !gate.is_finished(),
+            "a change without a membership passes nothing"
+        );
+
+        // The membership arrives: the gate passes.
+        live.store(true, Ordering::Relaxed);
+        sender.send(()).unwrap();
+        assert!(gate.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_membership_gate_ends_when_the_source_closes() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel::<()>(1);
+        drop(sender);
+        assert!(!wait_for_membership(|| false, &mut receiver).await);
     }
 }
