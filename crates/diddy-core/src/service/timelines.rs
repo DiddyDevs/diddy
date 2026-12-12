@@ -23,7 +23,9 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::timeline::{NameCache, TimelineUpdate, is_unknown_message_type, shows_in_timeline};
+use crate::timeline::{
+    NameCache, TimelineUpdate, is_stable_poll_event, is_unknown_message_type, shows_in_timeline,
+};
 
 /// Built timelines kept alive after the UI leaves a room, so coming back is
 /// instant and keeps the loaded history. Others are dropped.
@@ -458,7 +460,8 @@ impl Core {
                         },
                     })
                     .event_filter(|event, rules| {
-                        default_event_filter(event, rules) && shows_in_timeline(event)
+                        (default_event_filter(event, rules) || is_stable_poll_event(event))
+                            && shows_in_timeline(event)
                     })
                     .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
                     .build()
@@ -502,7 +505,7 @@ impl Core {
     }
 
     async fn forward_timeline(self, room_id: OwnedRoomId, timeline: Arc<Timeline>, room: Room) {
-        let (items, stream) = timeline.subscribe().await;
+        let (mut items, stream) = timeline.subscribe().await;
         let mut names = NameCache::new(room);
         let snapshot = names.map_items(items.iter()).await;
         self.fetch_reply_details(&timeline, &mut names);
@@ -513,7 +516,11 @@ impl Core {
         });
         let mut stream = Box::pin(stream);
         while let Some(diffs) = stream.next().await {
-            let diffs = names.map_diffs(diffs).await;
+            for diff in &diffs {
+                diff.clone().apply(&mut items);
+            }
+            let mut diffs = names.map_diffs(diffs).await;
+            diffs.extend(names.refresh_stable_polls(&items));
             self.fetch_reply_details(&timeline, &mut names);
             self.emit(CoreEvent::Timeline {
                 room_id: room.clone(),
@@ -562,7 +569,9 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
         // a membership that joins or leaves a call stays. Messages of unknown
         // types stay, to show as unsupported.
         .event_filter(|event, rules| {
-            (default_event_filter(event, rules) || is_unknown_message_type(event))
+            (default_event_filter(event, rules)
+                || is_unknown_message_type(event)
+                || is_stable_poll_event(event))
                 && shows_in_timeline(event)
         })
         .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
