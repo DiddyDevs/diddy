@@ -3,6 +3,7 @@
 //! them hold unsaved changes, one or two columns for the width the page has,
 //! and which preview fits a tab.
 
+use diddy_core::profile::{MAX_BIO_CHARS, MAX_SHOWN_BADGES};
 use diddy_core::profile_layout::CardLayoutSettings;
 use diddy_core::{Presence, UserProfile};
 
@@ -145,6 +146,27 @@ pub fn colour_fields(gradient: bool) -> &'static [ColourField] {
     } else {
         &[ColourField::Presets, ColourField::Custom]
     }
+}
+
+/// The counter under the bio: characters used of the most allowed, and
+/// whether there are too many to save.
+pub fn bio_count(bio: &str) -> (String, bool) {
+    let used = bio.trim().chars().count();
+    (format!("{used}/{MAX_BIO_CHARS}"), used > MAX_BIO_CHARS)
+}
+
+/// The line on the badges card: how many are shown first of how many may be.
+pub fn badge_summary(shown: usize) -> String {
+    match shown {
+        0 => format!("Pick up to {MAX_SHOWN_BADGES} to show next to your name."),
+        n => format!("{n} of {MAX_SHOWN_BADGES} shown next to your name."),
+    }
+}
+
+/// Whether a link row gets a remove button: the empty row for a new link
+/// has nothing to remove.
+pub fn link_removable(row: &str) -> bool {
+    !row.trim().is_empty()
 }
 
 /// Width of the preview column (px).
@@ -359,6 +381,27 @@ mod tests {
                 ColourField::Angle
             ]
         );
+    }
+
+    #[test]
+    fn the_bio_counter_counts_characters_and_flags_too_many() {
+        assert_eq!(bio_count(" Hi "), (format!("2/{MAX_BIO_CHARS}"), false));
+        let long = "é".repeat(MAX_BIO_CHARS);
+        assert!(!bio_count(&long).1);
+        assert!(bio_count(&format!("{long}x")).1);
+    }
+
+    #[test]
+    fn the_badge_line_says_how_many_are_shown() {
+        assert!(badge_summary(0).starts_with("Pick up to 4"));
+        assert_eq!(badge_summary(2), "2 of 4 shown next to your name.");
+    }
+
+    #[test]
+    fn only_filled_link_rows_can_be_removed() {
+        assert!(link_removable("https://github.com/alice"));
+        assert!(!link_removable(""));
+        assert!(!link_removable("  "));
     }
 
     #[test]
