@@ -65,7 +65,7 @@ pub use connections::{OpenConnections, row_hint as connection_hint};
 pub use login::LoginView;
 pub use quick_search::ToggleQuickSearch;
 pub use root::DiddyRoot;
-pub use security::SecurityCenter;
+pub use security::{SecurityCenter, VerifySession};
 pub use settings::{OpenDevicesSettings, OpenProfileSettings, OpenSettings};
 pub use sidebar::{Sidebar, SidebarEvent, SpaceRail};
 pub use toasts::ToastHost;
