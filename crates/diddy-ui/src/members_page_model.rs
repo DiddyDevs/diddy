@@ -1,0 +1,175 @@
+//! Rules of the room settings' "Members" page, kept free of GPUI: how much of
+//! a long list is drawn, what a row says, and who may be unbanned. The list
+//! itself (grouping, filter, sort, search) is [`crate::membership_model`].
+
+use diddy_core::membership::CREATOR_POWER;
+use diddy_core::{MemberSummary, Membership};
+
+/// Rows drawn at first and added by each "Show more": the page is not
+/// virtualised, and a big room has thousands of members.
+pub const PAGE_SIZE: usize = 50;
+
+/// How many of `total` rows are drawn after `pages` pages were asked for.
+pub fn visible_count(total: usize, pages: usize) -> usize {
+    total.min(pages.max(1).saturating_mul(PAGE_SIZE))
+}
+
+/// The label of the button that draws more rows, if rows are left.
+pub fn show_more_label(total: usize, visible: usize) -> Option<String> {
+    let left = total.checked_sub(visible).filter(|left| *left > 0)?;
+    Some(format!("Show more ({left} left)"))
+}
+
+/// The second line of a member's row: their ID, and when they got into the
+/// state the filter shows (`since` as a date, when known).
+pub fn member_detail(member: &MemberSummary, since: Option<&str>) -> String {
+    let verb = match member.membership {
+        Membership::Joined => "Joined",
+        Membership::Invited => "Invited",
+        Membership::Left => "Left",
+        Membership::Kicked => "Kicked",
+        Membership::Banned => "Banned",
+    };
+    match since.filter(|date| !date.is_empty()) {
+        Some(date) => format!("{} · {verb} {date}", member.user_id),
+        None => member.user_id.clone(),
+    }
+}
+
+/// The count under the filter: "12 members", "1 member".
+pub fn count_label(filter: Membership, count: usize) -> String {
+    let noun = match (filter, count) {
+        (Membership::Joined, 1) => "member",
+        (Membership::Joined, _) => "members",
+        (_, 1) => "person",
+        (_, _) => "people",
+    };
+    format!("{count} {} {noun}", filter.label().to_lowercase())
+}
+
+/// What the room requires and what the user has, for unbanning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnbanRights {
+    /// The user's power level; `None` for a room creator, who is above every
+    /// level.
+    pub own_level: Option<i64>,
+    pub ban: i64,
+    pub kick: i64,
+}
+
+impl UnbanRights {
+    /// Unbanning is a kick of a banned member: it takes both levels, and the
+    /// user has to outrank the member (creators outrank everybody but other
+    /// creators).
+    pub fn may_unban(self, target_level: i64) -> bool {
+        match self.own_level {
+            None => target_level != CREATOR_POWER,
+            Some(own) => own >= self.ban && own >= self.kick && own > target_level,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(membership: Membership, since: Option<u64>) -> MemberSummary {
+        MemberSummary {
+            user_id: "@bob:example.org".to_owned(),
+            display_name: None,
+            avatar_url: None,
+            power_level: 0,
+            membership,
+            since,
+            bot: false,
+        }
+    }
+
+    #[test]
+    fn rows_are_drawn_in_pages() {
+        assert_eq!(visible_count(10, 1), 10);
+        assert_eq!(visible_count(120, 1), PAGE_SIZE);
+        assert_eq!(visible_count(120, 2), 2 * PAGE_SIZE);
+        assert_eq!(visible_count(120, 3), 120);
+        // Never less than the first page.
+        assert_eq!(visible_count(120, 0), PAGE_SIZE);
+        assert_eq!(visible_count(0, 1), 0);
+        assert_eq!(visible_count(120, usize::MAX), 120);
+    }
+
+    #[test]
+    fn show_more_says_how_many_are_left() {
+        assert_eq!(
+            show_more_label(120, 50).as_deref(),
+            Some("Show more (70 left)")
+        );
+        assert_eq!(show_more_label(50, 50), None);
+        assert_eq!(show_more_label(0, 0), None);
+    }
+
+    #[test]
+    fn a_row_names_the_member_and_when() {
+        let banned = member(Membership::Banned, Some(1));
+        assert_eq!(
+            member_detail(&banned, Some("3/4/2026")),
+            "@bob:example.org · Banned 3/4/2026"
+        );
+        assert_eq!(member_detail(&banned, None), "@bob:example.org");
+        assert_eq!(member_detail(&banned, Some("")), "@bob:example.org");
+        let kicked = member(Membership::Kicked, None);
+        assert_eq!(
+            member_detail(&kicked, Some("today")),
+            "@bob:example.org · Kicked today"
+        );
+    }
+
+    #[test]
+    fn the_count_follows_the_filter() {
+        assert_eq!(count_label(Membership::Joined, 1), "1 joined member");
+        assert_eq!(count_label(Membership::Joined, 12), "12 joined members");
+        assert_eq!(count_label(Membership::Banned, 1), "1 banned person");
+        assert_eq!(count_label(Membership::Invited, 0), "0 invited people");
+    }
+
+    #[test]
+    fn unbanning_takes_the_ban_and_kick_levels() {
+        let rights = |own| UnbanRights {
+            own_level: Some(own),
+            ban: 50,
+            kick: 50,
+        };
+        assert!(rights(100).may_unban(0));
+        assert!(rights(50).may_unban(0));
+        assert!(!rights(49).may_unban(0));
+        // Both levels count.
+        let strict_kick = UnbanRights {
+            own_level: Some(50),
+            ban: 50,
+            kick: 75,
+        };
+        assert!(!strict_kick.may_unban(0));
+    }
+
+    #[test]
+    fn unbanning_needs_more_power_than_the_member() {
+        let admin = UnbanRights {
+            own_level: Some(100),
+            ban: 50,
+            kick: 50,
+        };
+        assert!(!admin.may_unban(100));
+        assert!(admin.may_unban(99));
+        assert!(!admin.may_unban(CREATOR_POWER));
+    }
+
+    #[test]
+    fn a_creator_unbans_everybody_but_other_creators() {
+        let creator = UnbanRights {
+            own_level: None,
+            ban: 50,
+            kick: 50,
+        };
+        assert!(creator.may_unban(100));
+        assert!(!creator.may_unban(CREATOR_POWER));
+    }
+}

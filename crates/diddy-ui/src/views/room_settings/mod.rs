@@ -6,6 +6,7 @@
 mod addresses;
 mod general;
 mod media;
+mod members;
 mod pages;
 mod permissions;
 
@@ -48,6 +49,7 @@ pub struct RoomSettingsDialog {
     general: general::GeneralState,
     permissions: permissions::PermissionsState,
     media: media::MediaState,
+    members: members::MembersState,
     /// Stops the updates when the sheet goes.
     _watch: RoomSettingsWatch,
 }
@@ -70,6 +72,7 @@ impl RoomSettingsDialog {
 
         let general = general::GeneralState::new(window, cx);
         let permissions = permissions::PermissionsState::new(window, cx);
+        let members = members::MembersState::new(window, cx);
         // The sheet takes the keyboard, so Escape closes it.
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -97,6 +100,7 @@ impl RoomSettingsDialog {
             general,
             permissions,
             media: media::MediaState::default(),
+            members,
             _watch: watch,
         };
         this.load_directory_listing(cx);
@@ -163,6 +167,20 @@ impl RoomSettingsDialog {
         cx.notify();
     }
 
+    /// Whether the sheet is a space's. The room says so once its settings
+    /// are loaded; the space list answers before.
+    fn is_space(&self, cx: &App) -> bool {
+        match &self.settings {
+            Some(settings) => settings.is_space,
+            None => self
+                .state
+                .read(cx)
+                .spaces
+                .iter()
+                .any(|space| space.id == self.room_id),
+        }
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         cx.emit(RoomSettingsEvent::Close);
     }
@@ -170,8 +188,10 @@ impl RoomSettingsDialog {
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.focus.focus(window, cx);
-        if page == Page::MediaFiles {
-            self.open_media_page(cx);
+        match page {
+            Page::MediaFiles => self.open_media_page(cx),
+            Page::Members => self.open_members_page(cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -198,8 +218,8 @@ impl RoomSettingsDialog {
 
     /// Whether the settings are a room's, a space's or a direct chat's.
     fn kind(&self, cx: &App) -> RoomKind {
+        let is_space = self.is_space(cx);
         let state = self.state.read(cx);
-        let is_space = state.spaces.iter().any(|space| space.id == self.room_id);
         // The room list's own check, the one that puts it under "Direct
         // Messages".
         let is_direct = state
@@ -257,8 +277,7 @@ impl RoomSettingsDialog {
             Page::General => self.general_page(settings, kind, partner, window, cx),
             Page::MediaFiles => self.media_page(cx),
             Page::Permissions => self.permissions_page(settings, is_space, window, cx),
-            // Not in the navigation until it is built.
-            Page::Members => Vec::new(),
+            Page::Members => self.members_page(settings, window, cx),
         }
     }
 
