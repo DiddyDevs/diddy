@@ -18,6 +18,7 @@ diddy-core = { path = "crates/diddy-core" }
 diddy-idle = { path = "crates/diddy-idle" }
 diddy-spell = { path = "crates/diddy-spell" }
 diddy-ui = { path = "crates/diddy-ui" }
+diddy-video = { path = "crates/diddy-video" }
 
 # Upstream GPUI from Zed. Pre-1.0, so minor releases may break the API.
 # Never add a second GPUI (e.g. through gpui-kit).
@@ -70,6 +71,11 @@ unwrap_used = "warn"
 
 [profile.dev.package."*"]
 # Dependencies optimised, our crates fast to rebuild.
+opt-level = 2
+
+# Decoding and converting video frames runs per pixel: unoptimised, a running
+# dev build could not keep up with 30 frames a second.
+[profile.dev.package.diddy-video]
 opt-level = 2
 
 [profile.release]
