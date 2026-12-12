@@ -25,6 +25,11 @@ pub struct RegistrationRequest {
     pub homeserver: String,
     pub username: String,
     pub password: String,
+    /// Typed into the form next to the password; sent when the server's flow
+    /// asks for it, so no extra step follows.
+    pub token: Option<String>,
+    /// The terms checkbox of the form.
+    pub accept_terms: bool,
 }
 
 pub enum RegistrationCommand {
@@ -32,6 +37,7 @@ pub enum RegistrationCommand {
     Submit(RegistrationAction),
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum RegistrationAction {
     Token(String),
     AcceptTerms,
@@ -57,7 +63,7 @@ pub enum RegistrationStep {
     Done,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegistrationPolicy {
     pub name: String,
     pub url: String,
@@ -67,6 +73,41 @@ pub struct RegistrationPolicy {
 pub enum RegistrationVerification {
     Captcha,
     Email,
+}
+
+/// What the registration form has to ask for, read from the server's flows
+/// before anything is typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegistrationForm {
+    /// The server wants a registration token.
+    pub token: bool,
+    /// The policies to accept; empty when the server asks for none.
+    pub terms: Vec<RegistrationPolicy>,
+    /// The server wants a CAPTCHA, done in the browser after the form.
+    pub captcha: bool,
+    /// The server wants a verified email address, done in the browser after
+    /// the form.
+    pub email: bool,
+}
+
+impl RegistrationForm {
+    /// The form for the flow Diddy would follow (`choose_flow`).
+    fn from_flows(flows: &[AuthFlow], terms: Option<&LoginTermsParams>) -> Self {
+        let Some(stages) = choose_flow(flows) else {
+            return Self::default();
+        };
+        let has = |wanted: AuthType| stages.contains(&wanted);
+        Self {
+            token: has(AuthType::RegistrationToken),
+            terms: if has(AuthType::Terms) {
+                policies(terms).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            captcha: has(AuthType::ReCaptcha),
+            email: has(AuthType::EmailIdentity),
+        }
+    }
 }
 
 pub struct RegistrationProgress {
@@ -186,6 +227,12 @@ pub(super) struct PendingRegistration {
     passphrase: String,
     request: register::v3::Request,
     flow: Flow,
+    /// Typed into the form; each is sent once, when its stage comes up.
+    token: Option<String>,
+    accept_terms: bool,
+    /// Stages answered from the form: the server refusing one of those goes
+    /// back to the form with an error instead of asking again.
+    answered_from_form: Vec<AuthType>,
 }
 
 impl PendingRegistration {
@@ -195,6 +242,8 @@ impl PendingRegistration {
             homeserver,
             username,
             password,
+            token,
+            accept_terms,
         }: RegistrationRequest,
     ) -> Result<Self> {
         let homeserver = homeserver.trim();
@@ -230,6 +279,11 @@ impl PendingRegistration {
             passphrase,
             request,
             flow: Flow::default(),
+            token: token
+                .map(|token| token.trim().to_owned())
+                .filter(|token| !token.is_empty()),
+            accept_terms,
+            answered_from_form: Vec::new(),
         })
     }
 
@@ -287,6 +341,15 @@ impl PendingRegistration {
                 bail!("This server requires a registration method Diddy does not support.");
             };
             let repeated = submitted.as_ref() == Some(&stage);
+            if repeated && self.answered_from_form.contains(&stage) {
+                bail!("{}", registration_error(kind, submitted.as_ref()));
+            }
+            if let Some(action) = form_action(&stage, &mut self.token, &mut self.accept_terms) {
+                auth = Some(self.flow.auth(action)?);
+                self.answered_from_form.push(stage.clone());
+                submitted = Some(stage);
+                continue;
+            }
             if stage == AuthType::Dummy {
                 if repeated || kind.is_some() {
                     bail!("{}", registration_error(kind, submitted.as_ref()));
@@ -347,6 +410,31 @@ impl Core {
             let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
             let client = super::homeserver::build(builder, &homeserver).await?;
             Ok(availability(&client, &username).await)
+        })
+    }
+}
+
+impl Core {
+    /// What the form should ask for. Probes the server the way other clients
+    /// do: a registration request without a body, which only answers with the
+    /// flows it would accept. `None` when the server does not list any (it
+    /// registers in the browser, or could not be asked).
+    pub fn registration_form(&self, homeserver: String) -> CoreFuture<Option<RegistrationForm>> {
+        self.run(async move {
+            let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+            let client = super::homeserver::build(builder, &homeserver).await?;
+            let Err(err) = client.send(register::v3::Request::new()).await else {
+                return Ok(None);
+            };
+            let Some(info) = err.as_uiaa_response() else {
+                return Ok(None);
+            };
+            let terms = info
+                .params::<LoginTermsParams>(&AuthType::Terms)
+                .ok()
+                .flatten();
+            Ok(choose_flow(&info.flows)
+                .map(|_| RegistrationForm::from_flows(&info.flows, terms.as_ref())))
         })
     }
 }
@@ -465,6 +553,20 @@ impl Flow {
             }
             _ => bail!("That action does not match the current registration step."),
         }
+    }
+}
+
+/// The answer the form already holds for `stage`, taken so that it is sent
+/// once.
+fn form_action(
+    stage: &AuthType,
+    token: &mut Option<String>,
+    accept_terms: &mut bool,
+) -> Option<RegistrationAction> {
+    match stage {
+        AuthType::RegistrationToken => token.take().map(RegistrationAction::Token),
+        AuthType::Terms if std::mem::take(accept_terms) => Some(RegistrationAction::AcceptTerms),
+        _ => None,
     }
 }
 
@@ -638,6 +740,77 @@ mod tests {
         ];
         assert_eq!(choose_flow(&flows), Some(first.as_slice()));
         assert_eq!(choose_flow(&flows[..2]), None);
+    }
+
+    #[test]
+    fn the_form_follows_the_chosen_flow() {
+        let terms: LoginTermsParams = serde_json::from_value(json!({ "policies": { "privacy": {
+            "version": "1.0", "en": { "name": "Privacy Policy", "url": "https://example.org/privacy" }
+        } } }))
+        .unwrap();
+        let flows = [
+            AuthFlow::new(vec![AuthType::Msisdn]),
+            AuthFlow::new(vec![
+                AuthType::RegistrationToken,
+                AuthType::Terms,
+                AuthType::ReCaptcha,
+                AuthType::EmailIdentity,
+            ]),
+        ];
+        let form = RegistrationForm::from_flows(&flows, Some(&terms));
+        assert!(form.token && form.captcha && form.email);
+        assert_eq!(
+            form.terms,
+            vec![RegistrationPolicy {
+                name: "Privacy Policy".into(),
+                url: "https://example.org/privacy".into(),
+            }]
+        );
+        // Open registration needs nothing but the account details.
+        let open = [AuthFlow::new(vec![AuthType::Dummy])];
+        assert_eq!(
+            RegistrationForm::from_flows(&open, None),
+            RegistrationForm::default()
+        );
+        // Terms without usable policy links stay a step of their own.
+        let only_terms = [AuthFlow::new(vec![AuthType::Terms])];
+        assert!(
+            RegistrationForm::from_flows(&only_terms, None)
+                .terms
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn form_answers_are_sent_once_when_their_stage_comes_up() {
+        let mut token = Some("secret".to_owned());
+        let mut accepted = true;
+        assert_eq!(
+            form_action(&AuthType::Dummy, &mut token, &mut accepted),
+            None
+        );
+        assert_eq!(
+            form_action(&AuthType::RegistrationToken, &mut token, &mut accepted),
+            Some(RegistrationAction::Token("secret".into()))
+        );
+        assert_eq!(
+            form_action(&AuthType::RegistrationToken, &mut token, &mut accepted),
+            None
+        );
+        assert_eq!(
+            form_action(&AuthType::Terms, &mut token, &mut accepted),
+            Some(RegistrationAction::AcceptTerms)
+        );
+        assert_eq!(
+            form_action(&AuthType::Terms, &mut token, &mut accepted),
+            None
+        );
+        // An unchecked box is not an acceptance.
+        let mut declined = false;
+        assert_eq!(
+            form_action(&AuthType::Terms, &mut None, &mut declined),
+            None
+        );
     }
 
     #[test]

@@ -48,6 +48,7 @@ mod push_to_talk;
 mod push_to_talk_model;
 pub mod rail;
 pub mod rail_tiles;
+mod register_form_model;
 pub mod rich_text;
 pub mod room_list_rows;
 mod room_upgrade_model;
