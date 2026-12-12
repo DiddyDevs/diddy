@@ -13,17 +13,18 @@ use crate::message_actions::{self, MessageRelations};
 use crate::state_text;
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
+use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType, Relation};
 use matrix_sdk::ruma::events::{
     AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, StateEventType,
     SyncStateEvent,
 };
-use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
-    MsgLikeKind, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
+    MsgLikeKind, PollState, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
     VirtualTimelineItem,
 };
 
@@ -285,6 +286,10 @@ pub(crate) struct NameCache {
     /// timeline is rebuilt and loses it.
     wanted_replies: Vec<OwnedEventId>,
     requested_replies: HashSet<OwnedEventId>,
+    /// Ended polls, checked against MSC3381's rule on who may end them, which
+    /// the SDK does not apply: the end the SDK took, and the poll counted
+    /// again where that end does not count.
+    polls: HashMap<OwnedEventId, (u64, Option<crate::polls::PollContent>)>,
 }
 
 impl NameCache {
@@ -296,6 +301,7 @@ impl NameCache {
             avatars: HashMap::new(),
             wanted_replies: Vec::new(),
             requested_replies: HashSet::new(),
+            polls: HashMap::new(),
         }
     }
 
@@ -339,6 +345,9 @@ impl NameCache {
                 for user_id in message_actions::related_users(event) {
                     self.resolve(&user_id).await;
                 }
+                if let (Some(event_id), Some(poll)) = (event.event_id(), poll_state(event)) {
+                    self.check_poll(event_id, event.sender(), poll).await;
+                }
                 if let Some(event_id) = event.event_id() {
                     if !message_actions::needs_reply_details(event) {
                         self.requested_replies.remove(event_id);
@@ -348,6 +357,66 @@ impl NameCache {
                 }
             }
         }
+    }
+
+    /// Checks an ended poll's end against the room: only the earliest end
+    /// from the poll's sender or from someone who may redact others counts.
+    /// Without the end the SDK took among the poll's relations (not loaded),
+    /// the SDK's view stands and is checked again on the next update.
+    async fn check_poll(&mut self, poll_id: &EventId, poll_sender: &UserId, poll: &PollState) {
+        let results = poll.results();
+        let Some(sdk_end) = results.end_time.map(|ts| u64::from(ts.0)) else {
+            self.polls.remove(poll_id);
+            return;
+        };
+        if matches!(self.polls.get(poll_id), Some((end, None)) if *end == sdk_end) {
+            return;
+        }
+        let Some((ends, votes)) = self.poll_relations(poll_id).await else {
+            return;
+        };
+        if !ends.iter().any(|end| end.timestamp_ms == sdk_end) {
+            self.polls.remove(poll_id);
+            return;
+        }
+        let levels = self.room.power_levels().await.ok();
+        let may_redact_others = |user: &str| {
+            let (Some(levels), Ok(user)) = (&levels, UserId::parse(user)) else {
+                return false;
+            };
+            levels.user_can_redact_event_of_other(&user)
+        };
+        let end = crate::polls::effective_end(poll_sender.as_str(), &ends, may_redact_others);
+        let recounted = (end != Some(sdk_end))
+            .then(|| crate::polls::PollContent::from_result(results).recount(&votes, end));
+        self.polls.insert(poll_id.to_owned(), (sdk_end, recounted));
+    }
+
+    /// The end events and votes of a poll that the event cache holds.
+    async fn poll_relations(
+        &self,
+        poll_id: &EventId,
+    ) -> Option<(Vec<crate::polls::PollEnd>, Vec<crate::polls::PollVote>)> {
+        use crate::polls::{PollRelation, poll_relation};
+        let client = self.room.client();
+        let event_cache = client.event_cache()?;
+        let (cache, _drop_handles) = event_cache.room(self.room.room_id()).await.ok()?;
+        let related = cache
+            .find_event_relations(poll_id, Some(vec![RelationType::Reference]))
+            .await
+            .ok()?;
+        let (mut ends, mut votes) = (Vec::new(), Vec::new());
+        for event in &related {
+            let Ok(json) = event.raw().deserialize_as_unchecked::<serde_json::Value>() else {
+                continue;
+            };
+            match poll_relation(&json) {
+                Some(PollRelation::End(end)) => ends.push(end),
+                Some(PollRelation::Vote(vote)) => votes.push(vote),
+                None => {}
+            }
+        }
+        Some((ends, votes))
     }
 
     fn cached(&self, user_id: &UserId) -> UserRef {
@@ -458,6 +527,11 @@ impl NameCache {
         if let EventContent::Redacted { reason } = &mut content {
             *reason = non_blank(event.redaction_reason());
         }
+        if let (EventContent::Poll(poll), Some(event_id)) = (&mut content, event.event_id())
+            && let Some((_, Some(checked))) = self.polls.get(event_id)
+        {
+            **poll = checked.clone();
+        }
         if let EventContent::Media(media) = &mut content {
             media.spoiler = match event.original_json() {
                 Some(raw) => raw
@@ -514,6 +588,17 @@ impl NameCache {
                 self.cached(user).name
             }),
         }
+    }
+}
+
+/// The poll an event shows, if it is one.
+fn poll_state(event: &EventTimelineItem) -> Option<&PollState> {
+    match event.content() {
+        TimelineItemContent::MsgLike(msg) => match &msg.kind {
+            MsgLikeKind::Poll(poll) => Some(poll),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
