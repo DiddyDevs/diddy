@@ -537,7 +537,7 @@ impl Render for LoginView {
                         .child("New here?"),
                 )
                 .child(
-                    Button::new("create-account", format!("Create an account on {label}"))
+                    Button::new("create-account", create_account_label(&label))
                         .secondary()
                         .large()
                         .disabled(self.busy || waiting)
@@ -563,5 +563,37 @@ impl Render for LoginView {
             page = page.child(menu);
         }
         page
+    }
+}
+
+/// Keep the action on one line. The editable field above always shows the
+/// full server, so avoid showing a truncated (possibly misleading) domain.
+fn create_account_label(server: &str) -> String {
+    if server.is_empty() || server.len() > 14 {
+        "Create an account".to_owned()
+    } else {
+        format!("Create an account on {server}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_servers_fit_and_long_servers_are_never_cut_off() {
+        for server in SERVERS {
+            assert_eq!(
+                create_account_label(server),
+                format!("Create an account on {server}")
+            );
+        }
+        for server in [
+            "",
+            "matrix.somewhere.example.org",
+            "非常に長いサーバー名.example",
+        ] {
+            assert_eq!(create_account_label(server), "Create an account");
+        }
     }
 }
