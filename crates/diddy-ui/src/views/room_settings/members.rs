@@ -1,0 +1,441 @@
+//! The "Members" page: everybody the room knows, with the member drawer's
+//! filter (Joined, Invited, Left, Kicked, Banned), its sort order and a
+//! search, and an "Unban" button for the banned. The list and its wording
+//! are [`crate::membership_model`] and [`crate::members_page_model`]; the
+//! unban is the profile card's moderation call.
+
+use std::rc::Rc;
+
+use diddy_core::moderation::ModerationAction;
+use diddy_core::slash_commands::Targets;
+use diddy_core::{
+    MemberSort, MemberSummary, Membership, Permission, RoomMembers, RoomRoles, RoomSettings,
+};
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, px};
+
+use super::RoomSettingsDialog;
+use crate::components::{Avatar, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::members_page_model::{
+    UnbanRights, count_label, member_detail, show_more_label, visible_count,
+};
+use crate::membership_model::{MemberList, MemberQuery, MemberRow, member_rows, no_members_label};
+use crate::settings as prefs;
+use crate::theme::ActiveTheme as _;
+use crate::timeline_model::local_date_label;
+use crate::views::settings::kit::{self, Tone, fs};
+
+/// What the page keeps between renders.
+pub(super) struct MembersState {
+    search: Entity<TextInput>,
+    /// `None` until the first load has arrived.
+    members: Option<Rc<RoomMembers>>,
+    /// Whether a load was started, so the page loads once when first shown.
+    started: bool,
+    loading: bool,
+    failed: Option<SharedString>,
+    /// Which memberships the list shows.
+    filter: Membership,
+    list: Rc<MemberList>,
+    /// How many pages of rows are drawn.
+    pages: usize,
+    /// Who is being unbanned.
+    unbanning: Option<String>,
+}
+
+impl MembersState {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
+        let search = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Type name...")
+                .bare(true)
+                .text_size(13.)
+        });
+        cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.members.pages = 1;
+                this.rebuild_members(cx);
+            }
+        })
+        .detach();
+        // The sort order is a setting shared with the member drawer.
+        cx.observe(&prefs::store(cx), |this, _, cx| this.rebuild_members(cx))
+            .detach();
+        Self {
+            search,
+            members: None,
+            started: false,
+            loading: false,
+            failed: None,
+            filter: Membership::Joined,
+            list: Rc::default(),
+            pages: 1,
+            unbanning: None,
+        }
+    }
+}
+
+impl RoomSettingsDialog {
+    /// Loads the members when the page is shown for the first time.
+    pub(super) fn open_members_page(&mut self, cx: &mut Context<Self>) {
+        if !self.members.started {
+            self.load_members(cx);
+        }
+    }
+
+    fn load_members(&mut self, cx: &mut Context<Self>) {
+        if self.members.loading {
+            return;
+        }
+        self.members.started = true;
+        self.members.loading = true;
+        self.members.failed = None;
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .room_member_list(self.room_id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.members.loading = false;
+                match result {
+                    Ok(list) => {
+                        this.members.members = Some(Rc::new(list));
+                        this.rebuild_members(cx);
+                    }
+                    Err(err) => {
+                        tracing::warn!("loading the members failed: {err:#}");
+                        this.members.failed = Some(format!("{err:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn rebuild_members(&mut self, cx: &mut Context<Self>) {
+        let Some(list) = self.members.members.clone() else {
+            return;
+        };
+        let state = self.state.read(cx);
+        let query = MemberQuery {
+            filter: self.members.filter,
+            sort: prefs::store(cx).read(cx).settings().member_sort,
+            search: self.members.search.read(cx).value(),
+            own_user_id: state.own_user_id(),
+        };
+        // Presence is not shown here, so nobody is grouped as offline.
+        self.members.list = Rc::new(member_rows(&list.members, &list.power_tags, &query, |_| {
+            None
+        }));
+        cx.notify();
+    }
+
+    fn set_member_filter(&mut self, filter: Membership, cx: &mut Context<Self>) {
+        if self.members.filter != filter {
+            self.members.filter = filter;
+            self.members.pages = 1;
+            self.rebuild_members(cx);
+        }
+    }
+
+    fn unban(&mut self, user_id: String, cx: &mut Context<Self>) {
+        if self.members.unbanning.is_some() {
+            return;
+        }
+        self.members.unbanning = Some(user_id.clone());
+        self.error = None;
+        let request = self.state.read(cx).core().moderate_users(
+            self.room_id.clone(),
+            ModerationAction::Unban,
+            Targets {
+                users: vec![user_id],
+                servers: Vec::new(),
+            },
+            None,
+        );
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.members.unbanning = None;
+                match result {
+                    Ok(report) if report.failed.is_empty() => {}
+                    Ok(report) => {
+                        this.error = Some(report.summary(ModerationAction::Unban).into());
+                    }
+                    Err(err) => this.error = Some(format!("{err:#}").into()),
+                }
+                // Also after a failure, which may have taken effect.
+                this.members.loading = false;
+                this.load_members(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn members_page(
+        &mut self,
+        settings: &RoomSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let rights = unban_rights(&settings.roles);
+        let filter = self.members.filter;
+
+        let filters: Vec<SharedString> = Membership::ALL
+            .iter()
+            .map(|filter| SharedString::from(filter.label()))
+            .collect();
+        let selected_filter = Membership::ALL
+            .iter()
+            .position(|other| *other == filter)
+            .unwrap_or(0);
+        let on_filter = Self::index_handler(cx, |this, index, cx| {
+            this.set_member_filter(Membership::ALL[index], cx)
+        });
+        let filter_select = kit::select(
+            cx,
+            window,
+            "room-members-filter",
+            &filters,
+            selected_filter,
+            on_filter,
+        );
+        let sort = prefs::store(cx).read(cx).settings().member_sort;
+        let sorts: Vec<SharedString> = MemberSort::ALL
+            .iter()
+            .map(|sort| SharedString::from(sort.label()))
+            .collect();
+        let selected_sort = MemberSort::ALL
+            .iter()
+            .position(|other| *other == sort)
+            .unwrap_or(0);
+        let sort_select = kit::select(
+            cx,
+            window,
+            "room-members-sort",
+            &sorts,
+            selected_sort,
+            |index, _, cx| {
+                prefs::edit(cx, |settings| settings.member_sort = MemberSort::ALL[index])
+            },
+        );
+
+        let search = h_flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(32.))
+            .px(px(12.))
+            .gap(px(8.))
+            .rounded(px(6.))
+            .bg(theme.secondary)
+            .child(icon(Icon::Search, px(14.)).color(theme.muted_foreground))
+            .child(div().flex_1().min_w_0().child(self.members.search.clone()));
+        let controls = h_flex()
+            .w_full()
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(8.))
+            .child(search)
+            .child(filter_select)
+            .child(sort_select)
+            .into_any_element();
+
+        let mut rows = vec![controls];
+        rows.extend(self.member_rows_view(rights, cx));
+        let mut sections = vec![kit::section("Members", vec![kit::card(cx, rows)])];
+        if self.members.members.is_some() {
+            let matched = self.members.list.matched;
+            sections.push(kit::hint(cx, count_label(filter, matched)));
+        }
+        sections
+    }
+
+    /// The rows under the controls: the list, or why there is none.
+    fn member_rows_view(&mut self, rights: UnbanRights, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let note = |text: SharedString| {
+            div()
+                .w_full()
+                .px(px(16.))
+                .py(px(20.))
+                .text_size(fs(13.))
+                .text_color(theme.muted_foreground)
+                .child(text)
+                .into_any_element()
+        };
+        let Some(members) = self.members.members.clone() else {
+            return vec![match self.members.failed.clone() {
+                Some(error) => {
+                    let retry = kit::button(
+                        cx,
+                        "room-members-retry",
+                        "Try again",
+                        Tone::Secondary,
+                        cx.listener(|this, _, _, cx| this.load_members(cx)),
+                    );
+                    h_flex()
+                        .w_full()
+                        .px(px(16.))
+                        .py(px(14.))
+                        .gap(px(12.))
+                        .child(div().flex_1().child(kit::error_line(cx, error)))
+                        .child(retry)
+                        .into_any_element()
+                }
+                None => h_flex()
+                    .w_full()
+                    .py(px(20.))
+                    .justify_center()
+                    .child(Spinner::new())
+                    .into_any_element(),
+            }];
+        };
+        let list = self.members.list.clone();
+        if list.rows.is_empty() {
+            let searching = !self.members.search.read(cx).value().is_empty();
+            let text = if searching {
+                "No Results".to_owned()
+            } else {
+                no_members_label(self.members.filter)
+            };
+            return vec![note(text.into())];
+        }
+
+        let shown = visible_count(list.rows.len(), self.members.pages);
+        let mut rows: Vec<AnyElement> = list.rows[..shown]
+            .iter()
+            .map(|row| match row {
+                MemberRow::Header { label, count } => {
+                    self.header_row(MemberRow::header_text(label, *count))
+                }
+                MemberRow::Member { index, .. } => {
+                    self.member_row(&members.members[*index], rights, cx)
+                }
+            })
+            .collect();
+        if let Some(label) = show_more_label(list.rows.len(), shown) {
+            rows.push(
+                h_flex()
+                    .w_full()
+                    .py(px(12.))
+                    .justify_center()
+                    .child(kit::button(
+                        cx,
+                        "room-members-more",
+                        label,
+                        Tone::Secondary,
+                        cx.listener(|this, _, _, cx| {
+                            this.members.pages += 1;
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        // One element per row would give each its own hairline.
+        vec![v_flex().w_full().children(rows).into_any_element()]
+    }
+
+    fn header_row(&self, text: String) -> AnyElement {
+        div()
+            .w_full()
+            .px(px(16.))
+            .pt(px(12.))
+            .pb(px(4.))
+            .text_size(fs(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .opacity(0.6)
+            .child(text)
+            .into_any_element()
+    }
+
+    fn member_row(
+        &self,
+        member: &MemberSummary,
+        rights: UnbanRights,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let name = member.name().to_owned();
+        let since = member.since.map(local_date_label);
+        let detail = member_detail(member, since.as_deref());
+        let unban = (member.membership == Membership::Banned
+            && rights.may_unban(member.power_level))
+        .then(|| {
+            let user_id = member.user_id.clone();
+            let busy = self.members.unbanning.as_deref() == Some(member.user_id.as_str());
+            if busy || self.members.unbanning.is_some() {
+                kit::disabled_button(
+                    cx,
+                    SharedString::from(format!("room-member-unban-{}", member.user_id)),
+                    if busy { "Unbanning…" } else { "Unban" },
+                    Tone::Secondary,
+                )
+                .into_any_element()
+            } else {
+                kit::button(
+                    cx,
+                    SharedString::from(format!("room-member-unban-{}", member.user_id)),
+                    "Unban",
+                    Tone::Secondary,
+                    cx.listener(move |this, _, _, cx| this.unban(user_id.clone(), cx)),
+                )
+                .into_any_element()
+            }
+        });
+        h_flex()
+            .w_full()
+            .min_h(px(52.))
+            .px(px(16.))
+            .py(px(8.))
+            .gap(px(12.))
+            .child(
+                Avatar::new(name.clone())
+                    .seed(member.user_id.clone())
+                    .image(member.avatar_url.clone())
+                    .size(px(32.)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(fs(13.))
+                            .line_height(fs(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(fs(12.))
+                            .line_height(fs(16.))
+                            .text_color(theme.muted_foreground)
+                            .child(detail),
+                    ),
+            )
+            .children(unban)
+            .into_any_element()
+    }
+}
+
+/// What the room's levels let the user do about bans.
+fn unban_rights(roles: &RoomRoles) -> UnbanRights {
+    UnbanRights {
+        own_level: roles.own_level,
+        ban: roles.level(Permission::Ban),
+        kick: roles.level(Permission::Kick),
+    }
+}

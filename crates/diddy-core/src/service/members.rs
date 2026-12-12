@@ -72,6 +72,20 @@ impl Core {
         })
     }
 
+    /// Every member once, also those who left, were kicked or are banned, for
+    /// the room settings. Like [`Core::room_members`] it leaves the member
+    /// panel alone, which may show another room.
+    pub fn room_member_list(&self, room_id: String) -> super::CoreFuture<RoomMembers> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
+            load_members(&room, true).await
+        })
+    }
+
     pub fn close_members(&self, room_id: &str) {
         if self.inner.members.is_watching(room_id) {
             self.inner.members.close();
