@@ -1057,7 +1057,7 @@ impl TimelineView {
             }
             TimelineUpdate::Diffs(diffs) => {
                 if let Some(room_id) = self.room_id.clone()
-                    && diffs.iter().any(model::diff_touches_state)
+                    && model::diffs_bring_new_state(&self.items, diffs)
                 {
                     // A power level change can take away (or give) the right
                     // to delete other people's messages.

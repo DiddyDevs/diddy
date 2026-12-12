@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use diddy_core::settings::{MessageLayout, MessageSpacing};
-use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef};
+use diddy_core::{
+    EventContent, EventItem, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef,
+};
 
 /// Messages of one sender closer together than this share a header.
 pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
@@ -260,16 +262,57 @@ pub fn is_group_start(items: &[TimelineItem], ix: usize, filter: &TimelineFilter
         && event.timestamp_ms.abs_diff(previous.timestamp_ms) <= GROUP_WINDOW_MS)
 }
 
-/// Whether a diff adds or changes a state event (permissions, membership,
-/// bot announcements), after which the room's power tags may have changed.
-pub fn diff_touches_state(diff: &TimelineDiff) -> bool {
-    let is_state = |item: &TimelineItem| matches!(&item.kind, ItemKind::Event(event) if matches!(event.content, EventContent::State(_)));
-    match diff {
-        TimelineDiff::Append(items) | TimelineDiff::Reset(items) => items.iter().any(is_state),
-        TimelineDiff::PushFront(item) | TimelineDiff::PushBack(item) => is_state(item),
-        TimelineDiff::Insert { item, .. } | TimelineDiff::Set { item, .. } => is_state(item),
-        _ => false,
+/// The state events a diff adds or changes.
+fn state_items(diff: &TimelineDiff) -> Vec<&EventItem> {
+    fn state(item: &TimelineItem) -> Option<&EventItem> {
+        match &item.kind {
+            ItemKind::Event(event) if matches!(event.content, EventContent::State(_)) => {
+                Some(event)
+            }
+            _ => None,
+        }
     }
+    match diff {
+        TimelineDiff::Append(items) | TimelineDiff::Reset(items) => {
+            items.iter().filter_map(state).collect()
+        }
+        TimelineDiff::PushFront(item)
+        | TimelineDiff::PushBack(item)
+        | TimelineDiff::Insert { item, .. }
+        | TimelineDiff::Set { item, .. } => state(item).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `diffs` bring a state event that is new in the room, after which
+/// its permissions and power tags may have changed. `items` is what the
+/// timeline showed before them. State loaded with older messages, and a row
+/// shown already that only changed (a read receipt moved onto it), change
+/// nothing: asking the room again for them made every page of history read
+/// all its members.
+pub fn diffs_bring_new_state(items: &[TimelineItem], diffs: &[TimelineDiff]) -> bool {
+    let candidates: Vec<&EventItem> = diffs.iter().flat_map(state_items).collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    fn event(item: &TimelineItem) -> Option<&EventItem> {
+        match &item.kind {
+            ItemKind::Event(event) => Some(event),
+            _ => None,
+        }
+    }
+    let shown = items.iter().filter_map(event);
+    let newest = shown.clone().map(|event| event.timestamp_ms).max();
+    let known: std::collections::HashSet<&str> = shown
+        .filter_map(|event| event.event_id.as_deref())
+        .collect();
+    candidates.into_iter().any(|event| {
+        newest.is_none_or(|newest| event.timestamp_ms >= newest)
+            && event
+                .event_id
+                .as_deref()
+                .is_none_or(|id| !known.contains(id))
+    })
 }
 
 /// Where the bend that joins a reply's quote to the sender's avatar sits in
@@ -1184,18 +1227,53 @@ mod tests {
     }
 
     #[test]
-    fn state_diffs_are_found() {
-        assert!(diff_touches_state(&TimelineDiff::PushBack(state(
-            "s", "al", 0
-        ))));
-        assert!(diff_touches_state(&TimelineDiff::Append(vec![
-            text("a", "al", 0),
-            state("s", "al", 1)
-        ])));
-        assert!(!diff_touches_state(&TimelineDiff::PushBack(text(
-            "a", "al", 0
-        ))));
-        assert!(!diff_touches_state(&TimelineDiff::Clear));
+    fn new_state_is_found() {
+        let shown = vec![text("a", "al", 10), state("s", "al", 20)];
+        assert!(diffs_bring_new_state(
+            &shown,
+            &[TimelineDiff::PushBack(state("t", "al", 30))]
+        ));
+        assert!(diffs_bring_new_state(
+            &shown,
+            &[TimelineDiff::Append(vec![
+                text("b", "al", 30),
+                state("t", "al", 31)
+            ])]
+        ));
+        // Nothing shown yet: whatever comes is new.
+        assert!(diffs_bring_new_state(
+            &[],
+            &[TimelineDiff::PushBack(state("t", "al", 1))]
+        ));
+        assert!(!diffs_bring_new_state(
+            &shown,
+            &[TimelineDiff::PushBack(text("b", "al", 30))]
+        ));
+        assert!(!diffs_bring_new_state(&shown, &[TimelineDiff::Clear]));
+    }
+
+    #[test]
+    fn history_and_changed_rows_are_not_new_state() {
+        let shown = vec![text("a", "al", 10), state("s", "al", 20)];
+        // A page of older messages.
+        assert!(!diffs_bring_new_state(
+            &shown,
+            &[
+                TimelineDiff::PushFront(state("old", "al", 5)),
+                TimelineDiff::Insert {
+                    index: 1,
+                    item: state("older", "al", 4)
+                },
+            ]
+        ));
+        // The newest row again, with a read receipt on it.
+        assert!(!diffs_bring_new_state(
+            &shown,
+            &[TimelineDiff::Set {
+                index: 1,
+                item: state("s", "al", 20)
+            }]
+        ));
     }
 
     #[test]
