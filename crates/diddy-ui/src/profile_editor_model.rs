@@ -121,6 +121,32 @@ pub fn preview_target_for_layout_change(
     }
 }
 
+/// A control of the "Name colour" card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColourField {
+    /// The preset swatches and "Automatic".
+    Presets,
+    /// The solid colour as hex.
+    Custom,
+    GradientStart,
+    GradientEnd,
+    Angle,
+}
+
+/// The controls under "Fill": the presets and the hex field for a solid
+/// colour, the two stops and the angle for a gradient.
+pub fn colour_fields(gradient: bool) -> &'static [ColourField] {
+    if gradient {
+        &[
+            ColourField::GradientStart,
+            ColourField::GradientEnd,
+            ColourField::Angle,
+        ]
+    } else {
+        &[ColourField::Presets, ColourField::Custom]
+    }
+}
+
 /// Width of the preview column (px).
 pub const PREVIEW_COLUMN: f32 = 380.;
 /// Narrowest the editor column may get next to the preview (px).
@@ -317,6 +343,22 @@ mod tests {
         look.calm = !look.calm;
         assert_eq!(preview_target_for_layout_change(&before, &look), None);
         assert_eq!(preview_target_for_layout_change(&before, &before), None);
+    }
+
+    #[test]
+    fn the_fill_decides_the_colour_controls() {
+        assert_eq!(
+            colour_fields(false),
+            &[ColourField::Presets, ColourField::Custom]
+        );
+        assert_eq!(
+            colour_fields(true),
+            &[
+                ColourField::GradientStart,
+                ColourField::GradientEnd,
+                ColourField::Angle
+            ]
+        );
     }
 
     #[test]
