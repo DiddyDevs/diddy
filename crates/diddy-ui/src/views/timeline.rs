@@ -120,6 +120,9 @@ pub struct TimelineView {
     typing_dismissed: Option<Vec<String>>,
     /// The first visible row, for the unread chips.
     first_visible: usize,
+    /// The row under the pointer: only it builds the hover toolbar and a
+    /// follow-up message's time (#578).
+    hovered_row: Option<usize>,
     /// "Jump to Unread" is loading older messages to find the marker.
     jumping_to_unread: bool,
     /// Parsed message bodies by item id, with the source they were parsed
@@ -236,6 +239,7 @@ impl TimelineView {
             typing: Vec::new(),
             typing_dismissed: None,
             first_visible: 0,
+            hovered_row: None,
             jumping_to_unread: false,
             rich: Bodies::default(),
             permissions: RoomPermissions::default(),
@@ -954,6 +958,7 @@ impl TimelineView {
         self.items.clear();
         self.rich.clear();
         self.list.reset(0);
+        self.hovered_row = None;
         self.list.set_follow_mode(FollowMode::Tail);
         self.loaded = false;
         self.paginating = false;
@@ -1098,6 +1103,21 @@ impl TimelineView {
             .iter()
             .filter(|item| matches!(item.kind, ItemKind::Event(_)))
             .count()
+    }
+
+    /// Keeps [`Self::hovered_row`] up to date for row `ix`.
+    fn track_hover(
+        &self,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, hovered: &bool, _, cx| {
+            let next = model::hovered_row_after(this.hovered_row, ix, *hovered);
+            if next != this.hovered_row {
+                this.hovered_row = next;
+                cx.notify();
+            }
+        })
     }
 
     fn on_scroll(&mut self, event: &ListScrollEvent, window_active: bool, cx: &mut Context<Self>) {
@@ -1310,7 +1330,8 @@ impl TimelineView {
         }
 
         let sending = event.send_state == SendState::Sending;
-        let time = model::local_message_time_label(event.timestamp_ms);
+        let hovered = self.hovered_row == Some(ix);
+        let time = || model::local_message_time_label(event.timestamp_ms);
         let shape = model::row_layout(self.layout, group_start);
         let header_time = || {
             div()
@@ -1356,7 +1377,7 @@ impl TimelineView {
                     .group_hover(SharedString::from(format!("message-{ix}")), |style| {
                         style.visible()
                     })
-                    .child(time)
+                    .when(hovered, |column| column.child(time()))
             }
         } else if group_start {
             div().w(GUTTER).flex_none().pt(px(2.)).child(
@@ -1379,21 +1400,27 @@ impl TimelineView {
             // Follow-up messages show their time in the avatar column while
             // hovered: on one line and out of the layout, so the row is only
             // as tall as its text, as in the previous client.
-            div().w(GUTTER).flex_none().relative().child(
-                div()
-                    .absolute()
-                    .top(px(3.))
-                    .left(px(0.))
-                    .whitespace_nowrap()
-                    .text_size(px(font_size::CAPTION2))
-                    .line_height(px(16.))
-                    .text_color(theme.muted_foreground)
-                    .invisible()
-                    .group_hover(SharedString::from(format!("message-{ix}")), |style| {
-                        style.visible()
-                    })
-                    .child(time),
-            )
+            div()
+                .w(GUTTER)
+                .flex_none()
+                .relative()
+                .when(hovered, |gutter| {
+                    gutter.child(
+                        div()
+                            .absolute()
+                            .top(px(3.))
+                            .left(px(0.))
+                            .whitespace_nowrap()
+                            .text_size(px(font_size::CAPTION2))
+                            .line_height(px(16.))
+                            .text_color(theme.muted_foreground)
+                            .invisible()
+                            .group_hover(SharedString::from(format!("message-{ix}")), |style| {
+                                style.visible()
+                            })
+                            .child(time()),
+                    )
+                })
         };
 
         let header = shape.header_above.then(|| {
@@ -1594,7 +1621,8 @@ impl TimelineView {
                         .children(actions),
                 ),
             )
-            .when(available.any(), |row| {
+            .on_hover(self.track_hover(ix, cx))
+            .when(available.any() && hovered, |row| {
                 row.child(
                     div()
                         .absolute()
