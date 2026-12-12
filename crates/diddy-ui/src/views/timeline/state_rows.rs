@@ -292,19 +292,22 @@ impl TimelineView {
     }
 
     /// Three grey placeholder messages above the first row while older
-    /// history loads.
+    /// history loads, below the column's own `S600` at the top.
     pub(super) fn render_skeleton(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let bar = |width: f32| {
+        let fill = cx.theme().surface_variant;
+        let bar = move |width: f32| {
             div()
-                .h(px(12.))
+                .h(px(16.))
                 .w(px(width))
-                .rounded_full()
-                .bg(theme.muted_foreground.opacity(0.12))
+                .flex_none()
+                .rounded(px(4.))
+                .bg(fill)
         };
         v_flex()
             .w_full()
-            .children((0..3).map(|n| {
+            .pt(px(24.))
+            .children((0..rows::SKELETON_ROWS).map(|n| {
+                let widths = rows::skeleton_row(n);
                 h_flex()
                     .w_full()
                     .px(px(20.))
@@ -312,19 +315,27 @@ impl TimelineView {
                     .pb(px(4.))
                     .gap(px(12.))
                     .items_start()
-                    .child(
-                        div()
-                            .size(px(36.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(theme.muted_foreground.opacity(0.12)),
-                    )
+                    .child(div().size(px(36.)).flex_none().rounded_full().bg(fill))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .gap(px(8.))
-                            .pt(px(4.))
-                            .child(bar(110.))
-                            .child(bar(if n == 1 { 320. } else { 240. })),
+                            .pt(px(3.))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(bar(widths.name))
+                                    .child(bar(widths.time)),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap(px(8.))
+                                    .children(widths.message.map(bar)),
+                            ),
                     )
             }))
             .into_any_element()
@@ -347,11 +358,10 @@ impl TimelineView {
             .seed(seed.unwrap_or_default())
             .image(image)
             .tinted()
-            .size(px(64.));
-        let avatar = if is_direct {
-            avatar.person()
-        } else {
-            avatar.radius(px(16.))
+            .size(px(rows::intro::AVATAR));
+        let avatar = match rows::intro_avatar_radius(is_direct) {
+            Some(radius) => avatar.radius(px(radius)),
+            None => avatar,
         };
 
         let created = info
@@ -388,10 +398,10 @@ impl TimelineView {
         v_flex()
             .w_full()
             .gap(px(20.))
-            .pl(px(64.))
-            .pr(px(16.))
-            .pt(px(24.))
-            .pb(px(20.))
+            .pl(px(rows::intro::LEFT))
+            .pr(px(rows::intro::RIGHT))
+            .pt(px(rows::intro::TOP))
+            .pb(px(rows::intro::BOTTOM))
             .child(avatar)
             .child(
                 v_flex()
@@ -401,17 +411,25 @@ impl TimelineView {
                             .gap(px(4.))
                             .child(
                                 div()
-                                    .text_size(px(font_size::TITLE2))
+                                    .text_size(px(rows::intro::NAME_SIZE))
+                                    .line_height(px(rows::intro::NAME_LINE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
                                     .child(SharedString::from(name)),
                             )
-                            .child(div().text_size(px(14.)).text_color(theme.foreground).child(
-                                SharedString::from(rows::intro_topic(topic.as_deref()).to_owned()),
-                            ))
+                            .child(
+                                div()
+                                    .text_size(px(rows::intro::TOPIC_SIZE))
+                                    .line_height(px(rows::intro::TOPIC_LINE))
+                                    .text_color(theme.foreground)
+                                    .child(SharedString::from(
+                                        rows::intro_topic(topic.as_deref()).to_owned(),
+                                    )),
+                            )
                             .children(created.map(|line| {
                                 div()
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(px(rows::intro::CREATED_SIZE))
+                                    .line_height(px(rows::intro::CREATED_LINE))
                                     .text_color(theme.muted_foreground)
                                     .child(line)
                             })),

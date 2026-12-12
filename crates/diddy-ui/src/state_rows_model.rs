@@ -1,6 +1,7 @@
 //! Rules for state rows in the timeline: the icon of each kind, the bold
 //! ranges of a sentence, folding runs of room updates into one row ("4 joined
-//! · 2 invited") and the room intro's "Created by" line. Pure, so it can be
+//! · 2 invited"), the room intro's "Created by" line and sizes, and the
+//! placeholder rows while history loads. Pure, so it can be
 //! tested without a window.
 
 use std::ops::Range;
@@ -220,6 +221,64 @@ pub fn old_room_label(joined: bool) -> &'static str {
     }
 }
 
+/// Sizes of the room intro, from the previous client's `RoomIntro` and the
+/// timeline column around it (folds tokens at 16 px to the rem).
+pub mod intro {
+    /// Avatar `size="500"`: 3.625rem.
+    pub const AVATAR: f32 = 58.;
+    /// Its corner for a room: folds' default `radii="400"`, 0.5rem.
+    pub const ROOM_RADIUS: f32 = 8.;
+    /// Name: `H3`, 1.25rem on a 1.625rem line, weight 600.
+    pub const NAME_SIZE: f32 = 20.;
+    pub const NAME_LINE: f32 = 26.;
+    /// Topic: `T400`, 0.9375rem on a 1.375rem line.
+    pub const TOPIC_SIZE: f32 = 15.;
+    pub const TOPIC_LINE: f32 = 22.;
+    /// "Created by": `T200`, 0.75rem on a 1.125rem line.
+    pub const CREATED_SIZE: f32 = 12.;
+    pub const CREATED_LINE: f32 = 18.;
+    /// The column's own `S600` above the first row plus the intro's `S700`.
+    pub const TOP: f32 = 24. + 32.;
+    /// The intro's `S600` below it.
+    pub const BOTTOM: f32 = 24.;
+    /// Left inset of the modern layout: 64 px.
+    pub const LEFT: f32 = 64.;
+    /// `S400` on the right.
+    pub const RIGHT: f32 = 16.;
+}
+
+/// The corner of the intro's avatar: a direct chat shows a person, and people
+/// are round everywhere (`None`), a room a rounded square.
+pub fn intro_avatar_radius(is_direct: bool) -> Option<f32> {
+    (!is_direct).then_some(intro::ROOM_RADIUS)
+}
+
+/// How many grey placeholder messages stand above the first row while older
+/// history loads, as in the previous client's modern layout.
+pub const SKELETON_ROWS: usize = 3;
+
+/// Bar widths of one placeholder message: the name, the time at the right
+/// and the two bars of the message below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkeletonRow {
+    pub name: f32,
+    pub time: f32,
+    pub message: [f32; 2],
+}
+
+/// The widths of placeholder `n`. The previous client picks them at random
+/// between 40 and 100 px (name) and 80 and 200 px (each message bar); fixed
+/// values from those ranges keep the rows from jumping on every redraw.
+pub fn skeleton_row(n: usize) -> SkeletonRow {
+    const NAMES: [f32; 3] = [72., 96., 56.];
+    const MESSAGES: [[f32; 2]; 3] = [[184., 112.], [136., 200.], [168., 88.]];
+    SkeletonRow {
+        name: NAMES[n % NAMES.len()],
+        time: 50.,
+        message: MESSAGES[n % MESSAGES.len()],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +462,26 @@ mod tests {
             let line = created_by_line(creator, &time);
             assert_eq!(&line[created_by_name_range(creator)], format!("@{creator}"));
         }
+    }
+
+    #[test]
+    fn intro_avatar_is_round_only_for_direct_chats() {
+        assert_eq!(intro_avatar_radius(true), None);
+        assert_eq!(intro_avatar_radius(false), Some(8.));
+    }
+
+    #[test]
+    fn skeleton_rows_stay_in_the_ranges_of_the_previous_client() {
+        for n in 0..SKELETON_ROWS * 2 {
+            let row = skeleton_row(n);
+            assert!((40. ..=100.).contains(&row.name), "{row:?}");
+            assert_eq!(row.time, 50.);
+            for bar in row.message {
+                assert!((80. ..=200.).contains(&bar), "{row:?}");
+            }
+        }
+        assert_eq!(skeleton_row(0), skeleton_row(SKELETON_ROWS));
+        assert_ne!(skeleton_row(0), skeleton_row(1));
     }
 
     #[test]
