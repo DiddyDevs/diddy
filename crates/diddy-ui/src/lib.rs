@@ -14,6 +14,7 @@ mod call_volume_model;
 pub mod components;
 pub mod create_model;
 mod custom_theme_model;
+mod decor_picker_model;
 mod desktop;
 pub mod emoji;
 pub mod explore_model;

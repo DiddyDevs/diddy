@@ -2,6 +2,7 @@
 //! profile card shows and what saving the profile editor changes.
 
 use diddy_core::profile::{Gradient, MAX_LINKS, MAX_SHOWN_BADGES, NameStyle, safe_color};
+use diddy_core::profile_decor::Decorations;
 use diddy_core::profile_layout::{CardLayoutSettings, card_layout};
 use diddy_core::{
     AvatarUpdate, DiddyProfile, ImageUpload, Link, Presence, ProfileStatus, ProfileUpdate,
@@ -181,6 +182,8 @@ pub struct ProfileForm {
     pub banner: PictureEdit,
     pub header: HeaderForm,
     pub share_version: bool,
+    /// The chosen or imported nameplate, profile effect and frame.
+    pub decor: Decorations,
 }
 
 /// The name effects in the previous client's order and words.
@@ -333,6 +336,7 @@ impl ProfileForm {
             banner: PictureEdit::Keep,
             header: HeaderForm::from_profile(diddy),
             share_version: diddy.is_some_and(|p| p.client_version.is_some()),
+            decor: Decorations::from_profile(diddy),
         }
     }
 }
@@ -408,6 +412,9 @@ pub fn profile_update(
     if form.shown_badges != initial.shown_badges {
         diddy.shown_badges = form.shown_badges.clone();
     }
+    if form.decor != initial.decor {
+        form.decor.apply(&mut diddy);
+    }
     if form.layout != initial.layout {
         diddy.set_card_layout(&form.layout);
     }
@@ -476,6 +483,7 @@ pub fn preview_profile(stored: &UserProfile, form: &ProfileForm) -> UserProfile 
         .collect();
     diddy.shown_badges = form.shown_badges.clone();
     diddy.set_card_layout(&form.layout);
+    form.decor.apply(&mut diddy);
     if matches!(form.banner, PictureEdit::Remove) {
         diddy.set_banner(None);
     }
@@ -573,6 +581,7 @@ impl ProfileForm {
         self.shown_badges = profile.shown_badges.clone();
         self.style = StyleForm::from_diddy(Some(profile));
         self.layout = card_layout(Some(profile));
+        self.decor = Decorations::from_profile(Some(profile));
     }
 
     /// "Reset to default": no colour, name style, card layout, bio, pronouns,
@@ -591,6 +600,7 @@ impl ProfileForm {
             && self.shown_badges.is_empty()
             && self.style == StyleForm::default()
             && self.layout == CardLayoutSettings::default()
+            && self.decor == Decorations::default()
     }
 }
 
@@ -1301,5 +1311,69 @@ mod tests {
             update_of(&stored, &form).diddy.unwrap().client_version,
             None
         );
+    }
+
+    #[test]
+    fn a_chosen_decoration_is_saved_and_previewed_untouched_ones_stay() {
+        use diddy_core::profile_decor::Slot;
+        let mut stored = stored();
+        stored
+            .diddy
+            .as_mut()
+            .unwrap()
+            .extra
+            .insert("frame".into(), serde_json::json!({"preset": "gold"}));
+        let mut form = ProfileForm::from_profile(&stored);
+        assert_eq!(form.decor.selected(Slot::Frame), Some("gold"));
+        assert_eq!(form.decor.selected(Slot::Nameplate), None);
+
+        form.decor.select(Slot::Nameplate, Some("aurora"));
+        form.decor.select(Slot::Effect, Some("snow"));
+        let previewed = preview_profile(&stored, &form).diddy.unwrap();
+        assert_eq!(
+            previewed.extra["nameplate"],
+            serde_json::json!({"preset": "aurora"})
+        );
+        assert_eq!(
+            previewed.extra["effect"],
+            serde_json::json!({"preset": "snow"})
+        );
+
+        let saved = update_of(&stored, &form).diddy.unwrap();
+        assert_eq!(
+            saved.extra["nameplate"],
+            serde_json::json!({"preset": "aurora"})
+        );
+        // What was not touched is kept exactly as stored.
+        assert_eq!(saved.extra["frame"], serde_json::json!({"preset": "gold"}));
+
+        // "None" removes the key; the unsaved choice is only a preview.
+        form.decor.select(Slot::Frame, None);
+        let saved = update_of(&stored, &form).diddy.unwrap();
+        assert!(!saved.extra.contains_key("frame"));
+        assert_eq!(
+            stored.diddy.as_ref().unwrap().extra["frame"],
+            serde_json::json!({"preset": "gold"})
+        );
+    }
+
+    #[test]
+    fn an_imported_decoration_replaces_the_choice_and_reset_clears_it() {
+        use diddy_core::profile_decor::Slot;
+        let stored = stored();
+        let mut form = ProfileForm::from_profile(&stored);
+        form.decor.set_uploaded(
+            Slot::Nameplate,
+            serde_json::json!({"imageMxc": "mxc://example.org/plate"}),
+        );
+        assert_eq!(form.decor.selected(Slot::Nameplate), Some("custom"));
+        assert!(!form.is_default());
+        let saved = update_of(&stored, &form).diddy.unwrap();
+        assert_eq!(
+            saved.extra["nameplate"],
+            serde_json::json!({"imageMxc": "mxc://example.org/plate"})
+        );
+        form.reset_customisation();
+        assert_eq!(form.decor, Decorations::default());
     }
 }

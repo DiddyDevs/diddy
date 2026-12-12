@@ -9,11 +9,13 @@
 //! while something is unsaved. The rules are in `profile_editor_model`.
 
 mod badges;
+mod decor;
 
 use std::sync::Arc;
 
 use crate::theme::img;
 use diddy_core::profile::{MAX_LINKS, MAX_SHOWN_BADGES, OPTIONS_ROOM_NAME, TOPIC_TAG};
+use diddy_core::profile_decor::{Decorations, fit_card_width, profile_effect, profile_frame};
 use diddy_core::profile_layout::{
     BigBanner, CardLayout, CardLayoutSettings, CardModule, CardTheme, move_module, ordered_modules,
     set_module_shown,
@@ -48,6 +50,7 @@ use crate::profile_model::{
 };
 use crate::theme::{ActiveTheme as _, Theme};
 use crate::views::profile_card::{CardData, CardParts, card_body, card_surface, card_theme};
+use crate::views::profile_decor::{effect_overlay, framed, nameplate_backdrop, nameplate_of};
 use crate::views::styled_name::styled_name;
 
 /// Widest the page gets; it is centred in wider windows.
@@ -126,6 +129,14 @@ pub struct ProfileState {
     gradient_angle: Entity<TextInput>,
     avatar: Picture,
     banner: Picture,
+    /// The nameplate, effect and frame as edited.
+    decor: Decorations,
+    /// The decoration whose import is being uploaded.
+    importing: Option<diddy_core::profile_decor::Slot>,
+    /// When the preview opened, for the timing of an uploaded effect, and the
+    /// redraw its next change needs.
+    preview_opened: std::time::Instant,
+    effect_tick: Option<gpui::Task<()>>,
     room_name: Entity<TextInput>,
     /// The room that carries the card to others; `None` while unknown.
     data_room: Option<Option<SharedString>>,
@@ -200,6 +211,10 @@ impl ProfileState {
             gradient_angle: input("90", window, cx),
             avatar: Picture::Keep,
             banner: Picture::Keep,
+            decor: Decorations::default(),
+            importing: None,
+            preview_opened: std::time::Instant::now(),
+            effect_tick: None,
             room_name,
             data_room: None,
             creating: false,
@@ -218,6 +233,9 @@ impl ProfileState {
         self.notice = None;
         self.avatar = Picture::Keep;
         self.banner = Picture::Keep;
+        self.decor = Decorations::default();
+        self.importing = None;
+        self.preview_opened = std::time::Instant::now();
     }
 
     fn form(&self, cx: &App) -> ProfileForm {
@@ -245,6 +263,7 @@ impl ProfileState {
             },
             avatar: self.avatar.edit(),
             banner: self.banner.edit(),
+            decor: self.decor.clone(),
         }
     }
 
@@ -527,6 +546,7 @@ impl SettingsView {
         }
         self.profile.style = form.style;
         self.profile.layout = form.layout;
+        self.profile.decor = form.decor;
     }
 
     /// Drops a link row; an empty one follows if another link fits.
@@ -1848,7 +1868,7 @@ impl SettingsView {
                 }),
             )
         });
-        vec![
+        let mut cards = vec![
             panel(cx, compact)
                 .child(heading(
                     cx,
@@ -1871,7 +1891,9 @@ impl SettingsView {
                         ),
                 )
                 .into_any_element(),
-        ]
+        ];
+        cards.extend(self.decor_cards(compact, cx));
+        cards
     }
 
     /// The About tab: bio, links and the badges shown first.
@@ -2014,7 +2036,7 @@ impl SettingsView {
         stored: &UserProfile,
         compact: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, Option<f64>) {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let mut base = stored.clone();
@@ -2061,7 +2083,58 @@ impl SettingsView {
             cx.notify();
         });
         let switch = kit::segmented(cx, "profile-preview-target", &labels, selected, pick);
-        let width = if large { LARGE_CARD_WIDTH } else { CARD_WIDTH };
+        let diddy = preview.diddy.as_ref();
+        let frame = profile_frame(diddy);
+        let effect = profile_effect(diddy);
+        let mut width = if large { LARGE_CARD_WIDTH } else { CARD_WIDTH };
+        if let Some(frame) = &frame {
+            // The column minus the panel's and the stage's padding and borders.
+            let available = if self
+                .profile
+                .page_layout
+                .is_some_and(|mode| mode.two_columns)
+            {
+                PREVIEW_COLUMN - 2. * 25. - 2. * 13.
+            } else {
+                width
+            };
+            width = fit_card_width(width, available, frame.geometry());
+        }
+        let card_box = div()
+            .w_full()
+            .overflow_hidden()
+            .rounded_lg()
+            .map(|el| {
+                match preview
+                    .diddy
+                    .as_ref()
+                    .and_then(|d| d.card.as_ref())
+                    .and_then(|c| c.accent.as_deref())
+                    .and_then(parse_color)
+                {
+                    Some(accent) => el.border_2().border_color(accent),
+                    None => el.border_1().border_color(look.border),
+                }
+            })
+            .bg(surface)
+            .text_color(look.foreground)
+            .child(card);
+        let elapsed = self.profile.preview_opened.elapsed().as_secs_f64() * 1000.;
+        let overlay = effect
+            .as_ref()
+            .map(|effect| effect_overlay(effect, width, elapsed, cx));
+        let next_change = overlay.as_ref().and_then(|overlay| overlay.next_change_in);
+        let mut shown = div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .max_w_full()
+            .child(card_box)
+            .children(overlay.map(|overlay| overlay.element))
+            .into_any_element();
+        if let Some(frame) = &frame {
+            shown = framed(shown, frame, width, cx);
+        }
         let stage = h_flex()
             .w_full()
             .justify_center()
@@ -2070,29 +2143,40 @@ impl SettingsView {
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .child(
-                div()
-                    .w(px(width))
-                    .max_w_full()
-                    .overflow_hidden()
-                    .rounded_lg()
-                    .map(|el| {
-                        match preview
-                            .diddy
-                            .as_ref()
-                            .and_then(|d| d.card.as_ref())
-                            .and_then(|c| c.accent.as_deref())
-                            .and_then(parse_color)
-                        {
-                            Some(accent) => el.border_2().border_color(accent),
-                            None => el.border_1().border_color(look.border),
-                        }
-                    })
-                    .bg(surface)
-                    .text_color(look.foreground)
-                    .child(card),
-            );
-        panel(cx, compact)
+            .child(shown);
+        // How a row in the member list looks with the nameplate.
+        let plate = nameplate_of(Some(&preview), cx).map(|layers| {
+            let background = theme.background;
+            let row = h_flex()
+                .relative()
+                .w_full()
+                .h(px(44.))
+                .px(px(12.))
+                .gap(px(8.))
+                .items_center()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .bg(background)
+                .child(nameplate_backdrop(&layers, background, px(8.), cx))
+                .child(
+                    Avatar::new(name.clone())
+                        .seed(stored.user_id.clone())
+                        .image(stored.avatar_url.clone())
+                        .size(px(28.)),
+                )
+                .child(
+                    div()
+                        .text_size(fs(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(SharedString::from(name.clone())),
+                );
+            v_flex()
+                .w_full()
+                .gap(px(4.))
+                .child(kit::hint(cx, "In the member list and direct messages"))
+                .child(row)
+        });
+        let panel = panel(cx, compact)
             .child(heading_with(
                 cx,
                 Icon::Eye,
@@ -2101,7 +2185,21 @@ impl SettingsView {
                 Some(switch),
             ))
             .child(stage)
-            .into_any_element()
+            .children(plate)
+            .into_any_element();
+        (panel, next_change)
+    }
+
+    /// Redraws the preview in `ms`, when a layer of an uploaded effect comes
+    /// or goes.
+    fn schedule_preview_effect(&mut self, ms: Option<f64>, cx: &mut Context<Self>) {
+        self.profile.effect_tick = ms.map(|ms| {
+            let wait = std::time::Duration::from_secs_f64((ms + 1.).max(16.) / 1000.);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+        });
     }
 
     /// The tab strip, with a dot on the tabs that hold unsaved changes. On a
@@ -2327,7 +2425,9 @@ impl SettingsView {
         }
         editor.extend(self.tab_cards(&stored, compact, window, cx));
 
-        let mut preview = vec![self.preview_panel(&stored, compact, cx)];
+        let (preview_card, effect_change) = self.preview_panel(&stored, compact, cx);
+        self.schedule_preview_effect(effect_change, cx);
+        let mut preview = vec![preview_card];
         if let Some(Some(room)) = self.profile.data_room.clone() {
             preview.push(self.share_line(room, cx));
         }

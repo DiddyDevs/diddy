@@ -1,0 +1,123 @@
+//! The words of the nameplate, profile effect and profile frame pickers
+//! (Settings → Profile → Avatar), and what each one says about the current
+//! choice. Plain functions so the wording is tested; the cards are drawn in
+//! `views/settings/profile/decor.rs`.
+
+use diddy_core::profile_decor::{Decorations, Slot};
+
+/// What a picker says about itself.
+pub struct PickerCopy {
+    pub title: &'static str,
+    pub description: &'static str,
+    /// Under the "Import" button: what may be imported.
+    pub import_hint: &'static str,
+    /// What the own import is called ("your own nameplate").
+    pub own: &'static str,
+}
+
+pub fn picker_copy(slot: Slot) -> PickerCopy {
+    match slot {
+        Slot::Nameplate => PickerCopy {
+            title: "Nameplate",
+            description: "The background other people see behind your name in member lists and direct messages.",
+            import_hint: "Import a PNG, JPG, WebP or GIF picture, or a ZIP pack with a configuration file. Pictures up to 8 MB.",
+            own: "your own nameplate",
+        },
+        Slot::Effect => PickerCopy {
+            title: "Profile effect",
+            description: "An animated overlay on your profile card.",
+            import_hint: "Import a ZIP with konfiguration.json and its layers (up to 4), or one PNG, WebP or GIF laid over the whole card.",
+            own: "your own effect",
+        },
+        Slot::Frame => PickerCopy {
+            title: "Profile frame",
+            description: "A decorative frame around your profile card.",
+            import_hint: "Import a ZIP with konfiguration.json and its layers (Ebenen/), a ZIP with a top and a bottom picture, or one PNG or WebP laid over the whole card. Up to 4 layers.",
+            own: "your own frame",
+        },
+    }
+}
+
+/// The line that says what is chosen: the preset's name, "None", or that it
+/// is an import.
+pub fn choice_line(decor: &Decorations, slot: Slot) -> String {
+    let copy = picker_copy(slot);
+    match decor.selected(slot) {
+        None => format!("No {} chosen.", copy.title.to_lowercase()),
+        Some("custom") => format!("Using {}.", copy.own),
+        Some(id) => match slot.presets().into_iter().find(|(key, _)| *key == id) {
+            Some((_, label)) => format!("Using {label}."),
+            None => format!("Using {}.", copy.own),
+        },
+    }
+}
+
+/// Whether the picker can take the choice away: any choice, preset or import.
+pub fn can_clear(decor: &Decorations, slot: Slot) -> bool {
+    decor.selected(slot).is_some()
+}
+
+/// The error line for an import that failed.
+pub fn import_failure(slot: Slot, reason: &str) -> String {
+    format!(
+        "Could not import {}: {}",
+        picker_copy(slot).own,
+        reason.trim_end_matches('.')
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn every_slot_has_words_and_its_own_import_hint() {
+        for slot in Slot::ALL {
+            let copy = picker_copy(slot);
+            assert!(!copy.title.is_empty() && !copy.description.is_empty());
+            assert!(copy.import_hint.starts_with("Import"));
+        }
+        assert_ne!(
+            picker_copy(Slot::Effect).import_hint,
+            picker_copy(Slot::Frame).import_hint
+        );
+    }
+
+    #[test]
+    fn the_choice_line_names_presets_and_imports() {
+        let mut decor = Decorations::default();
+        assert_eq!(
+            choice_line(&decor, Slot::Effect),
+            "No profile effect chosen."
+        );
+        assert!(!can_clear(&decor, Slot::Effect));
+
+        decor.select(Slot::Effect, Some("snow"));
+        assert_eq!(choice_line(&decor, Slot::Effect), "Using Snow.");
+        decor.select(Slot::Frame, Some("gold"));
+        assert_eq!(choice_line(&decor, Slot::Frame), "Using Gold.");
+        assert!(can_clear(&decor, Slot::Frame));
+
+        decor.set_uploaded(
+            Slot::Nameplate,
+            json!({"imageMxc": "mxc://example.org/plate"}),
+        );
+        assert_eq!(
+            choice_line(&decor, Slot::Nameplate),
+            "Using your own nameplate."
+        );
+        // An unknown preset id never gets that far (`select` drops it).
+        decor.select(Slot::Nameplate, Some("nonsense"));
+        assert!(!can_clear(&decor, Slot::Nameplate));
+    }
+
+    #[test]
+    fn import_failures_say_what_failed_once() {
+        assert_eq!(
+            import_failure(Slot::Frame, "Too many entries in the ZIP."),
+            "Could not import your own frame: Too many entries in the ZIP"
+        );
+    }
+}
