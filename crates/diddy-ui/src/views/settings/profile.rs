@@ -2,11 +2,16 @@
 //! a preview drawn by the same code as the card others see. It saves only
 //! after the stored profile was read completely, so parts it cannot edit
 //! survive.
+//!
+//! The page is laid out like the previous client's: a tab strip and the
+//! tab's cards on the left, a preview column that stays in view on the
+//! right (above the editor on narrow pages), and a save bar at the bottom
+//! while something is unsaved. The rules are in `profile_editor_model`.
 
 use std::sync::Arc;
 
 use crate::theme::img;
-use diddy_core::profile::{MAX_BIO_CHARS, MAX_LINKS, OPTIONS_ROOM_NAME, TOPIC_TAG};
+use diddy_core::profile::{MAX_LINKS, MAX_SHOWN_BADGES, OPTIONS_ROOM_NAME, TOPIC_TAG};
 use diddy_core::profile_layout::{
     BigBanner, CardLayout, CardLayoutSettings, CardModule, CardTheme, move_module, ordered_modules,
     set_module_shown,
@@ -14,28 +19,37 @@ use diddy_core::profile_layout::{
 use diddy_core::{ImageUpload, UserProfile};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, FontWeight, Image, ImageSource, ObjectFit,
+    AnyElement, App, Context, ElementId, Entity, FontWeight, Hsla, Image, ImageSource, ObjectFit,
     PathPromptOptions, SharedString, Window, div, px,
 };
 
-use super::SettingsView;
 use super::kit::{self, Tone, button, disabled_button, fs};
+use super::{SHEET_INSET, SIDEBAR_WIDTH, SettingsView};
 use crate::components::{Avatar, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::images;
 use crate::name_style_model::resolve_name_style;
 use crate::onboarding_profile_model::NAME_FONTS;
+use crate::profile_card_model::{CARD_WIDTH, LARGE_CARD_WIDTH};
+use crate::profile_editor_model::{
+    COLUMN_GAP, ColourField, EditorLayout, EditorTab, PREVIEW_COLUMN, PreviewTarget, badge_summary,
+    bio_count, changed_tabs, colour_fields, link_removable, module_hint, modules_apply,
+    preview_target_for_layout_change, preview_target_for_tab, sticky_editor_layout, tab_rows,
+    unsaved_line,
+};
 use crate::profile_model::{
     COLOR_PRESETS, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS, PROFILE_FILE_NAME, PictureEdit,
     ProfileForm, StyleForm, export_profile, import_profile, name_color, parse_color,
     preview_profile, profile_update, toggle_badge,
 };
 use crate::theme::{ActiveTheme as _, Theme};
-use crate::views::profile_card::{CardData, CardParts, card_body};
+use crate::views::profile_card::{CardData, CardParts, card_body, card_surface, card_theme};
 use crate::views::styled_name::styled_name;
 
-/// The tabs of the editor.
-const TABS: [&str; 5] = ["Identity", "Card", "Avatar", "About", "Layout"];
+/// Widest the page gets; it is centred in wider windows.
+const PAGE_MAX_WIDTH: f32 = 1240.;
+/// Room the save bar takes at the bottom of the page.
+const SAVE_BAR_ROOM: f32 = 80.;
 
 /// A picture the user chose, not uploaded yet.
 struct Picked {
@@ -75,7 +89,11 @@ enum Slot {
 }
 
 pub struct ProfileState {
-    tab: usize,
+    tab: EditorTab,
+    /// What the preview column draws.
+    preview: PreviewTarget,
+    /// The page layout last shown; `None` before the first frame.
+    page_layout: Option<EditorLayout>,
     /// `None` while loading.
     stored: Option<Result<Box<UserProfile>, SharedString>>,
     name: Entity<TextInput>,
@@ -141,7 +159,9 @@ impl ProfileState {
             input.set_value(OPTIONS_ROOM_NAME, window, cx)
         });
         Self {
-            tab: 0,
+            tab: EditorTab::Identity,
+            preview: PreviewTarget::Card,
+            page_layout: None,
             stored: None,
             name: input("Display name", window, cx),
             color: input("Automatic, or #rrggbb", window, cx),
@@ -208,11 +228,14 @@ impl ProfileState {
     }
 }
 
-fn panel(cx: &App) -> gpui::Div {
+/// A section card of the editor (`SettingsCard`): 24 px padding, 16 px on a
+/// compact page.
+fn panel(cx: &App, compact: bool) -> gpui::Div {
     let theme = cx.theme();
     v_flex()
         .w_full()
-        .p(px(24.))
+        .min_w_0()
+        .p(px(if compact { 16. } else { 24. }))
         .gap(px(16.))
         .rounded(px(18.))
         .border_1()
@@ -221,8 +244,21 @@ fn panel(cx: &App) -> gpui::Div {
 }
 
 fn heading(cx: &App, glyph: Icon, title: &str, description: &str) -> AnyElement {
+    heading_with(cx, glyph, title, description, None)
+}
+
+/// A section card's header: icon tile, title and description, and a control
+/// on the right.
+fn heading_with(
+    cx: &App,
+    glyph: Icon,
+    title: &str,
+    description: &str,
+    action: Option<AnyElement>,
+) -> AnyElement {
     let theme = cx.theme();
     h_flex()
+        .w_full()
         .gap(px(12.))
         .items_start()
         .child(
@@ -237,8 +273,13 @@ fn heading(cx: &App, glyph: Icon, title: &str, description: &str) -> AnyElement 
                 .child(icon(glyph, px(18.))),
         )
         .child(
+            // `min_w_0` lets the title and description wrap inside the
+            // card instead of running past its right edge.
             v_flex()
                 .flex_1()
+                .min_w_0()
+                .min_h(px(36.))
+                .justify_center()
                 .child(
                     div()
                         .text_size(fs(15.))
@@ -254,19 +295,80 @@ fn heading(cx: &App, glyph: Icon, title: &str, description: &str) -> AnyElement 
                         .child(description.to_owned()),
                 ),
         )
+        .children(action.map(|action| {
+            h_flex()
+                .flex_none()
+                .min_h(px(36.))
+                .items_center()
+                .child(action)
+        }))
         .into_any_element()
 }
 
-fn labelled(cx: &App, label: &'static str, child: AnyElement) -> AnyElement {
-    v_flex()
-        .gap(px(4.))
+/// One field of a card (`Field`): the label, and a hint under it, on the
+/// left of the control; above it on a compact page.
+fn field_row(
+    cx: &App,
+    label: &'static str,
+    hint: Option<&'static str>,
+    control: AnyElement,
+    compact: bool,
+) -> AnyElement {
+    let theme = cx.theme();
+    let label = v_flex()
+        .min_w_0()
+        .gap(px(2.))
         .child(
             div()
-                .text_size(fs(12.))
-                .text_color(cx.theme().muted_foreground)
+                .text_size(fs(13.))
+                .line_height(fs(18.))
+                .font_weight(FontWeight::MEDIUM)
                 .child(label),
         )
-        .child(child)
+        .children(hint.map(|hint| {
+            div()
+                .text_size(fs(12.))
+                .line_height(fs(16.))
+                .text_color(theme.muted_foreground)
+                .child(hint)
+        }));
+    if compact {
+        v_flex().w_full().gap(px(8.)).child(label).child(control)
+    } else {
+        h_flex()
+            .w_full()
+            .min_h(px(36.))
+            .gap(px(16.))
+            .child(label.w(px(136.)).flex_none())
+            .child(div().flex_1().min_w_0().child(control))
+    }
+    .into_any_element()
+}
+
+/// A hex colour field with a dot of the colour typed, or of `fallback`
+/// while it is empty or not a colour.
+fn colour_input(cx: &App, input: Entity<TextInput>, fallback: Option<Hsla>) -> AnyElement {
+    let theme = cx.theme();
+    let typed = parse_color(input.read(cx).value());
+    h_flex()
+        .w_full()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(24.))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .bg(typed.or(fallback).unwrap_or(theme.secondary)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(240.))
+                .child(kit::field(cx, input)),
+        )
         .into_any_element()
 }
 
@@ -365,6 +467,17 @@ impl SettingsView {
         }
         self.profile.style = form.style;
         self.profile.layout = form.layout;
+    }
+
+    /// Drops a link row; an empty one follows if another link fits.
+    fn remove_link_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.profile.links.len() {
+            self.profile.links.remove(index);
+        }
+        self.profile.error = None;
+        self.profile.notice = None;
+        self.add_link_row(window, cx);
+        cx.notify();
     }
 
     /// Keeps one empty row under the links, as long as another one fits.
@@ -529,8 +642,10 @@ impl SettingsView {
                         form.apply_import(&imported);
                         this.fill_fields(form, window, cx);
                         this.add_link_row(window, cx);
-                        this.profile.notice =
-                            Some("Imported. Check the preview, then press Save to keep it.".into());
+                        this.profile.notice = Some(
+                            "Imported. Check the preview, then press Save changes to keep it."
+                                .into(),
+                        );
                     }
                     Err(message) => this.profile.error = Some(message.into()),
                 }
@@ -637,7 +752,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The buttons of the page header.
+    /// The buttons of the page header; Save and Discard are on the save bar.
     pub(super) fn profile_header(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut buttons = Vec::new();
         if matches!(self.profile.stored, Some(Ok(_))) {
@@ -684,104 +799,113 @@ impl SettingsView {
                 Self::reset_profile,
             ));
         }
-        if !self.profile.is_dirty(cx) && !self.profile.saving {
-            buttons.push(
-                disabled_button(cx, "profile-save", "Save", Tone::Primary).into_any_element(),
-            );
-            return buttons;
-        }
-        buttons.push(
-            button(
-                cx,
-                "profile-discard",
-                "Discard",
-                Tone::Quiet,
-                cx.listener(|this, _, window, cx| this.discard_profile(window, cx)),
-            )
-            .into_any_element(),
-        );
-        buttons.push(if self.profile.saving {
-            disabled_button(cx, "profile-save", "Saving…", Tone::Primary).into_any_element()
-        } else {
-            button(
-                cx,
-                "profile-save",
-                "Save",
-                Tone::Primary,
-                cx.listener(|this, _, window, cx| this.save_profile(window, cx)),
-            )
-            .into_any_element()
-        });
         buttons
     }
 
-    fn share_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let share = panel(cx).child(heading(
-            cx,
-            Icon::Server,
-            "Share your profile with others",
-            "Your profile is saved on your account and shows on all your devices. To show it to other people, Diddy needs a hidden room on your server that they are in.",
-        ));
-        match &self.profile.data_room {
-            None => share.child(Spinner::new().size(px(16.))).into_any_element(),
-            Some(Some(room)) => share
-                .child(div().text_size(fs(13.)).child(format!(
-                    "People in “{room}” see your profile card, name colour and badges."
-                )))
-                .child(kit::hint(
-                    cx,
-                    "Diddy keeps this room out of the room list; Developer Tools show it, for example to invite people.",
-                ))
-                .into_any_element(),
-            Some(None) => {
-                let create = if self.profile.creating {
-                    disabled_button(cx, "profile-create-room", "Creating…", Tone::Primary)
-                        .into_any_element()
-                } else {
-                    button(
-                        cx,
-                        "profile-create-room",
-                        "Create Diddy Options room",
-                        Tone::Primary,
-                        cx.listener(|this, _, window, cx| this.create_data_room(window, cx)),
-                    )
-                    .into_any_element()
-                };
-                share
+    /// The card that sets up sharing, while there is no room for profile
+    /// cards yet.
+    fn share_setup(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let create = if self.profile.creating {
+            disabled_button(cx, "profile-create-room", "Creating…", Tone::Primary)
+                .into_any_element()
+        } else {
+            button(
+                cx,
+                "profile-create-room",
+                "Create Diddy Options room",
+                Tone::Primary,
+                cx.listener(|this, _, window, cx| this.create_data_room(window, cx)),
+            )
+            .into_any_element()
+        };
+        panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Server,
+                "Share your profile with others",
+                "Your profile is saved on your account and shows on all your devices. To show it to other people, Diddy needs a hidden room on your server that they are in.",
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(16.))
+                    .when(compact, |el| el.flex_col().items_start().gap(px(8.)))
                     .child(
-                        h_flex()
-                            .gap(px(16.))
-                            .child(div().w(px(150.)).text_size(fs(13.)).child("Room name"))
-                            .child(
-                                div()
-                                    .w(px(380.))
-                                    .child(kit::field(cx, self.profile.room_name.clone())),
-                            ),
+                        div()
+                            .w(px(150.))
+                            .flex_none()
+                            .text_size(fs(13.))
+                            .child("Room name"),
                     )
-                    .child(div().child(create))
-                    .child(kit::hint(
-                        cx,
-                        format!(
-                            "Then invite the others (turn on Developer Tools to see the room). Already have one? Diddy uses every room named {OPTIONS_ROOM_NAME} or with {TOPIC_TAG} in its topic."
-                        ),
-                    ))
-                    .into_any_element()
-            }
-        }
+                    // Up to 380 px, narrower when the card is.
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(380.))
+                            .child(kit::field(cx, self.profile.room_name.clone())),
+                    ),
+            )
+            .child(div().child(create))
+            .child(kit::hint(
+                cx,
+                format!(
+                    "Then invite the others (turn on Developer Tools to see the room). Already have one? Diddy uses every room named {OPTIONS_ROOM_NAME} or with {TOPIC_TAG} in its topic."
+                ),
+            ))
+            .into_any_element()
     }
 
-    fn tab_body(
+    /// Who sees the card, under the preview once the room exists.
+    fn share_line(&self, room: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(10.))
+            .px(px(4.))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(1.))
+                    .child(icon(Icon::Server, px(16.)).color(theme.muted_foreground)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(div().text_size(fs(12.)).line_height(fs(16.)).child(format!(
+                        "People in “{room}” see your profile card, name colour and badges."
+                    )))
+                    .child(
+                        div()
+                            .text_size(fs(12.))
+                            .line_height(fs(16.))
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                "Diddy keeps this room out of the room list; Developer Tools show it, for example to invite people.",
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The cards of the open tab.
+    fn tab_cards(
         &self,
         stored: &UserProfile,
+        compact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         match self.profile.tab {
-            0 => self.identity_tab(stored, window, cx),
-            1 => self.card_tab(stored, cx),
-            2 => self.avatar_tab(stored, cx),
-            3 => self.about_tab(stored, cx),
-            _ => self.layout_tab(cx),
+            EditorTab::Identity => self.identity_cards(stored, compact, window, cx),
+            EditorTab::Card => self.card_cards(stored, compact, cx),
+            EditorTab::Avatar => self.avatar_cards(stored, compact, cx),
+            EditorTab::About => self.about_cards(stored, compact, cx),
+            EditorTab::Layout => self.layout_cards(compact, cx),
         }
     }
 
@@ -791,15 +915,20 @@ impl SettingsView {
         change: impl FnOnce(&CardLayoutSettings) -> CardLayoutSettings,
         cx: &mut Context<Self>,
     ) {
-        self.profile.layout = change(&self.profile.layout);
+        let next = change(&self.profile.layout);
+        if let Some(target) = preview_target_for_layout_change(&self.profile.layout, &next) {
+            self.profile.preview = target;
+        }
+        self.profile.layout = next;
         self.profile.error = None;
         self.profile.notice = None;
         cx.notify();
     }
 
     /// The Layout tab, as the previous client's `LayoutEditor`: the four
-    /// layouts, the card's look, the big profile and the modules.
-    fn layout_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// layouts, the card's look, the big profile and the modules, each in
+    /// its own card.
+    fn layout_cards(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let settings = self.profile.layout.clone();
         let view = cx.weak_entity();
@@ -815,53 +944,75 @@ impl SettingsView {
                     .ok();
                 }
             };
+        // Calls `change` on the editor's settings when a switch flips.
+        let flip =
+            |view: &gpui::WeakEntity<SettingsView>,
+             change: fn(&CardLayoutSettings, bool) -> CardLayoutSettings| {
+                let view = view.clone();
+                move |on: bool, _: &mut Window, cx: &mut App| {
+                    view.update(cx, |this, cx| {
+                        this.edit_layout(|settings| change(settings, on), cx)
+                    })
+                    .ok();
+                }
+            };
 
-        let tiles =
-            h_flex()
-                .flex_wrap()
-                .gap(px(8.))
-                .children(CardLayout::ALL.iter().enumerate().map(|(index, layout)| {
-                    let (label, text) = layout_info(*layout);
-                    let selected = settings.layout == *layout;
-                    div()
-                        .id(ElementId::named_usize("card-layout", index))
-                        .w(px(160.))
-                        .p(px(12.))
-                        .gap(px(4.))
-                        .flex()
-                        .flex_col()
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(if selected {
-                            theme.primary
-                        } else {
-                            theme.border
-                        })
-                        .when(selected, |el| el.bg(theme.primary_container))
-                        .cursor_pointer()
-                        .hover(|el| el.bg(theme.ghost_hover))
-                        .child(
-                            div()
-                                .text_size(fs(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(label),
+        let tiles = h_flex().w_full().flex_wrap().gap(px(8.)).children(
+            CardLayout::ALL.iter().enumerate().map(|(index, layout)| {
+                let (label, text) = layout_info(*layout);
+                let selected = settings.layout == *layout;
+                div()
+                    .id(ElementId::named_usize("card-layout", index))
+                    .flex_1()
+                    .min_w(px(140.))
+                    .p(px(12.))
+                    .gap(px(4.))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if selected {
+                        theme.primary
+                    } else {
+                        theme.border
+                    })
+                    .when(selected, |el| el.bg(theme.primary_container))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.ghost_hover))
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .text_size(fs(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label)
+                            .when(selected, |el| el.child(icon(Icon::Check, px(14.)))),
+                    )
+                    .child(
+                        div()
+                            .text_size(fs(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(text),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_layout(
+                            |settings| CardLayoutSettings {
+                                layout: CardLayout::ALL[index],
+                                ..settings.clone()
+                            },
+                            cx,
                         )
-                        .child(
-                            div()
-                                .text_size(fs(12.))
-                                .text_color(theme.muted_foreground)
-                                .child(text),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.edit_layout(
-                                |settings| CardLayoutSettings {
-                                    layout: CardLayout::ALL[index],
-                                    ..settings.clone()
-                                },
-                                cx,
-                            )
-                        }))
-                }));
+                    }))
+            }),
+        );
+        let layout_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Category,
+                "Card layout",
+                "How your card shows when someone clicks your name.",
+            ))
+            .child(tiles)
+            .into_any_element();
 
         let theme_ix = match settings.theme {
             CardTheme::Auto => 0,
@@ -878,50 +1029,53 @@ impl SettingsView {
                 ..settings.clone()
             }),
         );
-        let glass = kit::switch_row(
+        let glass = kit::switch(
             cx,
             "card-glass",
-            "Glass effect",
-            Some("Translucent card with blur, in clients that can blur"),
             settings.glass,
-            {
-                let view = view.clone();
-                move |on, _, cx| {
-                    view.update(cx, |this, cx| {
-                        this.edit_layout(
-                            |settings| CardLayoutSettings {
-                                glass: on,
-                                ..settings.clone()
-                            },
-                            cx,
-                        )
-                    })
-                    .ok();
-                }
-            },
+            flip(&view, |settings, on| CardLayoutSettings {
+                glass: on,
+                ..settings.clone()
+            }),
         );
-        let calm = kit::switch_row(
+        let calm = kit::switch(
             cx,
             "card-calm",
-            "Calm card",
-            Some("No hover animations"),
             settings.calm,
-            {
-                let view = view.clone();
-                move |on, _, cx| {
-                    view.update(cx, |this, cx| {
-                        this.edit_layout(
-                            |settings| CardLayoutSettings {
-                                calm: on,
-                                ..settings.clone()
-                            },
-                            cx,
-                        )
-                    })
-                    .ok();
-                }
-            },
+            flip(&view, |settings, on| CardLayoutSettings {
+                calm: on,
+                ..settings.clone()
+            }),
         );
+        let look_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Sun,
+                "Look",
+                "Colours and motion of your card, for everyone who opens it.",
+            ))
+            .child(field_row(
+                cx,
+                "Card theme",
+                Some("Keep your card light or dark in every app theme."),
+                card_theme,
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                "Glass effect",
+                Some("Translucent card with blur, in clients that can blur."),
+                glass,
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                "Calm card",
+                Some("No hover animations."),
+                calm,
+                compact,
+            ))
+            .into_any_element();
 
         let big_layout = kit::segmented(
             cx,
@@ -961,7 +1115,19 @@ impl SettingsView {
                 next
             }),
         );
+        let big_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Fullscreen,
+                "Big profile",
+                "The large window that opens from the picture on your card.",
+            ))
+            .child(field_row(cx, "Layout", None, big_layout, compact))
+            .child(field_row(cx, "Banner", None, big_banner, compact))
+            .child(field_row(cx, "Picture", None, big_avatar, compact))
+            .into_any_element();
 
+        let apply = modules_apply(settings.layout);
         let modules = ordered_modules(&settings, settings.layout);
         let count = modules.len();
         let rows: Vec<AnyElement> = modules
@@ -1001,7 +1167,9 @@ impl SettingsView {
                 h_flex()
                     .w_full()
                     .gap(px(8.))
-                    .py(px(4.))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .when(index > 0, |el| el.border_t_1().border_color(theme.border))
                     .child(
                         div()
                             .flex_1()
@@ -1022,43 +1190,240 @@ impl SettingsView {
                     .into_any_element()
             })
             .collect();
-        let module_hint = match settings.layout {
-            CardLayout::Compact => {
-                Some("The compact layout only shows the bio. Pick another layout for more modules.")
-            }
-            CardLayout::Tabs => Some(
-                "In the tab layout the modules are grouped into tabs; the order applies inside a tab.",
-            ),
-            _ => None,
-        };
-
-        v_flex()
-            .gap(px(16.))
-            .child(tiles)
-            .child(labelled(cx, "Card theme", card_theme))
-            .child(glass)
-            .child(calm)
-            .child(labelled(cx, "Big profile layout", big_layout))
-            .child(labelled(cx, "Big profile banner", big_banner))
-            .child(labelled(cx, "Big profile picture", big_avatar))
-            .child(labelled(
+        let modules_card = panel(cx, compact)
+            .child(heading(
                 cx,
+                Icon::OrderList,
                 "Modules",
-                v_flex().children(rows).into_any_element(),
+                "What your card shows below the bio, and in which order.",
             ))
-            .children(module_hint.map(|hint| kit::hint(cx, hint)))
-            .into_any_element()
+            .child(
+                v_flex()
+                    .w_full()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .when(!apply, |el| el.opacity(0.55))
+                    .children(rows),
+            )
+            .children(module_hint(settings.layout).map(|hint| kit::hint(cx, hint)))
+            .into_any_element();
+
+        vec![layout_card, look_card, big_card, modules_card]
     }
 
-    fn identity_tab(
+    /// The Identity tab: the name as others see it, its style and its
+    /// colour, each in its own card.
+    fn identity_cards(
         &self,
         stored: &UserProfile,
+        compact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let preview = preview_profile(stored, &self.profile.form(cx));
+
+        // The name as others see it, in both modes.
+        let sample = |theme: Theme, label: &'static str| {
+            let style = resolve_name_style(
+                preview.diddy.as_ref().and_then(|d| d.name_style.as_ref()),
+                &theme,
+            );
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h(px(96.))
+                .px(px(12.))
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .bg(theme.background)
+                .text_color(theme.foreground)
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(fs(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(styled_name(
+                            preview.name().to_owned(),
+                            &style,
+                            Some(name_color(&stored.user_id, Some(&preview), &theme)),
+                        )),
+                )
+                .child(div().text_size(fs(12.)).opacity(0.7).child(label))
+        };
+        let samples = h_flex()
+            .w_full()
+            .overflow_hidden()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.border)
+            .child(sample(Theme::light(None), "Light"))
+            .child(sample(Theme::dark(None), "Dark"))
+            .into_any_element();
+        let name_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Eye,
+                "Display name",
+                "How your name looks to others, in light and dark.",
+            ))
+            .child(samples)
+            .child(field_row(
+                cx,
+                "Display name",
+                None,
+                kit::field(cx, self.profile.name.clone()),
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                "Pronouns",
+                Some("Shown next to your name on the card."),
+                kit::field(cx, self.profile.pronouns.clone()),
+                compact,
+            ))
+            .into_any_element();
+
+        // Name style: font, effect, bold, italic.
+        let style = self.profile.style.clone();
+        let fonts: Vec<SharedString> = NAME_FONTS
+            .iter()
+            .map(|(_, label)| (*label).into())
+            .collect();
+        let font_ix = NAME_FONTS
+            .iter()
+            .position(|(id, _)| *id == style.font)
+            .unwrap_or(0);
+        let pick_font = Self::index_handler(cx, |this, index, cx| {
+            this.profile.style.font = NAME_FONTS[index].0.to_owned();
+            this.profile.error = None;
+            cx.notify();
+        });
+        let font = kit::select(cx, window, "name-font", &fonts, font_ix, pick_font);
+        let effect_labels: Vec<&str> = NAME_EFFECTS.iter().map(|(_, label)| *label).collect();
+        let effect_ix = NAME_EFFECTS
+            .iter()
+            .position(|(id, _)| *id == style.effect)
+            .unwrap_or(0);
+        let pick_effect = Self::index_handler(cx, |this, index, cx| {
+            this.profile.style.effect = NAME_EFFECTS[index].0.to_owned();
+            this.profile.error = None;
+            cx.notify();
+        });
+        let effects = kit::segmented(cx, "name-effect", &effect_labels, effect_ix, pick_effect);
+        let toggle = |cx: &mut Context<Self>, id: &'static str, on: bool, bold: bool| {
+            let view = cx.weak_entity();
+            kit::switch(cx, id, on, move |value, _, cx| {
+                view.update(cx, |this, cx| {
+                    if bold {
+                        this.profile.style.bold = value;
+                    } else {
+                        this.profile.style.italic = value;
+                    }
+                    this.profile.error = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        };
+        let bold = toggle(cx, "name-bold", style.bold, true);
+        let italic = toggle(cx, "name-italic", style.italic, false);
+        let style_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Alphabet,
+                "Name style",
+                "Font, effect and weight of your name.",
+            ))
+            .child(field_row(cx, "Font", None, font, compact))
+            .child(field_row(
+                cx,
+                "Effect",
+                None,
+                div().max_w_full().child(effects).into_any_element(),
+                compact,
+            ))
+            .child(field_row(cx, "Bold", None, bold, compact))
+            .child(field_row(cx, "Italic", None, italic, compact))
+            .into_any_element();
+
+        // Name colour: a solid colour or a gradient.
+        let pick_fill = {
+            let view = cx.weak_entity();
+            move |index: usize, window: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.set_gradient(index == 1, window, cx))
+                    .ok();
+            }
+        };
+        let fill = kit::segmented(
+            cx,
+            "name-fill",
+            &["Solid", "Gradient"],
+            usize::from(style.gradient),
+            pick_fill,
+        );
+        let mut colour_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Bulb,
+                "Name colour",
+                "A solid colour or a gradient. Colours are adjusted to stay readable.",
+            ))
+            .child(field_row(cx, "Fill", None, fill, compact));
+        for field in colour_fields(style.gradient) {
+            colour_card = colour_card.child(match field {
+                ColourField::Presets => {
+                    field_row(cx, "Colour", None, self.colour_presets(cx), compact)
+                }
+                ColourField::Custom => field_row(
+                    cx,
+                    "Custom",
+                    Some("Hex, like #e5517c. Empty for automatic."),
+                    colour_input(
+                        cx,
+                        self.profile.color.clone(),
+                        Some(name_color(&stored.user_id, None, &theme)),
+                    ),
+                    compact,
+                ),
+                ColourField::GradientStart => field_row(
+                    cx,
+                    "Gradient start",
+                    None,
+                    colour_input(cx, self.profile.gradient_from.clone(), None),
+                    compact,
+                ),
+                ColourField::GradientEnd => field_row(
+                    cx,
+                    "Gradient end",
+                    None,
+                    colour_input(cx, self.profile.gradient_to.clone(), None),
+                    compact,
+                ),
+                ColourField::Angle => field_row(
+                    cx,
+                    "Angle",
+                    Some("Degrees: 0 runs upwards, 90 to the right."),
+                    div()
+                        .w(px(120.))
+                        .child(kit::field(cx, self.profile.gradient_angle.clone()))
+                        .into_any_element(),
+                    compact,
+                ),
+            });
+        }
+
+        vec![name_card, style_card, colour_card.into_any_element()]
+    }
+
+    /// The preset swatches and "Automatic"; the chosen one has a ring.
+    fn colour_presets(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let chosen = self.profile.color.read(cx).value().trim().to_owned();
-        let preview = preview_profile(stored, &self.profile.form(cx));
         let swatches: Vec<_> = COLOR_PRESETS
             .iter()
             .enumerate()
@@ -1066,7 +1431,7 @@ impl SettingsView {
                 let selected = chosen.eq_ignore_ascii_case(preset);
                 div()
                     .id(ElementId::named_usize("color-preset", ix))
-                    .size(px(22.))
+                    .size(px(24.))
                     .rounded_full()
                     .cursor_pointer()
                     .border_2()
@@ -1085,193 +1450,19 @@ impl SettingsView {
             cx,
             "color-auto",
             "Automatic",
-            Tone::Quiet,
+            if chosen.is_empty() {
+                Tone::Secondary
+            } else {
+                Tone::Quiet
+            },
             cx.listener(|this, _, window, cx| this.set_name_color("", window, cx)),
         );
-        // The name as others see it, in both modes.
-        let sample = |theme: Theme, label: &'static str| {
-            let style = resolve_name_style(
-                preview.diddy.as_ref().and_then(|d| d.name_style.as_ref()),
-                &theme,
-            );
-            v_flex()
-                .flex_1()
-                .h(px(96.))
-                .items_center()
-                .justify_center()
-                .gap(px(4.))
-                .bg(theme.background)
-                .text_color(theme.foreground)
-                .child(
-                    div()
-                        .max_w_full()
-                        .text_size(fs(22.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(styled_name(
-                            preview.name().to_owned(),
-                            &style,
-                            Some(name_color(&stored.user_id, Some(&preview), &theme)),
-                        )),
-                )
-                .child(div().text_size(fs(12.)).opacity(0.7).child(label))
-        };
-        let samples = h_flex()
-            .w_full()
-            .overflow_hidden()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme.border)
-            .child(sample(Theme::light(None), "Light"))
-            .child(sample(Theme::dark(None), "Dark"));
-
-        // Name style: font, effect, bold, italic.
-        let style = self.profile.style.clone();
-        let fonts: Vec<SharedString> = NAME_FONTS
-            .iter()
-            .map(|(_, label)| (*label).into())
-            .collect();
-        let font_ix = NAME_FONTS
-            .iter()
-            .position(|(id, _)| *id == style.font)
-            .unwrap_or(0);
-        let view = cx.weak_entity();
-        let font = kit::select(
-            cx,
-            window,
-            "name-font",
-            &fonts,
-            font_ix,
-            move |index, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.profile.style.font = NAME_FONTS[index].0.to_owned();
-                    cx.notify();
-                })
-                .ok();
-            },
-        );
-        let effect_labels: Vec<&str> = NAME_EFFECTS.iter().map(|(_, label)| *label).collect();
-        let effect_ix = NAME_EFFECTS
-            .iter()
-            .position(|(id, _)| *id == style.effect)
-            .unwrap_or(0);
-        let effects = kit::segmented(cx, "name-effect", &effect_labels, effect_ix, {
-            let view = cx.weak_entity();
-            move |index, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.profile.style.effect = NAME_EFFECTS[index].0.to_owned();
-                    cx.notify();
-                })
-                .ok();
-            }
-        });
-        let toggle = |cx: &mut Context<Self>, id: &'static str, on: bool, bold: bool| {
-            let view = cx.weak_entity();
-            kit::switch(cx, id, on, move |value, _, cx| {
-                view.update(cx, |this, cx| {
-                    if bold {
-                        this.profile.style.bold = value;
-                    } else {
-                        this.profile.style.italic = value;
-                    }
-                    cx.notify();
-                })
-                .ok();
-            })
-        };
-        let bold = toggle(cx, "name-bold", style.bold, true);
-        let italic = toggle(cx, "name-italic", style.italic, false);
-        let style_card = v_flex()
-            .gap(px(12.))
-            .child(labelled(cx, "Font", font))
-            .child(labelled(cx, "Effect", effects))
-            .child(labelled(cx, "Bold", bold))
-            .child(labelled(cx, "Italic", italic))
-            .into_any_element();
-
-        // Name colour: a solid colour or a gradient.
-        let fill = kit::segmented(
-            cx,
-            "name-fill",
-            &["Solid", "Gradient"],
-            usize::from(style.gradient),
-            {
-                let view = cx.weak_entity();
-                move |index, window, cx| {
-                    view.update(cx, |this, cx| {
-                        this.set_gradient(index == 1, window, cx);
-                    })
-                    .ok();
-                }
-            },
-        );
-        let fill_controls = if style.gradient {
-            let swatch = |value: String| {
-                div()
-                    .flex_none()
-                    .size(px(24.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(parse_color(&value).unwrap_or(theme.secondary))
-            };
-            let from = self.profile.gradient_from.read(cx).value().to_owned();
-            let to = self.profile.gradient_to.read(cx).value().to_owned();
-            v_flex()
-                .gap(px(12.))
-                .child(labelled(
-                    cx,
-                    "Gradient start",
-                    h_flex()
-                        .gap(px(8.))
-                        .child(swatch(from))
-                        .child(kit::field(cx, self.profile.gradient_from.clone()))
-                        .into_any_element(),
-                ))
-                .child(labelled(
-                    cx,
-                    "Gradient end",
-                    h_flex()
-                        .gap(px(8.))
-                        .child(swatch(to))
-                        .child(kit::field(cx, self.profile.gradient_to.clone()))
-                        .into_any_element(),
-                ))
-                .child(labelled(
-                    cx,
-                    "Angle (degrees)",
-                    kit::field(cx, self.profile.gradient_angle.clone()),
-                ))
-                .into_any_element()
-        } else {
-            v_flex()
-                .gap(px(8.))
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(swatches)
-                        .child(automatic),
-                )
-                .child(kit::field(cx, self.profile.color.clone()))
-                .into_any_element()
-        };
-
-        v_flex()
-            .gap(px(12.))
-            .child(labelled(
-                cx,
-                "Display name",
-                kit::field(cx, self.profile.name.clone()),
-            ))
-            .child(labelled(
-                cx,
-                "Pronouns",
-                kit::field(cx, self.profile.pronouns.clone()),
-            ))
-            .child(samples)
-            .child(labelled(cx, "Name style", style_card))
-            .child(labelled(cx, "Fill", fill))
-            .child(labelled(cx, "Name colour", fill_controls))
+        h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .children(swatches)
+            .child(automatic)
             .into_any_element()
     }
 
@@ -1307,7 +1498,13 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn card_tab(&self, stored: &UserProfile, cx: &mut Context<Self>) -> AnyElement {
+    /// The Card tab: the banner.
+    fn card_cards(
+        &self,
+        stored: &UserProfile,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let current = stored.diddy.as_ref().and_then(|d| d.banner_mxc());
         let picture = match &self.profile.banner {
@@ -1334,6 +1531,7 @@ impl SettingsView {
                 .rounded(px(12.))
                 .border_1()
                 .border_color(theme.border)
+                .text_size(fs(13.))
                 .text_color(theme.muted_foreground)
                 .child(if has_banner {
                     "Loading banner…"
@@ -1345,7 +1543,11 @@ impl SettingsView {
         let choose = button(
             cx,
             "pick-banner",
-            "Choose picture…",
+            if has_banner {
+                "Change picture…"
+            } else {
+                "Choose picture…"
+            },
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.pick_picture(Slot::Banner, cx)),
         );
@@ -1357,18 +1559,36 @@ impl SettingsView {
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| {
                     this.profile.banner = Picture::Remove;
+                    this.profile.error = None;
                     cx.notify();
                 }),
             )
         });
-        v_flex()
-            .gap(px(12.))
-            .child(banner)
-            .child(h_flex().gap(px(8.)).child(choose).children(remove))
-            .into_any_element()
+        vec![
+            panel(cx, compact)
+                .child(heading(
+                    cx,
+                    Icon::Photo,
+                    "Banner",
+                    "The picture across the top of your profile card.",
+                ))
+                .child(banner)
+                .child(h_flex().gap(px(8.)).child(choose).children(remove))
+                .child(kit::hint(
+                    cx,
+                    "A wide picture works best; it is cropped to fit. Up to 8 MB.",
+                ))
+                .into_any_element(),
+        ]
     }
 
-    fn avatar_tab(&self, stored: &UserProfile, cx: &mut Context<Self>) -> AnyElement {
+    /// The Avatar tab: the profile picture.
+    fn avatar_cards(
+        &self,
+        stored: &UserProfile,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let avatar = match &self.profile.avatar {
             Picture::Replace(picked) => img(ImageSource::from(picked.preview.clone()))
                 .size(px(96.))
@@ -1394,7 +1614,11 @@ impl SettingsView {
         let choose = button(
             cx,
             "pick-avatar",
-            "Choose picture…",
+            if has_avatar {
+                "Change picture…"
+            } else {
+                "Choose picture…"
+            },
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.pick_picture(Slot::Avatar, cx)),
         );
@@ -1406,50 +1630,106 @@ impl SettingsView {
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| {
                     this.profile.avatar = Picture::Remove;
+                    this.profile.error = None;
                     cx.notify();
                 }),
             )
         });
-        h_flex()
-            .gap(px(16.))
-            .child(avatar)
-            .child(choose)
-            .children(remove)
-            .into_any_element()
+        vec![
+            panel(cx, compact)
+                .child(heading(
+                    cx,
+                    Icon::User,
+                    "Profile picture",
+                    "Shown next to your name everywhere, also in other Matrix apps.",
+                ))
+                .child(
+                    h_flex()
+                        .gap(px(16.))
+                        .child(avatar)
+                        .child(
+                            v_flex()
+                                .gap(px(8.))
+                                .child(h_flex().gap(px(8.)).child(choose).children(remove))
+                                .child(kit::hint(
+                                    cx,
+                                    "A square picture works best. Up to 8 MB; animated GIFs keep moving.",
+                                )),
+                        ),
+                )
+                .into_any_element(),
+        ]
     }
 
-    fn about_tab(&self, stored: &UserProfile, cx: &mut Context<Self>) -> AnyElement {
+    /// The About tab: bio, links and the badges shown first.
+    fn about_cards(
+        &self,
+        stored: &UserProfile,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
-        let bio_chars = self.profile.bio.read(cx).value().trim().chars().count();
-        let bio = labelled(
-            cx,
-            "Bio",
-            v_flex()
-                .gap(px(4.))
-                .child(kit::field(cx, self.profile.bio.clone()))
-                .child(
+        let (count, over) = bio_count(self.profile.bio.read(cx).value());
+        let bio = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Message,
+                "Bio",
+                "A few words on your card, under your name.",
+            ))
+            .child(kit::field(cx, self.profile.bio.clone()))
+            .child(
+                h_flex().justify_end().child(
                     div()
                         .text_size(fs(12.))
-                        .text_color(if bio_chars > MAX_BIO_CHARS {
+                        .text_color(if over {
                             theme.danger
                         } else {
                             theme.muted_foreground
                         })
-                        .child(format!("{bio_chars}/{MAX_BIO_CHARS}")),
-                )
-                .into_any_element(),
-        );
+                        .child(count),
+                ),
+            )
+            .into_any_element();
+
         let rows: Vec<AnyElement> = self
             .profile
             .links
             .iter()
-            .map(|row| kit::field(cx, row.clone()))
+            .enumerate()
+            .map(|(ix, row)| {
+                let removable = link_removable(row.read(cx).value());
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(kit::field(cx, row.clone())))
+                    .child(if removable {
+                        kit::icon_square(cx, ElementId::named_usize("remove-link", ix), Icon::Cross)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_link_row(ix, window, cx);
+                            }))
+                            .into_any_element()
+                    } else {
+                        // Keeps the fields aligned.
+                        div().flex_none().size(px(32.)).into_any_element()
+                    })
+                    .into_any_element()
+            })
             .collect();
-        let links = labelled(
-            cx,
-            "Links",
-            v_flex().gap(px(6.)).children(rows).into_any_element(),
-        );
+        let links = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Link,
+                "Links",
+                "Websites and accounts on your card. GitHub, YouTube and others get their icon.",
+            ))
+            .child(v_flex().gap(px(8.)).children(rows))
+            .child(kit::hint(
+                cx,
+                format!("Up to {MAX_LINKS} https addresses. Type in the empty row to add one."),
+            ))
+            .into_any_element();
+
         let badges = self
             .state
             .read(cx)
@@ -1468,6 +1748,9 @@ impl SettingsView {
                 let id = badge.id;
                 div()
                     .id(ElementId::named_usize("badge-toggle", ix))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
                     .px(px(10.))
                     .py(px(4.))
                     .rounded_full()
@@ -1476,36 +1759,48 @@ impl SettingsView {
                     .when(shown, |el| el.bg(theme.primary_container))
                     .text_size(fs(12.))
                     .cursor_pointer()
+                    .hover(|el| el.bg(theme.ghost_hover))
+                    .when(shown, |el| el.child(icon(Icon::Check, px(12.))))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !toggle_badge(&mut this.profile.shown_badges, &id) {
-                            this.profile.error = Some("At most four badges can be shown.".into());
+                        if toggle_badge(&mut this.profile.shown_badges, &id) {
+                            this.profile.error = None;
+                        } else {
+                            this.profile.error = Some(
+                                format!("At most {MAX_SHOWN_BADGES} badges can be shown first.")
+                                    .into(),
+                            );
                         }
                         cx.notify();
                     }))
                     .into_any_element()
             })
             .collect();
-        let badges = (!chips.is_empty()).then(|| {
-            labelled(
-                cx,
-                "Badges shown first",
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .children(chips)
+        let mut cards = vec![bio, links];
+        if !chips.is_empty() {
+            cards.push(
+                panel(cx, compact)
+                    .child(heading(
+                        cx,
+                        Icon::Star,
+                        "Badges",
+                        &badge_summary(self.profile.shown_badges.len()),
+                    ))
+                    .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
                     .into_any_element(),
-            )
-        });
-        v_flex()
-            .gap(px(12.))
-            .child(bio)
-            .child(links)
-            .children(badges)
-            .into_any_element()
+            );
+        }
+        cards
     }
 
-    fn preview_panel(&self, stored: &UserProfile, cx: &mut Context<Self>) -> AnyElement {
+    /// The preview card: the profile with the unsaved changes, as the popover
+    /// or the big profile window, on the app's background.
+    fn preview_panel(
+        &self,
+        stored: &UserProfile,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let mut base = stored.clone();
@@ -1517,6 +1812,10 @@ impl SettingsView {
         let status = state.own_presence.status_message.clone();
         let preview = preview_profile(&base, &self.profile.form(cx));
         let name = preview.name().to_owned();
+        let target = self.profile.preview;
+        let large = target == PreviewTarget::Window;
+        let look = card_theme(Some(&preview), cx);
+        let surface = card_surface(&look);
         let card = card_body(
             CardData {
                 user_id: &stored.user_id,
@@ -1528,24 +1827,194 @@ impl SettingsView {
                 avatar_preview: self.profile.avatar.preview(),
                 banner_preview: self.profile.banner.preview(),
             },
-            CardParts::default(),
+            CardParts {
+                large,
+                ..CardParts::default()
+            },
             cx,
         );
-        panel(cx)
-            .child(heading(
+        let labels: Vec<&str> = PreviewTarget::ALL.iter().map(|t| t.label()).collect();
+        let selected = PreviewTarget::ALL
+            .iter()
+            .position(|t| *t == target)
+            .unwrap_or(0);
+        let pick = Self::index_handler(cx, |this, index, cx| {
+            this.profile.preview = PreviewTarget::ALL[index];
+            cx.notify();
+        });
+        let switch = kit::segmented(cx, "profile-preview-target", &labels, selected, pick);
+        let width = if large { LARGE_CARD_WIDTH } else { CARD_WIDTH };
+        let stage = h_flex()
+            .w_full()
+            .justify_center()
+            .p(px(if compact { 8. } else { 12. }))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .child(
+                div()
+                    .w(px(width))
+                    .max_w_full()
+                    .overflow_hidden()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(look.border)
+                    .bg(surface)
+                    .text_color(look.foreground)
+                    .child(card),
+            );
+        panel(cx, compact)
+            .child(heading_with(
                 cx,
                 Icon::Eye,
                 "Preview",
-                "Your unsaved changes, drawn as others see your card.",
+                "Your unsaved changes, drawn as others see them.",
+                Some(switch),
             ))
-            .child(
-                div()
+            .child(stage)
+            .into_any_element()
+    }
+
+    /// The tab strip, with a dot on the tabs that hold unsaved changes. On a
+    /// compact page it wraps into rows of three.
+    fn tab_strip(
+        &self,
+        changed: &[EditorTab],
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rows = tab_rows(compact);
+        let per_row = rows.first().map_or(0, Vec::len);
+        v_flex()
+            .w_full()
+            .p(px(4.))
+            .gap(px(4.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.surface_variant_line)
+            .bg(theme.window)
+            .children(rows.into_iter().map(|row| {
+                let missing = per_row - row.len();
+                h_flex()
                     .w_full()
-                    .rounded_lg()
+                    .gap(px(4.))
+                    .children(row.into_iter().map(|tab| {
+                        let selected = tab == self.profile.tab;
+                        let dirty = changed.contains(&tab);
+                        let index = EditorTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+                        div()
+                            .id(("profile-tab", index))
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(32.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.))
+                            .rounded(px(9.))
+                            .text_size(fs(13.))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .cursor_pointer()
+                            .when(selected, |el| {
+                                el.bg(theme.foreground.opacity(0.14)).shadow_sm()
+                            })
+                            .when(!selected, |el| el.hover(|el| el.bg(theme.ghost_hover)))
+                            .child(div().min_w_0().truncate().child(tab.label()))
+                            .when(dirty, |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(theme.primary),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.profile.tab = tab;
+                                if let Some(target) = preview_target_for_tab(tab) {
+                                    this.profile.preview = target;
+                                }
+                                cx.notify();
+                            }))
+                    }))
+                    // Keeps the tabs of a shorter last row as wide as the others.
+                    .children((0..missing).map(|_| div().flex_1()))
+            }))
+            .into_any_element()
+    }
+
+    /// The bar at the bottom while something is unsaved: what is wrong, or
+    /// that there are changes, with Discard and Save.
+    fn save_bar(&self, changed: &[EditorTab], compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let saving = self.profile.saving;
+        let (text, color): (SharedString, _) = match &self.profile.error {
+            Some(error) => (error.clone(), theme.danger),
+            None => (unsaved_line(changed).into(), theme.foreground),
+        };
+        let discard = if saving {
+            disabled_button(cx, "profile-discard", "Discard", Tone::Secondary).into_any_element()
+        } else {
+            button(
+                cx,
+                "profile-discard",
+                "Discard",
+                Tone::Secondary,
+                cx.listener(|this, _, window, cx| this.discard_profile(window, cx)),
+            )
+            .into_any_element()
+        };
+        let save = if saving {
+            disabled_button(cx, "profile-save", "Saving…", Tone::Primary).into_any_element()
+        } else {
+            button(
+                cx,
+                "profile-save",
+                "Save changes",
+                Tone::Primary,
+                cx.listener(|this, _, window, cx| this.save_profile(window, cx)),
+            )
+            .into_any_element()
+        };
+        h_flex()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(16.))
+            .justify_center()
+            .px(px(if compact { 16. } else { 24. }))
+            .child(
+                h_flex()
+                    .id("profile-save-bar")
+                    .occlude()
+                    .w(px(620.))
+                    .max_w_full()
+                    .py(px(8.))
+                    .pl(px(16.))
+                    .pr(px(8.))
+                    .gap(px(12.))
+                    .rounded(px(12.))
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.popover)
-                    .child(card),
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(fs(13.))
+                            .line_height(fs(18.))
+                            .text_color(color)
+                            .child(text),
+                    )
+                    .child(h_flex().flex_none().gap(px(8.)).child(discard).child(save)),
             )
             .into_any_element()
     }
@@ -1555,11 +2024,11 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
         let stored = match &self.profile.stored {
             None => {
                 return vec![
                     h_flex()
+                        .flex_1()
                         .justify_center()
                         .child(Spinner::new())
                         .into_any_element(),
@@ -1579,80 +2048,96 @@ impl SettingsView {
                     }),
                 );
                 return vec![
-                    kit::error_line(cx, error),
-                    h_flex().child(retry).into_any_element(),
+                    v_flex()
+                        .w_full()
+                        .p(px(24.))
+                        .gap(px(12.))
+                        .child(kit::error_line(cx, error))
+                        .child(h_flex().child(retry))
+                        .into_any_element(),
                 ];
             }
             Some(Ok(stored)) => stored.clone(),
         };
-        let tabs = h_flex()
-            .w_full()
-            .p(px(4.))
-            .gap(px(4.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme.surface_variant_line)
-            .bg(theme.window)
-            .children(TABS.iter().enumerate().map(|(index, label)| {
-                let selected = index == self.profile.tab;
-                div()
-                    .id(("profile-tab", index))
-                    .flex_1()
-                    .h(px(32.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(9.))
-                    .text_size(fs(13.))
-                    .cursor_pointer()
-                    .when(selected, |el| el.bg(theme.foreground.opacity(0.16)))
-                    .when(!selected, |el| el.hover(|el| el.bg(theme.ghost_hover)))
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.profile.tab = index;
-                        cx.notify();
-                    }))
-            }));
-        let (title, description) = match self.profile.tab {
-            0 => ("Display name", "How your name looks to others."),
-            1 => ("Card", "The banner of your profile card."),
-            2 => ("Avatar", "The picture others see."),
-            3 => ("About", "What you want to say about yourself."),
-            _ => (
-                "Layout variants",
-                "How your profile card is shown to others. The preview shows it right away.",
-            ),
-        };
-        let body = self.tab_body(&stored, window, cx);
-        let editor = panel(cx)
-            .child(heading(cx, Icon::Eye, title, description))
-            .child(body);
 
-        let preview = self.preview_panel(&stored, cx);
-        let mut sections = vec![self.share_panel(cx)];
+        // The page's own width: the window less the sheet's inset and the
+        // page list.
+        let window_width = f32::from(window.viewport_size().width);
+        let page_width = (window_width - 2. * SHEET_INSET - SIDEBAR_WIDTH).min(PAGE_MAX_WIDTH);
+        let mode = sticky_editor_layout(page_width, self.profile.page_layout);
+        self.profile.page_layout = Some(mode);
+        let compact = mode.compact;
+        let pad = if compact { 16. } else { 24. };
+
+        let changed = changed_tabs(&stored, &self.profile.form(cx));
+        let bar = !changed.is_empty() || self.profile.saving;
+
+        let mut editor = Vec::new();
+        if let Some(None) = self.profile.data_room {
+            editor.push(self.share_setup(compact, cx));
+        }
+        editor.push(self.tab_strip(&changed, compact, cx));
         if let Some(notice) = self.profile.notice.clone() {
-            sections.push(kit::hint(cx, notice));
+            editor.push(kit::hint(cx, notice));
         }
-        if let Some(error) = self.profile.error.clone() {
-            sections.push(kit::error_line(cx, error));
+        // With the save bar up, errors show there.
+        if !bar && let Some(error) = self.profile.error.clone() {
+            editor.push(kit::error_line(cx, error));
         }
-        sections.push(
+        editor.extend(self.tab_cards(&stored, compact, window, cx));
+
+        let mut preview = vec![self.preview_panel(&stored, compact, cx)];
+        if let Some(Some(room)) = self.profile.data_room.clone() {
+            preview.push(self.share_line(room, cx));
+        }
+
+        let bottom = pad + if bar { SAVE_BAR_ROOM } else { 0. };
+        let column = |id: &'static str, children: Vec<AnyElement>| {
+            div().id(id).h_full().overflow_y_scroll().child(
+                v_flex()
+                    .w_full()
+                    .gap(px(16.))
+                    .pt(px(pad))
+                    .pb(px(bottom))
+                    .children(children),
+            )
+        };
+        let columns = if mode.two_columns {
             h_flex()
-                .w_full()
+                .size_full()
+                .max_w(px(PAGE_MAX_WIDTH))
                 .items_start()
-                .gap(px(24.))
+                .gap(px(COLUMN_GAP))
+                .px(px(pad))
+                .child(column("profile-editor", editor).flex_1().min_w_0())
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(16.))
-                        .child(tabs)
-                        .child(editor),
+                    column("profile-preview", preview)
+                        .w(px(PREVIEW_COLUMN))
+                        .flex_none(),
                 )
-                .child(div().w(px(372.)).flex_none().child(preview))
+                .into_any_element()
+        } else {
+            // One column: the preview above the editor, scrolling with it.
+            preview.extend(editor);
+            h_flex()
+                .size_full()
+                .px(px(pad))
+                .child(column("profile-editor", preview).flex_1().min_w_0())
+                .into_any_element()
+        };
+
+        vec![
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(columns)
+                .when(bar, |el| el.child(self.save_bar(&changed, compact, cx)))
                 .into_any_element(),
-        );
-        sections
+        ]
     }
 }
 

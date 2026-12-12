@@ -3,6 +3,7 @@
 //! The UI talks to [`Core`] through commands (futures) and receives
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
+pub mod account_data;
 pub mod accounts;
 pub mod bot_card;
 pub mod bot_commands;
@@ -82,6 +83,7 @@ pub mod threads;
 pub mod timeline;
 mod update;
 pub mod user_directory;
+pub mod user_pack;
 pub mod voice;
 mod voice_room;
 pub mod window_state;
@@ -126,7 +128,7 @@ pub use membership::{
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
-    ThreadSummary, can_delete_message, is_pinned, quote_snippet, strip_reply_fallback,
+    ThreadSummary, can_delete_message, is_pinned, quote_snippet, quote_text, strip_reply_fallback,
 };
 pub use message_preview::MessagePreview;
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};

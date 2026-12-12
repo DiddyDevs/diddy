@@ -35,7 +35,8 @@ impl TimelineView {
     }
 
     /// Renders row `ix`: items in a folded run are hidden but for the summary
-    /// on top; the first row also carries the skeleton while history loads.
+    /// on top; the first row also carries the skeleton while history loads,
+    /// and the last one the room above the composer.
     pub(super) fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = match self.run_row(ix) {
             Some((run, open)) => {
@@ -60,14 +61,23 @@ impl TimelineView {
             }
             None => self.render_item(ix, cx),
         };
-        if ix == 0 && self.paginating {
-            return v_flex()
+        let row = if ix == 0 && self.paginating {
+            v_flex()
                 .w_full()
                 .child(self.render_skeleton(cx))
                 .child(row)
-                .into_any_element();
+                .into_any_element()
+        } else {
+            row
+        };
+        // Room between the newest message and the composer. A new last row
+        // remeasures the one above it (`neighbours`), which drops this again.
+        let padding = rows::row_bottom_padding(ix, self.items.len());
+        if padding > 0. {
+            div().w_full().pb(px(padding)).child(row).into_any_element()
+        } else {
+            row
         }
-        row
     }
 
     /// Loads what the room intro shows besides the room summary.

@@ -132,6 +132,7 @@ impl SavedView {
             Some(_) => self.previews.get(&key).and_then(Option::as_ref),
         };
         let room_name = room.map_or_else(|| item.room_id.clone(), |room| room.title().to_owned());
+        let is_direct = room.is_some_and(|room| room.is_direct);
         let (heading, time, text, missing) = match preview {
             None => (room_name, None, SAVED_LOADING.to_owned(), false),
             Some(MessagePreview::Found {
@@ -140,7 +141,7 @@ impl SavedView {
                 body,
                 ..
             }) => (
-                saved_heading(Some(sender_name), &room_name),
+                saved_heading(Some(sender_name), &room_name, is_direct),
                 Some(local_message_time_label(*timestamp_ms)),
                 saved_preview(body),
                 false,

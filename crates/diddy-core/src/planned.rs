@@ -26,7 +26,6 @@ pub mod issue {
     pub const PLUGINS: u32 = 107;
     pub const DEVICES: u32 = 75;
     pub const CONTACT_INFO: u32 = 77;
-    pub const ACCOUNT_DATA: u32 = 78;
     pub const EMOJI_PACKS: u32 = 80;
     pub const TRANSLATIONS: u32 = 82;
     pub const AGENT_WATCH: u32 = 83;
@@ -65,42 +64,6 @@ pub struct DeviceInfo {
 }
 
 impl Core {
-    /// Types of the account data events of the account or of one room (#78).
-    pub fn account_data_types(&self, _room_id: Option<String>) -> CoreFuture<Vec<String>> {
-        planned("The account data editor", issue::ACCOUNT_DATA)
-    }
-
-    /// The content of one account data event as JSON text (#78).
-    pub fn account_data(
-        &self,
-        _room_id: Option<String>,
-        _event_type: String,
-    ) -> CoreFuture<Option<String>> {
-        planned("The account data editor", issue::ACCOUNT_DATA)
-    }
-
-    pub fn set_account_data(
-        &self,
-        _room_id: Option<String>,
-        _event_type: String,
-        _content: String,
-    ) -> CoreFuture<()> {
-        planned("The account data editor", issue::ACCOUNT_DATA)
-    }
-
-    /// Adds an image to the user's own emoji pack (#80).
-    pub fn add_user_pack_image(
-        &self,
-        _shortcode: String,
-        _path: std::path::PathBuf,
-    ) -> CoreFuture<()> {
-        planned("Editing the emoji pack", issue::EMOJI_PACKS)
-    }
-
-    pub fn remove_user_pack_image(&self, _shortcode: String) -> CoreFuture<()> {
-        planned("Editing the emoji pack", issue::EMOJI_PACKS)
-    }
-
     /// Turns a room's pack on or off for every room (#80).
     pub fn set_global_pack(&self, _room_id: String, _enabled: bool) -> CoreFuture<()> {
         planned("Global emoji packs", issue::EMOJI_PACKS)
@@ -142,11 +105,6 @@ impl Core {
     /// Sends an emoji reaction in the call (#87).
     pub fn send_call_reaction(&self, _emoji: String) -> CoreFuture<()> {
         planned("Call reactions", issue::CALL_REACTIONS)
-    }
-
-    /// Raises or lowers our hand in the call (#87).
-    pub fn set_call_hand_raised(&self, _raised: bool) -> CoreFuture<()> {
-        planned("Raising a hand", issue::CALL_REACTIONS)
     }
 
     /// Starts watching a video together with the call (#89).
