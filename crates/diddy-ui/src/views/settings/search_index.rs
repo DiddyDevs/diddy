@@ -201,12 +201,13 @@ pub const INDEX: [Entry; 11] = [
     },
     Entry {
         page: Page::Developer,
-        keywords: "debug account data developer token",
+        keywords: "debug account data developer token json event editor",
         titles: &[
             "Developer Tools",
             "Enable Developer Tools",
             "Access Token",
             "Account Data",
+            "Account Data Types",
             "Options",
         ],
     },
