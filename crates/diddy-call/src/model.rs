@@ -138,10 +138,10 @@ pub fn roster(participants: &[Participant], speaking: &HashSet<String>) -> Vec<C
 }
 
 /// How long somebody else may be in the call without a media connection
-/// before the roster stops showing them (#38). In the current call format the
-/// SDK cannot schedule the delayed leave yet (matrix-rust-sdk#6973), so a
-/// client that crashed keeps its membership for the five minutes of its
-/// lifetime; its media connection is gone well before this.
+/// before the roster stops showing them (#38). A client that crashed without a
+/// dead man's switch (a homeserver without MSC4140's delayed sticky send, or a
+/// client that does not arm one) keeps its membership for the five minutes of
+/// its lifetime; its media connection is gone well before this.
 pub const GONE_AFTER: Duration = Duration::from_secs(30);
 
 /// Since when each remote member has had no media connection while ours
