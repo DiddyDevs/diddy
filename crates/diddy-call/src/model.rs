@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use matrix_rtc_call::{
-    CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, RingConfig,
+    CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, ReactionError,
+    RingConfig,
 };
 use matrix_rtc_call_sdk::Participant;
 use matrix_rtc_transport::{ConnectionState, MediaConstraints, MediaStreamKind, VideoDetail};
@@ -229,6 +230,25 @@ pub fn missing_keys(participants: &[Participant], keyed: &HashSet<String>) -> us
         .iter()
         .filter(|p| !p.is_local && (!keyed.contains(&p.member_id) || p.unable_to_decrypt.is_some()))
         .count()
+}
+
+/// What to tell the user when raising (`raised`) or lowering our hand failed.
+/// `reaction` is the SDK's reason when it is one of its reaction errors.
+pub fn hand_failure(
+    raised: bool,
+    reaction: Option<&ReactionError>,
+    error: &dyn std::fmt::Display,
+) -> String {
+    match reaction {
+        Some(ReactionError::NotJoined | ReactionError::NoSession) if raised => {
+            "You can raise your hand once you are in the call.".to_owned()
+        }
+        Some(ReactionError::Disabled) => "Raised hands are turned off in this call.".to_owned(),
+        _ => {
+            let verb = if raised { "raise" } else { "lower" };
+            format!("Could not {verb} your hand: {error}")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -485,5 +505,27 @@ mod tests {
         });
         assert!(view.muted && view.screen_sharing && !view.camera_on && view.encrypted);
         assert_eq!(view.participants.len(), 1);
+    }
+
+    #[test]
+    fn hand_failures_are_worded_for_the_user() {
+        let not_joined = ReactionError::NotJoined;
+        assert_eq!(
+            hand_failure(true, Some(&not_joined), &not_joined),
+            "You can raise your hand once you are in the call."
+        );
+        assert_eq!(
+            hand_failure(false, Some(&not_joined), &not_joined),
+            format!("Could not lower your hand: {not_joined}")
+        );
+        let disabled = ReactionError::Disabled;
+        assert_eq!(
+            hand_failure(false, Some(&disabled), &disabled),
+            "Raised hands are turned off in this call."
+        );
+        assert_eq!(
+            hand_failure(true, None, &"signalling failed"),
+            "Could not raise your hand: signalling failed"
+        );
     }
 }
