@@ -116,7 +116,6 @@ impl Available {
             report: settled && !event.is_own && !is_state,
             source: false,
             end_poll: present
-                && !in_thread
                 && matches!(&event.content, EventContent::Poll(poll) if !poll.ended)
                 && (event.is_own || permissions.can_redact_other),
             // The thread panel does not track the room's pins.
@@ -707,6 +706,21 @@ mod tests {
             ..member
         };
         assert!(Available::for_event(&other, moderator, false).delete);
+
+        // Polls end from the thread panel too, by whoever may end them.
+        let mut poll = own.clone();
+        poll.content = EventContent::Poll(Box::new(diddy_core::PollContent {
+            question: "Lunch?".into(),
+            answers: Vec::new(),
+            max_selections: 1,
+            disclosed: true,
+            ended: false,
+        }));
+        assert!(Available::for_event(&poll, member, true).end_poll);
+        let mut theirs = poll.clone();
+        theirs.is_own = false;
+        assert!(!Available::for_event(&theirs, member, true).end_poll);
+        assert!(Available::for_event(&theirs, moderator, true).end_poll);
     }
 
     #[test]
