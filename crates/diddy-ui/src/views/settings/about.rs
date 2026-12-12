@@ -309,6 +309,16 @@ impl SettingsView {
                             s.check_updates_at_start,
                             |v, _, cx| prefs::edit(cx, |s| s.check_updates_at_start = v),
                         ),
+                        switch_row(
+                            cx,
+                            "nightly-updates",
+                            "Include nightly builds",
+                            Some(
+                                "Also offer experimental nightly versions. Turning this off keeps the installed version until a newer stable release.",
+                            ),
+                            s.nightly_updates,
+                            |v, _, cx| prefs::edit(cx, |s| s.nightly_updates = v),
+                        ),
                         row(
                             cx,
                             "Update repository",

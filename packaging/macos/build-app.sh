@@ -16,7 +16,7 @@
 #   DIDDY_VERSION           version for the bundle and the file name, default the one in
 #                           Cargo.toml (see packaging/version.sh)
 #
-# Requires macOS with Xcode command line tools, rsvg-convert (`brew install librsvg`)
+# Requires macOS with Xcode command line tools, rsvg-convert (`brew install librsvg`), dmgbuild
 # and, unless the binaries are given, rustup.
 set -euo pipefail
 
@@ -35,7 +35,7 @@ require() {
 		exit 1
 	fi
 }
-for tool in lipo rsvg-convert iconutil codesign hdiutil; do
+for tool in lipo rsvg-convert iconutil codesign hdiutil dmgbuild; do
 	require "$tool"
 done
 notices="$root/THIRD_PARTY_NOTICES.md"
@@ -95,13 +95,10 @@ codesign --force --sign - "$app"
 codesign --verify --strict --verbose=2 "$app"
 
 # 5. Disk image with the usual drag-to-Applications layout.
-stage="$work/dmg"
-mkdir -p "$stage" "$dist"
-cp -R "$app" "$stage/"
-ln -s /Applications "$stage/Applications"
+mkdir -p "$dist"
 dmg="$dist/Diddy-$version-macos-arm64.dmg"
 rm -f "$dmg"
-hdiutil create -volname "Diddy $version" -srcfolder "$stage" -ov -format UDZO "$dmg"
+dmgbuild -s "$packaging/macos/dmg.py" -D "app=$app" "Diddy $version" "$dmg"
 
 shasum -a 256 "$dmg" > "$dmg.sha256"
 echo "built $dmg"

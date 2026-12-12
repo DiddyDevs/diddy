@@ -43,9 +43,15 @@ VERSION="${DIDDY_VERSION:-$(sed -n -E 's/^version = "([^"]+)"/\1/p' "$REPO_ROOT/
 NOTICES="$REPO_ROOT/THIRD_PARTY_NOTICES.md"
 [ -f "$NOTICES" ] || { echo "no $NOTICES: run 'cargo xtask notices' first" >&2; exit 1; }
 
-# The pinned tools below are x86_64 only.
 ARCH="$(uname -m)"
-[ "$ARCH" = "x86_64" ] || { echo "this script builds x86_64 AppImages, but the machine is $ARCH" >&2; exit 1; }
+case "$ARCH" in
+    x86_64) ;;
+    aarch64)
+        LINUXDEPLOY_SHA256="620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff"
+        APPIMAGETOOL_SHA256="f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158"
+        ;;
+    *) echo "Unsupported AppImage architecture: $ARCH" >&2; exit 1 ;;
+esac
 
 sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -93,12 +99,12 @@ run_appimage() {
 }
 
 mkdir -p "$TOOLS_DIR"
-LINUXDEPLOY="$TOOLS_DIR/linuxdeploy-${LINUXDEPLOY_VERSION}.AppImage"
-APPIMAGETOOL="$TOOLS_DIR/appimagetool-${APPIMAGETOOL_VERSION}.AppImage"
+LINUXDEPLOY="$TOOLS_DIR/linuxdeploy-${LINUXDEPLOY_VERSION}-${ARCH}.AppImage"
+APPIMAGETOOL="$TOOLS_DIR/appimagetool-${APPIMAGETOOL_VERSION}-${ARCH}.AppImage"
 
-fetch "https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_VERSION}/linuxdeploy-x86_64.AppImage" \
+fetch "https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_VERSION}/linuxdeploy-${ARCH}.AppImage" \
     "$LINUXDEPLOY" "$LINUXDEPLOY_SHA256"
-fetch "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" \
+fetch "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-${ARCH}.AppImage" \
     "$APPIMAGETOOL" "$APPIMAGETOOL_SHA256"
 chmod +x "$LINUXDEPLOY" "$APPIMAGETOOL"
 
@@ -129,7 +135,7 @@ run_appimage "$LINUXDEPLOY" \
     --icon-filename app.diddy.Diddy
 
 mkdir -p "$OUT_DIR"
-OUTPUT="$OUT_DIR/Diddy-${VERSION}-x86_64.AppImage"
-ARCH=x86_64 run_appimage "$APPIMAGETOOL" "$APPDIR" "$OUTPUT"
+OUTPUT="$OUT_DIR/Diddy-${VERSION}-${ARCH}.AppImage"
+ARCH="$ARCH" run_appimage "$APPIMAGETOOL" "$APPDIR" "$OUTPUT"
 
 echo "Built $OUTPUT"

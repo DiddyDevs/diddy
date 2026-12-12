@@ -18,7 +18,7 @@ pub enum UpdateOutcome {
 pub(crate) async fn install(asset: UpdateAsset) -> Result<UpdateOutcome> {
     let client = http_client()?;
     let expected = fetch_checksum(&client, &asset).await?;
-    if let InstallStrategy::AppImage(path) = &asset.strategy {
+    if let InstallStrategy::AppImage(path) | InstallStrategy::ArmAppImage(path) = &asset.strategy {
         return replace_appimage(&client, &asset, path, expected).await;
     }
 
@@ -26,7 +26,7 @@ pub(crate) async fn install(asset: UpdateAsset) -> Result<UpdateOutcome> {
     let path = staging.path().join(&asset.name);
     download(&client, &asset, &path, expected).await?;
     let outcome = match asset.strategy {
-        InstallStrategy::WindowsInstaller => {
+        InstallStrategy::WindowsInstaller | InstallStrategy::ArmWindowsInstaller => {
             launch_windows_installer(&path).await?;
             UpdateOutcome::QuitForInstaller
         }

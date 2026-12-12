@@ -232,6 +232,7 @@ pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::setting
         settings.send_read_receipts,
     );
     core.set_update_checks(settings.check_updates_at_start);
+    core.set_nightly_updates(settings.nightly_updates);
     core.set_update_repository(&settings.update_repository);
     core.set_show_options_rooms(settings.developer_tools);
     core.set_call_voice_settings(settings.voice());

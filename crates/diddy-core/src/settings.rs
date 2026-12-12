@@ -412,6 +412,7 @@ pub struct Settings {
     // Developer and updates
     pub developer_tools: bool,
     pub check_updates_at_start: bool,
+    pub nightly_updates: bool,
     /// GitHub `owner/name` that publishes the releases; empty means Diddy's own.
     pub update_repository: String,
     /// The release the user chose not to be offered again.
@@ -498,6 +499,7 @@ impl Default for Settings {
             explore_servers: Vec::new(),
             developer_tools: false,
             check_updates_at_start: true,
+            nightly_updates: false,
             update_repository: String::new(),
             skipped_update_version: String::new(),
             sync_settings: false,
