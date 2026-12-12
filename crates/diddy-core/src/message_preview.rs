@@ -92,7 +92,7 @@ impl Core {
                     .get("origin_server_ts")
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
-                body: event_text(&json),
+                body: event_text(&json, Some(room.own_user_id().as_str())),
             })
         })
     }
