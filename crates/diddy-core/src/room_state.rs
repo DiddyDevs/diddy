@@ -11,7 +11,7 @@ use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use tracing::trace;
 
 use crate::direct;
-use crate::events::{RoomSummary, SpaceSummary};
+use crate::events::{CoreEvent, RoomSummary, SpaceSummary};
 use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
 use crate::profile;
 use crate::spaces::{self, RawChild, RawSpace};
@@ -22,6 +22,55 @@ pub(crate) struct RoomState {
     pub rooms: Vec<RoomSummary>,
     pub invites: Vec<InviteSummary>,
     pub left_rooms: Vec<LeftRoomSummary>,
+}
+
+/// What the UI was last sent of the room state. Nearly every sync response
+/// (a typing notice, a read receipt, a message in an open room) rebuilds the
+/// room state without changing it; resending it would redraw every view that
+/// reads the room list, so only the lists that changed go out.
+#[derive(Default)]
+pub(crate) struct RoomStateEcho {
+    invites: Option<Vec<InviteSummary>>,
+    left_rooms: Option<Vec<LeftRoomSummary>>,
+    spaces: Option<Vec<SpaceSummary>>,
+    rooms: Option<Vec<RoomSummary>>,
+}
+
+impl RoomStateEcho {
+    /// The events for the parts of `state` that differ from what was sent
+    /// last, in the order the UI needs them (spaces before rooms, so no room
+    /// points to an unknown space); they count as sent from now on.
+    pub(crate) fn changes(&mut self, state: RoomState) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        if let Some(invites) = changed(&mut self.invites, state.invites) {
+            events.push(CoreEvent::Invites(invites));
+        }
+        if let Some(left_rooms) = changed(&mut self.left_rooms, state.left_rooms) {
+            events.push(CoreEvent::LeftRooms(left_rooms));
+        }
+        if let Some(spaces) = changed(&mut self.spaces, state.spaces) {
+            events.push(CoreEvent::Spaces(spaces));
+        }
+        if let Some(rooms) = changed(&mut self.rooms, state.rooms) {
+            events.push(CoreEvent::Rooms(rooms));
+        }
+        events
+    }
+
+    /// The UI was sent something else (empty lists on sign-out or after
+    /// clearing the cache): the next room state goes out whole.
+    pub(crate) fn forget(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// `next` if it differs from `last`, which then becomes `next`.
+fn changed<T: Clone + PartialEq>(last: &mut Option<T>, next: T) -> Option<T> {
+    if last.as_ref() == Some(&next) {
+        return None;
+    }
+    *last = Some(next.clone());
+    Some(next)
 }
 
 /// `show_options_rooms` keeps the rooms that only carry profile data.
@@ -386,6 +435,57 @@ mod tests {
     }
 
     use super::*;
+
+    fn state(rooms: &[(&str, u64)]) -> RoomState {
+        RoomState {
+            spaces: Vec::new(),
+            rooms: rooms
+                .iter()
+                .map(|(id, unread)| RoomSummary {
+                    id: (*id).to_owned(),
+                    unread_notifications: *unread,
+                    ..Default::default()
+                })
+                .collect(),
+            invites: Vec::new(),
+            left_rooms: Vec::new(),
+        }
+    }
+
+    fn kinds(events: &[CoreEvent]) -> Vec<&'static str> {
+        events
+            .iter()
+            .map(|event| match event {
+                CoreEvent::Invites(_) => "invites",
+                CoreEvent::LeftRooms(_) => "left",
+                CoreEvent::Spaces(_) => "spaces",
+                CoreEvent::Rooms(_) => "rooms",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_room_state_goes_out_whole_once_then_only_what_changed() {
+        let mut echo = RoomStateEcho::default();
+        assert_eq!(
+            kinds(&echo.changes(state(&[("!a:x", 0)]))),
+            ["invites", "left", "spaces", "rooms"]
+        );
+        // A sync that changes nothing in the lists sends nothing.
+        assert!(echo.changes(state(&[("!a:x", 0)])).is_empty());
+        // A new unread message changes the rooms only.
+        let events = echo.changes(state(&[("!a:x", 1)]));
+        assert_eq!(kinds(&events), ["rooms"]);
+        let CoreEvent::Rooms(rooms) = &events[0] else {
+            unreachable!()
+        };
+        assert_eq!(rooms[0].unread_notifications, 1);
+        assert!(echo.changes(state(&[("!a:x", 1)])).is_empty());
+        // After the UI was sent empty lists, everything goes out again.
+        echo.forget();
+        assert_eq!(kinds(&echo.changes(state(&[("!a:x", 1)]))).len(), 4);
+    }
 
     const SERVER: ServerCounts = ServerCounts {
         notifications: 5,

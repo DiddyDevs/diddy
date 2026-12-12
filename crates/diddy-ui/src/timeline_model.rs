@@ -252,8 +252,10 @@ pub fn is_group_start(items: &[TimelineItem], ix: usize, filter: &TimelineFilter
         return true;
     };
     let groupable = |content: &EventContent| !matches!(content, EventContent::State(_));
-    // A reply starts its own group: the bend of its quote needs the sender's avatar.
+    // A reply, and a thread's reply with its "Thread" row, starts its own
+    // group: the bend of its quote needs the sender's avatar.
     !(event.relations.in_reply_to.is_none()
+        && event.relations.thread_root.is_none()
         && groupable(&event.content)
         && groupable(&previous.content)
         && previous.sender.id == event.sender.id
@@ -1207,6 +1209,15 @@ mod tests {
                 event_id: "$a".into(),
                 state: diddy_core::ReplyState::Loading,
             });
+        }
+        assert!(is_group_start(&items, 1, ALL));
+    }
+
+    #[test]
+    fn thread_replies_start_their_own_group() {
+        let mut items = vec![text("a", "al", 0), text("b", "al", 1_000)];
+        if let ItemKind::Event(event) = &mut items[1].kind {
+            event.relations.thread_root = Some("$a".into());
         }
         assert!(is_group_start(&items, 1, ALL));
     }
