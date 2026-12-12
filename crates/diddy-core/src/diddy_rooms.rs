@@ -5,11 +5,12 @@
 //! options room ([`crate::profile::is_options_room`]): its name or the tag
 //! in its topic. Joining one is all it takes for Diddy to use it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use matrix_sdk::Client;
+use matrix_sdk::ruma::api::client::membership::joined_rooms;
 use matrix_sdk::ruma::api::client::space::{SpaceHierarchyRoomsChunk, get_hierarchy};
 use matrix_sdk::ruma::{RoomId, UInt};
+use matrix_sdk::{Client, RoomState};
 use tracing::warn;
 
 use crate::profile::{OPTIONS_ROOM_NAME, is_options_room};
@@ -88,13 +89,12 @@ pub(crate) struct Listed {
 
 /// The Diddy rooms among the rooms listed below one space, the space itself
 /// left out. `via` maps room IDs to the servers of their `m.space.child`
-/// events.
-pub(crate) fn diddy_rooms_in(
+/// events. Membership is checked after the whole scan.
+fn diddy_rooms_in(
     space_id: &str,
     space_name: &str,
     listed: &[Listed],
     via: &HashMap<String, Vec<String>>,
-    joined: impl Fn(&str) -> bool,
 ) -> Vec<DiddyRoom> {
     listed
         .iter()
@@ -109,7 +109,7 @@ pub(crate) fn diddy_rooms_in(
                 .unwrap_or_else(|| OPTIONS_ROOM_NAME.to_owned()),
             space_id: space_id.to_owned(),
             space_name: space_name.to_owned(),
-            joined: joined(&room.room_id),
+            joined: false,
             via: via.get(&room.room_id).cloned().unwrap_or_default(),
         })
         .collect()
@@ -123,6 +123,20 @@ pub(crate) fn merge(found: &mut Vec<DiddyRoom>, more: Vec<DiddyRoom>) {
             found.push(room);
         }
     }
+}
+
+/// Sliding sync may not have reached a hidden room yet. Only offer to join
+/// when the server also says we are outside. If the check failed, leave
+/// unknown rooms for the next scan.
+fn confirm_membership(found: &mut Vec<DiddyRoom>, server: Option<&HashSet<String>>) {
+    found.retain_mut(|room| {
+        if room.joined {
+            return true;
+        }
+        let Some(ids) = server else { return false };
+        room.joined = ids.contains(&room.room_id);
+        true
+    });
 }
 
 fn listed(chunks: &[SpaceHierarchyRoomsChunk]) -> (Vec<Listed>, HashMap<String, Vec<String>>) {
@@ -182,12 +196,6 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let joined_ids: Vec<String> = client
-                .joined_rooms()
-                .iter()
-                .map(|room| room.room_id().to_string())
-                .collect();
-            let joined = |room_id: &str| joined_ids.iter().any(|id| id == room_id);
             let mut found = Vec::new();
             for space in client
                 .joined_rooms()
@@ -199,7 +207,7 @@ impl Core {
                 let name = space.name().unwrap_or_default();
                 merge(
                     &mut found,
-                    diddy_rooms_in(space.room_id().as_str(), &name, &rooms, &via, joined),
+                    diddy_rooms_in(space.room_id().as_str(), &name, &rooms, &via),
                 );
             }
             let outside: Vec<Listed> = client
@@ -214,8 +222,32 @@ impl Core {
                 .collect();
             merge(
                 &mut found,
-                diddy_rooms_in("", "", &outside, &HashMap::new(), joined),
+                diddy_rooms_in("", "", &outside, &HashMap::new()),
             );
+            // A join may have completed while we were paging through the
+            // other spaces. Recheck before making one account-wide request.
+            for room in &mut found {
+                room.joined = RoomId::parse(&room.room_id)
+                    .ok()
+                    .and_then(|id| client.get_room(&id))
+                    .is_some_and(|room| room.state() == RoomState::Joined);
+            }
+            if found.iter().any(|room| !room.joined) {
+                let ids = match client.send(joined_rooms::v3::Request::new()).await {
+                    Ok(response) => Some(
+                        response
+                            .joined_rooms
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect(),
+                    ),
+                    Err(err) => {
+                        warn!("checking Diddy room membership failed: {err:#}");
+                        None
+                    }
+                };
+                confirm_membership(&mut found, ids.as_ref());
+            }
             Ok(found)
         })
     }
@@ -254,17 +286,31 @@ mod tests {
             listed("!c:x.org", Some("General"), Some("Chat")),
         ];
         let via = HashMap::from([("!a:x.org".to_owned(), vec!["y.org".to_owned()])]);
-        let rooms = diddy_rooms_in("!space:x.org", "Friends", &rooms, &via, |id| {
-            id == "!b:x.org"
-        });
+        let rooms = diddy_rooms_in("!space:x.org", "Friends", &rooms, &via);
         let ids: Vec<_> = rooms.iter().map(|room| room.room_id.as_str()).collect();
         // The space itself is never one of its rooms.
         assert_eq!(ids, ["!a:x.org", "!b:x.org"]);
         assert_eq!(rooms[0].via, ["y.org"]);
-        assert!(!rooms[0].joined && rooms[1].joined);
         assert_eq!(rooms[0].space_name, "Friends");
         // A room without a name is called like the options room.
         assert_eq!(rooms[1].name, OPTIONS_ROOM_NAME);
+    }
+
+    #[test]
+    fn a_partial_sync_does_not_prompt_for_an_already_joined_room() {
+        let mut rooms = vec![
+            found("!synced:x", "!one:x", true),
+            found("!pending:x", "!two:x", false),
+            found("!outside:x", "!three:x", false),
+        ];
+        let mut offline = rooms.clone();
+        confirm_membership(&mut offline, None);
+        assert_eq!(offline, rooms[..1]);
+
+        let server = HashSet::from(["!pending:x".to_owned()]);
+        confirm_membership(&mut rooms, Some(&server));
+        assert!(rooms[0].joined && rooms[1].joined);
+        assert_eq!(prompt_rooms(&rooms, &[]), rooms[2..]);
     }
 
     #[test]

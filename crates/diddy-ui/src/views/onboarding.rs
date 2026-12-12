@@ -11,7 +11,9 @@
 use std::time::Duration;
 
 use diddy_core::diddy_rooms::{self, DiddyRoom, SCAN_INTERVAL_SECS};
-use diddy_core::{Onboarding, Presence, ProfileStatus, ProfileUpdate, SessionState, UserProfile};
+use diddy_core::{
+    CoreEvent, Onboarding, Presence, ProfileStatus, ProfileUpdate, SessionState, UserProfile,
+};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, SharedString, Window, div,
@@ -188,6 +190,13 @@ pub(crate) fn to_join(rooms: &[DiddyRoom]) -> Vec<DiddyRoom> {
     rooms.iter().filter(|room| !room.joined).cloned().collect()
 }
 
+/// Options rooms in different spaces often share the same name.
+fn mark_joined(found: &mut [DiddyRoom], room_id: &str) {
+    if let Some(room) = found.iter_mut().find(|room| room.room_id == room_id) {
+        room.joined = true;
+    }
+}
+
 /// The error under the list when joining failed, as the previous client
 /// words it.
 pub(crate) fn join_error(reason: &str) -> String {
@@ -210,6 +219,8 @@ pub struct OnboardingGuide {
     /// The joined spaces at the last look; a change looks again.
     space_ids: Vec<String>,
     scanning: bool,
+    /// A space changed or a join completed during the scan.
+    rescan: bool,
     joining: bool,
     error: Option<String>,
     /// The own profile for the "Make it yours" editor, once read.
@@ -226,6 +237,12 @@ impl OnboardingGuide {
         let state = AppState::global(cx);
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.sync_account(window, cx)
+        })
+        .detach();
+        cx.subscribe(&state, |this, _, event: &CoreEvent, cx| {
+            if let CoreEvent::OptionsRoomJoined { room_id } = event {
+                this.joined(room_id, cx);
+            }
         })
         .detach();
         // The previous client looks again every ten minutes.
@@ -249,6 +266,7 @@ impl OnboardingGuide {
             found: Vec::new(),
             space_ids: Vec::new(),
             scanning: false,
+            rescan: false,
             joining: false,
             error: None,
             mine: None,
@@ -262,7 +280,11 @@ impl OnboardingGuide {
 
     /// Looks for Diddy rooms in the joined spaces.
     fn scan(&mut self, cx: &mut Context<Self>) {
-        if self.user_id.is_none() || self.scanning {
+        if self.user_id.is_none() {
+            return;
+        }
+        if self.scanning {
+            self.rescan = true;
             return;
         }
         self.scanning = true;
@@ -272,6 +294,10 @@ impl OnboardingGuide {
             let found = find.await;
             this.update(cx, |this, cx| {
                 this.scanning = false;
+                if std::mem::take(&mut this.rescan) {
+                    this.scan(cx);
+                    return;
+                }
                 if this.user_id != user_id {
                     return;
                 }
@@ -288,6 +314,13 @@ impl OnboardingGuide {
         .detach();
     }
 
+    fn joined(&mut self, room_id: &str, cx: &mut Context<Self>) {
+        // Never let an earlier membership check undo a successful join.
+        self.rescan |= self.scanning;
+        mark_joined(&mut self.found, room_id);
+        cx.notify();
+    }
+
     /// Joins the Diddy rooms of the list one after another; the first that
     /// fails stops the rest and shows why.
     fn join(&mut self, rooms: Vec<DiddyRoom>, cx: &mut Context<Self>) {
@@ -299,21 +332,22 @@ impl OnboardingGuide {
         self.error = None;
         cx.notify();
         let core = self.state.read(cx).core().clone();
+        let user_id = self.user_id.clone();
         cx.spawn(async move |this, cx| {
             for room in rooms {
                 let result = core.join_room_at(room.address()).await;
-                let Ok(()) = this.update(cx, |this, cx| {
-                    match &result {
-                        Ok(_) => {
-                            for known in &mut this.found {
-                                if known.room_id == room.room_id {
-                                    known.joined = true;
-                                }
-                            }
-                        }
-                        Err(err) => this.error = Some(join_error(&format!("{err:#}"))),
+                let Ok(true) = this.update(cx, |this, cx| {
+                    if this.user_id != user_id {
+                        return false;
                     }
-                    cx.notify();
+                    match &result {
+                        Ok(_) => this.joined(&room.room_id, cx),
+                        Err(err) => {
+                            this.error = Some(join_error(&format!("{err:#}")));
+                            cx.notify();
+                        }
+                    }
+                    true
                 }) else {
                     return;
                 };
@@ -377,6 +411,7 @@ impl OnboardingGuide {
         self.onboarding = None;
         self.step = 0;
         self.found.clear();
+        self.joining = false;
         self.space_ids = space_ids;
         self.error = None;
         self.mine = None;
@@ -1052,6 +1087,25 @@ mod tests {
         assert_eq!(what_shows(Some(&done), &[]), Shows::Nothing);
         // "Not now" puts the space off.
         done.dismiss(["!s:x.org".to_owned()]);
+        assert_eq!(what_shows(Some(&done), &found), Shows::Nothing);
+    }
+
+    #[test]
+    fn auto_join_clears_the_prompt_only_for_the_matching_room() {
+        let mut found = [
+            diddy_room("!one:x", "!space1:x", false),
+            diddy_room("!two:x", "!space2:x", false),
+        ];
+        let done = Onboarding {
+            done: true,
+            ..Onboarding::default()
+        };
+        mark_joined(&mut found, "!two:x");
+        assert_eq!(
+            what_shows(Some(&done), &found),
+            Shows::Server(vec![found[0].clone()])
+        );
+        mark_joined(&mut found, "!one:x");
         assert_eq!(what_shows(Some(&done), &found), Shows::Nothing);
     }
 

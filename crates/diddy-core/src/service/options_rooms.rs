@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 
 use super::profiles::options_room_request;
 use super::{Core, CoreFuture};
+use crate::events::CoreEvent;
 use crate::options_rooms::{
     AUTO_CREATED_EVENT, AutoCreateFacts, AutoCreatedEntry, Membership, ROOM_LISTS_EVENT, RoomLists,
     SpaceRoom, auto_created_content, has_diddy_room, join_via, options_room_to_join,
@@ -168,7 +169,11 @@ async fn join_options_room_of(
 
 /// `createOptionsRoomIfMissing`: the options room of a space the user made,
 /// once. Returns the new room.
-async fn create_options_room_if_missing(client: &Client, space: &Room) -> Result<Option<String>> {
+async fn create_options_room_if_missing(
+    core: &Core,
+    client: &Client,
+    space: &Room,
+) -> Result<Option<String>> {
     let own = client.user_id().context("not logged in")?;
     let space_id = space.room_id().to_string();
     let levels = space.power_levels_or_default().await;
@@ -191,6 +196,21 @@ async fn create_options_room_if_missing(client: &Client, space: &Room) -> Result
     facts.claimed = claims.contains_key(&space_id);
     // The cheap checks first: only spaces that may get a room are listed.
     if !should_auto_create(facts) {
+        return Ok(None);
+    }
+    // A cached hierarchy can omit a newly linked room. A known child is
+    // enough to rule out creation. A room in another space is not: each
+    // restricted room has its own membership boundary.
+    if crate::room_state::space_children(space)
+        .await
+        .iter()
+        .any(|child| {
+            RoomId::parse(&child.id)
+                .ok()
+                .and_then(|id| client.get_room(&id))
+                .is_some_and(|room| core.is_own_options_room(&room))
+        })
+    {
         return Ok(None);
     }
     facts.has_diddy_room = match space_rooms(client, space.room_id()).await {
@@ -299,7 +319,12 @@ impl Core {
             let spaces = joined_spaces(&client);
             for space in &spaces {
                 match join_options_room_of(&client, space, &lists.left).await {
-                    Ok(Some(room_id)) => done.joined.push(room_id),
+                    Ok(Some(room_id)) => {
+                        core.emit(CoreEvent::OptionsRoomJoined {
+                            room_id: room_id.clone(),
+                        });
+                        done.joined.push(room_id);
+                    }
                     Ok(None) => {}
                     Err(err) => debug!(
                         "joining the options room of {} failed: {err:#}",
@@ -309,7 +334,7 @@ impl Core {
             }
             if create {
                 for space in &spaces {
-                    match create_options_room_if_missing(&client, space).await {
+                    match create_options_room_if_missing(&core, &client, space).await {
                         Ok(Some(room_id)) => {
                             done.created.push((space.room_id().to_string(), room_id))
                         }

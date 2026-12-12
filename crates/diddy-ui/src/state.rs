@@ -1600,11 +1600,13 @@ impl AppState {
                 }
             }
             CoreEvent::Timeline { .. }
+            | CoreEvent::RoomSenders { .. }
             | CoreEvent::Typing { .. }
             | CoreEvent::Thread { .. }
             | CoreEvent::Members { .. }
             | CoreEvent::RoomSettings(_)
             | CoreEvent::SpaceChildChanged { .. }
+            | CoreEvent::OptionsRoomJoined { .. }
             | CoreEvent::SoundboardChanged
             | CoreEvent::SyncedSettingsChanged => {
                 // Nothing else observes these, so skip the notify below.

@@ -295,25 +295,6 @@ impl TimelineView {
         .detach();
     }
 
-    /// Reads the power tags and bots of the room; asked again when the room
-    /// reports a state change.
-    fn load_senders(&self, room_id: String, cx: &mut Context<Self>) {
-        let request = self.state.read(cx).core().room_senders(room_id.clone());
-        cx.spawn(async move |this, cx| match request.await {
-            Ok(senders) => {
-                this.update(cx, |this, cx| {
-                    if this.is_current(&room_id) {
-                        this.senders = senders;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            }
-            Err(err) => tracing::warn!("loading the room's senders failed: {err:#}"),
-        })
-        .detach();
-    }
-
     /// Reads the room's pinned events again. Called when the room opens and
     /// before the message menu shows, so a pin set by someone else is known.
     fn load_pinned(&self, cx: &mut Context<Self>) {
@@ -1003,8 +984,7 @@ impl TimelineView {
                 }
                 None => detach_logged(cx, core.open_room(new.clone()), "opening the room"),
             }
-            self.load_permissions(new.clone(), cx);
-            self.load_senders(new, cx);
+            self.load_permissions(new, cx);
         }
         self.load_pinned(cx);
         cx.notify();
@@ -1015,6 +995,10 @@ impl TimelineView {
             CoreEvent::Timeline { room_id, update } if self.is_current(room_id) => {
                 self.apply_update(update, cx);
                 self.mark_read(window.is_window_active(), cx);
+            }
+            CoreEvent::RoomSenders { room_id, senders } if self.is_current(room_id) => {
+                self.senders = senders.clone();
+                cx.notify();
             }
             CoreEvent::Typing { room_id, users, .. } if self.is_current(room_id) => {
                 self.typing = users.clone();
@@ -1061,8 +1045,7 @@ impl TimelineView {
                 {
                     // A power level change can take away (or give) the right
                     // to delete other people's messages.
-                    self.load_permissions(room_id.clone(), cx);
-                    self.load_senders(room_id, cx);
+                    self.load_permissions(room_id, cx);
                 }
                 for diff in diffs {
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
