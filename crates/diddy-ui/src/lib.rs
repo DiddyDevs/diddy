@@ -60,6 +60,7 @@ pub mod timeline_model;
 mod toast_model;
 mod track_player;
 mod verification_model;
+mod verification_prompt_model;
 pub mod views;
 mod window_bounds;
 mod withdraw_model;
