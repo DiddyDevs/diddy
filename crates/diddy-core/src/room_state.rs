@@ -10,6 +10,7 @@ use matrix_sdk::{Client, Room, RoomState as Membership};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use tracing::trace;
 
+use crate::direct;
 use crate::events::{RoomSummary, SpaceSummary};
 use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
 use crate::profile;
@@ -53,11 +54,20 @@ pub(crate) async fn load(
             stale.in_force(room.room_id(), server_counts(&room)),
             client_counts(&room),
         );
-        let (dm_user_id, dm_display_name) = dm_partner(&room).await;
+        let is_direct = direct::is_direct_chat(
+            room.is_direct().await.unwrap_or(false),
+            room.active_members_count(),
+        );
+        // A group room left in `m.direct` keeps its own name and avatar.
+        let (dm_user_id, dm_display_name) = if is_direct {
+            dm_partner(&room).await
+        } else {
+            (None, None)
+        };
         rooms.push(RoomSummary {
             id: room.room_id().to_string(),
             name,
-            is_direct: room.is_direct().await.unwrap_or(false),
+            is_direct,
             unread_notifications: counts.notifications,
             unread_highlights: counts.highlights,
             recency: room.recency_stamp().map(u64::from),
@@ -330,6 +340,7 @@ pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
                 Some(RawChild {
                     id: e.state_key.to_string(),
                     order: e.content.order.as_ref().map(|o| o.as_str().to_owned()),
+                    sent: u64::from(e.origin_server_ts.0),
                 })
             }
             Ok(_) => None,

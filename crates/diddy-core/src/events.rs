@@ -51,6 +51,8 @@ pub enum SyncState {
 pub struct RoomSummary {
     pub id: String,
     pub name: String,
+    /// A direct chat: listed in `m.direct` with at most two people in it
+    /// (see [`crate::direct::is_direct_chat`]).
     pub is_direct: bool,
     pub unread_notifications: u64,
     pub unread_highlights: u64,
@@ -233,6 +235,8 @@ pub enum CoreEvent {
     /// Sync brought a new list of the soundboard's sounds
     /// (`app.diddy.soundboard`).
     SoundboardChanged,
+    /// Sync brought new shared settings (`app.diddy.settings`).
+    SyncedSettingsChanged,
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
     /// badges). Sent in answer to `Core::request_profile`.
     Profile {

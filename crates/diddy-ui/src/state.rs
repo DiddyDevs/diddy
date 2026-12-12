@@ -103,8 +103,6 @@ pub struct AppState {
     /// What covers the room, if anything. Selecting a room or a rail entry
     /// closes it.
     pub page: Option<Page>,
-    /// The Inbox page shown last, which the Inbox tile opens again.
-    last_inbox_page: Option<Page>,
     /// What Explore shows: Featured or a server's directory.
     pub explore: crate::explore_model::ExploreTarget,
     pub encryption: EncryptionStatus,
@@ -281,7 +279,6 @@ impl AppState {
             left_rooms: Vec::new(),
             show_members: false,
             page: None,
-            last_inbox_page: None,
             explore: Default::default(),
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
@@ -463,7 +460,7 @@ impl AppState {
                 Some(room_id) => state.select_room_when_available(room_id, cx),
                 None => {
                     if !state.invites.is_empty() {
-                        state.open_inbox(Some(Page::Invites), cx);
+                        state.open_inbox(Page::Invites, cx);
                     }
                 }
             })
@@ -914,13 +911,9 @@ impl AppState {
         cx.notify();
     }
 
-    /// Opens the Inbox the way its tile does, on `page` or else the one
-    /// [`rail::inbox_page_to_open`] picks.
-    pub fn open_inbox(&mut self, page: Option<Page>, cx: &mut Context<Self>) {
+    /// Opens the Inbox on `page`.
+    pub fn open_inbox(&mut self, page: Page, cx: &mut Context<Self>) {
         self.remember_rail_view();
-        let page = page.unwrap_or_else(|| {
-            rail::inbox_page_to_open(self.last_inbox_page.as_ref(), self.invites.len())
-        });
         self.rail = RailSelection::Inbox;
         self.selected_room = None;
         self.open_page(page, cx);
@@ -944,9 +937,6 @@ impl AppState {
     }
 
     pub fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if rail::is_inbox_page(&page) {
-            self.last_inbox_page = Some(page.clone());
-        }
         self.page = Some(page);
         self.update_focused_room();
         cx.notify();
@@ -1191,7 +1181,7 @@ impl AppState {
             Some(room_id) => self.select_room(room_id, cx),
             None => {
                 if !self.invites.is_empty() {
-                    self.open_inbox(Some(Page::Invites), cx);
+                    self.open_inbox(Page::Invites, cx);
                 }
             }
         }
@@ -1283,7 +1273,6 @@ impl AppState {
                     self.left_rooms.clear();
                     self.show_members = false;
                     self.page = None;
-                    self.last_inbox_page = None;
                     self.explore = Default::default();
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
@@ -1549,7 +1538,8 @@ impl AppState {
             | CoreEvent::Members { .. }
             | CoreEvent::RoomSettings(_)
             | CoreEvent::SpaceChildChanged { .. }
-            | CoreEvent::SoundboardChanged => {
+            | CoreEvent::SoundboardChanged
+            | CoreEvent::SyncedSettingsChanged => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;

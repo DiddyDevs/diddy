@@ -46,6 +46,7 @@ pub mod search_model;
 pub mod send_later_model;
 mod sender_model;
 pub mod settings;
+mod settings_sync;
 mod soundboard_sync;
 mod space_auto_join;
 pub mod space_model;
@@ -59,6 +60,7 @@ pub mod timeline_model;
 mod toast_model;
 mod track_player;
 mod verification_model;
+mod verification_prompt_model;
 pub mod views;
 mod window_bounds;
 mod withdraw_model;
@@ -133,6 +135,7 @@ pub fn init(
     idle::init(cx);
     push_to_talk::init(cx);
     soundboard_sync::init(cx);
+    settings_sync::init(cx);
     leave_call_on_quit(cx);
 }
 

@@ -209,8 +209,27 @@ impl ThreadPanel {
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.core.data_dir());
         self.menu = Some((position, Box::new(event.clone())));
+        self.load_permissions(cx);
         crate::saved_store::prepare(cx);
         cx.notify();
+    }
+
+    /// Reads what we may do in the room again when the menu opens, so it never
+    /// offers Delete on rights we have lost since the panel opened.
+    fn load_permissions(&self, cx: &mut Context<Self>) {
+        let request = self.core.room_permissions(self.room_id.clone());
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(permissions) => {
+                this.update(cx, |this, cx| {
+                    if this.permissions != permissions {
+                        this.set_permissions(permissions, cx);
+                    }
+                })
+                .ok();
+            }
+            Err(err) => tracing::warn!("loading the room permissions failed: {err:#}"),
+        })
+        .detach();
     }
 
     fn load_senders(&self, cx: &mut Context<Self>) {

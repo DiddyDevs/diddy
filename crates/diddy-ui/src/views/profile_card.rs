@@ -33,7 +33,7 @@ use crate::components::{Avatar, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::images;
 use crate::profile_card_model::{
-    CARD_WIDTH, LARGE_CARD_WIDTH, WINDOW_MARGIN, card_position, dark_text_on,
+    AwaitedChange, CARD_WIDTH, LARGE_CARD_WIDTH, WINDOW_MARGIN, card_position, dark_text_on,
 };
 use crate::profile_model::{name_color, parse_color, presence_label, shown_presence};
 use crate::rail::RailSelection;
@@ -52,6 +52,10 @@ const COPIED_FOR: Duration = Duration::from_secs(2);
 /// How long Call waits for a new direct chat to arrive before it calls.
 const NEW_CHAT_WAIT: Duration = Duration::from_secs(10);
 const NEW_CHAT_POLL: Duration = Duration::from_millis(200);
+/// How long the card reads the member again after changing them, until sync
+/// brings the change back.
+const CHANGE_WAIT: Duration = Duration::from_secs(10);
+const CHANGE_POLL: Duration = Duration::from_millis(250);
 
 /// What one card shows.
 pub struct CardData<'a> {
@@ -106,14 +110,13 @@ pub fn card_theme(profile: Option<&UserProfile>, cx: &App) -> Theme {
     }
 }
 
-/// The card's surface colour: translucent when the owner chose glass.
-pub fn card_surface(profile: Option<&UserProfile>, theme: &Theme) -> Hsla {
-    let glass = card_layout(profile.and_then(|p| p.diddy.as_ref())).glass;
-    if glass {
-        theme.popover.opacity(0.7)
-    } else {
-        theme.popover
-    }
+/// The card's surface colour, solid even when the owner chose glass: the
+/// previous client draws glass at 70 % with a backdrop blur, and GPUI cannot
+/// blur what lies behind an element, so without it the timeline reads
+/// through the card. The `glass` flag stays in the profile for clients that
+/// can blur.
+pub fn card_surface(theme: &Theme) -> Hsla {
+    theme.popover
 }
 
 /// The card without the surface around it.
@@ -201,7 +204,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
         .flex_none()
         .p(px(AVATAR_RING))
         .rounded_full()
-        .bg(card_surface(data.profile, &theme))
+        .bg(card_surface(&theme))
         .child(avatar)
         .when_some(parts.on_avatar, |el, on_avatar| {
             el.cursor_pointer()
@@ -415,6 +418,8 @@ pub struct ProfileCard {
     dialog: Option<CardDialog>,
     /// What the user may do to the member in `room_id`, once known.
     moderation: Option<MemberModeration>,
+    /// Reads `moderation`; a newer read drops an older one.
+    moderation_read: Option<Task<()>>,
     mutual: Mutual,
     /// Whether the user is on the ignore list, once known.
     ignored: Option<bool>,
@@ -484,6 +489,7 @@ impl ProfileCard {
             menu: None,
             dialog: None,
             moderation: None,
+            moderation_read: None,
             mutual: if own { Mutual::Failed } else { Mutual::Loading },
             ignored: None,
             blocking: false,
@@ -514,26 +520,57 @@ impl ProfileCard {
     }
 
     fn load_moderation(&mut self, cx: &mut Context<Self>) {
+        self.read_moderation(None, cx);
+    }
+
+    /// Reads where the member stands again after the card changed them, until
+    /// the change shows or [`CHANGE_WAIT`] is over.
+    fn follow_change(&mut self, change: AwaitedChange, cx: &mut Context<Self>) {
+        self.read_moderation(Some(change), cx);
+    }
+
+    fn read_moderation(&mut self, awaited: Option<AwaitedChange>, cx: &mut Context<Self>) {
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
-        let task = self
-            .state
-            .read(cx)
-            .core()
-            .member_moderation(room_id, self.user.id.clone());
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(moderation) => this.moderation = Some(moderation),
-                    Err(err) => tracing::debug!("no moderation facts: {err:#}"),
+        let user_id = self.user.id.clone();
+        let started = Instant::now();
+        self.moderation_read = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(task) = this.update(cx, |this, cx| {
+                    this.state
+                        .read(cx)
+                        .core()
+                        .member_moderation(room_id.clone(), user_id.clone())
+                }) else {
+                    return;
+                };
+                let result = task.await;
+                let seen = this
+                    .update(cx, |this, cx| {
+                        let seen = match result {
+                            Ok(moderation) => {
+                                let seen = awaited.is_none_or(|change| {
+                                    change.seen(moderation.standing, moderation.target_power)
+                                });
+                                this.moderation = Some(moderation);
+                                seen
+                            }
+                            Err(err) => {
+                                tracing::debug!("no moderation facts: {err:#}");
+                                true
+                            }
+                        };
+                        cx.notify();
+                        seen
+                    })
+                    .unwrap_or(true);
+                if seen || started.elapsed() >= CHANGE_WAIT {
+                    return;
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                cx.background_executor().timer(CHANGE_POLL).await;
+            }
+        }));
     }
 
     fn load_mutual_rooms(&mut self, cx: &mut Context<Self>) {
@@ -855,7 +892,7 @@ impl Render for ProfileCard {
             )
         };
         let card_theme = card_theme(profile.as_deref(), cx);
-        let surface = card_surface(profile.as_deref(), &card_theme);
+        let surface = card_surface(&card_theme);
         let settings = card_layout(profile.as_deref().and_then(|p| p.diddy.as_ref()));
         let layout = shown_layout(&settings, self.large);
         let show = meta_chips(layout, &visible_modules(&settings, layout));
