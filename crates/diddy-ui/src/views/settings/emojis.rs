@@ -2,6 +2,7 @@
 //! in every room.
 
 use diddy_core::StickerPack;
+use diddy_core::stickers::PERSONAL_PACK;
 use diddy_core::user_pack::{PackImage, suggest_shortcode};
 use gpui::prelude::*;
 use gpui::{
@@ -219,10 +220,7 @@ impl SettingsView {
         let room_packs: Vec<&StickerPack> =
             packs.iter().filter(|pack| pack.room_id.is_some()).collect();
 
-        let pack_name = user_pack
-            .map(|pack| pack.name.clone())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Unknown".to_owned());
+        let pack_name = default_pack_name(user_pack);
         let view = button(
             cx,
             "view-user-pack",
@@ -332,5 +330,36 @@ impl SettingsView {
             );
         }
         sections
+    }
+}
+
+/// The name on the "Default Pack" card: the user's own pack by its name, and
+/// "Personal Pack" while it has no name or no images yet (it is only listed
+/// once it has some), never "Unknown".
+fn default_pack_name(user_pack: Option<&StickerPack>) -> String {
+    user_pack
+        .map(|pack| pack.name.trim())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(PERSONAL_PACK)
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_pack_is_named_personal_pack_until_it_has_a_name() {
+        assert_eq!(default_pack_name(None), "Personal Pack");
+        let blank = StickerPack {
+            name: "  ".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(default_pack_name(Some(&blank)), "Personal Pack");
+        let named = StickerPack {
+            name: "Cats".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(default_pack_name(Some(&named)), "Cats");
     }
 }
