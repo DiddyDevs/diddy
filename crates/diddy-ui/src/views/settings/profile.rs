@@ -19,7 +19,7 @@ use diddy_core::profile_layout::{
 use diddy_core::{ImageUpload, UserProfile};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, FontWeight, Image, ImageSource, ObjectFit,
+    AnyElement, App, Context, ElementId, Entity, FontWeight, Hsla, Image, ImageSource, ObjectFit,
     PathPromptOptions, SharedString, Window, div, px,
 };
 
@@ -32,8 +32,9 @@ use crate::name_style_model::resolve_name_style;
 use crate::onboarding_profile_model::NAME_FONTS;
 use crate::profile_card_model::{CARD_WIDTH, LARGE_CARD_WIDTH};
 use crate::profile_editor_model::{
-    COLUMN_GAP, EditorLayout, EditorTab, PREVIEW_COLUMN, PreviewTarget, changed_tabs,
-    preview_target_for_layout_change, preview_target_for_tab, sticky_editor_layout, tab_rows,
+    COLUMN_GAP, ColourField, EditorLayout, EditorTab, PREVIEW_COLUMN, PreviewTarget, changed_tabs,
+    colour_fields, preview_target_for_layout_change, preview_target_for_tab, sticky_editor_layout,
+    tab_rows,
 };
 use crate::profile_model::{
     COLOR_PRESETS, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS, PROFILE_FILE_NAME, PictureEdit,
@@ -300,6 +301,73 @@ fn heading_with(
                 .items_center()
                 .child(action)
         }))
+        .into_any_element()
+}
+
+/// One field of a card (`Field`): the label, and a hint under it, on the
+/// left of the control; above it on a compact page.
+fn field_row(
+    cx: &App,
+    label: &'static str,
+    hint: Option<&'static str>,
+    control: AnyElement,
+    compact: bool,
+) -> AnyElement {
+    let theme = cx.theme();
+    let label = v_flex()
+        .min_w_0()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(fs(13.))
+                .line_height(fs(18.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label),
+        )
+        .children(hint.map(|hint| {
+            div()
+                .text_size(fs(12.))
+                .line_height(fs(16.))
+                .text_color(theme.muted_foreground)
+                .child(hint)
+        }));
+    if compact {
+        v_flex().w_full().gap(px(8.)).child(label).child(control)
+    } else {
+        h_flex()
+            .w_full()
+            .min_h(px(36.))
+            .gap(px(16.))
+            .child(label.w(px(136.)).flex_none())
+            .child(div().flex_1().min_w_0().child(control))
+    }
+    .into_any_element()
+}
+
+/// A hex colour field with a dot of the colour typed, or of `fallback`
+/// while it is empty or not a colour.
+fn colour_input(cx: &App, input: Entity<TextInput>, fallback: Option<Hsla>) -> AnyElement {
+    let theme = cx.theme();
+    let typed = parse_color(input.read(cx).value());
+    h_flex()
+        .w_full()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(24.))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .bg(typed.or(fallback).unwrap_or(theme.secondary)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(240.))
+                .child(kit::field(cx, input)),
+        )
         .into_any_element()
 }
 
@@ -823,19 +891,28 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn tab_body(
+    /// The cards of the open tab.
+    fn tab_cards(
         &self,
         stored: &UserProfile,
+        compact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match self.profile.tab {
-            EditorTab::Identity => self.identity_tab(stored, window, cx),
+    ) -> Vec<AnyElement> {
+        let body = match self.profile.tab {
+            EditorTab::Identity => return self.identity_cards(stored, compact, window, cx),
             EditorTab::Card => self.card_tab(stored, cx),
             EditorTab::Avatar => self.avatar_tab(stored, cx),
             EditorTab::About => self.about_tab(stored, cx),
             EditorTab::Layout => self.layout_tab(cx),
-        }
+        };
+        let (title, description) = tab_heading(self.profile.tab);
+        vec![
+            panel(cx, compact)
+                .child(heading(cx, Icon::Eye, title, description))
+                .child(body)
+                .into_any_element(),
+        ]
     }
 
     /// Changes the card layout settings of the editor.
@@ -1107,15 +1184,217 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn identity_tab(
+    /// The Identity tab: the name as others see it, its style and its
+    /// colour, each in its own card.
+    fn identity_cards(
         &self,
         stored: &UserProfile,
+        compact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let preview = preview_profile(stored, &self.profile.form(cx));
+
+        // The name as others see it, in both modes.
+        let sample = |theme: Theme, label: &'static str| {
+            let style = resolve_name_style(
+                preview.diddy.as_ref().and_then(|d| d.name_style.as_ref()),
+                &theme,
+            );
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h(px(96.))
+                .px(px(12.))
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .bg(theme.background)
+                .text_color(theme.foreground)
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(fs(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(styled_name(
+                            preview.name().to_owned(),
+                            &style,
+                            Some(name_color(&stored.user_id, Some(&preview), &theme)),
+                        )),
+                )
+                .child(div().text_size(fs(12.)).opacity(0.7).child(label))
+        };
+        let samples = h_flex()
+            .w_full()
+            .overflow_hidden()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.border)
+            .child(sample(Theme::light(None), "Light"))
+            .child(sample(Theme::dark(None), "Dark"))
+            .into_any_element();
+        let name_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Eye,
+                "Display name",
+                "How your name looks to others, in light and dark.",
+            ))
+            .child(samples)
+            .child(field_row(
+                cx,
+                "Display name",
+                None,
+                kit::field(cx, self.profile.name.clone()),
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                "Pronouns",
+                Some("Shown next to your name on the card."),
+                kit::field(cx, self.profile.pronouns.clone()),
+                compact,
+            ))
+            .into_any_element();
+
+        // Name style: font, effect, bold, italic.
+        let style = self.profile.style.clone();
+        let fonts: Vec<SharedString> = NAME_FONTS
+            .iter()
+            .map(|(_, label)| (*label).into())
+            .collect();
+        let font_ix = NAME_FONTS
+            .iter()
+            .position(|(id, _)| *id == style.font)
+            .unwrap_or(0);
+        let pick_font = Self::index_handler(cx, |this, index, cx| {
+            this.profile.style.font = NAME_FONTS[index].0.to_owned();
+            this.profile.error = None;
+            cx.notify();
+        });
+        let font = kit::select(cx, window, "name-font", &fonts, font_ix, pick_font);
+        let effect_labels: Vec<&str> = NAME_EFFECTS.iter().map(|(_, label)| *label).collect();
+        let effect_ix = NAME_EFFECTS
+            .iter()
+            .position(|(id, _)| *id == style.effect)
+            .unwrap_or(0);
+        let pick_effect = Self::index_handler(cx, |this, index, cx| {
+            this.profile.style.effect = NAME_EFFECTS[index].0.to_owned();
+            this.profile.error = None;
+            cx.notify();
+        });
+        let effects = kit::segmented(cx, "name-effect", &effect_labels, effect_ix, pick_effect);
+        let toggle = |cx: &mut Context<Self>, id: &'static str, on: bool, bold: bool| {
+            let view = cx.weak_entity();
+            kit::switch(cx, id, on, move |value, _, cx| {
+                view.update(cx, |this, cx| {
+                    if bold {
+                        this.profile.style.bold = value;
+                    } else {
+                        this.profile.style.italic = value;
+                    }
+                    this.profile.error = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        };
+        let bold = toggle(cx, "name-bold", style.bold, true);
+        let italic = toggle(cx, "name-italic", style.italic, false);
+        let style_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Alphabet,
+                "Name style",
+                "Font, effect and weight of your name.",
+            ))
+            .child(field_row(cx, "Font", None, font, compact))
+            .child(field_row(
+                cx,
+                "Effect",
+                None,
+                div().max_w_full().child(effects).into_any_element(),
+                compact,
+            ))
+            .child(field_row(cx, "Bold", None, bold, compact))
+            .child(field_row(cx, "Italic", None, italic, compact))
+            .into_any_element();
+
+        // Name colour: a solid colour or a gradient.
+        let pick_fill = {
+            let view = cx.weak_entity();
+            move |index: usize, window: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.set_gradient(index == 1, window, cx))
+                    .ok();
+            }
+        };
+        let fill = kit::segmented(
+            cx,
+            "name-fill",
+            &["Solid", "Gradient"],
+            usize::from(style.gradient),
+            pick_fill,
+        );
+        let mut colour_card = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Bulb,
+                "Name colour",
+                "A solid colour or a gradient. Colours are adjusted to stay readable.",
+            ))
+            .child(field_row(cx, "Fill", None, fill, compact));
+        for field in colour_fields(style.gradient) {
+            colour_card = colour_card.child(match field {
+                ColourField::Presets => {
+                    field_row(cx, "Colour", None, self.colour_presets(cx), compact)
+                }
+                ColourField::Custom => field_row(
+                    cx,
+                    "Custom",
+                    Some("Hex, like #e5517c. Empty for automatic."),
+                    colour_input(
+                        cx,
+                        self.profile.color.clone(),
+                        Some(name_color(&stored.user_id, None, &theme)),
+                    ),
+                    compact,
+                ),
+                ColourField::GradientStart => field_row(
+                    cx,
+                    "Gradient start",
+                    None,
+                    colour_input(cx, self.profile.gradient_from.clone(), None),
+                    compact,
+                ),
+                ColourField::GradientEnd => field_row(
+                    cx,
+                    "Gradient end",
+                    None,
+                    colour_input(cx, self.profile.gradient_to.clone(), None),
+                    compact,
+                ),
+                ColourField::Angle => field_row(
+                    cx,
+                    "Angle",
+                    Some("Degrees: 0 runs upwards, 90 to the right."),
+                    div()
+                        .w(px(120.))
+                        .child(kit::field(cx, self.profile.gradient_angle.clone()))
+                        .into_any_element(),
+                    compact,
+                ),
+            });
+        }
+
+        vec![name_card, style_card, colour_card.into_any_element()]
+    }
+
+    /// The preset swatches and "Automatic"; the chosen one has a ring.
+    fn colour_presets(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let chosen = self.profile.color.read(cx).value().trim().to_owned();
-        let preview = preview_profile(stored, &self.profile.form(cx));
         let swatches: Vec<_> = COLOR_PRESETS
             .iter()
             .enumerate()
@@ -1123,7 +1402,7 @@ impl SettingsView {
                 let selected = chosen.eq_ignore_ascii_case(preset);
                 div()
                     .id(ElementId::named_usize("color-preset", ix))
-                    .size(px(22.))
+                    .size(px(24.))
                     .rounded_full()
                     .cursor_pointer()
                     .border_2()
@@ -1142,193 +1421,19 @@ impl SettingsView {
             cx,
             "color-auto",
             "Automatic",
-            Tone::Quiet,
+            if chosen.is_empty() {
+                Tone::Secondary
+            } else {
+                Tone::Quiet
+            },
             cx.listener(|this, _, window, cx| this.set_name_color("", window, cx)),
         );
-        // The name as others see it, in both modes.
-        let sample = |theme: Theme, label: &'static str| {
-            let style = resolve_name_style(
-                preview.diddy.as_ref().and_then(|d| d.name_style.as_ref()),
-                &theme,
-            );
-            v_flex()
-                .flex_1()
-                .h(px(96.))
-                .items_center()
-                .justify_center()
-                .gap(px(4.))
-                .bg(theme.background)
-                .text_color(theme.foreground)
-                .child(
-                    div()
-                        .max_w_full()
-                        .text_size(fs(22.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(styled_name(
-                            preview.name().to_owned(),
-                            &style,
-                            Some(name_color(&stored.user_id, Some(&preview), &theme)),
-                        )),
-                )
-                .child(div().text_size(fs(12.)).opacity(0.7).child(label))
-        };
-        let samples = h_flex()
-            .w_full()
-            .overflow_hidden()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme.border)
-            .child(sample(Theme::light(None), "Light"))
-            .child(sample(Theme::dark(None), "Dark"));
-
-        // Name style: font, effect, bold, italic.
-        let style = self.profile.style.clone();
-        let fonts: Vec<SharedString> = NAME_FONTS
-            .iter()
-            .map(|(_, label)| (*label).into())
-            .collect();
-        let font_ix = NAME_FONTS
-            .iter()
-            .position(|(id, _)| *id == style.font)
-            .unwrap_or(0);
-        let view = cx.weak_entity();
-        let font = kit::select(
-            cx,
-            window,
-            "name-font",
-            &fonts,
-            font_ix,
-            move |index, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.profile.style.font = NAME_FONTS[index].0.to_owned();
-                    cx.notify();
-                })
-                .ok();
-            },
-        );
-        let effect_labels: Vec<&str> = NAME_EFFECTS.iter().map(|(_, label)| *label).collect();
-        let effect_ix = NAME_EFFECTS
-            .iter()
-            .position(|(id, _)| *id == style.effect)
-            .unwrap_or(0);
-        let effects = kit::segmented(cx, "name-effect", &effect_labels, effect_ix, {
-            let view = cx.weak_entity();
-            move |index, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.profile.style.effect = NAME_EFFECTS[index].0.to_owned();
-                    cx.notify();
-                })
-                .ok();
-            }
-        });
-        let toggle = |cx: &mut Context<Self>, id: &'static str, on: bool, bold: bool| {
-            let view = cx.weak_entity();
-            kit::switch(cx, id, on, move |value, _, cx| {
-                view.update(cx, |this, cx| {
-                    if bold {
-                        this.profile.style.bold = value;
-                    } else {
-                        this.profile.style.italic = value;
-                    }
-                    cx.notify();
-                })
-                .ok();
-            })
-        };
-        let bold = toggle(cx, "name-bold", style.bold, true);
-        let italic = toggle(cx, "name-italic", style.italic, false);
-        let style_card = v_flex()
-            .gap(px(12.))
-            .child(labelled(cx, "Font", font))
-            .child(labelled(cx, "Effect", effects))
-            .child(labelled(cx, "Bold", bold))
-            .child(labelled(cx, "Italic", italic))
-            .into_any_element();
-
-        // Name colour: a solid colour or a gradient.
-        let fill = kit::segmented(
-            cx,
-            "name-fill",
-            &["Solid", "Gradient"],
-            usize::from(style.gradient),
-            {
-                let view = cx.weak_entity();
-                move |index, window, cx| {
-                    view.update(cx, |this, cx| {
-                        this.set_gradient(index == 1, window, cx);
-                    })
-                    .ok();
-                }
-            },
-        );
-        let fill_controls = if style.gradient {
-            let swatch = |value: String| {
-                div()
-                    .flex_none()
-                    .size(px(24.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(parse_color(&value).unwrap_or(theme.secondary))
-            };
-            let from = self.profile.gradient_from.read(cx).value().to_owned();
-            let to = self.profile.gradient_to.read(cx).value().to_owned();
-            v_flex()
-                .gap(px(12.))
-                .child(labelled(
-                    cx,
-                    "Gradient start",
-                    h_flex()
-                        .gap(px(8.))
-                        .child(swatch(from))
-                        .child(kit::field(cx, self.profile.gradient_from.clone()))
-                        .into_any_element(),
-                ))
-                .child(labelled(
-                    cx,
-                    "Gradient end",
-                    h_flex()
-                        .gap(px(8.))
-                        .child(swatch(to))
-                        .child(kit::field(cx, self.profile.gradient_to.clone()))
-                        .into_any_element(),
-                ))
-                .child(labelled(
-                    cx,
-                    "Angle (degrees)",
-                    kit::field(cx, self.profile.gradient_angle.clone()),
-                ))
-                .into_any_element()
-        } else {
-            v_flex()
-                .gap(px(8.))
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(swatches)
-                        .child(automatic),
-                )
-                .child(kit::field(cx, self.profile.color.clone()))
-                .into_any_element()
-        };
-
-        v_flex()
-            .gap(px(12.))
-            .child(labelled(
-                cx,
-                "Display name",
-                kit::field(cx, self.profile.name.clone()),
-            ))
-            .child(labelled(
-                cx,
-                "Pronouns",
-                kit::field(cx, self.profile.pronouns.clone()),
-            ))
-            .child(samples)
-            .child(labelled(cx, "Name style", style_card))
-            .child(labelled(cx, "Fill", fill))
-            .child(labelled(cx, "Name colour", fill_controls))
+        h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .children(swatches)
+            .child(automatic)
             .into_any_element()
     }
 
@@ -1853,14 +1958,7 @@ impl SettingsView {
         if !bar && let Some(error) = self.profile.error.clone() {
             editor.push(kit::error_line(cx, error));
         }
-        let (title, description) = tab_heading(self.profile.tab);
-        let body = self.tab_body(&stored, window, cx);
-        editor.push(
-            panel(cx, compact)
-                .child(heading(cx, Icon::Eye, title, description))
-                .child(body)
-                .into_any_element(),
-        );
+        editor.extend(self.tab_cards(&stored, compact, window, cx));
 
         let mut preview = vec![self.preview_panel(&stored, compact, cx)];
         if let Some(Some(room)) = self.profile.data_room.clone() {
@@ -1920,6 +2018,7 @@ impl SettingsView {
 /// The title and the line under it of a tab's card.
 fn tab_heading(tab: EditorTab) -> (&'static str, &'static str) {
     match tab {
+        // Drawn in its own cards.
         EditorTab::Identity => ("Display name", "How your name looks to others."),
         EditorTab::Card => ("Card", "The banner of your profile card."),
         EditorTab::Avatar => ("Avatar", "The picture others see."),
