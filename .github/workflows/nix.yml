@@ -1,11 +1,7 @@
 name: Nix
 
-# Builds the flake on Linux. Only runs when something the flake depends on changes.
-#
-# With the repository variable CACHIX_CACHE (and the secret CACHIX_AUTH_TOKEN), builds use that
-# Cachix cache and runs on main push their results to it (#104); release.yml pushes the release
-# commits. Pull requests only read from it: a fork's pull request gets no secrets anyway.
-
+# Validate Nix-specific changes before merge. Release publishes nightly and
+# stable builds to Cachix. Dispatch on main to cache another commit manually.
 on:
   pull_request:
     paths:
@@ -13,13 +9,7 @@ on:
       - flake.lock
       - Cargo.lock
       - .github/workflows/nix.yml
-  push:
-    branches: [main]
-    paths:
-      - flake.nix
-      - flake.lock
-      - Cargo.lock
-      - .github/workflows/nix.yml
+      - '.github/scripts/*nix_inputs.py'
   workflow_dispatch:
 
 permissions:
@@ -30,7 +20,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  inputs:
+    name: Check Nix inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.changes.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/scripts -p test_nix_inputs.py
+      - id: changes
+        if: github.event_name == 'pull_request'
+        run: python3 .github/scripts/nix_inputs.py >> "$GITHUB_OUTPUT"
+
   build:
+    needs: inputs
+    if: github.event_name == 'workflow_dispatch' || needs.inputs.outputs.build == 'true'
     name: nix build (linux)
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -43,9 +51,9 @@ jobs:
         if: vars.CACHIX_CACHE != ''
         with:
           name: ${{ vars.CACHIX_CACHE }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          authToken: ${{ github.ref == 'refs/heads/main' && secrets.CACHIX_AUTH_TOKEN || '' }}
           skipPush: ${{ github.ref != 'refs/heads/main' }}
-      - name: Build
-        run: nix build --print-build-logs
       - name: Check the flake
-        run: nix flake check --print-build-logs
+        run: nix flake check --no-update-lock-file --print-build-logs
+      - name: Build
+        run: nix build --no-update-lock-file --print-build-logs
