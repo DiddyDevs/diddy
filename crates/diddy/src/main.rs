@@ -14,6 +14,8 @@ mod single_instance;
 actions!(diddy, [Quit]);
 
 fn main() -> Result<()> {
+    // The "Started in" time of the corner indicator counts from here.
+    diddy_ui::startup_stats::record_process_start();
     logging::init();
 
     // A separate profile, e.g. to run two instances side by side.

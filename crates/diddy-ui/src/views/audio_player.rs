@@ -11,19 +11,18 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, SharedString, canvas, div, px,
 };
 
+use super::file_card::{CARD_RADIUS, CARD_WIDTH};
 use crate::audio_model::{
-    BAR_COUNT, audio_time, clock, progress, rate_label, seek_fraction, voice_time, waveform_bars,
+    BAR_COUNT, audio_time, progress, rate_label, seek_fraction, voice_time, waveform_bars,
 };
 use crate::components::{Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::media_model::detail_line;
-use crate::theme::{ActiveTheme as _, Theme};
+use crate::media_model::audio_badge;
+use crate::theme::{ActiveTheme as _, Theme, font_size};
 use crate::track_player::{self, Playback, Track};
 
 /// Width of a voice message capsule, where there is room for it.
 const VOICE_WIDTH: f32 = 300.;
-/// Width of the card of an audio file.
-const AUDIO_WIDTH: f32 = 340.;
 
 /// How long the track is as far as the message says; the decoded length wins
 /// once the track plays.
@@ -243,7 +242,9 @@ pub(super) fn render_voice(
         .into_any_element()
 }
 
-/// An audio file: name and size, play button, position bar and volume.
+/// An audio file, like the previous client's attachment card: badge, name
+/// and download button, then a "Play" chip with the time and the volume on
+/// one line, and the position bar under them.
 pub(super) fn render_audio(
     key: &str,
     media: &MediaContent,
@@ -268,119 +269,84 @@ pub(super) fn render_audio(
     } else {
         position
     };
-    let detail = detail_line(media);
     let error = match &state {
         Playback::Failed(error) => Some(error.clone()),
         _ => None,
     };
-    let volume_bar = |value: f32, color| {
-        div()
-            .relative()
-            .w(px(48.))
-            .h(px(6.))
-            .rounded_full()
-            .bg(theme.surface_variant_line)
-            .child(
-                div()
-                    .h_full()
-                    .rounded_full()
-                    .bg(color)
-                    .w(gpui::relative(value.clamp(0., 1.))),
-            )
-    };
     let volume_shown = if muted { 0. } else { volume };
-    let volume_media = track.clone();
+    let header = super::media_message::file_header(key, media, audio_badge(media), cx);
     v_flex()
         .gap_1()
         .child(
             v_flex()
                 .id(ElementId::Name(SharedString::from(format!("audio-{key}"))))
-                .w(px(AUDIO_WIDTH.min(max_width)))
-                .p_2()
-                .gap_2()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
+                .w(px(CARD_WIDTH.min(max_width)))
+                .max_w_full()
+                .rounded(px(CARD_RADIUS))
                 .bg(theme.list_hover)
+                .child(header)
                 .child(
-                    h_flex()
-                        .gap_2()
+                    v_flex()
+                        .px_3()
+                        .pb_3()
+                        .gap_3()
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .child(media.filename.clone()),
-                        )
-                        .when(!detail.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(detail),
-                            )
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(play_button(key, &track, &state, 32., &theme))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(SharedString::from(if duration.is_zero() {
-                                    clock(shown)
-                                } else {
-                                    audio_time(shown, duration)
-                                })),
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_2()
+                                        .child(play_chip(key, &track, &state, &theme))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(font_size::CAPTION))
+                                                .child(SharedString::from(audio_time(
+                                                    shown, duration,
+                                                ))),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id(ElementId::Name(SharedString::from(format!(
+                                            "mute-{key}"
+                                        ))))
+                                        .size(px(28.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .hover(|el| el.bg(theme.ghost_hover))
+                                        .child(icon(
+                                            if muted || volume == 0. {
+                                                Icon::VolumeMute
+                                            } else {
+                                                Icon::VolumeHigh
+                                            },
+                                            px(14.),
+                                        ))
+                                        .on_click(|_, _, cx| track_player::toggle_mute(cx)),
+                                )
+                                .child(volume_slider(
+                                    key,
+                                    slider_bar(px(48.).into(), volume_shown, &theme),
+                                )),
                         )
                         .child(
                             div()
                                 .relative()
-                                .flex_1()
-                                .min_w_0()
+                                .w_full()
                                 .h(px(16.))
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
-                                .child(
-                                    div()
-                                        .relative()
-                                        .w_full()
-                                        .h(px(6.))
-                                        .rounded_full()
-                                        .bg(theme.surface_variant_line)
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .rounded_full()
-                                                .bg(theme.primary)
-                                                .w(gpui::relative(fraction)),
-                                        ),
-                                )
-                                .when(error.is_none(), |el| el.child(scrub_area(&volume_media))),
-                        )
-                        .child(
-                            div()
-                                .id(ElementId::Name(SharedString::from(format!("mute-{key}"))))
-                                .flex_none()
-                                .cursor_pointer()
-                                .text_color(theme.muted_foreground)
-                                .child(icon(
-                                    if muted || volume == 0. {
-                                        Icon::VolumeMute
-                                    } else {
-                                        Icon::VolumeHigh
-                                    },
-                                    px(16.),
-                                ))
-                                .on_click(|_, _, cx| track_player::toggle_mute(cx)),
-                        )
-                        .child(volume_slider(key, volume_bar(volume_shown, theme.primary))),
+                                .child(slider_bar(gpui::relative(1.).into(), fraction, &theme))
+                                .when(error.is_none(), |el| el.child(scrub_area(&track))),
+                        ),
                 ),
         )
         .children(error.map(|error| {
@@ -390,6 +356,74 @@ pub(super) fn render_audio(
                 .child(SharedString::from(format!("Could not play: {error}")))
         }))
         .into_any_element()
+}
+
+/// The previous client's "Play" / "Pause" chip (a spinner while the file
+/// loads).
+fn play_chip(key: &str, media: &Track, state: &Playback, theme: &Theme) -> AnyElement {
+    let playing = matches!(state, Playback::Active { paused: false, .. });
+    let busy = matches!(state, Playback::Loading);
+    let media = media.clone();
+    let hover = theme.secondary_hover;
+    h_flex()
+        .id(ElementId::Name(SharedString::from(format!("play-{key}"))))
+        .flex_none()
+        .h(px(24.))
+        .pl(px(10.))
+        .pr(px(12.))
+        .gap(px(6.))
+        .rounded(px(8.))
+        .bg(theme.secondary)
+        .text_size(px(font_size::BODY))
+        .font_weight(FontWeight::MEDIUM)
+        .when(!busy, |el| {
+            el.cursor_pointer().hover(move |style| style.bg(hover))
+        })
+        .when(busy, |el| el.opacity(0.6))
+        .child(if busy {
+            Spinner::new()
+                .size(px(12.))
+                .color(theme.foreground)
+                .into_any_element()
+        } else {
+            icon(if playing { Icon::Pause } else { Icon::Play }, px(12.))
+                .filled(true)
+                .into_any_element()
+        })
+        .child(if playing { "Pause" } else { "Play" })
+        .on_click(move |_, _, cx| track_player::toggle(&media, cx))
+        .into_any_element()
+}
+
+/// A bar of the previous client's range inputs: an 8 px track, filled up to
+/// `value` (0..1), with a round 14 px thumb there.
+fn slider_bar(width: gpui::Length, value: f32, theme: &Theme) -> gpui::Div {
+    let value = value.clamp(0., 1.);
+    div()
+        .relative()
+        .w(width)
+        .h(px(8.))
+        .rounded_full()
+        .bg(theme.secondary)
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(theme.foreground)
+                .w(gpui::relative(value)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(-3.))
+                .left(gpui::relative(value))
+                .ml(px(-7.))
+                .size(px(14.))
+                .rounded_full()
+                .bg(theme.foreground)
+                .border_1()
+                .border_color(theme.secondary_line),
+        )
 }
 
 /// The small volume bar; clicks set the volume.

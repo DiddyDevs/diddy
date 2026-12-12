@@ -381,11 +381,11 @@ impl TimelineView {
             return;
         };
         self.failed_votes.remove(&event_id);
-        let request = self
-            .state
-            .read(cx)
-            .core()
-            .vote_poll(room_id, event_id.clone(), answers);
+        let request =
+            self.state
+                .read(cx)
+                .core()
+                .vote_poll(room_id, None, event_id.clone(), answers);
         cx.spawn(async move |this, cx| {
             if let Err(err) = request.await {
                 tracing::warn!("voting failed: {err:#}");
@@ -402,7 +402,7 @@ impl TimelineView {
 
     fn end_poll(&self, event_id: String, cx: &mut Context<Self>) {
         if let Some(room_id) = self.room_id.clone() {
-            let request = self.state.read(cx).core().end_poll(room_id, event_id);
+            let request = self.state.read(cx).core().end_poll(room_id, None, event_id);
             detach_logged(cx, request, "ending the poll");
         }
     }

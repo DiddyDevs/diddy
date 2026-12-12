@@ -134,7 +134,7 @@ fn without_relation(message: Outgoing) -> RoomMessageEventContentWithoutRelation
 
 impl Core {
     /// The room's timeline, or the open thread's if `thread_root` is set.
-    pub(super) async fn scoped_timeline(
+    pub(crate) async fn scoped_timeline(
         &self,
         room_id: &str,
         thread_root: Option<&str>,

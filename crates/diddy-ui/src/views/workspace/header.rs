@@ -11,7 +11,7 @@ use gpui::prelude::*;
 use gpui::{Bounds, Pixels, SharedString, canvas, div, px};
 
 use super::Workspace;
-use crate::components::{Button, Modal, Tooltip, icon, status_icon, v_flex};
+use crate::components::{Avatar, Button, Modal, Tooltip, icon, status_icon, v_flex};
 use crate::icons::Icon;
 use crate::profile_model::presence_label;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
@@ -113,8 +113,18 @@ pub fn members_tooltip(open: bool) -> &'static str {
     if open { "Hide Members" } else { "Show Members" }
 }
 
-/// The 32 px tile before the room name: the room's picture filling it, else
-/// the filled glyph on a neutral tint. A direct chat carries the other
+/// The ID a direct chat's avatar takes its colour from: the other person's,
+/// like the room list, else the room's. `None` for any other room, which
+/// shows its picture or glyph instead of a person.
+pub fn dm_avatar_seed(room: &RoomSummary) -> Option<&str> {
+    room.is_direct
+        .then(|| room.dm_user_id.as_deref().unwrap_or(&room.id))
+}
+
+/// The 32 px tile before the room name. A direct chat shows the other
+/// person's avatar, their initials until or unless a picture loads, as the
+/// room list does; any other room its picture filling the tile, else the
+/// filled glyph on a neutral tint. A direct chat carries the other
 /// person's presence at its corner.
 pub(super) fn room_tile(
     room: &RoomSummary,
@@ -123,22 +133,17 @@ pub(super) fn room_tile(
     cx: &mut gpui::App,
 ) -> impl IntoElement + use<> {
     const SIZE: f32 = 32.;
-    let image = picture.and_then(|uri| crate::images::thumbnail(uri, SIZE as u32, cx));
     let theme = cx.theme().clone();
-    let tile = div()
-        .size(px(SIZE))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(radius::CONTROL)
-        .overflow_hidden()
-        .bg(theme.foreground.opacity(0.07))
-        .text_color(theme.foreground.opacity(0.8))
-        .map(|el| match image {
-            Some(image) => el.child(img(image).size(px(SIZE)).rounded(radius::CONTROL)),
-            None => el.child(icon(header_glyph(room), px(20.)).filled(true)),
-        });
+    let tile = if let Some(seed) = dm_avatar_seed(room) {
+        Avatar::new(room.title().to_owned())
+            .seed(seed.to_owned())
+            .image(picture.map(str::to_owned))
+            .tinted()
+            .size(px(SIZE))
+            .into_any_element()
+    } else {
+        room_picture_tile(room, picture, SIZE, &theme, cx).into_any_element()
+    };
     // The avatar's presence badge on a 32 px avatar: an 11 px shape in a
     // 2 px ring of the header's colour, 3 px past the corner.
     div()
@@ -156,6 +161,31 @@ pub(super) fn room_tile(
                 .bg(theme.background)
                 .child(status_icon(presence, px(11.)))
         }))
+}
+
+/// A room's picture filling the tile, else its filled glyph on a neutral tint.
+fn room_picture_tile(
+    room: &RoomSummary,
+    picture: Option<&str>,
+    size: f32,
+    theme: &Theme,
+    cx: &mut gpui::App,
+) -> impl IntoElement + use<> {
+    let image = picture.and_then(|uri| crate::images::thumbnail(uri, size as u32, cx));
+    div()
+        .size(px(size))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(radius::CONTROL)
+        .overflow_hidden()
+        .bg(theme.foreground.opacity(0.07))
+        .text_color(theme.foreground.opacity(0.8))
+        .map(|el| match image {
+            Some(image) => el.child(img(image).size(px(size)).rounded(radius::CONTROL)),
+            None => el.child(icon(header_glyph(room), px(20.)).filled(true)),
+        })
 }
 
 /// A quiet 28 px toolbar button of the header: no fill until hovered, the
@@ -264,6 +294,29 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_direct_chat_shows_the_other_person_never_the_room_glyph() {
+        let dm = RoomSummary {
+            id: "!dm:example.org".to_owned(),
+            is_direct: true,
+            dm_user_id: Some("@bob:example.org".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(dm_avatar_seed(&dm), Some("@bob:example.org"));
+        // Without a known partner the colour comes from the room.
+        let no_partner = RoomSummary {
+            dm_user_id: None,
+            ..dm.clone()
+        };
+        assert_eq!(dm_avatar_seed(&no_partner), Some("!dm:example.org"));
+        // A group keeps its picture or glyph.
+        let group = RoomSummary {
+            is_direct: false,
+            ..dm
+        };
+        assert_eq!(dm_avatar_seed(&group), None);
+    }
 
     #[test]
     fn members_need_the_desktop_width() {
