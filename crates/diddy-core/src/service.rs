@@ -266,6 +266,10 @@ impl Core {
         self.inner.update_checks.set_enabled(enabled);
     }
 
+    pub fn set_nightly_updates(&self, enabled: bool) {
+        self.inner.update_checks.set_nightly(enabled);
+    }
+
     /// The GitHub `owner/name` that publishes the releases; empty or invalid
     /// means Diddy's own. A change is looked up right away.
     pub fn set_update_repository(&self, repository: &str) {

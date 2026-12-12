@@ -49,7 +49,11 @@ jobs:
           name: ${{ inputs.inputs-artifact }}
 
       - name: System packages
-        run: brew install librsvg
+        run: |
+          brew install librsvg
+          python3 -m venv "$RUNNER_TEMP/dmg"
+          "$RUNNER_TEMP/dmg/bin/pip" install dmgbuild==2.0.0
+          echo "$RUNNER_TEMP/dmg/bin" >> "$GITHUB_PATH"
 
       # packaging/macos/build-app.sh builds the binary itself.
       - name: Build and bundle

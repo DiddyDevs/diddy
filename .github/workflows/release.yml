@@ -263,6 +263,7 @@ jobs:
         run: |
           missing=0
           for pattern in '*_amd64.deb' '*.x86_64.rpm' '*-x86_64.AppImage' '*-x86_64.flatpak' \
+            '*_arm64.deb' '*.aarch64.rpm' '*-aarch64.AppImage' '*-aarch64.flatpak' '*-windows-arm64-setup.exe' \
             '*-macos-arm64.dmg' '*-windows-x64-setup.exe' 'THIRD_PARTY_NOTICES.md'; do
             if ! compgen -G "$pattern" > /dev/null; then
               echo "::error::No $pattern among the build artifacts."
@@ -301,8 +302,8 @@ jobs:
             cat > notes.md <<EOF
           ### Installers
 
-          \`.dmg\` (macOS, Apple silicon), \`-setup.exe\` (Windows), \`.deb\`, \`.rpm\`, \`.AppImage\` and
-          \`.flatpak\` (Linux, x86_64). Checksums are in \`SHA256SUMS\`.
+          \`.dmg\` (macOS, Apple silicon), \`-setup.exe\` (Windows, x64 and ARM64), \`.deb\`, \`.rpm\`, \`.AppImage\` and
+          \`.flatpak\` (Linux, x86_64 and ARM64). Checksums are in \`SHA256SUMS\`.
 
           The installers are not code-signed. macOS: open Diddy once, then System Settings →
           Privacy & Security → "Open Anyway" (or \`xattr -dr com.apple.quarantine /Applications/Diddy.app\`).

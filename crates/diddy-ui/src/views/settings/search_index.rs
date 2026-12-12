@@ -231,6 +231,7 @@ pub const INDEX: [Entry; 11] = [
             "Sync settings between devices",
             "Updates",
             "Check for updates",
+            "Include nightly builds",
             "Update repository",
             "Options",
             "Clear Cache & Reload",

@@ -1,5 +1,4 @@
-//! Discover stable GitHub releases independently of the Matrix session: the
-//! highest stable release of a configurable repository, checked hourly.
+//! Discover stable and opt-in nightly releases independently of the Matrix session.
 
 mod install;
 
@@ -45,7 +44,9 @@ pub struct UpdateAsset {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InstallStrategy {
     AppImage(PathBuf),
+    ArmAppImage(PathBuf),
     WindowsInstaller,
+    ArmWindowsInstaller,
     MacDiskImage,
     ReleasePage,
 }
@@ -54,7 +55,11 @@ impl InstallStrategy {
     fn detect(os: &str, arch: &str, appimage: Option<PathBuf>) -> Self {
         match (os, arch, appimage) {
             ("linux", "x86_64", Some(path)) if !path.as_os_str().is_empty() => Self::AppImage(path),
-            ("windows", _, _) => Self::WindowsInstaller,
+            ("linux", "aarch64", Some(path)) if !path.as_os_str().is_empty() => {
+                Self::ArmAppImage(path)
+            }
+            ("windows", "x86_64", _) => Self::WindowsInstaller,
+            ("windows", "aarch64", _) => Self::ArmWindowsInstaller,
             // Releases build for Apple silicon only; Intel Macs get the release page.
             ("macos", "aarch64", _) => Self::MacDiskImage,
             _ => Self::ReleasePage,
@@ -62,11 +67,12 @@ impl InstallStrategy {
     }
 
     /// The file name the release pipeline gives the installer (packaging/linux/build-appimage.sh,
-    /// packaging/windows/diddy.iss, packaging/macos/build-app.sh). Windows on ARM runs the x64
-    /// installer under emulation.
+    /// packaging/windows/diddy.iss, packaging/macos/build-app.sh).
     fn asset_name(&self, version: &Version) -> Option<String> {
         let suffix = match self {
             Self::AppImage(_) => "-x86_64.AppImage",
+            Self::ArmAppImage(_) => "-aarch64.AppImage",
+            Self::ArmWindowsInstaller => "-windows-arm64-setup.exe",
             Self::WindowsInstaller => "-windows-x64-setup.exe",
             Self::MacDiskImage => "-macos-arm64.dmg",
             Self::ReleasePage => return None,
@@ -96,12 +102,10 @@ impl Release {
         current: &str,
         strategy: &InstallStrategy,
         repository: &str,
+        nightly: bool,
     ) -> Option<CoreEvent> {
-        let version = self.stable_version()?;
-        if version
-            .cmp_precedence(&Version::parse(current).ok()?)
-            .is_le()
-        {
+        let version = self.channel_version(nightly)?;
+        if compare_versions(&version, &Version::parse(current).ok()?).is_le() {
             return None;
         }
         let asset = repository
@@ -115,14 +119,14 @@ impl Release {
         })
     }
 
-    /// The version of a published stable release; drafts, pre-releases and tags
-    /// that are not versions give `None`.
-    fn stable_version(&self) -> Option<Version> {
-        if self.draft || self.prerelease {
+    fn channel_version(&self, nightly: bool) -> Option<Version> {
+        if self.draft {
             return None;
         }
-        let version = Version::parse(self.tag_name.strip_prefix('v').unwrap_or(&self.tag_name));
-        version.ok().filter(|version| version.pre.is_empty())
+        let version =
+            Version::parse(self.tag_name.strip_prefix('v').unwrap_or(&self.tag_name)).ok()?;
+        let stable = !self.prerelease && version.pre.is_empty();
+        (stable || (nightly && nightly_number(&version).is_some())).then_some(version)
     }
 
     fn asset_for(&self, version: &Version, strategy: &InstallStrategy) -> Option<UpdateAsset> {
@@ -139,13 +143,30 @@ impl Release {
     }
 }
 
-/// The release with the highest stable version, not the one GitHub flags as
-/// latest: that flag can lag behind or sit on an older release.
-fn highest_release(releases: &[Release]) -> Option<&Release> {
+/// The release pipeline uses nightly9 and nightly10, whose SemVer
+/// prerelease strings would sort in the opposite order.
+fn nightly_number(version: &Version) -> Option<u64> {
+    let n = version.pre.as_str().strip_prefix("nightly")?;
+    n.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| n.parse().ok())
+        .flatten()
+}
+
+fn compare_versions(a: &Version, b: &Version) -> std::cmp::Ordering {
+    match (nightly_number(a), nightly_number(b)) {
+        (Some(x), Some(y)) if (a.major, a.minor, a.patch) == (b.major, b.minor, b.patch) => {
+            x.cmp(&y)
+        }
+        _ => a.cmp_precedence(b),
+    }
+}
+
+fn highest_release(releases: &[Release], nightly: bool) -> Option<&Release> {
     releases
         .iter()
-        .filter_map(|release| Some((release.stable_version()?, release)))
-        .max_by(|(a, _), (b, _)| a.cmp_precedence(b))
+        .filter_map(|release| Some((release.channel_version(nightly)?, release)))
+        .max_by(|(a, _), (b, _)| compare_versions(a, b))
         .map(|(_, release)| release)
 }
 
@@ -191,6 +212,7 @@ pub fn is_skipped(version: &str, skipped: &str) -> bool {
 /// What the update checker reads: switched by the settings while it runs.
 pub(crate) struct Config {
     enabled: AtomicBool,
+    nightly: AtomicBool,
     repository: Mutex<String>,
     /// Wakes the checker when a look is due before the next hourly one.
     recheck: Notify,
@@ -200,6 +222,7 @@ impl Config {
     pub(crate) fn new() -> Self {
         Self {
             enabled: AtomicBool::new(true),
+            nightly: AtomicBool::new(false),
             repository: Mutex::new(DEFAULT_REPOSITORY.to_owned()),
             recheck: Notify::new(),
         }
@@ -209,6 +232,12 @@ impl Config {
     /// already prevents it.
     pub(crate) fn set_enabled(&self, enabled: bool) {
         if !self.enabled.swap(enabled, Ordering::Relaxed) && enabled {
+            self.recheck.notify_one();
+        }
+    }
+
+    pub(crate) fn set_nightly(&self, enabled: bool) {
+        if self.nightly.swap(enabled, Ordering::Relaxed) != enabled {
             self.recheck.notify_one();
         }
     }
@@ -270,10 +299,18 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<
             continue;
         }
         let repository = config.repository();
+        let nightly = config.nightly.load(Ordering::Relaxed);
         match releases(&client, &repository).await {
             Ok(releases) => {
-                let update = highest_release(&releases)
-                    .and_then(|release| release.update_for(VERSION, &strategy, &repository));
+                if config.repository() != repository
+                    || config.nightly.load(Ordering::Relaxed) != nightly
+                    || !config.enabled.load(Ordering::Relaxed)
+                {
+                    continue;
+                }
+                let update = highest_release(&releases, nightly).and_then(|release| {
+                    release.update_for(VERSION, &strategy, &repository, nightly)
+                });
                 if let Some(event) = update {
                     let _ = events.try_send(event);
                 }
@@ -305,7 +342,12 @@ mod tests {
         let mut release = release(&[]);
         release.tag_name = tag.into();
         release
-            .update_for(current, &InstallStrategy::ReleasePage, DEFAULT_REPOSITORY)
+            .update_for(
+                current,
+                &InstallStrategy::ReleasePage,
+                DEFAULT_REPOSITORY,
+                false,
+            )
             .is_some()
     }
 
@@ -326,6 +368,40 @@ mod tests {
     }
 
     #[test]
+    fn nightlies_are_opt_in_numeric_and_exclude_previews() {
+        let releases = [
+            "v1.0.0",
+            "v1.1.0-nightly9",
+            "v1.1.0-nightly10",
+            "v2.0.0-preview1",
+            "v2.0.0-nightly",
+        ]
+        .map(|tag| Release {
+            tag_name: tag.into(),
+            prerelease: tag.contains('-'),
+            draft: false,
+            assets: vec![],
+        });
+        assert_eq!(
+            highest_release(&releases, false).unwrap().tag_name,
+            "v1.0.0"
+        );
+        let latest = highest_release(&releases, true).unwrap();
+        assert_eq!(latest.tag_name, "v1.1.0-nightly10");
+        let update = |current| {
+            latest.update_for(
+                current,
+                &InstallStrategy::ReleasePage,
+                DEFAULT_REPOSITORY,
+                true,
+            )
+        };
+        assert!(update("1.1.0-nightly9").is_some());
+        assert!(update("1.1.0-nightly10").is_none());
+        assert!(update("1.1.0").is_none());
+    }
+
+    #[test]
     fn picks_the_highest_stable_release_of_the_list() {
         let tagged = |tag: &str, draft: bool, prerelease: bool| Release {
             tag_name: tag.into(),
@@ -342,9 +418,9 @@ mod tests {
             tagged("nightly", false, false),
             tagged("v1.2.0", false, false),
         ];
-        assert_eq!(highest_release(&list).unwrap().tag_name, "v1.10.0");
-        assert!(highest_release(&list[2..6]).is_none());
-        assert!(highest_release(&[]).is_none());
+        assert_eq!(highest_release(&list, false).unwrap().tag_name, "v1.10.0");
+        assert!(highest_release(&list[2..6], false).is_none());
+        assert!(highest_release(&[], false).is_none());
     }
 
     #[test]
@@ -437,7 +513,7 @@ mod tests {
                 "linux",
                 "aarch64",
                 Some(path.clone()),
-                InstallStrategy::ReleasePage,
+                InstallStrategy::ArmAppImage(path.clone()),
             ),
             (
                 "linux",
@@ -447,6 +523,12 @@ mod tests {
             ),
             ("linux", "x86_64", None, InstallStrategy::ReleasePage),
             ("windows", "x86_64", None, InstallStrategy::WindowsInstaller),
+            (
+                "windows",
+                "aarch64",
+                None,
+                InstallStrategy::ArmWindowsInstaller,
+            ),
             ("macos", "aarch64", None, InstallStrategy::MacDiskImage),
             ("macos", "x86_64", None, InstallStrategy::ReleasePage),
             (
@@ -457,6 +539,18 @@ mod tests {
             ),
         ] {
             assert_eq!(InstallStrategy::detect(os, arch, appimage), strategy);
+        }
+    }
+
+    #[test]
+    fn arm64_artifacts_follow_release_filenames() {
+        let v = Version::new(1, 2, 3);
+        for (os, expected) in [
+            ("linux", "Diddy-1.2.3-aarch64.AppImage"),
+            ("windows", "Diddy-1.2.3-windows-arm64-setup.exe"),
+        ] {
+            let strategy = InstallStrategy::detect(os, "aarch64", Some("/test".into()));
+            assert_eq!(strategy.asset_name(&v).as_deref(), Some(expected));
         }
     }
 
@@ -496,7 +590,12 @@ mod tests {
         );
         release.assets.pop();
         assert!(matches!(
-            release.update_for("1.0.0", &InstallStrategy::MacDiskImage, DEFAULT_REPOSITORY),
+            release.update_for(
+                "1.0.0",
+                &InstallStrategy::MacDiskImage,
+                DEFAULT_REPOSITORY,
+                false
+            ),
             Some(CoreEvent::UpdateAvailable { asset: None, .. }),
         ));
     }
@@ -506,14 +605,14 @@ mod tests {
         let release = release(&["Diddy-1.10.0-macos-arm64.dmg", CHECKSUMS]);
         let strategy = InstallStrategy::MacDiskImage;
         let Some(CoreEvent::UpdateAvailable { asset, .. }) =
-            release.update_for("1.0.0", &strategy, "diddydevs/DIDDY")
+            release.update_for("1.0.0", &strategy, "diddydevs/DIDDY", false)
         else {
             panic!("an update is offered");
         };
         assert!(asset.is_some());
         let Some(CoreEvent::UpdateAvailable {
             asset, notes_url, ..
-        }) = release.update_for("1.0.0", &strategy, "owner/fork")
+        }) = release.update_for("1.0.0", &strategy, "owner/fork", false)
         else {
             panic!("an update is offered");
         };
@@ -530,14 +629,24 @@ mod tests {
         release.draft = true;
         assert!(
             release
-                .update_for("1.0.0", &InstallStrategy::ReleasePage, DEFAULT_REPOSITORY)
+                .update_for(
+                    "1.0.0",
+                    &InstallStrategy::ReleasePage,
+                    DEFAULT_REPOSITORY,
+                    false
+                )
                 .is_none()
         );
         release.draft = false;
         release.prerelease = true;
         assert!(
             release
-                .update_for("1.0.0", &InstallStrategy::ReleasePage, DEFAULT_REPOSITORY)
+                .update_for(
+                    "1.0.0",
+                    &InstallStrategy::ReleasePage,
+                    DEFAULT_REPOSITORY,
+                    false
+                )
                 .is_none()
         );
     }

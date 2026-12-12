@@ -42,8 +42,16 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+#ifndef AppArch
+  #define AppArch "x64"
+#endif
+#if AppArch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0
 CloseApplications=yes
 UninstallDisplayName={#MyAppName}
@@ -53,7 +61,7 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\..\dist
-OutputBaseFilename=Diddy-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=Diddy-{#AppVersion}-windows-{#AppArch}-setup
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

@@ -26,7 +26,12 @@ env:
 jobs:
   installer:
     name: Installer
-    runs-on: windows-2025
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, runner: windows-2025 }
+          - { arch: arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,12 +87,12 @@ jobs:
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           $exe = (Resolve-Path (Join-Path $env:CARGO_TARGET_DIR 'release\diddy.exe')).Path
-          & $iscc "/DAppVersion=$env:VERSION" "/DAppNumericVersion=$env:NUMERIC_VERSION" "/DSourceExe=$exe" packaging\windows\diddy.iss
+          & $iscc "/DAppArch=${{ matrix.arch }}" "/DAppVersion=$env:VERSION" "/DAppNumericVersion=$env:NUMERIC_VERSION" "/DSourceExe=$exe" packaging\windows\diddy.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: diddy-windows
+          name: diddy-windows-${{ matrix.arch }}
           path: dist/*-setup.exe
           if-no-files-found: error
           retention-days: 7

@@ -111,6 +111,12 @@ fn skips_version(phase: &Phase) -> bool {
 
 pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
     let notice = state.read(cx).updates.0.as_ref()?;
+    if notice.version.contains("-nightly")
+        && !prefs::current(cx).nightly_updates
+        && !matches!(notice.phase, Phase::Downloading | Phase::RestartReady(_))
+    {
+        return None;
+    }
     if matches!(notice.phase, Phase::Dismissed) {
         return None;
     }
