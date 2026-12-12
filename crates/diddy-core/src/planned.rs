@@ -64,19 +64,6 @@ pub struct DeviceInfo {
 }
 
 impl Core {
-    /// Adds an image to the user's own emoji pack (#80).
-    pub fn add_user_pack_image(
-        &self,
-        _shortcode: String,
-        _path: std::path::PathBuf,
-    ) -> CoreFuture<()> {
-        planned("Editing the emoji pack", issue::EMOJI_PACKS)
-    }
-
-    pub fn remove_user_pack_image(&self, _shortcode: String) -> CoreFuture<()> {
-        planned("Editing the emoji pack", issue::EMOJI_PACKS)
-    }
-
     /// Turns a room's pack on or off for every room (#80).
     pub fn set_global_pack(&self, _room_id: String, _enabled: bool) -> CoreFuture<()> {
         planned("Global emoji packs", issue::EMOJI_PACKS)
