@@ -248,6 +248,9 @@ impl HistorySetting {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomSettings {
     pub room_id: String,
+    /// Whether this is a space, whose settings leave out what only a room
+    /// has.
+    pub is_space: bool,
     /// What the room is called, also when it has no name of its own.
     pub display_name: String,
     /// The room's own name; empty if it has none.
@@ -438,6 +441,7 @@ async fn load(room: &Room, role_tags: &Value) -> RoomSettings {
     let levels = room.power_levels_or_default().await;
     RoomSettings {
         room_id: room.room_id().to_string(),
+        is_space: room.is_space(),
         display_name,
         name: room.name().unwrap_or_default(),
         topic: room.topic().unwrap_or_default(),
