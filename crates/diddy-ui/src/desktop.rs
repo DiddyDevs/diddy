@@ -44,7 +44,7 @@ fn open_from_notification(tag: &str, cx: &mut App) {
     if target == INVITES_TAG {
         let app = state.read(cx);
         if matches!(app.session, SessionState::LoggedIn { .. }) {
-            state.update(cx, |state, cx| state.open_inbox(Some(Page::Invites), cx));
+            state.update(cx, |state, cx| state.open_inbox(Page::Invites, cx));
         }
         show_main_window(cx);
         return;
