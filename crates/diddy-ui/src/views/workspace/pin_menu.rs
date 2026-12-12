@@ -181,14 +181,26 @@ impl Workspace {
             .state
             .read(cx)
             .core()
-            .set_pinned(room_id, event_id, false);
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = request.await {
-                tracing::warn!("unpinning a message failed: {err:#}");
+            .set_pinned(room_id.clone(), event_id, false);
+        cx.spawn(async move |this, cx| match request.await {
+            Ok(ids) => {
+                this.update(cx, |this, cx| this.pins_changed(&room_id, ids, cx))
+                    .ok();
             }
-            this.update(cx, |this, cx| this.load_pins(cx)).ok();
+            Err(err) => tracing::warn!("unpinning a message failed: {err:#}"),
         })
         .detach();
+    }
+
+    /// Takes the pins a change left in `room_id`. Not read anew from the
+    /// room: its local state only learns of the change with the next sync.
+    pub(super) fn pins_changed(&mut self, room_id: &str, ids: Vec<String>, cx: &mut Context<Self>) {
+        if self.pins.room_id.as_deref() != Some(room_id) {
+            return;
+        }
+        self.pins.ids = ids;
+        self.load_pin_previews(cx);
+        cx.notify();
     }
 
     /// The Pin button with the number of pins at its top left, filled and

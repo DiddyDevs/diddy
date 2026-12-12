@@ -99,8 +99,12 @@ pub enum MessageIntent {
         room_id: String,
         event_id: String,
     },
-    /// The room's pinned messages changed from the message menu.
-    PinsChanged,
+    /// The room's pinned messages changed from the message menu: `pinned`
+    /// are its pins now, oldest first.
+    PinsChanged {
+        room_id: String,
+        pinned: Vec<String>,
+    },
     /// "Read Receipts": the people who have read up to a message.
     ViewReaders(Vec<UserRef>),
 }
