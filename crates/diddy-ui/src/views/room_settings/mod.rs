@@ -12,15 +12,23 @@ mod permissions;
 use diddy_core::{CoreEvent, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    SharedString, Window, div, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent,
+    MouseButton, SharedString, Window, div, px,
 };
 
-use self::pages::{Page, sheet_label, visible_pages};
+use self::pages::{Page, RoomKind, partner_name, sheet_label, shown_page, visible_pages};
 use super::settings::kit::{self, fs};
 use crate::components::{Avatar, Spinner, h_flex, icon, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
+
+/// The other person of a direct chat, shown where a room has its profile.
+pub(super) struct Partner {
+    pub(super) user_id: String,
+    pub(super) name: String,
+    /// The room's picture if it has one, else theirs.
+    pub(super) avatar_url: Option<String>,
+}
 
 pub enum RoomSettingsEvent {
     Close,
@@ -65,6 +73,17 @@ impl RoomSettingsDialog {
         // The sheet takes the keyboard, so Escape closes it.
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+
+        // A direct chat shows the other person, so their profile is needed.
+        let partner_id = state
+            .read(cx)
+            .rooms
+            .iter()
+            .find(|room| room.id == room_id && room.is_direct)
+            .and_then(|room| room.dm_user_id.clone());
+        if let Some(user_id) = partner_id {
+            state.update(cx, |state, cx| state.ensure_profile(&user_id, cx));
+        }
 
         let watch = state.read(cx).core().watch_room_settings(room_id.clone());
         let mut this = Self {
@@ -177,16 +196,65 @@ impl RoomSettingsDialog {
         }
     }
 
+    /// Whether the settings are a room's, a space's or a direct chat's.
+    fn kind(&self, cx: &App) -> RoomKind {
+        let state = self.state.read(cx);
+        let is_space = state.spaces.iter().any(|space| space.id == self.room_id);
+        // The room list's own check, the one that puts it under "Direct
+        // Messages".
+        let is_direct = state
+            .rooms
+            .iter()
+            .any(|room| room.id == self.room_id && room.is_direct);
+        RoomKind::of(is_space, is_direct)
+    }
+
+    /// The other person, for a direct chat whose partner is known.
+    fn partner(&self, cx: &App) -> Option<Partner> {
+        let state = self.state.read(cx);
+        let room = state
+            .rooms
+            .iter()
+            .find(|room| room.id == self.room_id && room.is_direct)?;
+        let user_id = room.dm_user_id.clone()?;
+        let profile = state.profile(&user_id);
+        let display_name = self
+            .settings
+            .as_ref()
+            .map_or(room.name.as_str(), |settings| {
+                settings.display_name.as_str()
+            });
+        let name = partner_name(
+            room.dm_display_name.as_deref(),
+            profile.and_then(|profile| profile.display_name.as_deref()),
+            display_name,
+            &user_id,
+        );
+        let avatar_url = self
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.avatar_url.clone())
+            .or_else(|| room.avatar_url.clone())
+            .or_else(|| profile.and_then(|profile| profile.avatar_url.clone()));
+        Some(Partner {
+            user_id,
+            name,
+            avatar_url,
+        })
+    }
+
     /// The sections of the page on screen.
     fn page_body(
         &mut self,
         settings: &RoomSettings,
-        is_space: bool,
+        kind: RoomKind,
+        partner: Option<&Partner>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        match self.page {
-            Page::General => self.general_page(settings, is_space, window, cx),
+        let is_space = kind == RoomKind::Space;
+        match shown_page(self.page, kind) {
+            Page::General => self.general_page(settings, kind, partner, window, cx),
             Page::MediaFiles => self.media_page(cx),
             Page::Permissions => self.permissions_page(settings, is_space, window, cx),
             // Not in the navigation until it is built.
@@ -194,16 +262,27 @@ impl RoomSettingsDialog {
         }
     }
 
-    fn sidebar(&self, is_space: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn sidebar(
+        &self,
+        kind: RoomKind,
+        partner: Option<&Partner>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
-        let name: SharedString = match &self.settings {
-            Some(settings) => settings.display_name.clone().into(),
-            None => sheet_label(is_space).into(),
+        let name: SharedString = match (partner, &self.settings) {
+            (Some(partner), _) => partner.name.clone().into(),
+            (None, Some(settings)) => settings.display_name.clone().into(),
+            (None, None) => sheet_label(kind).into(),
         };
-        let avatar_url = self
-            .settings
-            .as_ref()
-            .and_then(|settings| settings.avatar_url.clone());
+        let avatar_url = match partner {
+            Some(partner) => partner.avatar_url.clone(),
+            None => self
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.avatar_url.clone()),
+        };
+        // A person's picture falls back to their colour, as in the room list.
+        let seed = partner.map_or_else(|| self.room_id.clone(), |partner| partner.user_id.clone());
         let top = h_flex()
             .flex_none()
             .px(px(20.))
@@ -212,7 +291,7 @@ impl RoomSettingsDialog {
             .gap(px(12.))
             .child(
                 Avatar::new(name.clone())
-                    .seed(self.room_id.clone())
+                    .seed(seed)
                     .image(avatar_url)
                     .tinted()
                     .radius(px(8.))
@@ -227,9 +306,10 @@ impl RoomSettingsDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             );
-        let rows: Vec<AnyElement> = visible_pages(is_space)
+        let shown = shown_page(self.page, kind);
+        let rows: Vec<AnyElement> = visible_pages(kind)
             .into_iter()
-            .map(|page| self.nav_row(page, cx))
+            .map(|page| self.nav_row(page, page == shown, cx))
             .collect();
 
         v_flex()
@@ -258,9 +338,8 @@ impl RoomSettingsDialog {
             .into_any_element()
     }
 
-    fn nav_row(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
+    fn nav_row(&self, page: Page, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let selected = self.page == page;
         h_flex()
             .id(("room-settings-nav-row", page as usize))
             .h(px(34.))
@@ -291,14 +370,11 @@ impl RoomSettingsDialog {
 impl Render for RoomSettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let is_space = self
-            .state
-            .read(cx)
-            .spaces
-            .iter()
-            .any(|space| space.id == self.room_id);
+        let kind = self.kind(cx);
+        let partner = self.partner(cx);
+        let page_shown = shown_page(self.page, kind);
         let sections = match self.settings.clone() {
-            Some(settings) => self.page_body(&settings, is_space, window, cx),
+            Some(settings) => self.page_body(&settings, kind, partner.as_ref(), window, cx),
             None => vec![
                 h_flex()
                     .justify_center()
@@ -315,12 +391,12 @@ impl Render for RoomSettingsDialog {
             .pb(px(96.))
             .children(sections);
         let page = div()
-            .id(("room-settings-page", self.page as usize))
+            .id(("room-settings-page", page_shown as usize))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             // The media grid loads what is on screen.
-            .when(self.page == Page::MediaFiles, |el| {
+            .when(page_shown == Page::MediaFiles, |el| {
                 el.track_scroll(&self.media.scroll)
             })
             .child(
@@ -333,8 +409,8 @@ impl Render for RoomSettingsDialog {
             );
         let header = kit::sheet_header(
             cx,
-            sheet_label(is_space),
-            self.page.name(),
+            sheet_label(kind),
+            page_shown.name(),
             Vec::new(),
             cx.listener(|this, _, _, cx| this.close(cx)),
         );
@@ -349,7 +425,7 @@ impl Render for RoomSettingsDialog {
                 .child(kit::error_line(cx, error))
         });
 
-        let apply_bar = (self.page == Page::Permissions)
+        let apply_bar = (page_shown == Page::Permissions)
             .then(|| self.apply_bar(cx))
             .flatten();
 
@@ -372,7 +448,7 @@ impl Render for RoomSettingsDialog {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.sidebar(is_space, cx))
+            .child(self.sidebar(kind, partner.as_ref(), cx))
             .child(
                 v_flex()
                     .flex_1()
