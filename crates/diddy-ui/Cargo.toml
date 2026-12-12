@@ -16,6 +16,7 @@ diddy-audio.workspace = true
 diddy-core.workspace = true
 diddy-idle.workspace = true
 diddy-spell.workspace = true
+diddy-video.workspace = true
 gpui.workspace = true
 unicode-segmentation.workspace = true
 anyhow.workspace = true
