@@ -61,6 +61,7 @@ pub mod room_notifications;
 pub mod room_permissions;
 pub mod room_settings;
 mod room_state;
+pub mod room_upgrade;
 pub mod saved_messages;
 pub mod scheduled;
 pub mod search;

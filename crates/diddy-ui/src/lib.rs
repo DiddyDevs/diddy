@@ -48,6 +48,7 @@ mod push_to_talk_model;
 pub mod rail;
 pub mod rail_tiles;
 pub mod rich_text;
+mod room_upgrade_model;
 mod saved_store;
 pub mod search_model;
 pub mod send_later_model;
