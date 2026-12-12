@@ -35,6 +35,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Blurhash placeholders while an image loads.
 blurhash = "0.2"
+# The process's own resident memory for the startup indicator (#484), on all
+# three platforms without unsafe code. Already in the tree through zed-scap.
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 # The push-to-talk key while Diddy is in the background (#84): Windows, macOS
 # and X11; Wayland has no global keys for apps.
 global-hotkey = "0.11"

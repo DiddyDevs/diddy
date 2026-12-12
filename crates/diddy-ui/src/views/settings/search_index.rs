@@ -79,7 +79,7 @@ pub const INDEX: [Entry; 11] = [
     },
     Entry {
         page: Page::Appearance,
-        keywords: "theme dark light colour color font app icon wallpaper animation animated gif language sprache langue idioma translate translation",
+        keywords: "theme dark light colour color font app icon wallpaper animation animated gif language sprache langue idioma translate translation startup ram memory performance",
         titles: &[
             "Language",
             "Translate Diddy",
@@ -96,6 +96,7 @@ pub const INDEX: [Entry; 11] = [
             "Monochrome Mode",
             "Dynamic Page Title",
             "Direct Messages in Spaces",
+            "Startup Time & Memory",
             "Animated profile pictures",
             "Pictures move in",
             "Only while speaking",
