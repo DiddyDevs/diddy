@@ -14,12 +14,14 @@ use crate::state_text;
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
 use matrix_sdk::ruma::events::relation::RelationType;
+use matrix_sdk::ruma::events::room::member::RoomMemberEventContent;
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType, Relation};
 use matrix_sdk::ruma::events::{
     AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, StateEventType,
     SyncStateEvent,
 };
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk::store::StateStoreExt as _;
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
@@ -306,6 +308,19 @@ pub(crate) struct NameCache {
     changed_polls: Vec<OwnedEventId>,
 }
 
+/// The users of `wanted` whose name is not cached yet, each once, in order.
+fn missing_users(
+    cached: &HashMap<OwnedUserId, String>,
+    wanted: &[OwnedUserId],
+) -> Vec<OwnedUserId> {
+    let mut seen = HashSet::new();
+    wanted
+        .iter()
+        .filter(|user_id| !cached.contains_key(*user_id) && seen.insert(*user_id))
+        .cloned()
+        .collect()
+}
+
 impl NameCache {
     pub(crate) fn new(room: Room) -> Self {
         Self {
@@ -347,9 +362,73 @@ impl NameCache {
         name
     }
 
+    /// Looks up the names and avatars of `wanted` that are not cached yet with
+    /// two store reads for all of them. [`Self::resolve`] takes five per user
+    /// (member event, profile, power levels, display-name ambiguity, ignored
+    /// users), one user after the other, and a room's first snapshot waited
+    /// for all of them. Users the store has no member event for get the
+    /// fallback name, as from [`Self::resolve`]; on a store error nothing is
+    /// cached and [`Self::resolve`] looks each up as before.
+    async fn prefetch(&mut self, wanted: &[OwnedUserId]) {
+        let missing = missing_users(&self.names, wanted);
+        if missing.len() < 2 {
+            return;
+        }
+        let client = self.room.client();
+        let store = client.state_store();
+        let room_id = self.room.room_id();
+        let (events, profiles) = futures_util::future::join(
+            store.get_state_events_for_keys_static::<RoomMemberEventContent, _, _>(
+                room_id, &missing,
+            ),
+            store.get_profiles(room_id, &missing),
+        )
+        .await;
+        let (Ok(events), Ok(profiles)) = (events, profiles) else {
+            return;
+        };
+        for raw in events {
+            let Ok(event) = raw.deserialize() else {
+                continue;
+            };
+            let user_id = event.user_id();
+            // As `RoomMember`: the member's own latest profile where the
+            // store has one, else the member event.
+            let (name, avatar) = match profiles.get(user_id) {
+                Some(profile) => (
+                    profile.content.displayname.clone(),
+                    profile.content.avatar_url.as_ref().map(ToString::to_string),
+                ),
+                None => (
+                    event.displayname_value().map(str::to_owned),
+                    event.avatar_url().map(ToString::to_string),
+                ),
+            };
+            if let Some(avatar) = avatar {
+                self.avatars.insert(user_id.to_owned(), avatar);
+            }
+            let name = name.unwrap_or_else(|| fallback_name(user_id.as_str()));
+            self.names.insert(user_id.to_owned(), name);
+        }
+        for user_id in missing {
+            let name = fallback_name(user_id.as_str());
+            self.names.entry(user_id).or_insert(name);
+        }
+    }
+
     /// Looks up the names that items need but the SDK did not provide: receipt
     /// users and senders whose profile is not loaded yet.
     async fn warm_up<'a>(&mut self, items: impl IntoIterator<Item = &'a Arc<SdkItem>>) {
+        let items: Vec<&Arc<SdkItem>> = items.into_iter().collect();
+        let mut wanted = Vec::new();
+        for event in items.iter().filter_map(|item| item.as_event()) {
+            if !matches!(event.sender_profile(), TimelineDetails::Ready(_)) {
+                wanted.push(event.sender().to_owned());
+            }
+            wanted.extend(event.read_receipts().keys().cloned());
+            wanted.extend(message_actions::related_users(event));
+        }
+        self.prefetch(&wanted).await;
         for item in items {
             if let Some(event) = item.as_event() {
                 if !matches!(event.sender_profile(), TimelineDetails::Ready(_)) {
@@ -1057,6 +1136,17 @@ mod tests {
         ImageMessageEventContent, RoomMessageEventContent,
     };
     use matrix_sdk::ruma::owned_mxc_uri;
+
+    #[test]
+    fn only_uncached_users_are_looked_up_once_each() {
+        let ann = matrix_sdk::ruma::owned_user_id!("@ann:example.org");
+        let bob = matrix_sdk::ruma::owned_user_id!("@bob:example.org");
+        let cat = matrix_sdk::ruma::owned_user_id!("@cat:example.org");
+        let cached = HashMap::from([(ann.clone(), "Ann".to_owned())]);
+        let wanted = [bob.clone(), ann, cat.clone(), bob.clone()];
+        assert_eq!(missing_users(&cached, &wanted), [bob, cat]);
+        assert!(missing_users(&cached, &[]).is_empty());
+    }
 
     fn message_type(content: RoomMessageEventContent) -> MessageType {
         content.msgtype

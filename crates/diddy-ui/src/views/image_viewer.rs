@@ -179,7 +179,7 @@ impl Render for ImageViewer {
         // Until the original arrives, the inline preview is better than nothing.
         let shown = full.clone().or_else(|| {
             let preview = self.media.preview.as_ref()?;
-            media_cache::image(&preview.source, preview.format, cx)
+            media_cache::preview(&preview.source, preview.format, cx)
         });
         let failed = video.is_none()
             && full.is_none()

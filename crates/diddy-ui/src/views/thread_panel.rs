@@ -1,6 +1,6 @@
 //! The side panel with one thread: its messages and a composer that sends
-//! into the thread. Opened from a message's "reply in thread" action or its
-//! thread summary; the room's timeline never shows thread replies itself.
+//! into the thread. Opened from a message's "reply in thread" action, the
+//! "Thread" row above a thread's reply in the room or the thread list.
 
 use std::rc::Rc;
 
@@ -746,7 +746,16 @@ impl ThreadPanel {
             .as_ref()
             .filter(|_| group_start)
             .map(|reply| {
-                actions::reply_quote(ix, reply, px(36.), AVATAR_SIZE, &self.senders, &handler, cx)
+                actions::reply_quote(
+                    ix,
+                    reply,
+                    actions::QuoteKind::Reply,
+                    px(36.),
+                    AVATAR_SIZE,
+                    &self.senders,
+                    &handler,
+                    cx,
+                )
             });
         let chips = actions::reaction_chips(
             ix,

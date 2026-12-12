@@ -19,6 +19,7 @@ use super::file_card::{self, download_label};
 use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
 use super::video_message;
+use crate::animations::{self, Moving};
 use crate::components::{Button, Spinner, Tooltip, h_flex, v_flex};
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
@@ -98,11 +99,21 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     let held = held_back(key, media, cx);
     // A spoiler is not even downloaded until it is clicked open, nor is a
     // picture while "Disable Media Auto Load" holds it back.
-    let image = media
-        .preview
-        .as_ref()
-        .filter(|_| !hidden && !held)
-        .and_then(|p| media_cache::image(&p.source, p.format, cx));
+    let shown = media.preview.as_ref().filter(|_| !hidden && !held);
+    // A GIF or WebP plays at its own pace (`crate::animations`); one that
+    // turns out to have a single frame is shown like any other picture.
+    let moving = shown
+        .filter(|_| media.animated)
+        .map(|p| animations::moving(&p.source, p.format, cx));
+    let frame = match &moving {
+        Some(Moving::Ready(animation)) => Some(animations::current_frame(animation, cx)),
+        _ => None,
+    };
+    let image = shown
+        .filter(|_| matches!(moving, None | Some(Moving::Still)))
+        .and_then(|p| media_cache::preview(&p.source, p.format, cx))
+        .map(ImageSource::from)
+        .or(frame.map(ImageSource::from));
     let failed = media
         .preview
         .as_ref()
@@ -147,16 +158,14 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         })
         .when_some(image, |el, image| {
             el.child(
-                img(ImageSource::from(image))
+                img(image)
                     .rounded(px(PICTURE_RADIUS))
                     .absolute()
                     .top_0()
                     .left_0()
                     .w(px(width))
                     .h(px(height))
-                    .object_fit(ObjectFit::Contain)
-                    // GPUI only animates a GIF or WebP that has an id.
-                    .id("frames"),
+                    .object_fit(ObjectFit::Contain),
             )
         })
         .when(loading, |el| {

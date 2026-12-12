@@ -8,8 +8,17 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+# The workspace forbids `unsafe`. glibc has no safe way to give freed memory back
+# to the system, so this crate denies it instead and the one call that needs it
+# (src/memory.rs) opts in. Everything else is as in the workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
 
 [[bin]]
 name = "diddy"
@@ -32,6 +41,10 @@ tempfile = "3"
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
 zbus = { version = "5", default-features = false, features = ["async-io"] }
+
+# `malloc_trim`, see src/memory.rs.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }

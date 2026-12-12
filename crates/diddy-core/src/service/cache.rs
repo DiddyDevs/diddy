@@ -103,9 +103,7 @@ impl Core {
             warn!("clearing the cache failed: {err:#}");
         }
 
-        self.emit(CoreEvent::Invites(Vec::new()));
-        self.emit(CoreEvent::LeftRooms(Vec::new()));
-        self.emit(CoreEvent::Rooms(Vec::new()));
+        self.emit_no_rooms();
         // Starts sync again, on empty caches if the files are gone.
         match self.restore_inner().await {
             Ok(true) => {}

@@ -252,8 +252,10 @@ pub fn is_group_start(items: &[TimelineItem], ix: usize, filter: &TimelineFilter
         return true;
     };
     let groupable = |content: &EventContent| !matches!(content, EventContent::State(_));
-    // A reply starts its own group: the bend of its quote needs the sender's avatar.
+    // A reply, and a thread's reply with its "Thread" row, starts its own
+    // group: the bend of its quote needs the sender's avatar.
     !(event.relations.in_reply_to.is_none()
+        && event.relations.thread_root.is_none()
         && groupable(&event.content)
         && groupable(&previous.content)
         && previous.sender.id == event.sender.id
@@ -363,6 +365,15 @@ pub fn typing_text(names: &[String]) -> Option<String> {
             .collect()
     })
 }
+
+/// One cycle of the typing dots.
+pub const TYPING_DOTS_CYCLE: Duration = Duration::from_millis(1200);
+
+/// How often the typing dots are drawn. Each frame of theirs draws the whole
+/// room view again, so they must not ask for every display frame (60 to 144 a
+/// second); at this rate a dot's opacity moves by 0.05 per frame at most, which
+/// still reads as a smooth pulse.
+pub const TYPING_DOTS_FPS: f32 = 20.;
 
 /// Opacity of typing dot `index` (0 to 2) at `phase` (0 to 1) of the animation:
 /// each dot fades to 40 % and back, 0.2 s after the one before.
@@ -1115,6 +1126,21 @@ mod tests {
     }
 
     #[test]
+    fn typing_dots_change_little_between_their_frames() {
+        let frame = 1. / (TYPING_DOTS_FPS * TYPING_DOTS_CYCLE.as_secs_f32());
+        // Well below every display rate, so they don't draw every frame.
+        const { assert!(TYPING_DOTS_FPS <= 30.) };
+        for step in 0..1000 {
+            let phase = step as f32 / 1000.;
+            for dot in 0..3 {
+                let change =
+                    (typing_dot_opacity(phase + frame, dot) - typing_dot_opacity(phase, dot)).abs();
+                assert!(change <= 0.05 + 1e-4, "{change} at {phase} for dot {dot}");
+            }
+        }
+    }
+
+    #[test]
     fn unread_chips_show_while_the_marker_is_out_of_sight() {
         assert!(!unread_chips_visible(false, None, 0));
         assert!(unread_chips_visible(true, None, 0));
@@ -1207,6 +1233,15 @@ mod tests {
                 event_id: "$a".into(),
                 state: diddy_core::ReplyState::Loading,
             });
+        }
+        assert!(is_group_start(&items, 1, ALL));
+    }
+
+    #[test]
+    fn thread_replies_start_their_own_group() {
+        let mut items = vec![text("a", "al", 0), text("b", "al", 1_000)];
+        if let ItemKind::Event(event) = &mut items[1].kind {
+            event.relations.thread_root = Some("$a".into());
         }
         assert!(is_group_start(&items, 1, ALL));
     }
