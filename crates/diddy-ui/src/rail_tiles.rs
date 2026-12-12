@@ -3,11 +3,13 @@
 //!
 //! Kept free of GPUI so the wording and the rules can be tested.
 
+use std::collections::HashMap;
+
 use diddy_core::{RoomSummary, SpaceSummary};
 
 use crate::icons::Icon;
 use crate::list_menu::SpaceEntry;
-use crate::rail::{self, RailSelection, Unread};
+use crate::rail::{SpaceIndex, Unread};
 
 /// The previous client's tooltips (`nav.home.home`,
 /// `nav.explore.exploreCommunity`, `nav.create.addSpace`).
@@ -15,21 +17,42 @@ pub const HOME_TOOLTIP: &str = "Home";
 pub const EXPLORE_TOOLTIP: &str = "Explore Community";
 pub const ADD_TOOLTIP: &str = "Add Space";
 
-/// A space tile's tooltip: its name, or the rooms that make its badge
-/// ("Unread in General, Random", `nav.spaceTabs.unreadIn`), so the badge is
-/// not a mystery. Rooms are named in room list order.
-pub fn space_tooltip(space_id: &str, rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> String {
-    let selection = RailSelection::Space(space_id.to_owned());
-    let unread: Vec<&str> = rail::rooms_of(&selection, rooms, spaces)
-        .into_iter()
-        .filter(|room| !Unread::of(room).is_empty())
-        .map(RoomSummary::title)
-        .collect();
-    if unread.is_empty() {
-        rail::title(&selection, spaces).to_owned()
-    } else {
-        format!("Unread in {}", unread.join(", "))
-    }
+/// What a space's tile on the rail shows besides its avatar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpaceTile {
+    /// The badge: the same sum as [`crate::rail::unread_for`].
+    pub unread: Unread,
+    /// Its name, or the rooms that make its badge ("Unread in General,
+    /// Random", `nav.spaceTabs.unreadIn`), so the badge is not a mystery.
+    /// Rooms are named in room list order.
+    pub tooltip: String,
+}
+
+/// The tile of every space, by space ID. The rooms are indexed once for all
+/// of them: the rail draws every tile on each render.
+pub fn space_tiles(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> HashMap<String, SpaceTile> {
+    let index = SpaceIndex::new(rooms, spaces);
+    spaces
+        .iter()
+        .map(|space| {
+            let below = index.rooms_below(&space.id);
+            let unread: Vec<&str> = below
+                .iter()
+                .filter(|room| !Unread::of(room).is_empty())
+                .map(|room| room.title())
+                .collect();
+            let tooltip = if unread.is_empty() {
+                space.name.clone()
+            } else {
+                format!("Unread in {}", unread.join(", "))
+            };
+            let tile = SpaceTile {
+                unread: Unread::of_listed(&below),
+                tooltip,
+            };
+            (space.id.clone(), tile)
+        })
+        .collect()
 }
 
 /// The groups of a space tile's right-click menu, split by hairlines: less
@@ -84,6 +107,7 @@ mod tests {
     use diddy_core::NotificationLevel;
 
     use super::*;
+    use crate::rail::{self, RailSelection};
 
     fn room(id: &str, name: &str, notifications: u64, highlights: u64) -> RoomSummary {
         RoomSummary {
@@ -110,7 +134,7 @@ mod tests {
     fn a_read_space_is_named_by_its_tooltip() {
         let rooms = [room("!a", "General", 0, 0)];
         let spaces = [space("!s", "Friends", &["!a"])];
-        assert_eq!(space_tooltip("!s", &rooms, &spaces), "Friends");
+        assert_eq!(space_tiles(&rooms, &spaces)["!s"].tooltip, "Friends");
     }
 
     #[test]
@@ -129,14 +153,49 @@ mod tests {
         // Muted rooms only count their mentions, as on the badge; rooms of
         // sub-spaces count too.
         assert_eq!(
-            space_tooltip("!s", &rooms, &spaces),
+            space_tiles(&rooms, &spaces)["!s"].tooltip,
             "Unread in General, Deep"
         );
     }
 
     #[test]
-    fn an_unknown_space_falls_back_to_a_plain_word() {
-        assert_eq!(space_tooltip("!gone", &[], &[]), "Space");
+    fn a_tile_badge_is_the_space_badge() {
+        let mut muted = room("!m", "Muted", 7, 2);
+        muted.notification_level = NotificationLevel::Mute;
+        let mut sub = space("!sub", "Sub", &["!c", "!s"]);
+        sub.parent_ids = vec!["!s".into()];
+        let mut direct = room("!d", "Direct", 5, 0);
+        direct.is_direct = true;
+        let rooms = [
+            room("!a", "General", 2, 0),
+            room("!c", "Deep", 3, 1),
+            muted,
+            direct,
+        ];
+        let spaces = [
+            space("!s", "Friends", &["!a", "!m", "!d", "!sub", "!gone"]),
+            sub,
+            space("!empty", "Empty", &[]),
+        ];
+        let tiles = space_tiles(&rooms, &spaces);
+        assert_eq!(tiles.len(), spaces.len());
+        for space in &spaces {
+            let selection = RailSelection::Space(space.id.clone());
+            assert_eq!(
+                tiles[&space.id].unread,
+                rail::unread_for(&selection, &rooms, &spaces),
+                "{}",
+                space.id
+            );
+        }
+        assert_eq!(
+            tiles["!s"].unread,
+            Unread {
+                notifications: 7,
+                highlights: 3
+            }
+        );
+        assert!(!tiles.contains_key("!gone"));
     }
 
     #[test]
