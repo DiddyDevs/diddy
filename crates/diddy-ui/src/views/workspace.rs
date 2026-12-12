@@ -138,10 +138,15 @@ impl Workspace {
         self.security.clone()
     }
 
-    /// While the settings are open, they draw the security dialogs.
+    /// While the settings are open, they draw the security dialogs. Once they
+    /// close, the room's messages show again (#427).
     pub fn set_settings_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.settings_open != open {
             self.settings_open = open;
+            if !open {
+                self.timeline
+                    .update(cx, |timeline, cx| timeline.uncovered(cx));
+            }
             cx.notify();
         }
     }
