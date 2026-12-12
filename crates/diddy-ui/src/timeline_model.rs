@@ -160,6 +160,19 @@ pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> b
     }
 }
 
+/// The row whose hover-only parts (the action toolbar, a follow-up message's
+/// time) are built, after row `ix` reports whether the pointer is on it. The
+/// timeline builds them for this row alone instead of hiding them on every
+/// row (#578). A row that is left clears the choice only if it held it: the
+/// next row may have reported first.
+pub fn hovered_row_after(current: Option<usize>, ix: usize, hovered: bool) -> Option<usize> {
+    match (hovered, current) {
+        (true, _) => Some(ix),
+        (false, Some(held)) if held == ix => None,
+        (false, current) => current,
+    }
+}
+
 /// Space above a message that starts a group. `default_gap` is the view's
 /// gap at the default "Message Spacing"; the other choices move it by the
 /// difference of their steps, as the previous client adds them to the
@@ -695,6 +708,20 @@ impl TypingNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hovered_row_is_the_one_under_the_pointer() {
+        assert_eq!(hovered_row_after(None, 4, true), Some(4));
+        assert_eq!(hovered_row_after(Some(3), 4, true), Some(4));
+        assert_eq!(hovered_row_after(Some(4), 4, false), None);
+    }
+
+    #[test]
+    fn leaving_a_row_keeps_the_row_entered_before() {
+        // Moving from row 3 to row 4 can report row 4's enter first.
+        assert_eq!(hovered_row_after(Some(4), 3, false), Some(4));
+        assert_eq!(hovered_row_after(None, 3, false), None);
+    }
 
     #[test]
     fn each_message_layout_has_its_parts() {
