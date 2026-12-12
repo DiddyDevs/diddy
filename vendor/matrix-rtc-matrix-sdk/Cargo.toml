@@ -49,17 +49,16 @@ tokio = { version = "1", features = ["rt", "sync"] }
 # Member events are parsed with `matrix_rtc_core::RawStickyEventContent`, never
 # ruma's typed RTC events: upstream ruma does not model the 2026 MSC4143 rewrite,
 # and the core must not depend on ruma anyway.
-matrix-sdk = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "1278a0d747d772b387fd301afbf7ac788c3dfae8", features = ["experimental-send-custom-to-device", "unstable-msc4354"] }
+matrix-sdk = { workspace = true, features = ["experimental-send-custom-to-device", "unstable-msc4354"] }
 # Through matrix-sdk's own ruma, only to switch on the MSC4195 homeserver
 # `get_token` request (`MatrixBackend::livekit_token`), which matrix-sdk does
 # not enable.
-# Must be the very ruma matrix-sdk uses (its git rev at the pinned matrix-sdk
-# rev), or the feature lands on a second copy.
-ruma = { git = "https://github.com/ruma/ruma", rev = "5133d4ec2846884b1d80a3769004524c34273c02", features = ["client-api-c", "unstable-msc4195"] }
+# Must match the ruma version of the workspace Matrix SDK.
+ruma = { version = "0.18.0", features = ["client-api-c", "unstable-msc4195"] }
 # Only needed to name `crypto::CollectStrategy` (the key-sharing strategy passed
 # to `encrypt_and_send_raw_to_device`); matrix-sdk does not re-export it.
 # `e2e-encryption` gates the `crypto` re-export.
-matrix-sdk-base = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "1278a0d747d772b387fd301afbf7ac788c3dfae8", features = ["e2e-encryption"] }
+matrix-sdk-base = { workspace = true, features = ["e2e-encryption"] }
 
 [dev-dependencies]
 matrix-rtc-core = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554", features = ["testing"] }

@@ -769,11 +769,9 @@ impl MatrixBackend for SdkMatrixBackend {
         })
     }
 
-    /// The homeserver's MSC4195 `get_token`, under its unstable path. TODO:
-    /// ruma 0.18 picks v1 itself once `org.matrix.msc4195.stable` is announced
-    /// (spec 049 C4); it comes with the next matrix-sdk bump.
+    /// Ruma selects the v1 or unstable path based on the server's advertised features.
     async fn livekit_token(&self, request: &LiveKitTokenRequest) -> Result<String, BackendError> {
-        use ruma::api::client::rtc::livekit::get_token::msc4195 as get_token;
+        use ruma::api::client::rtc::livekit::get_token::v1 as get_token;
 
         let room_id = RoomId::parse(&request.room_id).map_err(|e| backend_error(e).permanent())?;
         let mut sdk_request = get_token::Request::new(

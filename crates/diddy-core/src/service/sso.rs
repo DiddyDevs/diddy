@@ -17,7 +17,6 @@ use tracing::info;
 
 use super::oauth::LoginStore;
 use super::{Core, CoreFuture};
-use crate::encryption;
 use crate::oauth::{self, LOGIN_TIMEOUT, LoopbackListener, Redirect};
 use crate::session::{self, StoredAuth, StoredSession};
 
@@ -150,16 +149,8 @@ impl Core {
         self.inner.sso.lock().await.take();
         self.inner.registration.lock().await.take();
 
-        let store = LoginStore::create(&self.inner.paths.stores_dir())?;
-        let passphrase = session::random_string(32);
-        let client = Client::builder()
-            .server_name_or_homeserver_url(homeserver)
-            .sqlite_store(store.path(), Some(&passphrase))
-            .handle_refresh_tokens()
-            .with_encryption_settings(encryption::encryption_settings())
-            .build()
-            .await
-            .context("homeserver not found")?;
+        let (client, store, passphrase) =
+            LoginStore::open(&self.inner.paths.stores_dir(), homeserver).await?;
 
         let listener = LoopbackListener::bind().await?;
         let state = session::random_string(32);
