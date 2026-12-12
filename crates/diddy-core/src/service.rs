@@ -52,6 +52,7 @@ pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
 pub use devices::{DeviceAccountAction, device_account_url};
 
+mod homeserver;
 mod ignored_users;
 mod member_moderation;
 mod members;
@@ -570,14 +571,13 @@ impl Core {
         let passphrase = session::random_string(32);
 
         let result: Result<(Client, StoredSession)> = async {
-            let client = Client::builder()
-                .server_name_or_homeserver_url(request.homeserver.trim())
+            let homeserver = request.homeserver.trim();
+            let builder = Client::builder()
+                .server_name_or_homeserver_url(homeserver)
                 .sqlite_store(&store_dir, Some(&passphrase))
                 .handle_refresh_tokens()
-                .with_encryption_settings(encryption::encryption_settings())
-                .build()
-                .await
-                .context("homeserver not found")?;
+                .with_encryption_settings(encryption::encryption_settings());
+            let client = homeserver::build(builder, homeserver).await?;
             client
                 .matrix_auth()
                 .login_username(request.username.trim(), &request.password)
