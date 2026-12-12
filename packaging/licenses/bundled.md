@@ -1,5 +1,12 @@
 ## Third-party material in Diddy's own files
 
+### App icons: the previous Diddy client
+
+`assets/app-icons/` holds the pictures of the app icon picker (five colours and five occasions, a
+256 px and a 512 px variant each). They are the icons of the previous Diddy client
+(`src-tauri/app-icons`), by the same author, and are distributed under the license of this
+repository.
+
 ### Spinner icon: Lucide
 
 `assets/icons/spinner.svg` is the `loader-circle` icon of [Lucide](https://lucide.dev), with a

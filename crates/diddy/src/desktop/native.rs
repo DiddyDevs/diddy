@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use async_channel::Sender;
@@ -7,7 +9,7 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
 };
 
-use super::{ICON_SIZE, TrayAction, observe_unread, tray_icons};
+use super::{ICON_SIZE, SetTrayIcon, TrayAction, observe_unread, tray_icons};
 
 struct DiddyTray {
     icon: TrayIcon,
@@ -16,8 +18,8 @@ struct DiddyTray {
     has_unread: bool,
 }
 
-pub(super) fn init(actions: Sender<TrayAction>, cx: &mut App) {
-    let mut tray = match DiddyTray::new(actions) {
+pub(super) fn init(actions: Sender<TrayAction>, png: &'static [u8], cx: &mut App) -> SetTrayIcon {
+    let tray = match DiddyTray::new(actions, png) {
         Ok(tray) => {
             #[cfg(target_os = "windows")]
             {
@@ -42,19 +44,29 @@ pub(super) fn init(actions: Sender<TrayAction>, cx: &mut App) {
             None
         }
     };
+    let tray = Rc::new(RefCell::new(tray));
+    let unread_tray = tray.clone();
     observe_unread(cx, move |count| {
         #[cfg(target_os = "macos")]
         set_dock_badge(count);
 
-        if let Some(tray) = &mut tray {
+        if let Some(tray) = unread_tray.borrow_mut().as_mut() {
             tray.set_unread(count > 0);
         }
     });
+    Box::new(move |png| {
+        if let Some(tray) = tray.borrow_mut().as_mut() {
+            match tray_icons(png) {
+                Ok(icons) => tray.set_icons(icons),
+                Err(error) => tracing::debug!(%error, "could not render the tray icon"),
+            }
+        }
+    })
 }
 
 impl DiddyTray {
-    fn new(actions: Sender<TrayAction>) -> anyhow::Result<Self> {
-        let (regular, unread) = tray_icons()?;
+    fn new(actions: Sender<TrayAction>, png: &[u8]) -> anyhow::Result<Self> {
+        let (regular, unread) = tray_icons(png)?;
         let regular_icon = Icon::from_rgba(regular, ICON_SIZE, ICON_SIZE)?;
         let unread_icon = Icon::from_rgba(unread, ICON_SIZE, ICON_SIZE)?;
         let show = MenuItem::new("Show Diddy", true, None);
@@ -87,6 +99,26 @@ impl DiddyTray {
             unread_icon,
             has_unread: false,
         })
+    }
+
+    /// Another app icon was chosen; the tray shows it right away.
+    fn set_icons(&mut self, (regular, unread): (Vec<u8>, Vec<u8>)) {
+        let (Ok(regular), Ok(unread)) = (
+            Icon::from_rgba(regular, ICON_SIZE, ICON_SIZE),
+            Icon::from_rgba(unread, ICON_SIZE, ICON_SIZE),
+        ) else {
+            return;
+        };
+        self.regular_icon = regular;
+        self.unread_icon = unread;
+        let icon = if self.has_unread {
+            &self.unread_icon
+        } else {
+            &self.regular_icon
+        };
+        if let Err(error) = self.icon.set_icon(Some(icon.clone())) {
+            tracing::debug!(%error, "failed to update tray icon");
+        }
     }
 
     fn set_unread(&mut self, has_unread: bool) {

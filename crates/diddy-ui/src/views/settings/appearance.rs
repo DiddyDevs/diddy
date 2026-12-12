@@ -10,17 +10,21 @@ use diddy_core::settings::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, PathPromptOptions, SharedString, Window, div, px,
+    AnyElement, Context, Entity, FontWeight, Image, ImageSource, ObjectFit, PathPromptOptions,
+    SharedString, Window, div, px,
 };
+use std::sync::Arc;
 
 use super::SettingsView;
 use super::controls::{
     self, color_well, gradient_segments, hue_segments, picker_column, picker_row,
 };
 use super::kit::{self, Tone, button, card, fs, row, row_with, section, switch_row};
+use crate::app_icon;
 use crate::background_model::{file_hint, is_video};
 use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::custom_theme_model::{all_themes, from_hsl, theme_def, to_hsl};
+use crate::emoji_font_model;
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _};
@@ -76,6 +80,10 @@ pub struct AppearanceState {
     /// The hex field of the open colour picker.
     hex: Entity<TextInput>,
     picker: Option<Picker>,
+    /// The colour emoji font drawn with, asked from the text system once.
+    emoji_font: Option<&'static str>,
+    /// The pictures of the app icon picker.
+    icon_previews: Vec<Arc<Image>>,
     /// The last error of a button that could not do its job.
     pub(super) error: Option<SharedString>,
 }
@@ -143,6 +151,8 @@ impl AppearanceState {
             zoom,
             hex,
             picker: None,
+            emoji_font: emoji_font_model::font_in_use(&cx.text_system().all_font_names()),
+            icon_previews: app_icon::previews(),
             error: None,
         }
     }
@@ -243,6 +253,8 @@ impl SettingsView {
             ],
         );
         sections.push(section("Display", vec![display]));
+        sections.push(self.emoji_section(cx));
+        sections.push(self.app_icon_section(&settings.app_icon, cx));
 
         // Animated profile pictures.
         let chips = h_flex()
@@ -302,6 +314,71 @@ impl SettingsView {
         );
         sections.push(section("Animated profile pictures", vec![pictures]));
         sections
+    }
+
+    /// "Emoji: <font>", installed or not, like the previous client's row.
+    fn emoji_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (title, line) = emoji_font_model::row(
+            self.appearance.emoji_font,
+            emoji_font_model::System::current(),
+        );
+        section(
+            "Emoji",
+            vec![card(cx, vec![row(cx, title, Some(line.into()), None)])],
+        )
+    }
+
+    /// The five colours and the occasion icons, with a ring on the chosen
+    /// one; the choice is applied to the window, Dock, taskbar and tray by
+    /// the desktop integration.
+    fn app_icon_section(&self, chosen: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let chosen = app_icon::find(chosen).id;
+        let icons = h_flex().flex_wrap().gap(px(4.)).p(px(12.)).children(
+            app_icon::ALL
+                .iter()
+                .zip(self.appearance.icon_previews.iter())
+                .map(|(icon, picture)| {
+                    let id = icon.id;
+                    let on = id == chosen;
+                    v_flex()
+                        .id(SharedString::from(format!("app-icon-{id}")))
+                        .w(px(66.))
+                        .gap(px(2.))
+                        .items_center()
+                        .py(px(6.))
+                        .rounded(px(12.))
+                        .border_2()
+                        .border_color(if on {
+                            theme.primary
+                        } else {
+                            theme.background.opacity(0.)
+                        })
+                        .cursor_pointer()
+                        .when(!on, |el| el.hover(|el| el.bg(theme.list_hover)))
+                        .child(
+                            gpui::img(ImageSource::from(picture.clone()))
+                                .size(px(48.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .child(
+                            div()
+                                .text_size(fs(12.))
+                                .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                .child(icon.label),
+                        )
+                        .on_click(move |_, _, cx| {
+                            prefs::edit(cx, |s| s.app_icon = id.to_owned());
+                        })
+                }),
+        );
+        section(
+            "App Icon",
+            vec![
+                card(cx, vec![icons.into_any_element()]),
+                kit::hint(cx, app_icon::footer(cfg!(target_os = "linux"))),
+            ],
+        )
     }
 
     fn language_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

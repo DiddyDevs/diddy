@@ -277,6 +277,8 @@ pub const DATE_FORMAT_DEFAULT: &str = "D MMM YYYY";
 /// Places where animated profile pictures can play, as stored.
 pub const ANIMATED_AVATAR_PLACES: [&str; 5] =
     ["profile-card", "chat", "member-list", "account", "calls"];
+/// The app icon of a fresh install: the pink Diddy mark.
+pub const APP_ICON_DEFAULT: &str = "pink";
 /// The language that follows the operating system.
 pub const LANGUAGE_SYSTEM: &str = "system";
 
@@ -336,6 +338,9 @@ pub struct Settings {
     pub show_nameplates: bool,
     pub show_profile_effects: bool,
     pub show_profile_frames: bool,
+    /// The icon in the Dock, taskbar and tray, by id (see `diddy-ui`'s
+    /// `app_icon`). Per device, so not shared between devices.
+    pub app_icon: String,
 
     // Chat
     pub message_layout: MessageLayout,
@@ -457,6 +462,7 @@ impl Default for Settings {
             show_nameplates: true,
             show_profile_effects: true,
             show_profile_frames: true,
+            app_icon: APP_ICON_DEFAULT.into(),
             message_layout: MessageLayout::default(),
             message_spacing: MessageSpacing::default(),
             legacy_username_color: false,
@@ -831,6 +837,15 @@ mod tests {
         assert!(settings.send_read_receipts);
         assert!(settings.show_notifications);
         assert!(settings.show_startup_stats);
+        assert_eq!(settings.app_icon, APP_ICON_DEFAULT);
+    }
+
+    #[test]
+    fn an_older_settings_file_gets_the_default_app_icon() {
+        let settings: Settings = serde_json::from_str(r#"{"theme": "light"}"#).unwrap();
+        assert_eq!(settings.app_icon, "pink");
+        let chosen: Settings = serde_json::from_str(r#"{"app_icon": "blue"}"#).unwrap();
+        assert_eq!(chosen.app_icon, "blue");
     }
 
     #[test]
