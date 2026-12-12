@@ -302,7 +302,13 @@ impl DiddyRoot {
             window,
             move |this, _, _: &DismissEvent, window, cx| {
                 this.intro = None;
-                if let Some(before) = &before {
+                if matches!(this.state.read(cx).session, SessionState::LoggedOut)
+                    && this.register.is_none()
+                    && this.reset_password.is_none()
+                    && !this.settings_open
+                {
+                    this.login.update(cx, |login, cx| login.focus(window, cx));
+                } else if let Some(before) = &before {
                     before.focus(window, cx);
                 }
                 cx.notify();
