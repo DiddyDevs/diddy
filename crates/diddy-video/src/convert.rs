@@ -38,7 +38,11 @@ pub(crate) enum Matrix {
 
 impl Matrix {
     pub(crate) fn for_height(height: usize) -> Self {
-        if height >= 720 { Self::Bt709 } else { Self::Bt601 }
+        if height >= 720 {
+            Self::Bt709
+        } else {
+            Self::Bt601
+        }
     }
 
     /// (R from V, G from U, G from V, B from U) for limited-range input.
@@ -85,7 +89,7 @@ pub(crate) fn yuv_to_bgra(planes: &YuvPlanes<'_>, target: (u32, u32), matrix: Ma
     for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
         let sy = (row as f32 + 0.5) * scale_y - 0.5;
         let cy = (row as f32 + 0.5) * scale_y / 2. - 0.5;
-        for (column, pixel) in line.chunks_exact_mut(4).enumerate() {
+        for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let sx = (column as f32 + 0.5) * scale_x - 0.5;
             let cx = (column as f32 + 0.5) * scale_x / 2. - 0.5;
             let luma = sample(planes.y, planes.strides.0, planes.size, sx, sy);

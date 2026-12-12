@@ -105,8 +105,16 @@ impl VideoFile {
         }
         let avcc = &avc1.avcc;
         let mut sets: Vec<&[u8]> = Vec::new();
-        sets.extend(avcc.sequence_parameter_sets.iter().map(|s| s.bytes.as_slice()));
-        sets.extend(avcc.picture_parameter_sets.iter().map(|s| s.bytes.as_slice()));
+        sets.extend(
+            avcc.sequence_parameter_sets
+                .iter()
+                .map(|s| s.bytes.as_slice()),
+        );
+        sets.extend(
+            avcc.picture_parameter_sets
+                .iter()
+                .map(|s| s.bytes.as_slice()),
+        );
         let headers = parameter_sets(&sets);
         let info = VideoInfo {
             width: u32::from(track.width()),
@@ -280,7 +288,11 @@ impl VideoDecoder {
     }
 }
 
-fn to_frame(picture: &impl openh264::formats::YUVSource, pts: Duration, max: (u32, u32)) -> VideoFrame {
+fn to_frame(
+    picture: &impl openh264::formats::YUVSource,
+    pts: Duration,
+    max: (u32, u32),
+) -> VideoFrame {
     let (width, height) = picture.dimensions();
     let (width_u32, height_u32) = (
         u32::try_from(width).unwrap_or(u32::MAX),
@@ -420,7 +432,11 @@ pub(crate) mod tests {
             assert_eq!(frame.pts, Duration::from_millis(40 * index as u64));
             assert_eq!((frame.width, frame.height), (32, 24));
             assert_eq!(frame.bgra.len(), 32 * 24 * 4);
-            assert!(close(level(frame), expected_level(index)), "frame {index}: {}", level(frame));
+            assert!(
+                close(level(frame), expected_level(index)),
+                "frame {index}: {}",
+                level(frame)
+            );
         }
         assert_eq!(decoder.next_frame().expect("ends"), None);
     }
@@ -439,8 +455,13 @@ pub(crate) mod tests {
         let again = decoder.next_frame().expect("decodes").expect("a frame");
         assert_eq!(again.pts, Duration::from_millis(80));
         assert!(close(level(&again), expected_level(2)));
-        decoder.seek(Duration::from_secs(60)).expect("seeks past the end");
-        let last = decoder.next_frame().expect("decodes").expect("the last frame");
+        decoder
+            .seek(Duration::from_secs(60))
+            .expect("seeks past the end");
+        let last = decoder
+            .next_frame()
+            .expect("decodes")
+            .expect("the last frame");
         assert_eq!(last.pts, Duration::from_millis(29 * 40));
         assert_eq!(decoder.next_frame().expect("ends"), None);
     }

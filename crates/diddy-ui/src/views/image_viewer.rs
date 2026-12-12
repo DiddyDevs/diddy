@@ -2,25 +2,33 @@
 //! button and the file name on top, the picture fitted in the middle, and a
 //! floating pill with zoom out, the zoom chip, zoom in and download at the
 //! bottom. A zoomed picture can be dragged. Escape closes it.
+//!
+//! A video plays here too: a click on it or space plays and pauses it, the
+//! arrow keys skip five seconds, and the pill holds play/pause, the time, the
+//! position bar, mute and download instead of the zoom.
 
 use std::sync::Arc;
 
 use crate::theme::img;
-use diddy_core::{FetchFormat, MediaContent};
+use diddy_core::{FetchFormat, MediaContent, MediaKind};
 use gpui::prelude::*;
 use gpui::{
-    Context, CursorStyle, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, Image,
-    ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    Stateful, Window, div, hsla, px,
+    AnyElement, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    Image, ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
+    Point, SharedString, Stateful, Window, div, hsla, px,
 };
 
-use crate::components::{Spinner, h_flex, icon, v_flex};
+use super::video_message::{self, Shown, big_play_button, paint_hook, position_bar};
+use crate::audio_model::audio_time;
+use crate::components::{Button, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::media_cache::{self, SaveState};
+use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
     fit_within, is_fitted, pan_by, picture_origin, step_zoom, toggle_zoom, zoom_label,
 };
 use crate::theme::ActiveTheme as _;
+use crate::video_model::{play_label, skip_fraction};
+use crate::video_player;
 
 pub enum ViewerEvent {
     Closed,
@@ -78,7 +86,28 @@ impl ImageViewer {
         cx.emit(ViewerEvent::Closed);
     }
 
+    fn is_video(&self) -> bool {
+        self.media.kind == MediaKind::Video
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_video() {
+            match event.keystroke.key.as_str() {
+                "escape" => self.close(cx),
+                "space" | "k" => video_player::toggle(&self.media, cx),
+                "m" => video_player::toggle_mute(cx),
+                key @ ("left" | "right") => {
+                    let state = video_message::shown(&self.media, cx);
+                    if state.active {
+                        let fraction =
+                            skip_fraction(state.position, state.duration, key == "right");
+                        video_player::seek(&self.media, fraction, cx);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         match event.keystroke.key.as_str() {
             "escape" => self.close(cx),
             "1" | "space" => self.set_zoom(toggle_zoom(self.zoom), cx),
@@ -139,15 +168,25 @@ fn round_button(id: &'static str, glyph: Icon) -> Stateful<gpui::Div> {
 impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let full = media_cache::image(&self.media.source, FetchFormat::File, cx);
+        let video = self
+            .is_video()
+            .then(|| video_message::shown(&self.media, cx));
+        // A video's file is not a picture: its poster stands in until it plays.
+        let full = video
+            .is_none()
+            .then(|| media_cache::image(&self.media.source, FetchFormat::File, cx))
+            .flatten();
         // Until the original arrives, the inline preview is better than nothing.
         let shown = full.clone().or_else(|| {
             let preview = self.media.preview.as_ref()?;
             media_cache::image(&preview.source, preview.format, cx)
         });
-        let failed =
-            full.is_none() && media_cache::failed(&self.media.source, FetchFormat::File, cx);
-        let loading = full.is_none() && !failed;
+        let failed = video.is_none()
+            && full.is_none()
+            && media_cache::failed(&self.media.source, FetchFormat::File, cx);
+        let loading = video
+            .as_ref()
+            .map_or(full.is_none() && !failed, |v| v.loading);
 
         // The original's size in image pixels: decoded, else as the sender
         // declared it (so the box does not jump when it arrives), else that of
@@ -192,14 +231,18 @@ impl Render for ImageViewer {
         let saving = matches!(state, Some(SaveState::Saving));
         let dragging = self.drag.is_some();
 
-        let picture = shown.map(|image| {
-            img(ImageSource::from(image))
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .rounded(px(6.))
-                // GPUI only animates a GIF or WebP that has an id.
-                .id("viewer-picture")
-        });
+        let frame = video.as_ref().and_then(|v| v.frame.clone());
+        let picture = frame
+            .map(ImageSource::Render)
+            .or(shown.map(ImageSource::from))
+            .map(|image| {
+                img(image)
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(px(6.))
+                    // GPUI only animates a GIF or WebP that has an id.
+                    .id("viewer-picture")
+            });
 
         v_flex()
             .id("image-viewer")
@@ -235,35 +278,49 @@ impl Render for ImageViewer {
                         }),
                     ),
             )
-            .children(picture.map(|picture| {
-                div()
-                    .id("viewer-picture-box")
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(size.0))
-                    .h(px(size.1))
-                    .when(!fitted_zoom, |el| {
-                        el.cursor(if dragging {
-                            CursorStyle::ClosedHand
-                        } else {
-                            CursorStyle::OpenHand
+            // A video without a poster still gets its box, to click on.
+            .when(picture.is_some() || video.is_some(), |el| {
+                el.child(
+                    div()
+                        .id("viewer-picture-box")
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(size.0))
+                        .h(px(size.1))
+                        .when(!fitted_zoom, |el| {
+                            el.cursor(if dragging {
+                                CursorStyle::ClosedHand
+                            } else {
+                                CursorStyle::OpenHand
+                            })
                         })
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                            // Clicking the picture itself must not close the viewer.
-                            cx.stop_propagation();
-                            if !is_fitted(this.zoom) {
-                                this.drag = Some(event.position);
-                                cx.notify();
-                            }
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                // Clicking the picture itself must not close the viewer.
+                                cx.stop_propagation();
+                                if this.is_video() {
+                                    video_player::toggle(&this.media, cx);
+                                } else if !is_fitted(this.zoom) {
+                                    this.drag = Some(event.position);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .children(picture)
+                        .when_some(video.as_ref(), |el, state| {
+                            el.cursor_pointer()
+                                .rounded(px(6.))
+                                .bg(hsla(0., 0., 0., 1.))
+                                .when(!state.active || state.paused, |el| {
+                                    el.child(big_play_button(state.loading))
+                                })
+                                .when(state.active, |el| el.child(paint_hook(&self.media)))
                         }),
-                    )
-                    .child(picture)
-            }))
-            .when(loading, |el| {
+                )
+            })
+            .when(loading && video.is_none(), |el| {
                 el.child(
                     div()
                         .absolute()
@@ -273,6 +330,9 @@ impl Render for ImageViewer {
                         .justify_center()
                         .child(Spinner::new()),
                 )
+            })
+            .when_some(video.as_ref().and_then(|v| v.error.clone()), |el, error| {
+                el.child(self.play_error(error, cx))
             })
             .when(failed, |el| {
                 el.child(
@@ -341,40 +401,10 @@ impl Render for ImageViewer {
                             .shadow_lg()
                             // Not the dark area: a click here must not close the viewer.
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                control("viewer-zoom-out", Icon::Minus, self.zoom < 1.).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_zoom(step_zoom(this.zoom, -1), cx)
-                                    }),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .id("viewer-zoom-label")
-                                    .min_w(px(48.))
-                                    .h(px(32.))
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ON_DARK_SOFT)
-                                    .cursor_pointer()
-                                    .hover(|el| el.bg(hsla(0., 0., 1., 0.14)))
-                                    .child(zoom_label(self.zoom))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_zoom(toggle_zoom(this.zoom), cx)
-                                    })),
-                            )
-                            .child(
-                                control("viewer-zoom-in", Icon::Plus, self.zoom > 1.).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_zoom(step_zoom(this.zoom, 1), cx)
-                                    }),
-                                ),
-                            )
+                            .map(|el| match &video {
+                                Some(state) => el.children(self.video_controls(state, cx)),
+                                None => el.children(self.zoom_controls(cx)),
+                            })
                             .child(
                                 div()
                                     .w(px(1.))
@@ -391,5 +421,119 @@ impl Render for ImageViewer {
                             )),
                     ),
             )
+    }
+}
+
+impl ImageViewer {
+    /// Zoom out, the zoom chip and zoom in.
+    fn zoom_controls(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            control("viewer-zoom-out", Icon::Minus, self.zoom < 1.)
+                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(step_zoom(this.zoom, -1), cx)))
+                .into_any_element(),
+            div()
+                .id("viewer-zoom-label")
+                .min_w(px(48.))
+                .h(px(32.))
+                .px_2()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ON_DARK_SOFT)
+                .cursor_pointer()
+                .hover(|el| el.bg(hsla(0., 0., 1., 0.14)))
+                .child(zoom_label(self.zoom))
+                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(toggle_zoom(this.zoom), cx)))
+                .into_any_element(),
+            control("viewer-zoom-in", Icon::Plus, self.zoom > 1.)
+                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(step_zoom(this.zoom, 1), cx)))
+                .into_any_element(),
+        ]
+    }
+
+    /// Play/pause, the time, the position bar and mute.
+    fn video_controls(&self, state: &Shown, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let muted = video_player::muted(cx);
+        let toggle = self.media.clone();
+        let label = play_label(state.active, state.paused);
+        vec![
+            control(
+                "viewer-play",
+                if state.active && !state.paused {
+                    Icon::Pause
+                } else {
+                    Icon::Play
+                },
+                false,
+            )
+            .tooltip(move |_, cx| Tooltip::text(label, cx))
+            .on_click(move |_, _, cx| video_player::toggle(&toggle, cx))
+            .into_any_element(),
+            div()
+                .flex_none()
+                .px_1()
+                .text_size(px(12.))
+                .text_color(ON_DARK_SOFT)
+                .child(SharedString::from(audio_time(
+                    state.position,
+                    state.duration,
+                )))
+                .into_any_element(),
+            div()
+                .w(px(240.))
+                .flex()
+                .items_center()
+                .child(position_bar(&self.media, state.fraction))
+                .into_any_element(),
+            control(
+                "viewer-mute",
+                if muted {
+                    Icon::VolumeMute
+                } else {
+                    Icon::VolumeHigh
+                },
+                muted,
+            )
+            .on_click(|_, _, cx| video_player::toggle_mute(cx))
+            .into_any_element(),
+        ]
+    }
+
+    /// Says why the video could not play and offers the system's player.
+    fn play_error(&self, error: String, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let opening = matches!(
+            media_cache::play_state(&self.media.source, cx),
+            Some(PlayState::Opening)
+        );
+        let media = self.media.clone();
+        v_flex()
+            .absolute()
+            .bottom(px(BOTTOM + 8.))
+            .w_full()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child(SharedString::from(format!("Could not play: {error}"))),
+            )
+            .child(
+                Button::new(
+                    "viewer-play-outside",
+                    if opening {
+                        "Opening\u{2026}"
+                    } else {
+                        "Play in your video player"
+                    },
+                )
+                .disabled(opening)
+                .on_click(move |_, _, cx| media_cache::play_externally(&media, cx)),
+            )
+            .into_any_element()
     }
 }

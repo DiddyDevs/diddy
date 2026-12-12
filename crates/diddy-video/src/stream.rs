@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
+use std::sync::mpsc::{
+    self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError,
+};
 use std::thread;
 use std::time::Duration;
 
@@ -98,7 +100,11 @@ fn run(
     let mut generation = 0;
     let mut done = false;
     // Applies a command; returns whether it was a seek.
-    let apply = |decoder: &mut VideoDecoder, command: Command, generation: &mut u64, done: &mut bool| -> bool {
+    let apply = |decoder: &mut VideoDecoder,
+                 command: Command,
+                 generation: &mut u64,
+                 done: &mut bool|
+     -> bool {
         match command {
             Command::Seek(next, to) => {
                 *generation = next;
@@ -209,6 +215,9 @@ mod tests {
         stream.set_max_size((16, 16));
         stream.seek(Duration::ZERO);
         let small = wait_for(&stream);
-        assert_eq!((small.pts, small.width, small.height), (Duration::ZERO, 16, 12));
+        assert_eq!(
+            (small.pts, small.width, small.height),
+            (Duration::ZERO, 16, 12)
+        );
     }
 }

@@ -47,9 +47,9 @@ impl SampleTable {
                 time = time.saturating_add(i64::from(*delta));
             }
         }
-        let mut offsets = ctts
-            .iter()
-            .flat_map(|(samples, offset)| std::iter::repeat_n(i64::from(*offset), *samples as usize));
+        let mut offsets = ctts.iter().flat_map(|(samples, offset)| {
+            std::iter::repeat_n(i64::from(*offset), *samples as usize)
+        });
         let mut pts: Vec<i64> = dts
             .iter()
             .map(|dts| dts.saturating_add(offsets.next().unwrap_or(0)))
@@ -131,7 +131,7 @@ impl SampleTable {
 
     /// How long the track runs: until the last shown frame ends.
     pub(crate) fn duration(&self, track_duration: Duration) -> Duration {
-        let last = self.pts.iter().copied().max().map_or(0, |pts| pts);
+        let last = self.pts.iter().copied().max().unwrap_or(0);
         track_duration.max(self.time(last))
     }
 }
@@ -185,7 +185,13 @@ mod tests {
 
     #[test]
     fn the_frame_on_screen_is_the_last_one_shown() {
-        let table = SampleTable::new(90_000, 4, &[(4, 3000)], &[(1, 6000), (1, 15_000), (2, 3000)], None);
+        let table = SampleTable::new(
+            90_000,
+            4,
+            &[(4, 3000)],
+            &[(1, 6000), (1, 15_000), (2, 3000)],
+            None,
+        );
         // Shown at 0, 3000, 6000, 12000 ticks.
         assert_eq!(table.shown_at(Duration::ZERO), 0);
         assert_eq!(table.shown_at(Duration::from_millis(50)), 3000);

@@ -56,6 +56,7 @@ mod timeline;
 mod toasts;
 pub(crate) mod update_banner;
 mod user_menu;
+mod video_message;
 mod voice_recorder;
 mod welcome;
 mod workspace;
