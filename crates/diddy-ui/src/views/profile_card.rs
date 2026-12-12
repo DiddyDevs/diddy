@@ -283,7 +283,7 @@ fn banner(
     let picture = preview.or_else(|| {
         diddy
             .and_then(|d| d.banner_mxc())
-            .and_then(|uri| images::banner(uri, cx))
+            .and_then(|uri| images::banner(uri, None, cx))
     });
     if let Some(picture) = picture {
         return img(ImageSource::from(picture))
@@ -324,7 +324,7 @@ fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, cx: &mut App) -> AnyEleme
     let picture = badge
         .image_mxc
         .as_deref()
-        .and_then(|uri| images::thumbnail(uri, 16, cx));
+        .and_then(|uri| images::thumbnail(uri, 16, None, cx));
     let emoji = badge.emoji.clone().filter(|_| picture.is_none());
     let tooltip: SharedString = match &badge.given_by {
         Some(giver) => format!("{}, given by {giver}", badge.name).into(),

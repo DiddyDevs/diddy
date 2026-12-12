@@ -95,7 +95,7 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
         .preview
         .as_ref()
         .filter(|_| !hidden && !held && state.frame.is_none())
-        .and_then(|p| media_cache::preview(&p.source, p.format, cx));
+        .and_then(|p| media_cache::preview(&p.source, p.format, Some(cx.entity_id()), cx));
     let blur = (hidden || held)
         .then(|| {
             media

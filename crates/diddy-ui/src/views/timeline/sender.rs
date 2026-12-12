@@ -58,10 +58,16 @@ fn bot_tag(theme: &Theme) -> AnyElement {
 }
 
 /// The icon of a power tag at 16 px, named by the tag in a tooltip.
-fn tag_icon_element(id: ElementId, key: &str, name: String, cx: &mut gpui::App) -> AnyElement {
+fn tag_icon_element(
+    id: ElementId,
+    key: &str,
+    name: String,
+    view: Option<gpui::EntityId>,
+    cx: &mut gpui::App,
+) -> AnyElement {
     let content = match tag_icon(key) {
         TagIcon::Emoji(emoji) => div().child(emoji).into_any_element(),
-        TagIcon::Image(mxc) => match crate::images::thumbnail(&mxc, 32, cx) {
+        TagIcon::Image(mxc) => match crate::images::thumbnail(&mxc, 32, view, cx) {
             Some(image) => img(image).size(px(16.)).into_any_element(),
             None => div().into_any_element(),
         },
@@ -110,7 +116,13 @@ pub fn sender_name<V: EventEmitter<MessageIntent>>(
         .child(name)
         .when(senders.is_bot(&sender.id), |row| row.child(bot_tag(&theme)))
         .when_some(tag.icon, |row, key| {
-            row.child(tag_icon_element(icon_id, &key, tag.name.clone(), cx))
+            row.child(tag_icon_element(
+                icon_id,
+                &key,
+                tag.name.clone(),
+                Some(cx.entity_id()),
+                cx,
+            ))
         })
         .into_any_element()
 }
