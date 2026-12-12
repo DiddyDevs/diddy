@@ -3,6 +3,7 @@
 //! read from the running web build of each theme (`cinny/src/colors.css.ts`). The order of the
 //! tokens is that of the contract, see [`crate::theme::Tokens`].
 
+#[derive(Clone, Debug)]
 pub struct ThemeDef {
     pub id: &'static str,
     pub name: &'static str,
