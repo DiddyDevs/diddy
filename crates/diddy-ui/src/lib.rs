@@ -68,6 +68,8 @@ mod toast_model;
 mod track_player;
 mod verification_model;
 mod verification_prompt_model;
+mod video_model;
+mod video_player;
 pub mod views;
 mod waiting;
 mod window_bounds;
