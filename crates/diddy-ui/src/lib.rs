@@ -40,6 +40,8 @@ mod myinstants_model;
 pub mod name_style_model;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
+mod pdf_model;
+mod pdf_render;
 mod preview_shrink;
 pub mod profile_card_model;
 pub mod profile_editor_model;

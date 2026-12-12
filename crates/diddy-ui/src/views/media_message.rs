@@ -23,8 +23,8 @@ use crate::animations::{self, Moving};
 use crate::components::{Button, Spinner, Tooltip, h_flex, v_flex};
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
-    PICTURE_RADIUS, detail_line, file_badge, fit_within, inline_box, is_readable_text,
-    upload_fraction, upload_label, view_key, waits_for_view,
+    PICTURE_RADIUS, detail_line, file_badge, file_viewer, fit_within, inline_box, upload_fraction,
+    upload_label, view_key, waits_for_view,
 };
 use crate::rich_text::{RichText, rich_text_element};
 use crate::settings as prefs;
@@ -346,7 +346,7 @@ fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
         .when(
             media.kind == MediaKind::File
                 && !uploading
-                && is_readable_text(media.mimetype.as_deref(), &media.filename),
+                && file_viewer(media.mimetype.as_deref(), &media.filename).is_some(),
             |el| {
                 let open = owned.clone();
                 el.child(

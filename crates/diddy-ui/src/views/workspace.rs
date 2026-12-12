@@ -10,6 +10,7 @@ use super::image_viewer::{ImageViewer, ViewerEvent};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
 use super::onboarding::OnboardingGuide;
+use super::pdf_viewer::{PdfViewer, PdfViewerEvent};
 use super::poll_dialog::PollDialog;
 use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
@@ -84,6 +85,7 @@ pub struct Workspace {
     viewer: Option<Entity<ImageViewer>>,
     /// The text file overlay of "Open File".
     text_viewer: Option<Entity<TextViewer>>,
+    pdf_viewer: Option<Entity<PdfViewer>>,
     /// The member panel, the room header menu and the room dialogs.
     membership: membership::MembershipUi,
     /// Notification and settings entries of the room menus, and their dialogs.
@@ -351,6 +353,7 @@ impl Workspace {
             poll_dialog: cx.new(PollDialog::new),
             viewer: None,
             text_viewer: None,
+            pdf_viewer: None,
             membership,
             room_menu,
             notice: None,
@@ -1232,6 +1235,7 @@ impl Render for Workspace {
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
             .children(self.text_viewer.clone())
+            .children(self.pdf_viewer.clone())
             .children(self.quick_search_view())
             // Over everything, like the previous client's guide; the settings
             // it opens cover it until they close.
@@ -1361,9 +1365,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if media.kind == diddy_core::MediaKind::File
-            && crate::media_model::is_readable_text(media.mimetype.as_deref(), &media.filename)
-        {
+        let file_viewer = (media.kind == diddy_core::MediaKind::File)
+            .then(|| crate::media_model::file_viewer(media.mimetype.as_deref(), &media.filename))
+            .flatten();
+        if file_viewer == Some(crate::media_model::FileViewer::Text) {
             let viewer = cx.new(|cx| TextViewer::new(media, window, cx));
             cx.subscribe_in(
                 &viewer,
@@ -1376,6 +1381,22 @@ impl Workspace {
             )
             .detach();
             self.text_viewer = Some(viewer);
+            cx.notify();
+            return;
+        }
+        if file_viewer == Some(crate::media_model::FileViewer::Pdf) {
+            let viewer = cx.new(|cx| PdfViewer::new(media, window, cx));
+            cx.subscribe_in(
+                &viewer,
+                window,
+                |this, _, PdfViewerEvent::Closed, window, cx| {
+                    this.pdf_viewer = None;
+                    this.composer.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                },
+            )
+            .detach();
+            self.pdf_viewer = Some(viewer);
             cx.notify();
             return;
         }
