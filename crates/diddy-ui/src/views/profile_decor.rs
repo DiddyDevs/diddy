@@ -54,9 +54,9 @@ fn picture(mxc: &str, animate: bool, cx: &mut App) -> Option<ImageSource> {
     if animate {
         // The whole file: a server's thumbnail of a GIF stands still, and
         // an animated PNG needs its frames split out to move.
-        media_cache::moving_image(&MediaSourceRef::Plain(mxc.to_owned()), cx)
+        media_cache::moving_image(&MediaSourceRef::Plain(mxc.to_owned()), None, cx)
     } else {
-        images::banner(mxc, cx).map(ImageSource::from)
+        images::banner(mxc, None, cx).map(ImageSource::from)
     }
 }
 
@@ -278,6 +278,7 @@ fn frame_layer(ix: usize, layer: &FrameLayer, cx: &mut App) -> Option<AnyElement
     let source = media_cache::image(
         &MediaSourceRef::Plain(layer.mxc.clone()),
         FetchFormat::File,
+        None,
         cx,
     )?;
     let picture = img(source).w_full();
@@ -538,7 +539,7 @@ pub fn effect_overlay(
                 // layers as they are.
                 let still = still_mxc
                     .as_deref()
-                    .and_then(|mxc| images::banner(mxc, cx))
+                    .and_then(|mxc| images::banner(mxc, None, cx))
                     .map(|still| {
                         img(still)
                             .absolute()
@@ -594,6 +595,7 @@ fn effect_layer(
     let source = media_cache::image(
         &MediaSourceRef::Plain(layer.mxc.clone()),
         FetchFormat::File,
+        None,
         cx,
     )?;
     let [x, y, w, h] = effect_layer_rect(layer, width);

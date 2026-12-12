@@ -171,7 +171,7 @@ fn room_picture_tile(
     theme: &Theme,
     cx: &mut gpui::App,
 ) -> impl IntoElement + use<> {
-    let image = picture.and_then(|uri| crate::images::thumbnail(uri, size as u32, cx));
+    let image = picture.and_then(|uri| crate::images::thumbnail(uri, size as u32, None, cx));
     div()
         .size(px(size))
         .flex()

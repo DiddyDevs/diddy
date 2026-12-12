@@ -6,8 +6,9 @@
 //! Both are SVGs built from [`crate::theme_data::BACKDROPS`] and drawn as
 //! images: the glows stretched over the window (the previous client sized
 //! them in percent of the window, so stretching keeps them right), the shapes
-//! as 720 px tiles (a multiple of every layer's tile) that move by one pixel
-//! eight times a second, the previous client's 720 px in 90 s. Snow, petals
+//! as 720 px tiles (a multiple of every layer's tile) that move by two pixels
+//! four times a second, the previous client's 720 px in 90 s. Every step
+//! redraws the whole window, so fewer, larger steps halve that work. Snow, petals
 //! and confetti fall, hearts rise, Halloween's stars stand still. The layer
 //! only moves while the window is active, so an idle Diddy in the background
 //! does not redraw.
@@ -34,8 +35,10 @@ use crate::theme_data::{Backdrop, Glow, Motion, Shape, ShapeLayer, backdrop};
 
 /// Edge of the square every shape layer repeats in.
 pub const TILE: u32 = 720;
-/// One pixel per step at the previous client's 8 px a second.
-const STEP: Duration = Duration::from_millis(125);
+/// Pixels the shapes move per [`STEP`]; a divisor of [`TILE`].
+const STEP_PX: u32 = 2;
+/// Two pixels per step at the previous client's 8 px a second.
+const STEP: Duration = Duration::from_millis(250);
 
 /// `0xRRGGBB` as an SVG colour.
 fn hex(color: u32) -> String {
@@ -144,10 +147,10 @@ pub fn shapes_svg(layers: &[ShapeLayer]) -> String {
     svg
 }
 
-/// How far the shapes have moved down after `steps` one-pixel steps, in
-/// `0..TILE`.
+/// How far the shapes have moved down after `steps` steps of [`STEP_PX`]
+/// pixels, in `0..TILE`.
 pub fn shape_offset(motion: Motion, steps: u64) -> f32 {
-    let travelled = (steps % u64::from(TILE)) as f32;
+    let travelled = (steps % u64::from(TILE / STEP_PX) * u64::from(STEP_PX)) as f32;
     match motion {
         Motion::Fall => travelled,
         Motion::Rise => (TILE as f32 - travelled) % TILE as f32,
@@ -210,7 +213,8 @@ impl BackdropView {
         }
     }
 
-    /// Moves the shapes one pixel per [`STEP`] while the window is active.
+    /// Moves the shapes [`STEP_PX`] pixels per [`STEP`] while the window is
+    /// active.
     fn tick(&mut self, moving: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !moving || !window.is_window_active() {
             self.ticker = None;
@@ -368,11 +372,15 @@ mod tests {
     #[test]
     fn shapes_loop_without_a_jump() {
         assert_eq!(shape_offset(Motion::Fall, 0), 0.);
-        assert_eq!(shape_offset(Motion::Fall, 719), 719.);
-        assert_eq!(shape_offset(Motion::Fall, 720), 0.);
+        assert_eq!(shape_offset(Motion::Fall, 1), 2.);
+        assert_eq!(shape_offset(Motion::Fall, 359), 718.);
+        assert_eq!(shape_offset(Motion::Fall, 360), 0.);
         assert_eq!(shape_offset(Motion::Rise, 0), 0.);
-        assert_eq!(shape_offset(Motion::Rise, 1), 719.);
+        assert_eq!(shape_offset(Motion::Rise, 1), 718.);
         assert_eq!(shape_offset(Motion::Still, 300), 0.);
+        // The previous client's pace: 8 px a second.
+        assert_eq!(STEP_PX as f32 / STEP.as_secs_f32(), 8.);
+        assert_eq!(TILE % STEP_PX, 0);
     }
 
     #[test]
