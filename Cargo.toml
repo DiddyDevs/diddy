@@ -24,7 +24,10 @@ diddy-video = { path = "crates/diddy-video" }
 # Never add a second GPUI (e.g. through gpui-kit).
 gpui = "0.3.0"
 # Picks the platform backend; Linux needs the display servers named explicitly.
-gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+# `font-kit` is not a default feature: without it the macOS backend installs a
+# no-op text system and renders no text at all (#588). It only forwards to the
+# macOS platform crate, so Linux and Windows are unaffected.
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11", "font-kit"] }
 unicode-segmentation = "1"
 
 # Includes matrix-rust-sdk#7576: delayed 401s reuse the new access token.
