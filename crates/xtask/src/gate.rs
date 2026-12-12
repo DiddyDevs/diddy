@@ -211,7 +211,7 @@ mod tests {
 
     fn last(age_hours: i64) -> LastNightly {
         LastNightly {
-            tag: "v0.1.1-nightly.20261119.4".into(),
+            tag: "v0.1.0-nightly4".into(),
             published_at: 1_000_000 - age_hours * HOUR,
         }
     }

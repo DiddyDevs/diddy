@@ -165,7 +165,12 @@ impl SettingsView {
             }
             Some(Ok(images)) => {
                 for (index, image) in images.clone().into_iter().enumerate() {
-                    let picture = crate::images::thumbnail(&image.mxc_uri, PICTURE as u32, cx);
+                    let picture = crate::images::thumbnail(
+                        &image.mxc_uri,
+                        PICTURE as u32,
+                        Some(cx.entity_id()),
+                        cx,
+                    );
                     let before = div()
                         .size(px(PICTURE))
                         .flex()

@@ -47,6 +47,7 @@ mod push_to_talk_model;
 pub mod rail;
 pub mod rail_tiles;
 pub mod rich_text;
+pub mod room_list_rows;
 mod saved_store;
 pub mod search_model;
 pub mod send_later_model;
@@ -74,6 +75,7 @@ mod verification_prompt_model;
 mod video_model;
 mod video_player;
 pub mod views;
+mod waiting;
 mod window_bounds;
 mod withdraw_model;
 
