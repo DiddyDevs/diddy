@@ -580,7 +580,7 @@ struct InlinePicture {
 }
 
 impl RenderOnce for InlinePicture {
-    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         let source = MediaSourceRef::Plain(self.image.mxc.clone());
         let (width, height) = flow::picture_size(&self.image);
         // A server-scaled copy, twice the drawn size for sharp HiDPI pictures.
@@ -589,7 +589,7 @@ impl RenderOnce for InlinePicture {
             width: side,
             height: side,
         };
-        match media_cache::image(&source, format, cx) {
+        match media_cache::image(&source, format, Some(window.current_view()), cx) {
             Some(picture) => div()
                 .w(px(width))
                 .when_some(height, |el, height| el.h(px(height)))

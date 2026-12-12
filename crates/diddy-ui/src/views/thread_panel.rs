@@ -769,6 +769,7 @@ impl ThreadPanel {
             &handler,
             available.react,
             &theme,
+            Some(cx.entity_id()),
             cx,
         );
         let failed = match &event.send_state {

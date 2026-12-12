@@ -2,8 +2,8 @@
 //! "Save" downloads.
 //!
 //! The core caches the downloaded bytes; this keeps the `gpui::Image` per
-//! source so a render pass never asks twice, and refreshes the windows when a
-//! picture arrives. Like [`crate::images`], but keyed by media source and
+//! source so a render pass never asks twice, and redraws the views that
+//! waited for a picture when it arrives ([`crate::waiting`]). Like [`crate::images`], but keyed by media source and
 //! format instead of an avatar URI and size.
 
 use std::collections::{HashMap, HashSet};
@@ -11,12 +11,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
-use gpui::{App, AppContext as _, Global, Image, ImageFormat, ImageSource, RenderImage};
+use gpui::{App, AppContext as _, EntityId, Global, Image, ImageFormat, ImageSource, RenderImage};
 use image::{Frame, RgbaImage};
 
 use crate::images::sniff_format;
 use crate::media_model::{blurhash_rgba, playback_file_name, safe_file_name};
 use crate::state::AppState;
+use crate::waiting::{self, Waiting};
 
 /// Decoded pictures kept at once; older ones are reloaded from the core's
 /// byte cache on demand.
@@ -71,8 +72,10 @@ enum Fit {
 #[derive(Default)]
 struct MediaUi {
     images: HashMap<(MediaSourceRef, FetchFormat, Fit), Entry>,
+    images_waiting: Waiting<(MediaSourceRef, FetchFormat, Fit)>,
     /// Few and small (nameplates), so kept for the session.
     moving: HashMap<MediaSourceRef, Moving>,
+    moving_waiting: Waiting<MediaSourceRef>,
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
     saves: HashMap<MediaSourceRef, SaveState>,
     plays: HashMap<MediaSourceRef, PlayState>,
@@ -83,29 +86,49 @@ struct MediaUi {
 impl Global for MediaUi {}
 
 /// The decoded picture, or `None` while it loads or if it failed.
-pub fn image(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Option<Arc<Image>> {
-    load(source, format, Fit::Whole, cx)
+///
+/// `view` is the view drawing it (`window.current_view()`, or
+/// `cx.entity_id()` in a view's own render), redrawn once it arrives; `None`
+/// redraws every window.
+pub fn image(
+    source: &MediaSourceRef,
+    format: FetchFormat,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
+    load(source, format, Fit::Whole, view, cx)
 }
 
 /// [`image`] for a picture shown inline in the timeline: a big still one is
 /// scaled down to what the timeline can show before GPUI decodes it.
-pub fn preview(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Option<Arc<Image>> {
-    load(source, format, Fit::Preview, cx)
+pub fn preview(
+    source: &MediaSourceRef,
+    format: FetchFormat,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
+    load(source, format, Fit::Preview, view, cx)
 }
 
 fn load(
     source: &MediaSourceRef,
     format: FetchFormat,
     fit: Fit,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> Option<Arc<Image>> {
     let key = (source.clone(), format, fit);
     let ui = cx.default_global::<MediaUi>();
     match ui.images.get(&key) {
         Some(Entry::Ready(image)) => return Some(image.clone()),
-        Some(Entry::Loading | Entry::Failed) => return None,
+        Some(Entry::Failed) => return None,
+        Some(Entry::Loading) => {
+            ui.images_waiting.wait(key, view);
+            return None;
+        }
         None => {}
     }
+    ui.images_waiting.wait(key.clone(), view);
     let evicted: Vec<_> = if ui.images.len() >= MAX_IMAGES {
         ui.images
             .extract_if(|_, entry| matches!(entry, Entry::Ready(_)))
@@ -153,8 +176,10 @@ fn load(
             }
         };
         cx.update(|cx| {
-            cx.default_global::<MediaUi>().images.insert(key, entry);
-            cx.refresh_windows();
+            let ui = cx.default_global::<MediaUi>();
+            let redraw = ui.images_waiting.arrived(&key);
+            ui.images.insert(key, entry);
+            waiting::redraw(redraw, cx);
         });
     })
     .detach();
@@ -163,15 +188,25 @@ fn load(
 
 /// The whole file of a picture that may move, or `None` while it loads or
 /// if it failed. GIF and WebP play as GPUI decodes them; an animated PNG is
-/// split into its frames here (`crate::apng`) so it plays too.
-pub fn moving_image(source: &MediaSourceRef, cx: &mut App) -> Option<ImageSource> {
+/// split into its frames here (`crate::apng`) so it plays too. `view` as
+/// for [`image`].
+pub fn moving_image(
+    source: &MediaSourceRef,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<ImageSource> {
     let ui = cx.default_global::<MediaUi>();
     match ui.moving.get(source) {
         Some(Moving::Ready(image)) => return Some(image.clone()),
-        Some(Moving::Loading | Moving::Failed) => return None,
+        Some(Moving::Failed) => return None,
+        Some(Moving::Loading) => {
+            ui.moving_waiting.wait(source.clone(), view);
+            return None;
+        }
         None => {}
     }
     ui.moving.insert(source.clone(), Moving::Loading);
+    ui.moving_waiting.wait(source.clone(), view);
 
     let request = AppState::global(cx)
         .read(cx)
@@ -199,8 +234,10 @@ pub fn moving_image(source: &MediaSourceRef, cx: &mut App) -> Option<ImageSource
             Decoded::Unknown => Moving::Failed,
         };
         cx.update(|cx| {
-            cx.default_global::<MediaUi>().moving.insert(source, entry);
-            cx.refresh_windows();
+            let ui = cx.default_global::<MediaUi>();
+            let redraw = ui.moving_waiting.arrived(&source);
+            ui.moving.insert(source, entry);
+            waiting::redraw(redraw, cx);
         });
     })
     .detach();

@@ -139,11 +139,12 @@ fn round_button(id: &'static str, glyph: Icon) -> Stateful<gpui::Div> {
 impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let full = media_cache::image(&self.media.source, FetchFormat::File, cx);
+        let view = Some(cx.entity_id());
+        let full = media_cache::image(&self.media.source, FetchFormat::File, view, cx);
         // Until the original arrives, the inline preview is better than nothing.
         let shown = full.clone().or_else(|| {
             let preview = self.media.preview.as_ref()?;
-            media_cache::preview(&preview.source, preview.format, cx)
+            media_cache::preview(&preview.source, preview.format, view, cx)
         });
         let failed =
             full.is_none() && media_cache::failed(&self.media.source, FetchFormat::File, cx);

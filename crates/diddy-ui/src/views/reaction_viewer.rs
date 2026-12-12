@@ -97,7 +97,11 @@ pub fn render(
                 .bg(fill)
                 .cursor_pointer()
                 .text_size(px(14.))
-                .child(reaction_key_element(&group.key, cx))
+                .child(reaction_key_element(
+                    &group.key,
+                    Some(window.current_view()),
+                    cx,
+                ))
                 .child(div().text_size(px(13.)).child(group.count.to_string()))
                 .on_click(move |_, window, cx| select(ix, window, cx))
         }));
