@@ -126,6 +126,11 @@ enum Command {
         local_gain: f32,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Raise (`true`) or lower our hand.
+    Hand {
+        raised: bool,
+        reply: oneshot::Sender<Result<()>>,
+    },
     Leave(oneshot::Sender<()>),
 }
 
@@ -234,6 +239,11 @@ impl CallHandle {
             reply,
         })
         .await
+    }
+
+    /// Raises or lowers our hand. The roster shows it once the SDK took it.
+    pub async fn set_hand_raised(&self, raised: bool) -> Result<()> {
+        self.request(|reply| Command::Hand { raised, reply }).await
     }
 
     /// Leaves and waits until the membership is gone from the room.
@@ -826,11 +836,31 @@ impl Actor {
                     });
                 }
             }
+            Command::Hand { raised, reply } => {
+                let _ = reply.send(self.set_hand(raised).await);
+            }
             // Handled by the loop.
             Command::Leave(done) => {
                 let _ = done.send(());
             }
         }
+    }
+
+    async fn set_hand(&self, raised: bool) -> Result<()> {
+        let call = self.call.as_ref().context("The call has ended.")?;
+        let result = if raised {
+            call.raise_hand().await
+        } else {
+            call.lower_hand().await
+        };
+        result.map_err(|error| {
+            warn!("changing the raised hand failed: {error}");
+            let reaction = match &error {
+                LiveKitCallError::Reaction(reaction) => Some(reaction),
+                _ => None,
+            };
+            anyhow!(model::hand_failure(raised, reaction, &error))
+        })
     }
 
     fn switch_input(&mut self, id: Option<String>) -> Result<()> {
