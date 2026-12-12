@@ -31,8 +31,9 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 tempfile = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Remote video frames and the frames of animated PNGs are handed to GPUI as
-# `RenderImage`s; big timeline pictures are scaled down before GPUI sees them.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# `RenderImage`s; big timeline pictures are scaled down before GPUI sees them,
+# and timeline GIFs and WebPs are split into frames to play at their own pace.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # Blurhash placeholders while an image loads.
 blurhash = "0.2"
 # The process's own resident memory for the startup indicator (#484), on all
