@@ -199,8 +199,7 @@ impl TimelineView {
                     .child(SharedString::from(run.summary.clone())),
             )
             .child(
-                Button::new(ElementId::named_usize("run-toggle", ix), label)
-                    .ghost()
+                run_toggle(ix, label, &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(&key, cx))),
             );
         let row = state_row_shell(
@@ -210,10 +209,12 @@ impl TimelineView {
             timestamp_ms,
             &theme,
         );
+        // The summary keeps the gap above a group of messages, which the
+        // message spacing setting moves, as the previous client's row does.
         div()
             .w_full()
             .px(px(8.))
-            .pt(px(12.))
+            .pt(px(model::group_gap(12., self.spacing)))
             .child(row)
             .into_any_element()
     }
@@ -495,4 +496,31 @@ fn created_by(creator: &str, timestamp_ms: u64) -> Option<StyledText> {
         ..Default::default()
     };
     Some(StyledText::new(line).with_highlights([(rows::created_by_name_range(creator), bold)]))
+}
+
+/// Show/Hide of a folded run: the previous client's small text button
+/// (folds `Button size="300" fill="None"` with `B300` text, made 22 px high
+/// with 6 px padding), at 80 % until hovered.
+fn run_toggle(
+    ix: usize,
+    label: &'static str,
+    theme: &crate::theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let hover_bg = theme.ghost_hover;
+    let active_bg = theme.ghost_active;
+    h_flex()
+        .id(ElementId::named_usize("run-toggle", ix))
+        .flex_none()
+        .h(px(22.))
+        .px(px(6.))
+        .items_center()
+        .rounded(px(6.))
+        .opacity(0.8)
+        .text_size(px(font_size::CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.foreground)
+        .cursor_pointer()
+        .hover(move |style| style.opacity(1.).bg(hover_bg))
+        .active(move |style| style.bg(active_bg))
+        .child(label)
 }
