@@ -58,6 +58,7 @@ pub mod room_address;
 pub mod room_intro;
 pub mod room_media;
 pub mod room_notifications;
+pub mod room_pack;
 pub mod room_permissions;
 pub mod room_settings;
 mod room_state;

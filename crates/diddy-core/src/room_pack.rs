@@ -1,0 +1,450 @@
+//! Room and space image packs and the account's favourite packs (MSC2545).
+//! Read the current event from the server before editing it. Sliding sync
+//! does not include custom state in the room store, so remember discovered
+//! packs in the account's store for the emoji and sticker boards as well.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result, bail, ensure};
+use matrix_sdk::ruma::RoomId;
+use matrix_sdk::ruma::api::client::state::{get_state_event_for_key, get_state_events};
+use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::events::{AnyGlobalAccountDataEventContent, StateEventType};
+use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::{Client, Room, RoomState};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use crate::service::{Core, CoreFuture};
+use crate::stickers::{EMOTE_ROOMS, PackUsage, ROOM_EMOTES, StickerInfo, global_pack_refs};
+use crate::user_pack::{
+    PackImage, pack_images, shortcode_problem, upload_image, with_image, without_image,
+};
+
+static WRITES: Mutex<()> = Mutex::const_new(());
+type Contents = BTreeMap<String, Value>;
+
+#[derive(Clone, Debug)]
+pub struct RoomPack {
+    pub key: String,
+    pub name: String,
+    pub images: Vec<PackImage>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RoomPacks {
+    pub can_edit: bool,
+    pub packs: Vec<RoomPack>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GlobalPack {
+    pub room_id: String,
+    pub state_key: String,
+    pub name: String,
+}
+
+pub enum PackChange {
+    Create,
+    Add {
+        shortcode: String,
+        path: PathBuf,
+        usage: PackUsage,
+    },
+    Edit {
+        old: String,
+        shortcode: String,
+        usage: PackUsage,
+    },
+    Remove(String),
+}
+
+fn pack_name(key: &str, content: &Value, room: &str) -> String {
+    content["pack"]["display_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(if key.is_empty() { room } else { key })
+        .to_owned()
+}
+
+fn editable_packs(contents: &Contents, room: &str) -> Vec<RoomPack> {
+    let mut packs: Vec<_> = contents
+        .iter()
+        .filter(|(_, c)| c["pack"].is_object() || c["images"].is_object())
+        .map(|(key, content)| RoomPack {
+            key: key.clone(),
+            name: pack_name(key, content, room),
+            images: pack_images(content),
+        })
+        .collect();
+    packs.sort_by_cached_key(|pack| pack.name.to_lowercase());
+    packs
+}
+
+/// A new pack's name is also its permanent state key. Existing packs may
+/// have arbitrary keys, including the empty one.
+fn changed_pack(
+    current: &Value,
+    key: &str,
+    change: &PackChange,
+    upload: Option<&(String, StickerInfo)>,
+) -> Result<Value> {
+    match change {
+        PackChange::Create => {
+            ensure!(
+                !key.trim().is_empty()
+                    && !key.starts_with('@')
+                    && key.len() <= 255
+                    && !key.chars().any(char::is_control),
+                "Choose a pack name of up to 255 bytes that does not start with @."
+            );
+            ensure!(
+                current.is_null() || current.as_object().is_some_and(|obj| obj.is_empty()),
+                "There is already a pack with this name."
+            );
+            Ok(json!({"pack":{"display_name":key}, "images":{}}))
+        }
+        PackChange::Add {
+            shortcode, usage, ..
+        } => {
+            ensure!(
+                current["pack"].is_object() || current["images"].is_object(),
+                "The pack no longer exists."
+            );
+            let (uri, info) = upload.context("The upload failed.")?;
+            let mut next = with_image(current, shortcode, uri, info).map_err(anyhow::Error::msg)?;
+            next["images"][shortcode]["usage"] = usage.json();
+            Ok(next)
+        }
+        PackChange::Edit {
+            old,
+            shortcode,
+            usage,
+        } => {
+            if let Some(problem) = shortcode_problem(shortcode) {
+                bail!("{problem}");
+            }
+            let mut next = current.clone();
+            let images = next["images"]
+                .as_object_mut()
+                .context("The pack no longer exists.")?;
+            ensure!(
+                old == shortcode || !images.contains_key(shortcode),
+                "There is already an emoji called :{shortcode}:."
+            );
+            let mut image = images
+                .remove(old)
+                .filter(Value::is_object)
+                .context("The image no longer exists.")?;
+            image["usage"] = usage.json();
+            images.insert(shortcode.to_owned(), image);
+            Ok(next)
+        }
+        PackChange::Remove(code) => {
+            without_image(current, code).context("The image no longer exists.")
+        }
+    }
+}
+
+fn with_global_pack(current: &Value, room: &str, key: &str, enabled: bool) -> Result<Value> {
+    let mut next = current.clone();
+    if next.is_null() {
+        next = json!({});
+    }
+    let rooms = next
+        .as_object_mut()
+        .context("Invalid favourite packs.")?
+        .entry("rooms")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("Invalid favourite rooms.")?;
+    let keys = rooms
+        .entry(room)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("Invalid room packs.")?;
+    if enabled {
+        if !crate::stickers::is_truthy(&keys.get(key).cloned().unwrap_or_default()) {
+            keys.insert(key.to_owned(), json!({}));
+        }
+    } else {
+        keys.remove(key);
+        if keys.is_empty() {
+            rooms.remove(room);
+        }
+    }
+    Ok(next)
+}
+
+fn joined_room(client: &Client, id: &str) -> Result<Room> {
+    client
+        .get_room(&RoomId::parse(id)?)
+        .filter(|room| room.state() == RoomState::Joined)
+        .context("You are not in this room.")
+}
+
+async fn can_edit(room: &Room) -> bool {
+    room.power_levels_or_default()
+        .await
+        .user_can_send_state(room.own_user_id(), StateEventType::from(ROOM_EMOTES))
+}
+
+async fn favourites(client: &Client) -> Result<Value> {
+    match client
+        .account()
+        .fetch_account_data(EMOTE_ROOMS.into())
+        .await?
+    {
+        Some(raw) => Ok(raw.deserialize_as_unchecked()?),
+        None => Ok(Value::Null),
+    }
+}
+
+fn cache_key(room: &Room) -> String {
+    format!("diddy.room-packs.{}", room.room_id())
+}
+
+pub(crate) async fn cached_packs(room: &Room) -> Contents {
+    room.client()
+        .state_store()
+        .get_custom_value(cache_key(room).as_bytes())
+        .await
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+async fn remember(room: &Room, packs: &Contents) {
+    if let Ok(bytes) = serde_json::to_vec(packs)
+        && let Err(err) = room
+            .client()
+            .state_store()
+            .set_custom_value_no_read(cache_key(room).as_bytes(), bytes)
+            .await
+    {
+        tracing::warn!("Failed to cache the room packs: {err:#}");
+    }
+}
+
+pub(crate) async fn fetch_pack(room: &Room, key: &str) -> Result<Value> {
+    let request = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        ROOM_EMOTES.into(),
+        key.to_owned(),
+    );
+    match room.client().send(request).await {
+        Ok(response) => Ok(serde_json::from_str(response.into_content().json().get())?),
+        Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(Value::Null),
+        Err(err) => Err(err.into()),
+    }
+}
+
+impl Core {
+    /// Enumerate all state keys only when the user explicitly browses this room.
+    pub fn room_packs(&self, room_id: String) -> CoreFuture<RoomPacks> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = joined_room(&client, &room_id)?;
+            let response = client
+                .send(get_state_events::v3::Request::new(
+                    room.room_id().to_owned(),
+                ))
+                .await?;
+            let mut packs = Contents::new();
+            for raw in response.room_state {
+                if raw.get_field::<String>("type")?.as_deref() == Some(ROOM_EMOTES)
+                    && let Some(key) = raw.get_field::<String>("state_key")?
+                {
+                    packs.insert(key, raw.get_field("content")?.unwrap_or_default());
+                }
+            }
+            remember(&room, &packs).await;
+            Ok(RoomPacks {
+                can_edit: can_edit(&room).await,
+                packs: editable_packs(&packs, &crate::room_state::room_name(&room).await),
+            })
+        })
+    }
+
+    pub fn change_room_pack(
+        &self,
+        room_id: String,
+        key: String,
+        change: PackChange,
+    ) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = joined_room(&client, &room_id)?;
+            ensure!(
+                can_edit(&room).await,
+                "You cannot manage emojis and stickers here."
+            );
+            let upload = match &change {
+                PackChange::Add {
+                    path, shortcode, ..
+                } => {
+                    let before = fetch_pack(&room, &key).await?;
+                    ensure!(
+                        before["pack"].is_object() || before["images"].is_object(),
+                        "The pack no longer exists."
+                    );
+                    ensure!(
+                        before["images"].get(shortcode).is_none(),
+                        "There is already an emoji called :{shortcode}:."
+                    );
+                    if let Some(problem) = shortcode_problem(shortcode) {
+                        bail!("{problem}");
+                    }
+                    Some(upload_image(&client, path.clone()).await?)
+                }
+                _ => None,
+            };
+            let _guard = WRITES.lock().await;
+            let current = fetch_pack(&room, &key).await?;
+            let next = changed_pack(&current, &key, &change, upload.as_ref())?;
+            room.send_state_event_raw(ROOM_EMOTES, &key, next.clone())
+                .await?;
+            let mut packs = cached_packs(&room).await;
+            packs.insert(key, next);
+            remember(&room, &packs).await;
+            Ok(())
+        })
+    }
+
+    /// Keep unavailable favourites visible so they can be removed too.
+    pub fn global_pack_rooms(&self) -> CoreFuture<Vec<GlobalPack>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let mut result = Vec::new();
+            for (room_id, state_key) in global_pack_refs(&favourites(&client).await?) {
+                let name = match joined_room(&client, &room_id) {
+                    Ok(room) => {
+                        let contents = cached_packs(&room).await;
+                        pack_name(
+                            &state_key,
+                            contents.get(&state_key).unwrap_or(&Value::Null),
+                            &crate::room_state::room_name(&room).await,
+                        )
+                    }
+                    Err(_) => pack_name(&state_key, &Value::Null, &room_id),
+                };
+                result.push(GlobalPack {
+                    room_id,
+                    state_key,
+                    name,
+                });
+            }
+            Ok(result)
+        })
+    }
+
+    pub fn set_global_pack(
+        &self,
+        room_id: String,
+        state_key: String,
+        enabled: bool,
+    ) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let _guard = WRITES.lock().await;
+            let current = favourites(&client).await?;
+            let next = with_global_pack(&current, &room_id, &state_key, enabled)?;
+            if next != current {
+                let raw: Raw<AnyGlobalAccountDataEventContent> = Raw::new(&next)?.cast_unchecked();
+                client
+                    .account()
+                    .set_account_data_raw(EMOTE_ROOMS.into(), raw)
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favourites_preserve_other_rooms_keys_and_extensions() {
+        let start =
+            json!({"rooms":{"!a:s":{"cats":{"source":1},"off":false},"!b:s":{"":{}}},"v":1});
+        let next = with_global_pack(&start, "!a:s", "", true).unwrap();
+        assert_eq!(next["rooms"]["!a:s"][""], json!({}));
+        assert_eq!(with_global_pack(&next, "!a:s", "", false).unwrap(), start);
+        assert_eq!(
+            with_global_pack(&start, "!a:s", "cats", true).unwrap(),
+            start
+        );
+        let removed = with_global_pack(&start, "!b:s", "", false).unwrap();
+        assert!(removed["rooms"].get("!b:s").is_none());
+        let enabled = with_global_pack(&start, "!a:s", "off", true).unwrap();
+        assert!(global_pack_refs(&enabled).contains(&("!a:s".into(), "off".into())));
+        assert!(with_global_pack(&json!({"rooms":[]}), "!a:s", "", true).is_err());
+    }
+
+    #[test]
+    fn packs_are_created_empty_and_never_overwrite_an_existing_key() {
+        let mut contents = Contents::new();
+        let create = |key| changed_pack(&Value::Null, key, &PackChange::Create, None);
+        assert!(create(" ").is_err());
+        assert!(create("@reserved").is_err());
+        contents.insert("Zoo".into(), create("Zoo").unwrap());
+        contents.insert("gone".into(), json!({}));
+        contents.insert("".into(), json!({"images":{}}));
+        let packs = editable_packs(&contents, "Animals");
+        assert_eq!(
+            packs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["Animals", "Zoo"]
+        );
+        assert!(changed_pack(&contents["Zoo"], "Zoo", &PackChange::Create, None).is_err());
+    }
+
+    #[test]
+    fn edits_keep_image_metadata_and_usage_round_trips() {
+        let start =
+            json!({"pack":{"usage":["sticker"]},"images":{"old":{"url":"mxc://s/o","x":1}}});
+        let add = PackChange::Add {
+            shortcode: "new".into(),
+            path: PathBuf::new(),
+            usage: PackUsage::Emoji,
+        };
+        let added = changed_pack(
+            &start,
+            "",
+            &add,
+            Some(&("mxc://s/n".into(), StickerInfo::default())),
+        )
+        .unwrap();
+        assert_eq!(pack_images(&added)[0].usage, PackUsage::Emoji);
+        assert_eq!(pack_images(&added)[1].usage, PackUsage::Sticker);
+        let rename = |name: &str| {
+            changed_pack(
+                &added,
+                "",
+                &PackChange::Edit {
+                    old: "old".into(),
+                    shortcode: name.into(),
+                    usage: PackUsage::Both,
+                },
+                None,
+            )
+        };
+        assert!(rename("new").is_err());
+        assert!(rename("bad code").is_err());
+        let renamed = rename("other").unwrap();
+        assert_eq!(renamed["images"]["other"]["x"], 1);
+        assert_eq!(pack_images(&renamed)[1].usage, PackUsage::Both);
+        assert_eq!(
+            changed_pack(&added, "", &PackChange::Remove("new".into()), None).unwrap(),
+            start
+        );
+    }
+}

@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 
 use crate::profile::ImageUpload;
 use crate::service::{Core, CoreFuture};
-use crate::stickers::{StickerInfo, USER_EMOTES, complete_info};
+use crate::stickers::{PackUsage, StickerInfo, USER_EMOTES, complete_info};
 
 /// One read-change-write of the pack at a time.
 static WRITES: Mutex<()> = Mutex::const_new(());
@@ -33,6 +33,7 @@ const MAX_SUGGESTED_LEN: usize = 32;
 pub struct PackImage {
     pub shortcode: String,
     pub mxc_uri: String,
+    pub usage: PackUsage,
 }
 
 /// Why a shortcode cannot be used; `None` if it can. The text is shown.
@@ -98,12 +99,14 @@ pub fn pack_images(content: &Value) -> Vec<PackImage> {
     let Some(images) = content.get("images").and_then(Value::as_object) else {
         return Vec::new();
     };
+    let default_usage = PackUsage::parse(content["pack"].get("usage")).unwrap_or_default();
     let mut list: Vec<PackImage> = images
         .iter()
         .filter_map(|(shortcode, image)| {
             Some(PackImage {
                 shortcode: shortcode.clone(),
                 mxc_uri: image.get("url")?.as_str()?.to_owned(),
+                usage: PackUsage::parse(image.get("usage")).unwrap_or(default_usage),
             })
         })
         .collect();
@@ -202,6 +205,25 @@ async fn write(client: &Client, content: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) async fn upload_image(
+    client: &Client,
+    path: std::path::PathBuf,
+) -> Result<(String, StickerInfo)> {
+    let image = tokio::task::spawn_blocking(move || ImageUpload::read(&path))
+        .await
+        .context("reading the picture was interrupted")?
+        .map_err(anyhow::Error::msg)?;
+    let info = complete_info(&StickerInfo::default(), &image.data);
+    let mime: mime::Mime = image.mime.parse().context("invalid image type")?;
+    let uri = client
+        .media()
+        .upload(&mime, image.data, None)
+        .await
+        .context("Could not upload the picture.")?
+        .content_uri;
+    Ok((uri.to_string(), info))
+}
+
 impl Core {
     /// The pictures of the user's own pack as the server has them now (#80).
     pub fn user_pack_images(&self) -> CoreFuture<Vec<PackImage>> {
@@ -217,33 +239,24 @@ impl Core {
         &self,
         shortcode: String,
         path: std::path::PathBuf,
+        usage: PackUsage,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             if let Some(problem) = shortcode_problem(&shortcode) {
                 bail!("{problem}");
             }
-            let image = tokio::task::spawn_blocking(move || ImageUpload::read(&path))
-                .await
-                .context("reading the picture was interrupted")?
-                .map_err(anyhow::Error::msg)?;
-            let info = complete_info(&StickerInfo::default(), &image.data);
             let client = core.client().await?;
             // Checked before the upload, so a taken shortcode uploads nothing.
             if fetch(&client).await?["images"].get(&shortcode).is_some() {
                 bail!("There is already an emoji called :{shortcode}:.");
             }
-            let mime: mime::Mime = image.mime.parse().context("invalid image type")?;
-            let uri = client
-                .media()
-                .upload(&mime, image.data, None)
-                .await
-                .context("Could not upload the picture.")?
-                .content_uri;
+            let (uri, info) = upload_image(&client, path).await?;
             let _guard = WRITES.lock().await;
             let current = fetch(&client).await?;
-            let next = with_image(&current, &shortcode, uri.as_str(), &info)
-                .map_err(anyhow::Error::msg)?;
+            let mut next =
+                with_image(&current, &shortcode, &uri, &info).map_err(anyhow::Error::msg)?;
+            next["images"][&shortcode]["usage"] = usage.json();
             write(&client, &next).await
         })
     }
@@ -312,11 +325,13 @@ mod tests {
             [
                 PackImage {
                     shortcode: "Apple".into(),
-                    mxc_uri: "mxc://s/a".into()
+                    mxc_uri: "mxc://s/a".into(),
+                    usage: PackUsage::Both
                 },
                 PackImage {
                     shortcode: "zebra".into(),
-                    mxc_uri: "mxc://s/z".into()
+                    mxc_uri: "mxc://s/z".into(),
+                    usage: PackUsage::Both
                 },
             ]
         );

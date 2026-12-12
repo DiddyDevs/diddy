@@ -1,8 +1,7 @@
 //! The pages of the room settings, which of them the navigation shows and
 //! what the "General" page holds, for a room, a space or a direct chat.
 //!
-//! To add a page: give it a module beside `general.rs`, a variant here (or
-//! flip its arm in [`Page::is_built`]) and an arm in
+//! To add a page: give it a module beside `general.rs`, a variant here and an arm in
 //! `RoomSettingsDialog::page_body`.
 
 use crate::icons::Icon;
@@ -37,14 +36,18 @@ pub enum Page {
     Members,
     MediaFiles,
     Permissions,
+    Packs,
+    Developer,
 }
 
 impl Page {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Members,
         Self::MediaFiles,
         Self::Permissions,
+        Self::Packs,
+        Self::Developer,
     ];
 
     pub fn name(self) -> &'static str {
@@ -53,6 +56,8 @@ impl Page {
             Self::Members => "Members",
             Self::MediaFiles => "Media & Files",
             Self::Permissions => "Permissions",
+            Self::Packs => "Emojis & Stickers",
+            Self::Developer => "Developer Tools",
         }
     }
 
@@ -62,13 +67,8 @@ impl Page {
             Self::Members => Icon::User,
             Self::MediaFiles => Icon::Photo,
             Self::Permissions => Icon::Lock,
-        }
-    }
-
-    /// Whether the page has content yet. The navigation hides the others.
-    fn is_built(self) -> bool {
-        match self {
-            Self::General | Self::Members | Self::MediaFiles | Self::Permissions => true,
+            Self::Packs => Icon::Sticker,
+            Self::Developer => Icon::Terminal,
         }
     }
 
@@ -84,16 +84,16 @@ impl Page {
 }
 
 /// The pages the navigation shows, in order.
-pub fn visible_pages(kind: RoomKind) -> Vec<Page> {
+pub fn visible_pages(kind: RoomKind, developer: bool) -> Vec<Page> {
     Page::ALL
         .into_iter()
-        .filter(|page| page.is_built() && page.applies_to(kind))
+        .filter(|page| (developer || *page != Page::Developer) && page.applies_to(kind))
         .collect()
 }
 
 /// The page to show: the one asked for while it is offered, else "General".
-pub fn shown_page(asked: Page, kind: RoomKind) -> Page {
-    if visible_pages(kind).contains(&asked) {
+pub fn shown_page(asked: Page, kind: RoomKind, developer: bool) -> Page {
+    if visible_pages(kind, developer).contains(&asked) {
         asked
     } else {
         Page::General
@@ -194,26 +194,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn developer_tools_require_opt_in_and_a_room_or_space() {
+        for kind in [RoomKind::Room, RoomKind::Space] {
+            assert_eq!(shown_page(Page::Developer, kind, false), Page::General);
+            assert_eq!(shown_page(Page::Developer, kind, true), Page::Developer);
+        }
+        assert_eq!(
+            shown_page(Page::Developer, RoomKind::Direct, true),
+            Page::General
+        );
+    }
+
+    #[test]
     fn only_pages_with_content_are_shown() {
         assert_eq!(
-            visible_pages(RoomKind::Room),
+            visible_pages(RoomKind::Room, false),
             [
                 Page::General,
                 Page::Members,
                 Page::MediaFiles,
-                Page::Permissions
+                Page::Permissions,
+                Page::Packs
             ]
         );
         assert_eq!(
-            visible_pages(RoomKind::Space),
-            [Page::General, Page::Members, Page::Permissions]
+            visible_pages(RoomKind::Space, false),
+            [Page::General, Page::Members, Page::Permissions, Page::Packs]
         );
     }
 
     #[test]
     fn a_direct_chat_offers_general_and_media_only() {
         assert_eq!(
-            visible_pages(RoomKind::Direct),
+            visible_pages(RoomKind::Direct, false),
             [Page::General, Page::MediaFiles]
         );
         for page in [Page::Members, Page::Permissions] {
@@ -224,16 +237,19 @@ mod tests {
     #[test]
     fn a_page_that_is_not_offered_falls_back_to_general() {
         assert_eq!(
-            shown_page(Page::Permissions, RoomKind::Direct),
+            shown_page(Page::Permissions, RoomKind::Direct, false),
             Page::General
         );
-        assert_eq!(shown_page(Page::MediaFiles, RoomKind::Space), Page::General);
         assert_eq!(
-            shown_page(Page::MediaFiles, RoomKind::Direct),
+            shown_page(Page::MediaFiles, RoomKind::Space, false),
+            Page::General
+        );
+        assert_eq!(
+            shown_page(Page::MediaFiles, RoomKind::Direct, false),
             Page::MediaFiles
         );
         assert_eq!(
-            shown_page(Page::Permissions, RoomKind::Room),
+            shown_page(Page::Permissions, RoomKind::Room, false),
             Page::Permissions
         );
     }
@@ -251,7 +267,14 @@ mod tests {
         let names: Vec<&str> = Page::ALL.into_iter().map(Page::name).collect();
         assert_eq!(
             names,
-            ["General", "Members", "Media & Files", "Permissions"]
+            [
+                "General",
+                "Members",
+                "Media & Files",
+                "Permissions",
+                "Emojis & Stickers",
+                "Developer Tools"
+            ]
         );
     }
 

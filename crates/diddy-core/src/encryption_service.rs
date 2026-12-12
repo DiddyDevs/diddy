@@ -16,13 +16,13 @@ use matrix_sdk::encryption::verification::{
     QrVerificationState, SasState, SasVerification, Verification, VerificationRequest,
     VerificationRequestState,
 };
-use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
 use matrix_sdk::ruma::api::client::uiaa::{
     AuthData, MatrixUserIdentifier, Password, UiaaInfo, UserIdentifier,
 };
 use matrix_sdk::ruma::events::key::verification::VerificationMethod;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent};
+use matrix_sdk::ruma::{DeviceId, MilliSecondsSinceUnixEpoch};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
@@ -152,20 +152,71 @@ impl Core {
 
     // ---- verification ---------------------------------------------------
 
+    /// Fetch current device keys and identity from the server. A session
+    /// may have been signed since the login prompt was skipped.
+    pub fn refresh_verification_devices(&self) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let user = client.user_id().context("not logged in")?;
+            client.encryption().request_user_identity(user).await?;
+            core.refresh_encryption();
+            Ok(())
+        })
+    }
+
     /// Asks this account's other sessions to verify this one.
     pub fn request_own_verification(&self) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
             let user_id = client.user_id().context("not logged in")?.to_owned();
-            let identity = client
-                .encryption()
-                .get_user_identity(&user_id)
-                .await?
+            let encryption = client.encryption();
+            let identity = encryption
+                .request_user_identity(&user_id)
+                .await?;
+            core.refresh_encryption();
+            let identity = identity
                 .context(
                     "This account has no cross-signing identity yet. Set up recovery first.",
                 )?;
+            if !encryption.has_devices_to_verify_against().await? {
+                bail!("No verified session is available. Use your recovery key or try again from a verified device.");
+            }
             let request = identity
+                .request_verification_with_methods(our_methods())
+                .await?;
+            core.track_request(request);
+            Ok(())
+        })
+    }
+
+    /// From a trusted session, invite a specific unsigned session. An
+    /// identity-wide request would skip exactly this device.
+    pub fn request_device_verification(&self, device_id: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let user = client.user_id().context("not logged in")?;
+            let target = <&DeviceId>::from(device_id.as_str());
+            let encryption = client.encryption();
+            encryption.request_user_identity(user).await?;
+            let status = status_snapshot(&client).await;
+            if !status.can_verify_another_device() {
+                bail!("Verify this session and unlock its signing keys first.");
+            }
+            let device = encryption
+                .get_device(user, target)
+                .await?
+                .context("This device has no encryption keys. Open Diddy on it and refresh.")?;
+            if Some(target) == client.device_id()
+                || device.is_blacklisted()
+                || device.is_dehydrated()
+                || device.curve25519_key().is_none()
+            {
+                bail!("This device cannot receive verification requests.");
+            }
+            let request = device
                 .request_verification_with_methods(our_methods())
                 .await?;
             core.track_request(request);
@@ -703,16 +754,17 @@ async fn status_snapshot(client: &Client) -> EncryptionStatus {
             has_user_signing: status.has_user_signing,
         })
         .unwrap_or_default();
-    let has_identity = match client.user_id() {
-        Some(user_id) => matches!(encryption.get_user_identity(user_id).await, Ok(Some(_))),
-        None => false,
-    };
     // Only worth a lookup (and a first key query) while the answer matters.
     let other_sessions = device == DeviceVerification::Unverified
         && encryption
             .has_devices_to_verify_against()
             .await
             .unwrap_or(false);
+    // The device check above may run the initial key query.
+    let has_identity = match client.user_id() {
+        Some(user_id) => matches!(encryption.get_user_identity(user_id).await, Ok(Some(_))),
+        None => false,
+    };
     EncryptionStatus {
         device,
         cross_signing,

@@ -129,6 +129,14 @@ pub struct EncryptionStatus {
 }
 
 impl EncryptionStatus {
+    /// Only a trusted session with the self-signing key can sign a second
+    /// device. Comparing two unsigned devices cannot restore account trust.
+    pub fn can_verify_another_device(&self) -> bool {
+        self.has_identity
+            && self.device == DeviceVerification::Verified
+            && self.cross_signing.has_self_signing
+    }
+
     /// Show the "verify this session" prompt. `Unknown` stays quiet so the
     /// banner does not flash while the first key query is in flight.
     pub fn needs_verification(&self) -> bool {
@@ -404,6 +412,22 @@ pub fn recovery_input(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_unsigned_device_needs_a_trusted_signer() {
+        let mut status = EncryptionStatus {
+            has_identity: true,
+            device: DeviceVerification::Unverified,
+            ..Default::default()
+        };
+        assert!(!status.can_verify_another_device());
+        status.device = DeviceVerification::Verified;
+        assert!(!status.can_verify_another_device());
+        status.cross_signing.has_self_signing = true;
+        assert!(status.can_verify_another_device());
+        status.device = DeviceVerification::Unverified;
+        assert!(!status.can_verify_another_device());
+    }
 
     #[test]
     fn maps_sdk_states() {
