@@ -19,7 +19,7 @@ use matrix_sdk::{Client, Room, SessionChange};
 use matrix_sdk_ui::sync_service::SyncService;
 use tokio::runtime::Runtime;
 use tokio::sync::{
-    Mutex,
+    Mutex, broadcast,
     broadcast::error::{RecvError, TryRecvError},
 };
 use tokio::task::JoinHandle;
@@ -750,7 +750,10 @@ impl Core {
         loop {
             tokio::select! {
                 update = updates.recv() => match update {
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    // Reading every room takes a while; the updates that came
+                    // in meanwhile are all covered by one more read, not one
+                    // read each.
+                    Ok(_) | Err(RecvError::Lagged(_)) => drain(&mut updates),
                     Err(RecvError::Closed) => break,
                 },
                 info = infos.recv() => match info {
@@ -759,10 +762,7 @@ impl Core {
                         // A sync response changes the counts of many rooms in a
                         // row; show them once.
                         tokio::time::sleep(COUNT_UPDATE_DELAY).await;
-                        while !matches!(
-                            infos.try_recv(),
-                            Err(TryRecvError::Empty | TryRecvError::Closed)
-                        ) {}
+                        drain(&mut infos);
                     }
                     Err(RecvError::Closed) => break,
                 },
@@ -970,12 +970,39 @@ pub(crate) fn sort_rooms(rooms: &mut [RoomSummary]) {
 }
 
 /// Whether anyone but `own` is among the users typing in a room.
+/// Takes everything waiting in `receiver` without looking at it, so a burst
+/// of notices leads to one reaction rather than one per notice.
+fn drain<T: Clone>(receiver: &mut broadcast::Receiver<T>) {
+    while !matches!(
+        receiver.try_recv(),
+        Err(TryRecvError::Empty | TryRecvError::Closed)
+    ) {}
+}
+
 fn others_typing(user_ids: &[OwnedUserId], own: Option<&UserId>) -> bool {
     user_ids.iter().any(|user| Some(user.as_ref()) != own)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_burst_of_notices_is_taken_at_once() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel(4);
+        for notice in 0..6 {
+            let _ = sender.send(notice);
+        }
+        // Lagged behind and then four more waiting: all of it goes.
+        super::drain(&mut receiver);
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        let _ = sender.send(7);
+        assert_eq!(receiver.try_recv().ok(), Some(7));
+        drop(sender);
+        super::drain(&mut receiver);
+    }
+
     use super::*;
 
     #[test]
