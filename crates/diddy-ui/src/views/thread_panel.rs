@@ -79,6 +79,8 @@ pub struct ThreadPanel {
     viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
     rich: Bodies,
+    /// Polls whose last vote could not be sent.
+    failed_votes: std::collections::HashSet<String>,
     /// The "Message Spacing" setting.
     spacing: diddy_core::settings::MessageSpacing,
 }
@@ -192,6 +194,7 @@ impl ThreadPanel {
             viewer: None,
             picker: None,
             rich: Bodies::default(),
+            failed_votes: Default::default(),
             spacing: crate::settings::current(cx).message_spacing,
         };
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
@@ -493,6 +496,37 @@ impl ThreadPanel {
         Self::detach(cx, request, "toggling the reaction");
     }
 
+    fn vote(&mut self, event_id: String, answers: Vec<String>, cx: &mut Context<Self>) {
+        self.failed_votes.remove(&event_id);
+        let request = self.core.vote_poll(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            event_id.clone(),
+            answers,
+        );
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("voting failed: {err:#}");
+                this.update(cx, |this, cx| {
+                    this.failed_votes.insert(event_id);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn end_poll(&self, event_id: String, cx: &mut Context<Self>) {
+        let request = self.core.end_poll(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            event_id,
+        );
+        Self::detach(cx, request, "ending the poll");
+    }
+
     fn on_message_action(
         &mut self,
         event: &EventItem,
@@ -526,8 +560,8 @@ impl ThreadPanel {
             MessageAction::Reply => self.begin_reply(event, window, cx),
             // Everything here is in the thread already.
             MessageAction::ReplyInThread | MessageAction::OpenThread | MessageAction::Pin(_) => {}
-            // Polls in threads are shown but not voted on yet.
-            MessageAction::Vote(_) | MessageAction::EndPoll => {}
+            MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
+            MessageAction::EndPoll => self.end_poll(event_id, cx),
             MessageAction::Edit => self.begin_edit(event, window, cx),
             MessageAction::Delete => cx.emit(MessageIntent::Delete {
                 event: Box::new(event.clone()),
@@ -682,8 +716,11 @@ impl ThreadPanel {
                     id: ElementId::named_usize("thread-poll", ix),
                     poll,
                     me: crate::state::AppState::global(cx).read(cx).own_user_id(),
-                    can_vote: false,
-                    failed: false,
+                    can_vote: available.react,
+                    failed: event
+                        .event_id
+                        .as_ref()
+                        .is_some_and(|id| self.failed_votes.contains(id)),
                 }
                 .render(&theme, handler.clone()),
                 EventContent::Placeholder(text) => div()
