@@ -246,6 +246,9 @@ struct SpellingCache {
     cursor: Option<usize>,
     generation: u64,
     misspelled: Rc<Vec<Range<usize>>>,
+    /// The answers for the words checked so far, so that a keystroke looks up
+    /// only the word that changed.
+    memo: diddy_spell::WordMemo,
 }
 
 /// A right-click on a misspelled word: the word's byte range and up to five
@@ -1562,23 +1565,32 @@ impl TextInput {
             return Rc::default();
         };
         let cursor = self.selected_range.is_empty().then(|| self.cursor_offset());
-        if let Some(cache) = self.spelling_cache.borrow().as_ref()
+        let mut slot = self.spelling_cache.borrow_mut();
+        if let Some(cache) = slot.as_ref()
             && cache.content == self.content
             && cache.cursor == cursor
             && cache.generation == checker.generation
         {
             return cache.misspelled.clone();
         }
-        let misspelled = Rc::new(
-            checker
-                .speller
-                .misspelled(&self.content, cursor, &checker.own),
-        );
-        *self.spelling_cache.borrow_mut() = Some(SpellingCache {
+        // The answers carry over unless the dictionaries or the user's own
+        // words changed since.
+        let mut memo = match slot.take() {
+            Some(cache) if cache.generation == checker.generation => cache.memo,
+            _ => diddy_spell::WordMemo::default(),
+        };
+        let misspelled = Rc::new(checker.speller.misspelled_with(
+            &self.content,
+            cursor,
+            &checker.own,
+            &mut memo,
+        ));
+        *slot = Some(SpellingCache {
             content: self.content.clone(),
             cursor,
             generation: checker.generation,
             misspelled: misspelled.clone(),
+            memo,
         });
         misspelled
     }

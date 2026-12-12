@@ -304,13 +304,15 @@ fn new_items(diff: &VectorDiff<Arc<TimelineItem>>) -> Vec<&Arc<TimelineItem>> {
     }
 }
 
-/// The event id of an item that started a thread.
+/// The thread an item belongs to: the one it started, or the one it replies
+/// in (the room shows thread replies too, and their root may not be loaded).
 fn thread_root_of(item: &TimelineItem) -> Option<OwnedEventId> {
     let event = item.as_event()?;
     match event.content() {
         TimelineItemContent::MsgLike(msg) if msg.thread_summary.is_some() => {
             event.event_id().map(ToOwned::to_owned)
         }
+        TimelineItemContent::MsgLike(msg) => msg.thread_root.clone(),
         _ => None,
     }
 }

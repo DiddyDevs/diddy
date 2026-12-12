@@ -1,15 +1,14 @@
 //! Building blocks shared by the room timeline and the thread panel for
 //! working with a message: the sender link, the hover bar, the context menu,
-//! reaction chips, the quote of a replied-to message, the thread summary and
-//! the emoji picker for reactions.
+//! reaction chips, the quote of a replied-to message or of a thread, and the
+//! emoji picker for reactions.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::theme::img;
 use diddy_core::{
-    EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadSummary, ThreadUnread,
-    UserRef,
+    EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadUnread, UserRef,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -24,7 +23,7 @@ use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::images;
 use crate::message_model::{
-    Available, is_custom_reaction, reaction_tooltip, thread_reply_label, thread_unread_count_label,
+    Available, is_custom_reaction, reaction_tooltip, thread_unread_count_label,
 };
 use crate::theme::{ActiveTheme, Theme, font_size};
 use crate::timeline_model::quote_geometry;
@@ -367,14 +366,28 @@ pub fn reaction_chips(
     )
 }
 
+/// What a quote row above a message stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuoteKind {
+    /// The message it replies to; a click scrolls there.
+    Reply,
+    /// The thread it belongs to, quoting the thread's first message after the
+    /// previous client's `ThreadIndicator` (Thread icon and "Thread"); a click
+    /// opens the thread.
+    Thread,
+}
+
 /// The quoted message above a reply, in the previous client's Modern layout
 /// (`ReplyModernWrap`): a 20 px row above the avatar row, indented by `indent`
 /// (the avatar column), with a bend that runs from the avatar up into it. It
 /// shows a small avatar, the sender's name in their colour and the snippet.
-/// Clicking it scrolls to the original if it is loaded.
+/// Clicking it scrolls to the original if it is loaded, or for
+/// [`QuoteKind::Thread`] opens the thread.
+#[allow(clippy::too_many_arguments)]
 pub fn reply_quote(
     row: usize,
     reply: &ReplyPreview,
+    kind: QuoteKind,
     indent: Pixels,
     avatar: Pixels,
     senders: &RoomSenders,
@@ -425,6 +438,23 @@ pub fn reply_quote(
                 .border_color(theme.foreground.opacity(0.18))
                 .rounded_tl(px(8.)),
         )
+        .when(kind == QuoteKind::Thread, |el| {
+            el.child(
+                h_flex()
+                    .id(ElementId::NamedInteger(
+                        "thread-indicator".into(),
+                        row as u64,
+                    ))
+                    .flex_none()
+                    .gap(px(4.))
+                    .opacity(0.3)
+                    .hover(|style| style.opacity(0.5))
+                    .text_size(px(font_size::BODY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(icon(Icon::Thread, px(12.)))
+                    .child("Thread"),
+            )
+        })
         .when(!who.is_empty(), |el| {
             el.child(
                 h_flex()
@@ -448,7 +478,11 @@ pub fn reply_quote(
                 .child(text),
         )
         .on_click(move |_, window, cx| {
-            handler(MessageAction::ScrollTo(event_id.clone()), window, cx)
+            let action = match kind {
+                QuoteKind::Reply => MessageAction::ScrollTo(event_id.clone()),
+                QuoteKind::Thread => MessageAction::OpenThread,
+            };
+            handler(action, window, cx)
         })
         .into_any_element()
 }
@@ -458,46 +492,6 @@ pub fn reply_quote(
 pub fn thread_unread_badge(unread: ThreadUnread, theme: &Theme) -> AnyElement {
     let label = thread_unread_count_label(unread.count).map(SharedString::from);
     unread_badge(label, unread.highlight, theme).into_any_element()
-}
-
-/// The line under a thread's root message: reply count and latest reply.
-pub fn thread_summary(
-    row: usize,
-    summary: &ThreadSummary,
-    unread: Option<ThreadUnread>,
-    handler: &ActionHandler,
-    theme: &Theme,
-) -> AnyElement {
-    let handler = handler.clone();
-    let (primary, hover) = (theme.primary, theme.list_hover);
-    h_flex()
-        .id(ElementId::NamedInteger("thread-summary".into(), row as u64))
-        .gap_2()
-        .mt_1()
-        .px_2()
-        .py_0p5()
-        .rounded_md()
-        .text_xs()
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover))
-        .on_click(move |_, window, cx| handler(MessageAction::OpenThread, window, cx))
-        .child(
-            h_flex()
-                .gap(px(4.))
-                .text_color(primary)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(icon(Icon::Thread, px(12.)))
-                .child(thread_reply_label(summary)),
-        )
-        .children(unread.map(|unread| thread_unread_badge(unread, theme)))
-        .children(summary.latest.as_ref().map(|latest| {
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .when(unread.is_none(), |el| el.text_color(theme.muted_foreground))
-                .child(format!("{}: {}", latest.sender, latest.snippet))
-        }))
-        .into_any_element()
 }
 
 /// An emoji picker floating at the click that opened it, to choose a reaction
