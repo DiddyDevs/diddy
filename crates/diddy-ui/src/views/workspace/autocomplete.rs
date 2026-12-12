@@ -537,6 +537,7 @@ impl Workspace {
     /// The menu above the composer card.
     pub(super) fn render_autocomplete(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.autocomplete.as_ref()?;
+        let view = Some(cx.entity_id());
         let theme = cx.theme().clone();
         let rows = menu
             .items
@@ -562,7 +563,7 @@ impl Workspace {
                     Visual::Image(mxc) => div()
                         .size(px(24.))
                         .flex_none()
-                        .children(crate::images::thumbnail(mxc, 24, cx).map(|image| {
+                        .children(crate::images::thumbnail(mxc, 24, view, cx).map(|image| {
                             crate::theme::img(gpui::ImageSource::from(image)).size(px(24.))
                         }))
                         .into_any_element(),
