@@ -1497,6 +1497,7 @@ impl TimelineView {
             &handler,
             available.react,
             &theme,
+            Some(cx.entity_id()),
             cx,
         );
         let group = SharedString::from(format!("message-{ix}"));

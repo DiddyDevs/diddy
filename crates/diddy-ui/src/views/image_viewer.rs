@@ -168,18 +168,19 @@ fn round_button(id: &'static str, glyph: Icon) -> Stateful<gpui::Div> {
 impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let view = Some(cx.entity_id());
         let video = self
             .is_video()
             .then(|| video_message::shown(&self.media, cx));
         // A video's file is not a picture: its poster stands in until it plays.
         let full = video
             .is_none()
-            .then(|| media_cache::image(&self.media.source, FetchFormat::File, cx))
+            .then(|| media_cache::image(&self.media.source, FetchFormat::File, view, cx))
             .flatten();
         // Until the original arrives, the inline preview is better than nothing.
         let shown = full.clone().or_else(|| {
             let preview = self.media.preview.as_ref()?;
-            media_cache::preview(&preview.source, preview.format, cx)
+            media_cache::preview(&preview.source, preview.format, view, cx)
         });
         let failed = video.is_none()
             && full.is_none()

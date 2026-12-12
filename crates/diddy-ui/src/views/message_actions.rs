@@ -12,9 +12,9 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter,
-    FontWeight, Hsla, MouseButton, Pixels, Point, SharedString, Stateful, Subscription, Window,
-    anchored, deferred, div, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EntityId,
+    EventEmitter, FontWeight, Hsla, MouseButton, Pixels, Point, SharedString, Stateful,
+    Subscription, Window, anchored, deferred, div, px,
 };
 
 use super::timeline::sender;
@@ -257,12 +257,13 @@ pub fn hover_bar_with_more(
 }
 
 /// A reaction key as the chip shows it: the emoji, or the picture of a custom
-/// emoji (an `mxc://` key) as tall as the text.
-pub fn reaction_key_element(key: &str, cx: &mut App) -> AnyElement {
+/// emoji (an `mxc://` key) as tall as the text. `view` is redrawn once the
+/// picture is there ([`images::thumbnail`]).
+pub fn reaction_key_element(key: &str, view: Option<EntityId>, cx: &mut App) -> AnyElement {
     if !is_custom_reaction(key) {
         return div().child(key.to_owned()).into_any_element();
     }
-    match images::thumbnail(key, 20, cx) {
+    match images::thumbnail(key, 20, view, cx) {
         Some(image) => img(image)
             .h(px(font_size::BODY))
             .max_w(px(150.))
@@ -281,6 +282,7 @@ pub fn reaction_chips(
     handler: &ActionHandler,
     interactive: bool,
     theme: &Theme,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> Option<AnyElement> {
     if reactions.is_empty() {
@@ -347,7 +349,7 @@ pub fn reaction_chips(
                     cx,
                 )
             })
-            .child(reaction_key_element(&group.key, cx))
+            .child(reaction_key_element(&group.key, view, cx))
             .child(
                 div()
                     .text_size(px(font_size::BODY))

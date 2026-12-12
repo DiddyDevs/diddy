@@ -1,15 +1,16 @@
 //! Images from the homeserver (avatars, thumbnails) for GPUI elements.
 //!
 //! The core caches the bytes; this keeps the decoded `gpui::Image` per URI and
-//! size so a render pass never asks the core twice, and redraws the windows
-//! once an image arrives.
+//! size so a render pass never asks the core twice, and redraws the views
+//! that waited for an image once it arrives ([`crate::waiting`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{App, Global, Image, ImageFormat};
+use gpui::{App, EntityId, Global, Image, ImageFormat};
 
 use crate::state::AppState;
+use crate::waiting::{self, Waiting};
 
 enum Entry {
     Loading,
@@ -31,36 +32,63 @@ enum Variant {
 #[derive(Default)]
 struct ImageCache {
     entries: HashMap<(String, Variant), Entry>,
+    waiting: Waiting<(String, Variant)>,
 }
 
 impl Global for ImageCache {}
 
 /// The thumbnail of `mxc_uri` at `size` logical pixels, or `None` while it
 /// loads or if it failed. Asks for twice the size so HiDPI screens stay sharp.
-pub fn thumbnail(mxc_uri: &str, size: u32, cx: &mut App) -> Option<Arc<Image>> {
-    load(mxc_uri, Variant::Square(size), cx)
+///
+/// `view` is the view drawing it (`window.current_view()`, or
+/// `cx.entity_id()` in a view's own render), redrawn once it arrives; `None`
+/// redraws every window.
+pub fn thumbnail(
+    mxc_uri: &str,
+    size: u32,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
+    load(mxc_uri, Variant::Square(size), view, cx)
 }
 
 /// [`thumbnail`], moving if the picture is a GIF or animated WebP. Until
 /// the moving one has loaded, or if it fails, the still one is shown.
-pub fn animated_thumbnail(mxc_uri: &str, size: u32, cx: &mut App) -> Option<Arc<Image>> {
-    load(mxc_uri, Variant::AnimatedSquare(size), cx).or_else(|| thumbnail(mxc_uri, size, cx))
+pub fn animated_thumbnail(
+    mxc_uri: &str,
+    size: u32,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
+    load(mxc_uri, Variant::AnimatedSquare(size), view, cx)
+        .or_else(|| thumbnail(mxc_uri, size, view, cx))
 }
 
 /// The profile banner at `mxc_uri`, or `None` while it loads or if it failed.
-pub fn banner(mxc_uri: &str, cx: &mut App) -> Option<Arc<Image>> {
-    load(mxc_uri, Variant::Banner, cx)
+/// `view` as for [`thumbnail`].
+pub fn banner(mxc_uri: &str, view: Option<EntityId>, cx: &mut App) -> Option<Arc<Image>> {
+    load(mxc_uri, Variant::Banner, view, cx)
 }
 
-fn load(mxc_uri: &str, variant: Variant, cx: &mut App) -> Option<Arc<Image>> {
+fn load(
+    mxc_uri: &str,
+    variant: Variant,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
     let key = (mxc_uri.to_owned(), variant);
     let cache = cx.default_global::<ImageCache>();
     match cache.entries.get(&key) {
         Some(Entry::Ready(image)) => return Some(image.clone()),
-        Some(Entry::Loading | Entry::Failed) => return None,
+        Some(Entry::Failed) => return None,
+        Some(Entry::Loading) => {
+            cache.waiting.wait(key, view);
+            return None;
+        }
         None => {}
     }
     cache.entries.insert(key.clone(), Entry::Loading);
+    cache.waiting.wait(key.clone(), view);
 
     let state = AppState::global(cx);
     let core = state.read(cx).core();
@@ -87,8 +115,10 @@ fn load(mxc_uri: &str, variant: Variant, cx: &mut App) -> Option<Arc<Image>> {
             }
         };
         cx.update(|cx| {
-            cx.default_global::<ImageCache>().entries.insert(key, entry);
-            cx.refresh_windows();
+            let cache = cx.default_global::<ImageCache>();
+            let redraw = cache.waiting.arrived(&key);
+            cache.entries.insert(key, entry);
+            waiting::redraw(redraw, cx);
         });
     })
     .detach();

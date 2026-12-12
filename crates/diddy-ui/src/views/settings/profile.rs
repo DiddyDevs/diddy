@@ -1508,7 +1508,7 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let current = stored.diddy.as_ref().and_then(|d| d.banner_mxc());
         let picture = match &self.profile.banner {
-            Picture::Keep => current.and_then(|uri| images::banner(uri, cx)),
+            Picture::Keep => current.and_then(|uri| images::banner(uri, None, cx)),
             Picture::Remove => None,
             Picture::Replace(picked) => Some(picked.preview.clone()),
         };

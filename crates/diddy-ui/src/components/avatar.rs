@@ -154,7 +154,8 @@ impl Avatar {
 }
 
 impl RenderOnce for Avatar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let view = Some(window.current_view());
         let animate = self.place.is_some_and(|place| {
             let settings = crate::settings::store(cx).read(cx).settings();
             let user_id = self.seed.as_ref().unwrap_or(&self.name);
@@ -173,9 +174,9 @@ impl RenderOnce for Avatar {
         let image = self.image.as_ref().and_then(|uri| {
             let size = u32::from(self.size);
             if animate {
-                crate::images::animated_thumbnail(uri, size, cx)
+                crate::images::animated_thumbnail(uri, size, view, cx)
             } else {
-                crate::images::thumbnail(uri, size, cx)
+                crate::images::thumbnail(uri, size, view, cx)
             }
         });
         let image_missing = image.is_none();

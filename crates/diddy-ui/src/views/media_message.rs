@@ -104,14 +104,14 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     // turns out to have a single frame is shown like any other picture.
     let moving = shown
         .filter(|_| media.animated)
-        .map(|p| animations::moving(&p.source, p.format, cx));
+        .map(|p| animations::moving(&p.source, p.format, Some(cx.entity_id()), cx));
     let frame = match &moving {
         Some(Moving::Ready(animation)) => Some(animations::current_frame(animation, cx)),
         _ => None,
     };
     let image = shown
         .filter(|_| matches!(moving, None | Some(Moving::Still)))
-        .and_then(|p| media_cache::preview(&p.source, p.format, cx))
+        .and_then(|p| media_cache::preview(&p.source, p.format, Some(cx.entity_id()), cx))
         .map(ImageSource::from)
         .or(frame.map(ImageSource::from));
     let failed = media

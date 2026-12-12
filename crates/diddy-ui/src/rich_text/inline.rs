@@ -320,7 +320,9 @@ impl Element for InlineFlow {
                 }
             };
             let (source, format) = emoticon_source(image);
-            let Some(picture) = media_cache::image(&source, format, cx) else {
+            let Some(picture) =
+                media_cache::image(&source, format, Some(window.current_view()), cx)
+            else {
                 continue;
             };
             let Some(segment) = geometry.segments(&slot.range).into_iter().next() else {
