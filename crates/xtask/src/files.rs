@@ -1,8 +1,9 @@
 //! The files that carry the version, kept equal by `cargo xtask set-version`.
 //!
-//! `Cargo.toml` holds the version of the **last stable release** in `[workspace.package]`, and
-//! every workspace crate inherits it; `Cargo.lock` repeats it for each of them. The edits are
-//! plain text so comments and formatting stay as they are.
+//! `Cargo.toml` holds the version of the **next stable release** — the one the nightlies
+//! preview — in `[workspace.package]`, and every workspace crate inherits it; `Cargo.lock`
+//! repeats it for each of them. `release.yml` moves it on main after each stable ships. The
+//! edits are plain text so comments and formatting stay as they are.
 
 use std::{fs, path::Path};
 
@@ -134,7 +135,7 @@ mod tests {
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0" # last stable release
+version = "0.1.0" # next stable release
 edition = "2024"
 
 [workspace.dependencies]
@@ -167,7 +168,7 @@ version = "0.1.0"
         let updated = with_workspace_version(MANIFEST, "0.2.0").unwrap();
         assert_eq!(workspace_version(&updated).unwrap(), "0.2.0");
         // Comments and the dependency versions stay untouched.
-        assert!(updated.contains(r#"version = "0.2.0" # last stable release"#));
+        assert!(updated.contains(r#"version = "0.2.0" # next stable release"#));
         assert!(updated.contains(r#"serde = { version = "1" }"#));
     }
 
@@ -217,14 +218,14 @@ version = "0.1.0"
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Cargo.toml"), MANIFEST.replace('\n', "\r\n")).unwrap();
         fs::write(dir.join("Cargo.lock"), LOCK.replace('\n', "\r\n")).unwrap();
-        assert!(set_version(&dir, "0.2.0-nightly.20261210.7", false).unwrap());
+        assert!(set_version(&dir, "0.2.0-nightly7", false).unwrap());
         let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
-        let expected_lock = with_lock_version(LOCK, "0.2.0-nightly.20261210.7");
+        let expected_lock = with_lock_version(LOCK, "0.2.0-nightly7");
         // Every workspace package is bumped, and the file keeps its CRLF line endings.
         assert_eq!(read("Cargo.lock"), expected_lock.replace('\n', "\r\n"));
         assert_eq!(
             read("Cargo.toml"),
-            with_workspace_version(MANIFEST, "0.2.0-nightly.20261210.7")
+            with_workspace_version(MANIFEST, "0.2.0-nightly7")
                 .unwrap()
                 .replace('\n', "\r\n")
         );

@@ -187,7 +187,7 @@ mod tests {
             ))
         };
         assert_eq!(missing("1.2.3", false), release("1.2.3"));
-        let nightly = "1.2.4-nightly.20261119.42";
+        let nightly = "1.2.4-nightly42";
         assert_eq!(missing(nightly, false), release(nightly));
         let releases = Notices::Web(RELEASES_URL.to_owned());
         assert_eq!(missing("1.2.4-preview.20261119.43", false), releases);
