@@ -3,7 +3,7 @@
 
 use diddy_core::{
     EventContent, EventItem, ItemKind, MessageStyle, ReactionGroup, ReplyState, RoomPermissions,
-    SendState, ThreadSummary, TimelineItem, can_delete_message, media_summary,
+    SendState, ThreadSummary, TimelineItem, UserRef, can_delete_message, media_summary,
     strip_reply_fallback,
 };
 
@@ -260,6 +260,21 @@ pub fn viewer_selection(groups: &[ReactionGroup], initial: Option<&str>) -> usiz
         .unwrap_or(0)
 }
 
+/// The people the reaction viewer lists for one reaction, first reaction
+/// first, each with their name and picture as the member cache knows them.
+pub fn viewer_people(group: &ReactionGroup) -> Vec<UserRef> {
+    group
+        .sender_ids
+        .iter()
+        .enumerate()
+        .map(|(ix, id)| UserRef {
+            id: id.clone(),
+            name: group.senders.get(ix).cloned().unwrap_or_else(|| id.clone()),
+            avatar_url: group.sender_avatars.get(ix).cloned().flatten(),
+        })
+        .collect()
+}
+
 /// Hover text of a reaction chip, e.g. "Ava and Leo reacted with :thumbsup:".
 /// The emoji is named by its shortcode, as in the previous client.
 pub fn reaction_tooltip(group: &ReactionGroup) -> String {
@@ -411,6 +426,7 @@ mod tests {
             own: false,
             senders: names.iter().map(|n| (*n).into()).collect(),
             sender_ids: names.iter().map(|n| format!("@{n}:x.org")).collect(),
+            sender_avatars: vec![None; names.len()],
         }
     }
 
@@ -501,6 +517,29 @@ mod tests {
         assert_eq!(viewer_selection(&groups, Some("🎉")), 0);
         assert_eq!(viewer_selection(&groups, None), 0);
         assert_eq!(viewer_selection(&[], Some("x")), 0);
+    }
+
+    #[test]
+    fn viewer_lists_people_with_their_pictures() {
+        let mut thumbs = group(2, &["ava", "leo"]);
+        thumbs.sender_avatars = vec![Some("mxc://x.org/ava".into()), None];
+        let people = viewer_people(&thumbs);
+        assert_eq!(people.len(), 2);
+        assert_eq!(people[0].id, "@ava:x.org");
+        assert_eq!(people[0].name, "ava");
+        assert_eq!(people[0].avatar_url.as_deref(), Some("mxc://x.org/ava"));
+        assert_eq!(people[1].name, "leo");
+        assert_eq!(people[1].avatar_url, None);
+    }
+
+    #[test]
+    fn viewer_falls_back_to_the_id_without_a_name() {
+        let mut thumbs = group(1, &["ava"]);
+        thumbs.senders.clear();
+        thumbs.sender_avatars.clear();
+        let people = viewer_people(&thumbs);
+        assert_eq!(people[0].name, "@ava:x.org");
+        assert_eq!(people[0].avatar_url, None);
     }
 
     #[test]

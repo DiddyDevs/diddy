@@ -29,6 +29,8 @@ pub struct ReactionGroup {
     pub senders: Vec<String>,
     /// Matrix IDs of the same people in the same order.
     pub sender_ids: Vec<String>,
+    /// Their `mxc://` avatars in the same order, where the member cache has one.
+    pub sender_avatars: Vec<Option<String>>,
 }
 
 /// One annotation key with the users that sent it, as the SDK stores it.
@@ -42,10 +44,11 @@ pub struct RawReaction {
 /// Groups reactions for display. The group that was started first comes first
 /// (like Element), so chips do not jump around when counts change; senders
 /// inside a group are ordered the same way. Ties keep the input order.
+/// `profile_of` gives a user's display name and avatar.
 pub fn aggregate_reactions(
     raw: Vec<RawReaction>,
     own_user_id: &str,
-    name_of: impl Fn(&str) -> String,
+    profile_of: impl Fn(&str) -> (String, Option<String>),
 ) -> Vec<ReactionGroup> {
     let mut groups: Vec<(u64, ReactionGroup)> = raw
         .into_iter()
@@ -53,11 +56,17 @@ pub fn aggregate_reactions(
         .map(|mut reaction| {
             reaction.senders.sort_by_key(|(_, ts)| *ts);
             let first = reaction.senders[0].1;
+            let (senders, sender_avatars) = reaction
+                .senders
+                .iter()
+                .map(|(id, _)| profile_of(id))
+                .unzip();
             let group = ReactionGroup {
                 own: reaction.senders.iter().any(|(id, _)| id == own_user_id),
                 count: reaction.senders.len(),
-                senders: reaction.senders.iter().map(|(id, _)| name_of(id)).collect(),
+                senders,
                 sender_ids: reaction.senders.iter().map(|(id, _)| id.clone()).collect(),
+                sender_avatars,
                 key: reaction.key,
             };
             (first, group)
@@ -495,11 +504,13 @@ pub(crate) fn related_users(event: &EventTimelineItem) -> Vec<matrix_sdk::ruma::
 }
 
 /// Collects what the UI needs to render reactions, quotes and threads.
-/// `name_of` resolves display names from the member cache.
+/// `name_of` resolves display names and `avatar_of` avatars from the member
+/// cache.
 pub(crate) fn map_relations(
     event: &EventTimelineItem,
     own_user_id: &UserId,
     name_of: &dyn Fn(&UserId) -> String,
+    avatar_of: &dyn Fn(&UserId) -> Option<String>,
 ) -> MessageRelations {
     let raw = event
         .reactions()
@@ -513,7 +524,10 @@ pub(crate) fn map_relations(
         })
         .collect();
     let reactions = aggregate_reactions(raw, own_user_id.as_str(), |id| {
-        UserId::parse(id).map_or_else(|_| id.to_owned(), |id| name_of(&id))
+        UserId::parse(id).map_or_else(
+            |_| (id.to_owned(), None),
+            |id| (name_of(&id), avatar_of(&id)),
+        )
     });
 
     let mut relations = MessageRelations {
@@ -586,8 +600,10 @@ mod tests {
         }
     }
 
-    fn upper(id: &str) -> String {
-        id.trim_start_matches('@').to_uppercase()
+    fn upper(id: &str) -> (String, Option<String>) {
+        let name = id.trim_start_matches('@').to_uppercase();
+        let avatar = (id == "@a").then(|| "mxc://x.org/a".to_owned());
+        (name, avatar)
     }
 
     #[test]
@@ -611,6 +627,10 @@ mod tests {
         let groups = aggregate_reactions(vec![raw("👍", &[("@b", 9), ("@a", 3)])], "@x", upper);
         assert_eq!(groups[0].senders, ["A", "B"]);
         assert_eq!(groups[0].sender_ids, ["@a", "@b"]);
+        assert_eq!(
+            groups[0].sender_avatars,
+            [Some("mxc://x.org/a".to_owned()), None]
+        );
     }
 
     #[test]
