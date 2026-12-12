@@ -16,8 +16,9 @@ use diddy_core::{Presence, RoomSummary, SessionState};
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
-    Anchor, Bounds, Div, ElementId, Entity, FocusHandle, FontWeight, MouseButton, Pixels,
-    SharedString, Window, anchored, canvas, deferred, div, point, px,
+    Anchor, AnyElement, Bounds, Div, ElementId, Entity, FocusHandle, FontWeight, ListAlignment,
+    ListOffset, ListState, MouseButton, Pixels, ScrollEvent, SharedString, StyleRefinement, Window,
+    anchored, canvas, deferred, div, list, point, px,
 };
 
 use self::membership::{Menu, SidebarMembership};
@@ -33,8 +34,10 @@ use crate::icons::Icon;
 use crate::list_menu;
 use crate::options_rooms_upkeep::OptionsRoomsUpkeep;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
+use crate::room_list_rows::{self, Entry, Header, Parts, Row, Section};
 use crate::search_model::SearchScope;
 use crate::space_auto_join::SpaceAutoJoin;
+use crate::space_model::changed_rows;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
@@ -75,7 +78,18 @@ pub struct Sidebar {
     explore_nav: Entity<super::explore_nav::ExploreNav>,
     /// What is open on the space rail.
     rail_tiles: space_rail::RailTiles,
+    /// The room list, of which only the rows in view are built.
+    list: ListState,
+    /// The keys of the rows the list was last told about.
+    list_keys: Vec<String>,
+    /// The rail entry the rows were built for.
+    list_selection: Option<RailSelection>,
+    /// The rows of the room list as of the last draw.
+    list_rows: Rc<Vec<Row>>,
 }
+
+/// How far past the edges of the room list rows are built ahead.
+const LIST_OVERDRAW: Pixels = px(300.);
 
 impl Sidebar {
     pub fn new(
@@ -104,6 +118,10 @@ impl Sidebar {
             focus_handle: cx.focus_handle(),
             explore_nav: cx.new(super::explore_nav::ExploreNav::new),
             rail_tiles: Default::default(),
+            list: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
+            list_keys: Vec::new(),
+            list_selection: None,
+            list_rows: Rc::default(),
         }
     }
 
@@ -346,22 +364,18 @@ impl Sidebar {
             )
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let selected = rail::highlighted_room(state.selected_room.as_deref(), state.page.as_ref())
             .map(str::to_owned);
-        let creating_chat = state.page == Some(Page::CreateChat);
-        let searching_home = state.page == Some(Page::MessageSearch(SearchScope::Home));
         let selection = state.rail.clone();
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
         let toggled = state.toggled_categories(cx);
         let call_room = state.calls.active_room().map(str::to_owned);
         let title = rail::title(&selection, &spaces).to_owned();
-
-        let page = state.page.clone();
-        let invite_count = state.invites.len();
+        let has_left_rooms = !state.left_rooms.is_empty();
 
         let kept = rail::Kept {
             selected: selected.as_deref(),
@@ -399,172 +413,118 @@ impl Sidebar {
         } else {
             None
         };
-        let empty = (entries.is_empty()
+        let empty = entries.is_empty()
             && space_direct.is_none()
             && !in_inbox
             && empty_state.is_none()
-            && (!in_home || (shows_rooms && !rooms_folded)))
-            .then(|| {
-                div()
-                    .p_2()
-                    .text_size(px(font_size::BODY))
-                    .text_color(theme.muted_foreground)
-                    .child("No rooms here.")
-            });
-        let empty_state = empty_state.map(|kind| self.render_empty_state(kind, &theme, cx));
-        let inbox_nav =
-            in_inbox.then(|| self.render_inbox_nav(page.as_ref(), invite_count, &theme, cx));
-        let membership_rows = match selection {
-            RailSelection::Home => self.render_left_rooms(cx),
-            _ => Vec::new(),
-        };
+            && (!in_home || (shows_rooms && !rooms_folded));
         let root = match &selection {
             RailSelection::Space(id) => id.as_str(),
             _ => "",
         };
         let has_entries = !entries.is_empty();
-        let rows: Vec<_> = entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| match entry {
-                ListEntry::Room { room } => {
-                    let active = selected.as_deref() == Some(room.id.as_str());
-                    self.render_room_item(room, active, cx).into_any_element()
-                }
-                // As in the previous client, a category below another one is
-                // set 16 px apart from it.
-                ListEntry::Header {
-                    space,
-                    category,
-                    collapsed,
-                } => v_flex()
-                    .flex_none()
-                    .when(index > 0, |el| el.pt(px(16.)))
-                    .child(self.render_space_header(
+        let header = |id: &str, label: &str, category: &str, folded: bool, gap: bool| Header {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            category: category.to_owned(),
+            folded,
+            gap,
+        };
+        let owned = |rooms: Vec<&RoomSummary>| rooms.into_iter().cloned().collect::<Vec<_>>();
+        let parts = Parts {
+            inbox: in_inbox,
+            home_nav: in_home,
+            favourites: shows_favourites.then(|| Section {
+                header: header(
+                    "home-favourites",
+                    "Favourites",
+                    rail::HOME_FAVOURITES,
+                    favourites_folded,
+                    false,
+                ),
+                rooms: owned(favourites),
+            }),
+            rooms_header: (in_home && shows_rooms)
+                .then(|| header("home-rooms", "Rooms", rail::HOME_ROOMS, rooms_folded, false)),
+            space_actions: matches!(selection, RailSelection::Space(_)),
+            empty,
+            entries: entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| match entry {
+                    ListEntry::Room { room } => Entry::Room((*room).clone()),
+                    // As in the previous client, a category below another
+                    // one is set 16 px apart from it.
+                    ListEntry::Header {
+                        space,
+                        category,
+                        collapsed,
+                    } => Entry::Header(header(
+                        &format!("space-{category}"),
                         rail::category_title(space, root),
                         category,
                         *collapsed,
-                        &theme,
-                        cx,
-                    ))
-                    .into_any_element(),
-            })
-            .collect();
-
-        let dialogs = self.membership.dialogs();
-        let join_dialogs = dialogs.clone();
-        let home_actions = in_home.then(|| {
-            v_flex()
-                .flex_none()
-                .gap(px(0.))
-                .child(self.nav_row(
-                    "home-create",
-                    Icon::Plus,
-                    "Create Room",
-                    false,
-                    &theme,
-                    move |_, window, cx| {
-                        dialogs.update(cx, |dialogs, cx| dialogs.open_create(window, cx))
-                    },
-                ))
-                .child(self.nav_row(
-                    "home-join",
-                    Icon::Link,
-                    "Join with Address",
-                    false,
-                    &theme,
-                    move |_, window, cx| {
-                        join_dialogs.update(cx, |dialogs, cx| dialogs.open_join(window, cx))
-                    },
-                ))
-                .child(self.nav_row(
-                    "home-new-message",
-                    Icon::Mention,
-                    "New Message",
-                    creating_chat,
-                    &theme,
-                    cx.listener(|this, _, _, cx| this.open_create_chat(cx)),
-                ))
-                .child(self.nav_row(
-                    "home-search",
-                    Icon::Search,
-                    "Message Search",
-                    searching_home,
-                    &theme,
-                    cx.listener(|this, _, _, cx| {
-                        let page = Page::MessageSearch(SearchScope::Home);
-                        this.state.update(cx, |state, cx| state.open_page(page, cx));
-                    }),
-                ))
-                .child(div().h(px(12.)).flex_none())
-                .when(shows_favourites, |el| {
-                    el.child(self.category_header(
-                        "home-favourites".into(),
-                        "Favourites".into(),
-                        favourites_folded,
-                        0.,
-                        &theme,
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_category(rail::HOME_FAVOURITES, cx)
-                        }),
-                    ))
-                    .children(favourites.iter().map(|room| {
-                        let active = selected.as_deref() == Some(room.id.as_str());
-                        self.render_room_item(room, active, cx)
-                    }))
+                        index > 0,
+                    )),
                 })
-                .when(shows_rooms, |el| {
-                    el.child(self.category_header(
-                        "home-rooms".into(),
-                        "Rooms".into(),
-                        rooms_folded,
-                        0.,
-                        &theme,
-                        cx.listener(|this, _, _, cx| this.toggle_category(rail::HOME_ROOMS, cx)),
-                    ))
-                })
-        });
-
-        // Home's "Direct Messages" come after "Rooms". As in the previous
-        // client, a category below another one is set 16 px apart from it.
-        let direct_section = direct.map(|direct| {
-            v_flex()
-                .flex_none()
-                .when(shows_rooms || shows_favourites, |el| el.pt(px(16.)))
-                .child(self.category_header(
-                    "home-direct".into(),
-                    "Direct Messages".into(),
+                .collect(),
+            // Home's "Direct Messages" come after "Rooms".
+            direct: direct.map(|direct| Section {
+                header: header(
+                    "home-direct",
+                    "Direct Messages",
+                    rail::HOME_DIRECT,
                     direct_folded,
-                    0.,
-                    &theme,
-                    cx.listener(|this, _, _, cx| this.toggle_category(rail::HOME_DIRECT, cx)),
-                ))
-                .children(direct.into_iter().map(|room| {
-                    let active = selected.as_deref() == Some(room.id.as_str());
-                    self.render_room_item(room, active, cx)
-                }))
-        });
-
-        let space_direct_section = space_direct.map(|direct| {
-            let toggle = space_direct_category.clone();
-            v_flex()
-                .flex_none()
-                .when(has_entries, |el| el.pt(px(16.)))
-                .child(self.category_header(
-                    "space-direct".into(),
-                    "Direct Messages".into(),
+                    shows_rooms || shows_favourites,
+                ),
+                rooms: owned(direct),
+            }),
+            space_direct: space_direct.map(|direct| Section {
+                header: header(
+                    "space-direct",
+                    "Direct Messages",
+                    &space_direct_category,
                     space_direct_folded,
-                    0.,
-                    &theme,
-                    cx.listener(move |this, _, _, cx| this.toggle_category(&toggle, cx)),
-                ))
-                .children(direct.into_iter().map(|room| {
-                    let active = selected.as_deref() == Some(room.id.as_str());
-                    self.render_room_item(room, active, cx)
-                }))
-        });
+                    has_entries,
+                ),
+                rooms: owned(direct),
+            }),
+            left_rooms: selection == RailSelection::Home && has_left_rooms,
+            selected,
+        };
+        self.sync_list(room_list_rows::rows(parts), &selection);
 
-        let space_actions = self.space_actions(&selection, &theme, cx);
+        // With no rooms at all, the previous client's "No Rooms" page fills
+        // the column; there is nothing to scroll past.
+        let body = match empty_state {
+            Some(kind) => {
+                let empty_state = self.render_empty_state(kind, &theme, cx);
+                let membership_rows = match selection {
+                    RailSelection::Home => self.render_left_rooms(cx),
+                    _ => Vec::new(),
+                };
+                v_flex()
+                    .id("room-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .gap(px(0.))
+                    .child(empty_state)
+                    .children(membership_rows)
+                    .into_any_element()
+            }
+            None => list(
+                self.list.clone(),
+                cx.processor(|this, index, window, cx| this.render_list_row(index, window, cx)),
+            )
+            .flex_1()
+            .min_h_0()
+            .px(px(8.))
+            .pt(px(8.))
+            .into_any_element(),
+        };
 
         v_flex()
             .flex_1()
@@ -621,25 +581,157 @@ impl Sidebar {
                     }))
                     .child(notice)
             }))
-            .child(
+            .child(body)
+    }
+
+    /// Tells the list which rows changed since it was last drawn, keeping
+    /// the row at the top of the view where it is.
+    fn sync_list(&mut self, rows: Vec<Row>, selection: &RailSelection) {
+        let keys: Vec<String> = rows.iter().map(Row::key).collect();
+        let same_list = self.list_selection.as_ref() == Some(selection);
+        self.list_selection = Some(selection.clone());
+        if let Some((range, count)) = changed_rows(&self.list_keys, &keys) {
+            let top = self.list.logical_scroll_top();
+            let pixels = -self.list.scroll_px_offset_for_scrollbar().y;
+            let anchor = room_list_rows::anchor(&self.list_keys, &keys, top.item_ix, same_list);
+            self.list.splice(range, count);
+            // Without a row to hold on to, keep the pixel offset: the list
+            // clamps it to the new rows' height while laying them out.
+            self.list.scroll_to(match anchor {
+                Some(item_ix) => ListOffset {
+                    item_ix,
+                    offset_in_item: top.offset_in_item,
+                },
+                None => ListOffset {
+                    item_ix: 0,
+                    offset_in_item: pixels,
+                },
+            });
+            self.list_keys = keys;
+        }
+        self.list_rows = Rc::new(rows);
+    }
+
+    /// The row at `index`, built only while it is in view.
+    fn render_list_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(row) = self.list_rows.get(index).cloned() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        let content = match row {
+            Row::Inbox => {
+                let state = self.state.read(cx);
+                let page = state.page.clone();
+                let invites = state.invites.len();
+                self.render_inbox_nav(page.as_ref(), invites, &theme, cx)
+            }
+            Row::HomeNav => self.render_home_nav(&theme, cx),
+            Row::SpaceActions => {
+                let selection = self.state.read(cx).rail.clone();
+                match self.space_actions(&selection, &theme, cx) {
+                    Some(actions) => actions.into_any_element(),
+                    None => div().into_any_element(),
+                }
+            }
+            Row::Empty => div()
+                .p_2()
+                .text_size(px(font_size::BODY))
+                .text_color(theme.muted_foreground)
+                .child("No rooms here.")
+                .into_any_element(),
+            Row::Header(header) => {
+                let category = header.category;
                 v_flex()
-                    .id("room-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(8.))
-                    .pt(px(8.))
-                    .gap(px(0.))
-                    .children(empty_state)
-                    .children(inbox_nav)
-                    .children(home_actions)
-                    .children(space_actions)
-                    .children(empty)
-                    .children(rows)
-                    .children(direct_section)
-                    .children(space_direct_section)
-                    .children(membership_rows),
-            )
+                    .flex_none()
+                    .when(header.gap, |el| el.pt(px(16.)))
+                    .child(self.category_header(
+                        header.id.into(),
+                        header.label.into(),
+                        header.folded,
+                        0.,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| this.toggle_category(&category, cx)),
+                    ))
+                    .into_any_element()
+            }
+            Row::Room { room, active } => self.render_room_item(&room, active, cx),
+            Row::LeftRooms => v_flex()
+                .flex_none()
+                .children(self.render_left_rooms(cx))
+                .into_any_element(),
+        };
+        // The old scrolled column moved a line per wheel step, faster than
+        // the list's own 20 px; rows handle the wheel before the list does.
+        let line_height = window.line_height();
+        // Rows fill the column as they did stacked in it.
+        v_flex()
+            .w_full()
+            .child(content)
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                this.list.scroll_by(-event.delta.pixel_delta(line_height).y);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// Home's Create Room, Join with Address, New Message and Message
+    /// Search, and the 12 px below them.
+    fn render_home_nav(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.state.read(cx);
+        let creating_chat = state.page == Some(Page::CreateChat);
+        let searching_home = state.page == Some(Page::MessageSearch(SearchScope::Home));
+        let dialogs = self.membership.dialogs();
+        let join_dialogs = dialogs.clone();
+        v_flex()
+            .flex_none()
+            .gap(px(0.))
+            .child(self.nav_row(
+                "home-create",
+                Icon::Plus,
+                "Create Room",
+                false,
+                theme,
+                move |_, window, cx| {
+                    dialogs.update(cx, |dialogs, cx| dialogs.open_create(window, cx))
+                },
+            ))
+            .child(self.nav_row(
+                "home-join",
+                Icon::Link,
+                "Join with Address",
+                false,
+                theme,
+                move |_, window, cx| {
+                    join_dialogs.update(cx, |dialogs, cx| dialogs.open_join(window, cx))
+                },
+            ))
+            .child(self.nav_row(
+                "home-new-message",
+                Icon::Mention,
+                "New Message",
+                creating_chat,
+                theme,
+                cx.listener(|this, _, _, cx| this.open_create_chat(cx)),
+            ))
+            .child(self.nav_row(
+                "home-search",
+                Icon::Search,
+                "Message Search",
+                searching_home,
+                theme,
+                cx.listener(|this, _, _, cx| {
+                    let page = Page::MessageSearch(SearchScope::Home);
+                    this.state.update(cx, |state, cx| state.open_page(page, cx));
+                }),
+            ))
+            .child(div().h(px(12.)).flex_none())
+            .into_any_element()
     }
 
     /// The Inbox's rows: Notifications, Invites and Saved, the open page
@@ -770,27 +862,6 @@ impl Sidebar {
             .child(v_flex().gap(px(8.)).children(buttons))
     }
 
-    /// A category of a space's room list: its own rooms or a sub-space, all
-    /// at the same level like the previous client.
-    fn render_space_header(
-        &self,
-        title: &str,
-        category: &str,
-        collapsed: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let toggle = category.to_owned();
-        self.category_header(
-            format!("space-{category}").into(),
-            SharedString::from(title.to_owned()),
-            collapsed,
-            0.,
-            theme,
-            cx.listener(move |this, _, _, cx| this.toggle_category(&toggle, cx)),
-        )
-    }
-
     /// Folds or opens a room list category for good.
     pub(super) fn toggle_category(&mut self, category: &str, cx: &mut Context<Self>) {
         self.state
@@ -848,19 +919,28 @@ impl Sidebar {
         } else {
             FontWeight::MEDIUM
         };
-        // The DM partner's nameplate behind the row.
-        let plate = room
-            .dm_user_id
-            .as_ref()
-            .filter(|_| room.is_direct)
-            .and_then(|user_id| {
-                self.state
-                    .update(cx, |state, cx| state.ensure_profile(user_id, cx));
-                super::profile_decor::nameplate_of(self.state.read(cx).profile(user_id), cx)
-            })
-            .map(|plate| {
-                super::profile_decor::nameplate_backdrop(&plate, theme.sidebar, radius::ROW, cx)
-            });
+        // The DM partner's profile: their picture and nameplate.
+        let partner = room.dm_user_id.as_ref().filter(|_| room.is_direct);
+        if let Some(user_id) = partner {
+            self.state
+                .update(cx, |state, cx| state.ensure_profile(user_id, cx));
+        }
+        let (picture, plate) = {
+            let state = self.state.read(cx);
+            let profile = partner.and_then(|user_id| state.profile(user_id));
+            let picture = rail::dm_row_picture(
+                room,
+                profile.and_then(|profile| profile.avatar_url.as_deref()),
+            )
+            .map(str::to_owned);
+            // The nameplate behind the row.
+            let plate =
+                profile.and_then(|profile| super::profile_decor::nameplate_of(Some(profile), cx));
+            (picture, plate)
+        };
+        let plate = plate.map(|plate| {
+            super::profile_decor::nameplate_backdrop(&plate, theme.sidebar, radius::ROW, cx)
+        });
         let leading = if room.is_direct {
             let seed = room.dm_user_id.clone().unwrap_or_else(|| room.id.clone());
             // The partner's presence, ringed in the room list's tone (the
@@ -872,7 +952,7 @@ impl Sidebar {
                 .map(|presence| presence.state);
             let avatar = Avatar::new(title.clone())
                 .seed(seed)
-                .image(room.avatar_url.clone())
+                .image(picture)
                 .tinted()
                 .size(px(24.));
             match presence {
@@ -1264,6 +1344,18 @@ fn state_display_name(user_id: &str) -> String {
         .to_owned()
 }
 
+/// The sidebar as a cached view: hovering or typing elsewhere in the window
+/// redraws the workspace, but the room list only when it changed itself
+/// (#533). It reads the app state and its room menu, and notifies on both.
+pub fn cached(sidebar: &Entity<Sidebar>) -> impl IntoElement {
+    sidebar.clone().cached(
+        StyleRefinement::default()
+            .w(px(LIST_WIDTH))
+            .h_full()
+            .flex_none(),
+    )
+}
+
 impl Render for Sidebar {
     /// The room list column of the card: header, rooms, user panel.
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1297,6 +1389,17 @@ impl SpaceRail {
         cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
         Self { sidebar }
     }
+}
+
+/// The rail as a cached view: typing and the cursor blink redraw the
+/// workspace but reuse the rail until the room list notifies (#559).
+pub fn cached_rail(rail: &Entity<SpaceRail>) -> impl IntoElement {
+    rail.clone().cached(
+        StyleRefinement::default()
+            .w(px(RAIL_WIDTH))
+            .h_full()
+            .flex_none(),
+    )
 }
 
 impl Render for SpaceRail {

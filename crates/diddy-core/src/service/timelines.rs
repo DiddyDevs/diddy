@@ -23,7 +23,9 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::timeline::{NameCache, TimelineUpdate, is_unknown_message_type, shows_in_timeline};
+use crate::timeline::{
+    NameCache, TimelineUpdate, is_stable_poll_event, is_unknown_message_type, shows_in_timeline,
+};
 
 /// Built timelines kept alive after the UI leaves a room, so coming back is
 /// instant and keeps the loaded history. Others are dropped.
@@ -454,11 +456,12 @@ impl Core {
                         target,
                         num_context_events: CONTEXT_EVENTS,
                         thread_mode: TimelineEventFocusThreadMode::Automatic {
-                            hide_threaded_events: true,
+                            hide_threaded_events: false,
                         },
                     })
                     .event_filter(|event, rules| {
-                        default_event_filter(event, rules) && shows_in_timeline(event)
+                        (default_event_filter(event, rules) || is_stable_poll_event(event))
+                            && shows_in_timeline(event)
                     })
                     .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
                     .build()
@@ -502,7 +505,7 @@ impl Core {
     }
 
     async fn forward_timeline(self, room_id: OwnedRoomId, timeline: Arc<Timeline>, room: Room) {
-        let (items, stream) = timeline.subscribe().await;
+        let (mut items, stream) = timeline.subscribe().await;
         let mut names = NameCache::new(room);
         let snapshot = names.map_items(items.iter()).await;
         self.fetch_reply_details(&timeline, &mut names);
@@ -513,7 +516,11 @@ impl Core {
         });
         let mut stream = Box::pin(stream);
         while let Some(diffs) = stream.next().await {
-            let diffs = names.map_diffs(diffs).await;
+            for diff in &diffs {
+                diff.clone().apply(&mut items);
+            }
+            let mut diffs = names.map_diffs(diffs).await;
+            diffs.extend(names.refresh_stable_polls(&items));
             self.fetch_reply_details(&timeline, &mut names);
             self.emit(CoreEvent::Timeline {
                 room_id: room.clone(),
@@ -552,17 +559,19 @@ impl Core {
 async fn build_timeline(room: &Room) -> Result<Timeline> {
     Ok(room
         .timeline_builder()
-        // Replies in a thread live in the thread panel; the room shows the
-        // root with a summary.
+        // Replies in a thread show in the room as well, each under a "Thread"
+        // row that opens the thread panel, as in the previous client.
         .with_focus(TimelineFocus::Live {
-            hide_threaded_events: true,
+            hide_threaded_events: false,
         })
         // Keeps the SDK's default filter and drops call slot and membership
         // events, which would otherwise show as "updated the room settings";
         // a membership that joins or leaves a call stays. Messages of unknown
         // types stay, to show as unsupported.
         .event_filter(|event, rules| {
-            (default_event_filter(event, rules) || is_unknown_message_type(event))
+            (default_event_filter(event, rules)
+                || is_unknown_message_type(event)
+                || is_stable_poll_event(event))
                 && shows_in_timeline(event)
         })
         .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
@@ -573,9 +582,10 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
 /// Read receipt and fully-read marker on the latest event. The SDK skips
 /// receipts that would not move forward.
 ///
-/// The timeline hides threaded events, so its receipt is for `thread_id:
-/// "main"` (MSC3771). An unthreaded one, as `/read_markers` sends, would mark
-/// the replies in every thread as read along with it.
+/// The timeline shows the replies of threads too, so its receipt is
+/// unthreaded (MSC3771): reading the room reads the thread replies in it. The
+/// thread watcher counts such a receipt for every thread, see
+/// [`crate::threads::ThreadReadState::read_up_to_ms`].
 async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
     let kind = if public {
         ReceiptType::Read

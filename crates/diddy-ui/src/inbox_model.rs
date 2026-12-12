@@ -185,9 +185,11 @@ pub fn saved_preview(text: &str) -> String {
 }
 
 /// The line above a saved message: "Alice in Rust" once its sender is known,
-/// else the room.
-pub fn saved_heading(sender: Option<&str>, room: &str) -> String {
+/// else the room. A direct message is named after the other person, so there
+/// the sender alone says it all ("Bob", not "Bob in Bob").
+pub fn saved_heading(sender: Option<&str>, room: &str, is_direct: bool) -> String {
     match sender {
+        Some(sender) if is_direct || sender.trim() == room.trim() => sender.to_owned(),
         Some(sender) => format!("{sender} in {room}"),
         None => room.to_owned(),
     }
@@ -470,8 +472,17 @@ mod tests {
         assert_eq!(saved_preview("short"), "short");
         let long = "x".repeat(301);
         assert_eq!(saved_preview(&long), format!("{}...", "x".repeat(300)));
-        assert_eq!(saved_heading(Some("Alice"), "Rust"), "Alice in Rust");
-        assert_eq!(saved_heading(None, "Rust"), "Rust");
+        assert_eq!(saved_heading(Some("Alice"), "Rust", false), "Alice in Rust");
+        assert_eq!(saved_heading(None, "Rust", false), "Rust");
+    }
+
+    #[test]
+    fn saved_heading_in_a_direct_message_is_the_sender() {
+        assert_eq!(saved_heading(Some("bob"), "bob", true), "bob");
+        assert_eq!(saved_heading(Some("Luis"), "bob", true), "Luis");
+        assert_eq!(saved_heading(None, "bob", true), "bob");
+        // A room that happens to carry the sender's name reads the same.
+        assert_eq!(saved_heading(Some("bob"), "bob", false), "bob");
     }
 
     fn invite(name: &str, kind: InviteKind, sender: Option<&str>) -> InviteSummary {

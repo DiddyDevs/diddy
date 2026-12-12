@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use diddy_core::InboxNotification;
 use gpui::prelude::*;
-use gpui::{AnyElement, ElementId, Entity, FontWeight, Pixels, ScrollHandle, Window, div, px};
+use gpui::{AnyElement, ElementId, Entity, FontWeight, ScrollHandle, Window, div, px};
 
 use crate::components::{Avatar, Button, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -15,6 +15,7 @@ use crate::inbox_model::{
     FeedRequest, FeedStatus, NO_NOTIFICATIONS, NO_NOTIFICATIONS_TEXT, NotificationGroup,
     NotificationList,
 };
+use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::profile_model::name_color;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
@@ -23,9 +24,6 @@ use crate::views::page_kit::{
     Tone, card, chip, field_label, note, page_body, page_column, page_header, pill, room_avatar,
     section_title,
 };
-
-/// The next page is asked for when the end of the list is this close.
-const LOAD_MORE_WITHIN: Pixels = px(400.);
 
 pub struct NotificationsView {
     state: Entity<AppState>,
@@ -277,21 +275,12 @@ impl NotificationsView {
             .collect();
         let empty = groups.is_empty();
         let end: Option<AnyElement> = match self.list.status() {
-            FeedStatus::Loading => Some(
+            // More notifications load as the end of the list comes near.
+            FeedStatus::Loading | FeedStatus::More => Some(
                 h_flex()
                     .justify_center()
                     .py(px(24.))
                     .child(Spinner::new())
-                    .into_any_element(),
-            ),
-            FeedStatus::More => Some(
-                h_flex()
-                    .justify_center()
-                    .child(
-                        Button::new("notifications-more", "Load more")
-                            .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-                    )
                     .into_any_element(),
             ),
             FeedStatus::End if empty => Some(
@@ -337,9 +326,17 @@ impl NotificationsView {
 impl Render for NotificationsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let offset = self.scroll.offset().y;
-        let max = self.scroll.max_offset().y;
-        if self.list.status() == &FeedStatus::More && max + offset < LOAD_MORE_WITHIN {
+        let status = self.list.status();
+        let paging = Paging {
+            has_more: status == &FeedStatus::More,
+            loading: status == &FeedStatus::Loading,
+            failed: matches!(status, FeedStatus::Failed(_)),
+        };
+        let remaining = remaining_below(
+            f32::from(self.scroll.offset().y),
+            f32::from(self.scroll.max_offset().y),
+        );
+        if should_load_more(remaining, paging) {
             cx.defer_in(window, |this, _, cx| this.load_more(cx));
         }
         let column = page_column()

@@ -1,6 +1,9 @@
 //! GPUI front end. Views read [`AppState`] and call commands on
 //! [`diddy_core::Core`]; this crate never sees matrix-sdk types.
 
+mod animation_model;
+mod animations;
+mod apng;
 pub mod assets;
 pub mod audio;
 mod audio_model;
@@ -25,6 +28,7 @@ mod link_card_model;
 #[cfg(target_os = "linux")]
 mod linux_notifications;
 pub mod list_menu;
+mod load_more_model;
 pub mod lobby_model;
 mod media_cache;
 pub mod media_model;
@@ -35,23 +39,28 @@ mod myinstants_model;
 pub mod name_style_model;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
+mod preview_shrink;
 pub mod profile_card_model;
+pub mod profile_editor_model;
 pub mod profile_model;
 mod push_to_talk;
 mod push_to_talk_model;
 pub mod rail;
 pub mod rail_tiles;
 pub mod rich_text;
+pub mod room_list_rows;
 mod saved_store;
 pub mod search_model;
 pub mod send_later_model;
 mod sender_model;
 pub mod settings;
+mod settings_sync;
 mod soundboard_sync;
 mod space_auto_join;
 pub mod space_model;
 pub mod space_order;
 mod spelling;
+pub mod startup_stats;
 pub mod state;
 pub mod state_rows_model;
 pub mod theme;
@@ -60,7 +69,11 @@ pub mod timeline_model;
 mod toast_model;
 mod track_player;
 mod verification_model;
+mod verification_prompt_model;
+mod video_model;
+mod video_player;
 pub mod views;
+mod waiting;
 mod window_bounds;
 mod withdraw_model;
 
@@ -90,6 +103,7 @@ pub fn init(
     assets::register_fonts(cx);
     let spelling_file = settings_file.with_file_name(diddy_spell::personal::FILE_NAME);
     settings::init(settings_file, cx);
+    startup_stats::init(cx);
     spelling::init(spelling_file, cx);
     window_bounds::init(window_state_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
@@ -134,6 +148,7 @@ pub fn init(
     idle::init(cx);
     push_to_talk::init(cx);
     soundboard_sync::init(cx);
+    settings_sync::init(cx);
     leave_call_on_quit(cx);
 }
 
@@ -178,6 +193,7 @@ pub fn open_main_window(cx: &mut App) {
     };
     cx.open_window(options, |window, cx| {
         theme::follow_system_appearance(window);
+        window.on_next_frame(|_, cx| startup_stats::first_frame_drawn(cx));
         cx.new(|cx| {
             window_bounds::remember(window, cx);
             views::DiddyRoot::new(window, cx)

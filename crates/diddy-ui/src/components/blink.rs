@@ -11,6 +11,25 @@ use std::time::Duration;
 
 use gpui::{Context, Task};
 
+/// Whether a field's cursor blinks: only while it has focus in the active
+/// window. Every blink repaints the window, so an inactive window keeps none
+/// running (#533).
+pub fn should_blink(focused: bool, window_active: bool) -> bool {
+    focused && window_active
+}
+
+/// Whether a field draws its cursor in this frame: focused, editable, in the
+/// active window (as browsers do, an inactive window shows no cursor) and not
+/// in the hidden half of a blink.
+pub fn caret_shown(
+    focused: bool,
+    window_active: bool,
+    read_only: bool,
+    blink_hidden: bool,
+) -> bool {
+    focused && window_active && !read_only && !blink_hidden
+}
+
 /// How long the cursor stays visible, then hidden.
 pub const INTERVAL: Duration = Duration::from_millis(500);
 
@@ -69,5 +88,30 @@ impl BlinkCursor {
                 }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_focused_field_in_the_active_window_blinks() {
+        assert!(should_blink(true, true));
+        assert!(!should_blink(true, false));
+        assert!(!should_blink(false, true));
+        assert!(!should_blink(false, false));
+    }
+
+    #[test]
+    fn the_cursor_shows_only_where_it_can_be_typed_at() {
+        assert!(caret_shown(true, true, false, false));
+        assert!(
+            !caret_shown(true, true, false, true),
+            "hidden half of a blink"
+        );
+        assert!(!caret_shown(true, false, false, false), "inactive window");
+        assert!(!caret_shown(false, true, false, false), "not focused");
+        assert!(!caret_shown(true, true, true, false), "read only");
     }
 }

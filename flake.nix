@@ -7,8 +7,9 @@
 # Every git dependency in Cargo.lock needs its output hash in
 # cargoLock.outputHashes: one entry per repository, keyed by any one crate from
 # it. When Cargo.lock moves a git revision, or adds a repository, `nix build`
-# stops at a hash mismatch that prints the real sha256; paste it in. (CI, the
-# Nix workflow, runs the build on every Cargo.lock change.)
+# stops at a hash mismatch that prints the real sha256. Paste it in.
+# The Nix workflow checks changes to git and WebRTC packages in Cargo.lock
+# before merge.
 #
 # Calls need clang 21 or newer (libwebrtc's hermetic libc++) and the glib
 # headers, so both outputs use the LLVM 21 stdenv.
@@ -27,9 +28,8 @@
 {
   description = "Diddy, a Matrix client in pure Rust with a GPUI front end";
 
-  # Builds of main and of every nightly and stable release are in this Cachix cache (the Nix
-  # and Release workflows push them). Nix asks once whether to use it, or takes it without
-  # asking with `--accept-flake-config`; follow the `release` branch to get cache hits.
+  # Release pushes nightly and stable builds to Cachix. Follow the `release`
+  # branch for cache hits. Nix asks once, or accepts with --accept-flake-config.
   nixConfig = {
     extra-substituters = [ "https://diddy.cachix.org" ];
     extra-trusted-public-keys = [ "diddy.cachix.org-1:73iFGm9IC5DPpy7NDTOnfL81noA5mkkOmQeJ0qzqMCc=" ];
@@ -108,7 +108,21 @@
             # Keep in sync with [workspace.package] in Cargo.toml.
             version = "0.1.0";
 
-            src = self;
+            # Keep CI, documentation and unrelated packaging out of the
+            # store path so edits to them can reuse the cached binary.
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./.cargo
+                ./Cargo.toml
+                ./Cargo.lock
+                ./crates
+                ./vendor
+                ./assets
+                ./packaging/linux/app.diddy.Diddy.desktop
+                ./packaging/linux/app.diddy.Diddy.metainfo.xml
+              ];
+            };
 
             cargoLock = {
               lockFile = ./Cargo.lock;

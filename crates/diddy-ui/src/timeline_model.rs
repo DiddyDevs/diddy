@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use diddy_core::settings::{MessageLayout, MessageSpacing};
-use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef};
+use diddy_core::{
+    EventContent, EventItem, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef,
+};
 
 /// Messages of one sender closer together than this share a header.
 pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
@@ -166,6 +168,17 @@ pub fn group_gap(default_gap: f32, spacing: MessageSpacing) -> f32 {
     (default_gap + spacing.pixels() - MessageSpacing::default().pixels()).max(0.)
 }
 
+/// Padding above a message row: the previous client's 4 px, except for a
+/// follow-up message in the Bubble layout, whose bubble sits right under the
+/// one before (its `MessageBaseBubbleCollapsed`).
+pub fn row_padding_top(layout: MessageLayout, group_start: bool) -> f32 {
+    if layout == MessageLayout::Bubble && !group_start {
+        0.
+    } else {
+        4.
+    }
+}
+
 /// Width of the Compact layout's column with the time and the name, which
 /// takes the avatar's place (the previous client's 170 px).
 pub const COMPACT_COLUMN: f32 = 170.;
@@ -241,24 +254,67 @@ pub fn is_group_start(items: &[TimelineItem], ix: usize, filter: &TimelineFilter
         return true;
     };
     let groupable = |content: &EventContent| !matches!(content, EventContent::State(_));
-    // A reply starts its own group: the bend of its quote needs the sender's avatar.
+    // A reply, and a thread's reply with its "Thread" row, starts its own
+    // group: the bend of its quote needs the sender's avatar.
     !(event.relations.in_reply_to.is_none()
+        && event.relations.thread_root.is_none()
         && groupable(&event.content)
         && groupable(&previous.content)
         && previous.sender.id == event.sender.id
         && event.timestamp_ms.abs_diff(previous.timestamp_ms) <= GROUP_WINDOW_MS)
 }
 
-/// Whether a diff adds or changes a state event (permissions, membership,
-/// bot announcements), after which the room's power tags may have changed.
-pub fn diff_touches_state(diff: &TimelineDiff) -> bool {
-    let is_state = |item: &TimelineItem| matches!(&item.kind, ItemKind::Event(event) if matches!(event.content, EventContent::State(_)));
-    match diff {
-        TimelineDiff::Append(items) | TimelineDiff::Reset(items) => items.iter().any(is_state),
-        TimelineDiff::PushFront(item) | TimelineDiff::PushBack(item) => is_state(item),
-        TimelineDiff::Insert { item, .. } | TimelineDiff::Set { item, .. } => is_state(item),
-        _ => false,
+/// The state events a diff adds or changes.
+fn state_items(diff: &TimelineDiff) -> Vec<&EventItem> {
+    fn state(item: &TimelineItem) -> Option<&EventItem> {
+        match &item.kind {
+            ItemKind::Event(event) if matches!(event.content, EventContent::State(_)) => {
+                Some(event)
+            }
+            _ => None,
+        }
     }
+    match diff {
+        TimelineDiff::Append(items) | TimelineDiff::Reset(items) => {
+            items.iter().filter_map(state).collect()
+        }
+        TimelineDiff::PushFront(item)
+        | TimelineDiff::PushBack(item)
+        | TimelineDiff::Insert { item, .. }
+        | TimelineDiff::Set { item, .. } => state(item).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `diffs` bring a state event that is new in the room, after which
+/// its permissions and power tags may have changed. `items` is what the
+/// timeline showed before them. State loaded with older messages, and a row
+/// shown already that only changed (a read receipt moved onto it), change
+/// nothing: asking the room again for them made every page of history read
+/// all its members.
+pub fn diffs_bring_new_state(items: &[TimelineItem], diffs: &[TimelineDiff]) -> bool {
+    let candidates: Vec<&EventItem> = diffs.iter().flat_map(state_items).collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    fn event(item: &TimelineItem) -> Option<&EventItem> {
+        match &item.kind {
+            ItemKind::Event(event) => Some(event),
+            _ => None,
+        }
+    }
+    let shown = items.iter().filter_map(event);
+    let newest = shown.clone().map(|event| event.timestamp_ms).max();
+    let known: std::collections::HashSet<&str> = shown
+        .filter_map(|event| event.event_id.as_deref())
+        .collect();
+    candidates.into_iter().any(|event| {
+        newest.is_none_or(|newest| event.timestamp_ms >= newest)
+            && event
+                .event_id
+                .as_deref()
+                .is_none_or(|id| !known.contains(id))
+    })
 }
 
 /// Where the bend that joins a reply's quote to the sender's avatar sits in
@@ -353,6 +409,15 @@ pub fn typing_text(names: &[String]) -> Option<String> {
     })
 }
 
+/// One cycle of the typing dots.
+pub const TYPING_DOTS_CYCLE: Duration = Duration::from_millis(1200);
+
+/// How often the typing dots are drawn. Each frame of theirs draws the whole
+/// room view again, so they must not ask for every display frame (60 to 144 a
+/// second); at this rate a dot's opacity moves by 0.05 per frame at most, which
+/// still reads as a smooth pulse.
+pub const TYPING_DOTS_FPS: f32 = 20.;
+
 /// Opacity of typing dot `index` (0 to 2) at `phase` (0 to 1) of the animation:
 /// each dot fades to 40 % and back, 0.2 s after the one before.
 pub fn typing_dot_opacity(phase: f32, index: usize) -> f32 {
@@ -364,6 +429,50 @@ pub fn typing_dot_opacity(phase: f32, index: usize) -> f32 {
         2. - shifted * 2.
     };
     1. - 0.6 * t
+}
+
+/// How long the typing pill takes to slide into place when it appears (the
+/// previous client's `SlideUpAnime`, 160 ms).
+pub const TYPING_PILL_RISE: Duration = Duration::from_millis(160);
+
+/// Height of the typing pill in px.
+pub const TYPING_PILL_HEIGHT: f32 = 24.;
+
+/// Widest the composer column gets, in px; the typing pill sits in the same
+/// centred column so that it starts at the composer's left edge.
+pub const COMPOSER_COLUMN_WIDTH: f32 = 900.;
+
+/// CSS `ease` (`cubic-bezier(0.25, 0.1, 0.25, 1)`, the previous client's
+/// `--diddy-ease`) at `t` (0 to 1).
+pub fn css_ease(t: f32) -> f32 {
+    const X1: f32 = 0.25;
+    const Y1: f32 = 0.1;
+    const X2: f32 = 0.25;
+    const Y2: f32 = 1.;
+    let bezier = |p1: f32, p2: f32, s: f32| {
+        let inv = 1. - s;
+        3. * inv * inv * s * p1 + 3. * inv * s * s * p2 + s * s * s
+    };
+    let t = t.clamp(0., 1.);
+    // x(s) rises monotonically, so halving finds the s that gives x = t.
+    let (mut low, mut high) = (0f32, 1f32);
+    for _ in 0..24 {
+        let mid = (low + high) / 2.;
+        if bezier(X1, X2, mid) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    bezier(Y1, Y2, (low + high) / 2.)
+}
+
+/// The typing pill at `progress` (0 to 1, eased) of its slide-up: its opacity
+/// and how far below its place it still sits, in px. It starts transparent
+/// half its height down and ends opaque in place.
+pub fn typing_pill_rise(progress: f32) -> (f32, f32) {
+    let progress = progress.clamp(0., 1.);
+    (progress, TYPING_PILL_HEIGHT / 2. * (1. - progress))
 }
 
 /// Whether "Jump to Unread" and "Mark as Read" float over the list: the room
@@ -602,6 +711,16 @@ mod tests {
         assert!(bubble.bubble && bubble.bubble_points);
         let follow_up = row_layout(MessageLayout::Bubble, false);
         assert!(follow_up.bubble && !follow_up.bubble_points && !follow_up.header_above);
+    }
+
+    #[test]
+    fn only_bubble_follow_ups_drop_the_top_padding() {
+        for layout in [MessageLayout::Modern, MessageLayout::Compact] {
+            assert_eq!(row_padding_top(layout, true), 4.);
+            assert_eq!(row_padding_top(layout, false), 4.);
+        }
+        assert_eq!(row_padding_top(MessageLayout::Bubble, true), 4.);
+        assert_eq!(row_padding_top(MessageLayout::Bubble, false), 0.);
     }
 
     #[test]
@@ -1008,6 +1127,34 @@ mod tests {
     }
 
     #[test]
+    fn css_ease_matches_the_browser_curve() {
+        assert!(css_ease(0.).abs() < 1e-4);
+        assert!((css_ease(1.) - 1.).abs() < 1e-4);
+        // Reference values of cubic-bezier(0.25, 0.1, 0.25, 1).
+        assert!((css_ease(0.25) - 0.4085).abs() < 2e-3);
+        assert!((css_ease(0.5) - 0.8024).abs() < 2e-3);
+        assert!((css_ease(0.75) - 0.9605).abs() < 2e-3);
+        // Out of range is clamped, and the curve never goes back.
+        assert!(css_ease(-1.).abs() < 1e-4);
+        assert!((css_ease(2.) - 1.).abs() < 1e-4);
+        let mut last = 0.;
+        for step in 0..=100 {
+            let value = css_ease(step as f32 / 100.);
+            assert!(value >= last - 1e-5);
+            last = value;
+        }
+    }
+
+    #[test]
+    fn the_typing_pill_slides_up_from_half_its_height() {
+        assert_eq!(typing_pill_rise(0.), (0., 12.));
+        assert_eq!(typing_pill_rise(0.5), (0.5, 6.));
+        assert_eq!(typing_pill_rise(1.), (1., 0.));
+        assert_eq!(typing_pill_rise(3.), (1., 0.));
+        assert_eq!(TYPING_PILL_RISE, Duration::from_millis(160));
+    }
+
+    #[test]
     fn typing_dots_pulse_one_after_another() {
         assert_eq!(typing_dot_opacity(0., 0), 1.);
         assert!((typing_dot_opacity(0.5, 0) - 0.4).abs() < 1e-6);
@@ -1017,6 +1164,21 @@ mod tests {
         for phase in [0., 0.1, 0.33, 0.7, 0.99] {
             for dot in 0..3 {
                 assert!((0.4..=1.).contains(&typing_dot_opacity(phase, dot)));
+            }
+        }
+    }
+
+    #[test]
+    fn typing_dots_change_little_between_their_frames() {
+        let frame = 1. / (TYPING_DOTS_FPS * TYPING_DOTS_CYCLE.as_secs_f32());
+        // Well below every display rate, so they don't draw every frame.
+        const { assert!(TYPING_DOTS_FPS <= 30.) };
+        for step in 0..1000 {
+            let phase = step as f32 / 1000.;
+            for dot in 0..3 {
+                let change =
+                    (typing_dot_opacity(phase + frame, dot) - typing_dot_opacity(phase, dot)).abs();
+                assert!(change <= 0.05 + 1e-4, "{change} at {phase} for dot {dot}");
             }
         }
     }
@@ -1091,18 +1253,53 @@ mod tests {
     }
 
     #[test]
-    fn state_diffs_are_found() {
-        assert!(diff_touches_state(&TimelineDiff::PushBack(state(
-            "s", "al", 0
-        ))));
-        assert!(diff_touches_state(&TimelineDiff::Append(vec![
-            text("a", "al", 0),
-            state("s", "al", 1)
-        ])));
-        assert!(!diff_touches_state(&TimelineDiff::PushBack(text(
-            "a", "al", 0
-        ))));
-        assert!(!diff_touches_state(&TimelineDiff::Clear));
+    fn new_state_is_found() {
+        let shown = vec![text("a", "al", 10), state("s", "al", 20)];
+        assert!(diffs_bring_new_state(
+            &shown,
+            &[TimelineDiff::PushBack(state("t", "al", 30))]
+        ));
+        assert!(diffs_bring_new_state(
+            &shown,
+            &[TimelineDiff::Append(vec![
+                text("b", "al", 30),
+                state("t", "al", 31)
+            ])]
+        ));
+        // Nothing shown yet: whatever comes is new.
+        assert!(diffs_bring_new_state(
+            &[],
+            &[TimelineDiff::PushBack(state("t", "al", 1))]
+        ));
+        assert!(!diffs_bring_new_state(
+            &shown,
+            &[TimelineDiff::PushBack(text("b", "al", 30))]
+        ));
+        assert!(!diffs_bring_new_state(&shown, &[TimelineDiff::Clear]));
+    }
+
+    #[test]
+    fn history_and_changed_rows_are_not_new_state() {
+        let shown = vec![text("a", "al", 10), state("s", "al", 20)];
+        // A page of older messages.
+        assert!(!diffs_bring_new_state(
+            &shown,
+            &[
+                TimelineDiff::PushFront(state("old", "al", 5)),
+                TimelineDiff::Insert {
+                    index: 1,
+                    item: state("older", "al", 4)
+                },
+            ]
+        ));
+        // The newest row again, with a read receipt on it.
+        assert!(!diffs_bring_new_state(
+            &shown,
+            &[TimelineDiff::Set {
+                index: 1,
+                item: state("s", "al", 20)
+            }]
+        ));
     }
 
     #[test]
@@ -1114,6 +1311,15 @@ mod tests {
                 event_id: "$a".into(),
                 state: diddy_core::ReplyState::Loading,
             });
+        }
+        assert!(is_group_start(&items, 1, ALL));
+    }
+
+    #[test]
+    fn thread_replies_start_their_own_group() {
+        let mut items = vec![text("a", "al", 0), text("b", "al", 1_000)];
+        if let ItemKind::Event(event) = &mut items[1].kind {
+            event.relations.thread_root = Some("$a".into());
         }
         assert!(is_group_start(&items, 1, ALL));
     }

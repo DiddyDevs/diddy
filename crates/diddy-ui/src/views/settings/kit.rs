@@ -23,14 +23,23 @@ pub fn fs(px_at_100: f32) -> Rems {
     rems(px_at_100 / 16.)
 }
 
-/// Fill of a settings card: a hair above the surface (`Surface.Container`
-/// mixed with `SurfaceVariant`).
+/// How much of the text colour a settings card mixes into the surface.
+const CARD_TINT: f32 = 0.03;
+
+/// Opacity of a row's description (`RowDescription`).
+const DESCRIPTION_OPACITY: f32 = 0.65;
+
+/// Fill of a settings card: a hair above the surface in every theme, like the
+/// previous client's `InsetGroup` (3 % of `Surface.OnContainer` mixed into
+/// `Surface.Container`): `#f7f7f7` in Light, `#2c2c2c` in Dark, `#070707` on
+/// the black DAAARK page.
 pub fn card_fill(theme: &Theme) -> Hsla {
-    if theme.dark {
-        rgb(0x2c2c2c).into()
-    } else {
-        rgb(0xf7f7f7).into()
-    }
+    blend(theme.background, theme.foreground, CARD_TINT)
+}
+
+/// Text colour of a row's description.
+pub fn description_color(theme: &Theme) -> Hsla {
+    theme.foreground.opacity(DESCRIPTION_OPACITY)
 }
 
 /// `over` laid on `base` at `alpha`, as one opaque colour (GPUI draws a box
@@ -173,7 +182,7 @@ pub fn row_between(
                         div()
                             .text_size(fs(12.))
                             .line_height(fs(16.))
-                            .text_color(theme.muted_foreground)
+                            .text_color(description_color(theme))
                             .child(description),
                     )
                 }),
@@ -217,7 +226,7 @@ pub fn row_with(
                                 div()
                                     .text_size(fs(12.))
                                     .line_height(fs(16.))
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(description_color(theme))
                                     .child(description),
                             )
                         }),
@@ -304,8 +313,8 @@ pub enum Tone {
     Quiet,
 }
 
-/// The small buttons of the previous client: 32 px high, 6 px radius, 13 px
-/// medium text.
+/// The small buttons of the previous client (folds `Button` size 300 with
+/// `B300` text): 32 px high, 12 px padding, 6 px radius, 12 px medium text.
 pub fn button(
     cx: &App,
     id: impl Into<ElementId>,
@@ -409,8 +418,10 @@ fn button_sized(
         .px(px(12.))
         .gap(px(6.))
         .justify_center()
-        .when(small, |el| el.rounded_full().text_size(fs(12.)))
-        .when(!small, |el| el.rounded(px(6.)).text_size(fs(13.)))
+        .when(small, |el| el.rounded_full())
+        .when(!small, |el| el.rounded(px(6.)))
+        .text_size(fs(12.))
+        .line_height(fs(16.))
         .font_weight(FontWeight::MEDIUM)
         .bg(bg)
         .text_color(fg)
@@ -475,8 +486,9 @@ pub fn segmented(
         .into_any_element()
 }
 
-/// The previous client's select: a grey button with a chevron that opens a
-/// menu of the options below it.
+/// The previous client's select: an outlined soft button (1.5 px
+/// `Secondary.ContainerLine` border, regular 13 px text) with a chevron that
+/// opens a menu of the options below it.
 pub fn select(
     cx: &mut App,
     window: &mut Window,
@@ -507,7 +519,7 @@ pub fn select(
                 .pr(px(8.))
                 .gap(px(4.))
                 .rounded(px(6.))
-                .border_1()
+                .border(px(1.5))
                 .border_color(theme.secondary_line)
                 .bg(theme.secondary)
                 .text_color(if theme.dark {
@@ -516,7 +528,7 @@ pub fn select(
                     rgb(0x0d0d0d).into()
                 })
                 .text_size(fs(13.))
-                .font_weight(FontWeight::MEDIUM)
+                .line_height(fs(18.))
                 .cursor_pointer()
                 .hover(|el| el.bg(theme.secondary_hover))
                 .child(label)
@@ -667,4 +679,51 @@ pub fn error_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {
         .text_color(cx.theme().danger)
         .child(text.into())
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::def;
+
+    fn hex(color: Hsla) -> u32 {
+        let c = gpui::Rgba::from(color);
+        let byte = |v: f32| (v * 255.).round() as u32;
+        (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b)
+    }
+
+    #[test]
+    fn card_fill_matches_the_previous_clients_light_and_dark_cards() {
+        assert_eq!(hex(card_fill(&Theme::light(None))), 0xf7f7f7);
+        assert_eq!(hex(card_fill(&Theme::dark(None))), 0x2c2c2c);
+    }
+
+    #[test]
+    fn card_fill_follows_the_theme_surface() {
+        // DAAARK: a near-black card on the black page, not a grey slab.
+        let daaark = Theme::from_def(def("daaark"), None);
+        assert_eq!(hex(card_fill(&daaark)), 0x070707);
+        // Silver: a hair darker than its #eaeaea surface.
+        let silver = Theme::from_def(def("silver"), None);
+        assert_eq!(hex(card_fill(&silver)), 0xe3e3e3);
+    }
+
+    #[test]
+    fn card_fill_is_opaque_and_stays_close_to_the_surface() {
+        for theme in crate::theme_data::THEMES.iter() {
+            let theme = Theme::from_def(theme, None);
+            let fill = card_fill(&theme);
+            assert_eq!(gpui::Rgba::from(fill).a, 1.);
+            let (surface, fill) = (gpui::Rgba::from(theme.background), gpui::Rgba::from(fill));
+            assert!((surface.r - fill.r).abs() <= 0.03 + 1e-4);
+        }
+    }
+
+    #[test]
+    fn descriptions_are_the_text_colour_at_65_percent() {
+        let theme = Theme::dark(None);
+        let description = description_color(&theme);
+        assert_eq!(description.a, theme.foreground.a * 0.65);
+        assert_eq!(description.l, theme.foreground.l);
+    }
 }

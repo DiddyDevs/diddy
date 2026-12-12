@@ -10,7 +10,7 @@ use std::time::Duration;
 use diddy_audio::{VoiceRecorder, VoiceRecording};
 use diddy_core::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};
 use gpui::prelude::*;
-use gpui::{Context, EventEmitter, Window, div, px};
+use gpui::{Context, EventEmitter, SharedString, Window, div, px};
 
 use crate::components::{Tooltip, h_flex, icon};
 use crate::icons::Icon;
@@ -26,6 +26,8 @@ const TICK: Duration = Duration::from_millis(90);
 const LIVE_BARS: usize = 26;
 
 pub enum VoiceEvent {
+    /// The user started a recording.
+    Started,
     /// A finished recording to send to `room_id`.
     Recorded { room_id: String, clip: VoiceClip },
     /// Shown to the user under the composer.
@@ -66,6 +68,15 @@ pub fn clip_from_recording(recording: VoiceRecording) -> Option<VoiceClip> {
     })
 }
 
+/// The composer notice once the user records or types again: the recording
+/// failure shown last is stale then, any other notice stays.
+pub fn notice_after_input(
+    notice: Option<SharedString>,
+    voice_failure: Option<&SharedString>,
+) -> Option<SharedString> {
+    notice.filter(|notice| voice_failure != Some(notice))
+}
+
 impl VoiceRecorderButton {
     pub fn new(_cx: &mut Context<Self>) -> Self {
         Self {
@@ -86,6 +97,7 @@ impl VoiceRecorderButton {
         let generation = self.generation;
         self.phase = Phase::Starting;
         self.room_id = Some(room_id);
+        cx.emit(VoiceEvent::Started);
         // The microphone picked for calls, so the user sets it up once.
         let device = prefs::current(cx).call_devices.microphone;
         let opening = cx.background_spawn(async move {
@@ -306,6 +318,22 @@ mod tests {
             duration: Duration::from_millis(ms),
             levels: vec![0.25, 0.5],
         }
+    }
+
+    #[test]
+    fn a_new_try_clears_only_the_recording_failure() {
+        let failure = SharedString::from("Could not start the recording: no device");
+        assert_eq!(
+            notice_after_input(Some(failure.clone()), Some(&failure)),
+            None
+        );
+        let other = SharedString::from("Message could not be sent");
+        assert_eq!(
+            notice_after_input(Some(other.clone()), Some(&failure)),
+            Some(other.clone())
+        );
+        assert_eq!(notice_after_input(Some(other.clone()), None), Some(other));
+        assert_eq!(notice_after_input(None, Some(&failure)), None);
     }
 
     #[test]

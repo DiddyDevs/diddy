@@ -2,8 +2,8 @@
 //! from GPUI so it can be unit-tested.
 
 use diddy_core::{
-    EventContent, EventItem, ItemKind, MessageStyle, ReactionGroup, ReplyState, RoomPermissions,
-    SendState, ThreadSummary, TimelineItem, can_delete_message, media_summary,
+    EventContent, EventItem, ItemKind, MessageStyle, ReactionGroup, ReplyPreview, ReplyState,
+    RoomPermissions, SendState, TimelineItem, UserRef, can_delete_message, media_summary,
     strip_reply_fallback,
 };
 
@@ -92,7 +92,9 @@ pub struct Available {
 
 impl Available {
     /// `in_thread` is true in the thread panel, where "reply in thread" makes
-    /// no sense because every reply already goes there.
+    /// no sense because every reply already goes there. A thread's reply in the
+    /// room has no "reply in thread" either, as in the previous client: its
+    /// "Thread" row opens the thread.
     pub fn for_event(event: &EventItem, permissions: RoomPermissions, in_thread: bool) -> Self {
         let settled = event.event_id.is_some() && event.send_state == SendState::Sent;
         let is_message = matches!(event.content, EventContent::Message { .. });
@@ -108,7 +110,7 @@ impl Available {
         Self {
             react: replyable,
             reply: replyable,
-            thread: replyable && !in_thread,
+            thread: replyable && !in_thread && event.relations.thread_root.is_none(),
             edit: present && event.relations.can_edit,
             delete: present && can_delete_message(event.is_own, permissions),
             copy: is_message || is_state,
@@ -116,7 +118,6 @@ impl Available {
             report: settled && !event.is_own && !is_state,
             source: false,
             end_poll: present
-                && !in_thread
                 && matches!(&event.content, EventContent::Poll(poll) if !poll.ended)
                 && (event.is_own || permissions.can_redact_other),
             // The thread panel does not track the room's pins.
@@ -163,6 +164,11 @@ pub fn preview_text(event: &EventItem) -> Option<String> {
         EventContent::Media(media) => Some(media_summary(media)),
         // The previous client's `pollPreview`.
         EventContent::Poll(poll) => Some(format!("📊 {}", poll.question)),
+        EventContent::Message {
+            body,
+            formatted_html,
+            ..
+        } => Some(diddy_core::quote_text(body, formatted_html.as_deref())),
         _ => message_text(event),
     }
 }
@@ -212,6 +218,41 @@ pub fn thread_panel_reply_count(items: &[TimelineItem], root_event_id: &str) -> 
     summary.max(loaded)
 }
 
+/// What the "Thread" row above a thread's reply in the room quotes: the
+/// thread's first message, as in the previous client. From the loaded
+/// timeline if it is there, else from the reply's own quote when that is the
+/// root (the first reply of a thread quotes it), else still to come.
+pub fn thread_root_quote(
+    items: &[TimelineItem],
+    root_event_id: &str,
+    in_reply_to: Option<&ReplyPreview>,
+) -> ReplyPreview {
+    let loaded = items.iter().find_map(|item| match &item.kind {
+        ItemKind::Event(event) if event.event_id.as_deref() == Some(root_event_id) => Some(event),
+        _ => None,
+    });
+    let state = match (loaded, in_reply_to) {
+        (Some(root), _) if matches!(root.content, EventContent::Redacted { .. }) => {
+            ReplyState::Unavailable
+        }
+        (Some(root), _) => ReplyState::Ready {
+            sender: root.sender.name.clone(),
+            sender_id: root.sender.id.clone(),
+            snippet: preview_text(root)
+                .map(|text| {
+                    diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS)
+                })
+                .unwrap_or_default(),
+        },
+        (None, Some(reply)) if reply.event_id == root_event_id => reply.state.clone(),
+        (None, _) => ReplyState::Loading,
+    };
+    ReplyPreview {
+        event_id: root_event_id.to_owned(),
+        state,
+    }
+}
+
 /// Row of the message with this event id.
 pub fn index_of_event(items: &[TimelineItem], event_id: &str) -> Option<usize> {
     items.iter().position(|item| {
@@ -256,6 +297,21 @@ pub fn viewer_selection(groups: &[ReactionGroup], initial: Option<&str>) -> usiz
         .unwrap_or(0)
 }
 
+/// The people the reaction viewer lists for one reaction, first reaction
+/// first, each with their name and picture as the member cache knows them.
+pub fn viewer_people(group: &ReactionGroup) -> Vec<UserRef> {
+    group
+        .sender_ids
+        .iter()
+        .enumerate()
+        .map(|(ix, id)| UserRef {
+            id: id.clone(),
+            name: group.senders.get(ix).cloned().unwrap_or_else(|| id.clone()),
+            avatar_url: group.sender_avatars.get(ix).cloned().flatten(),
+        })
+        .collect()
+}
+
 /// Hover text of a reaction chip, e.g. "Ava and Leo reacted with :thumbsup:".
 /// The emoji is named by its shortcode, as in the previous client.
 pub fn reaction_tooltip(group: &ReactionGroup) -> String {
@@ -290,10 +346,6 @@ fn plural_others(n: usize) -> &'static str {
 }
 
 /// "1 reply" / "n replies".
-pub fn thread_reply_label(summary: &ThreadSummary) -> String {
-    thread_reply_count_label(summary.reply_count)
-}
-
 pub fn thread_reply_count_label(replies: u32) -> String {
     match replies {
         1 => "1 reply".to_owned(),
@@ -365,7 +417,7 @@ pub fn is_for_me(event: &EventItem, own_user: Option<&str>, pills_me: bool) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diddy_core::{MessageRelations, ReplyPreview, SendState, UserRef};
+    use diddy_core::{MessageRelations, SendState, ThreadSummary, UserRef};
 
     fn event(id: &str, own: bool, editable: bool) -> TimelineItem {
         TimelineItem {
@@ -407,6 +459,7 @@ mod tests {
             own: false,
             senders: names.iter().map(|n| (*n).into()).collect(),
             sender_ids: names.iter().map(|n| format!("@{n}:x.org")).collect(),
+            sender_avatars: vec![None; names.len()],
         }
     }
 
@@ -500,6 +553,29 @@ mod tests {
     }
 
     #[test]
+    fn viewer_lists_people_with_their_pictures() {
+        let mut thumbs = group(2, &["ava", "leo"]);
+        thumbs.sender_avatars = vec![Some("mxc://x.org/ava".into()), None];
+        let people = viewer_people(&thumbs);
+        assert_eq!(people.len(), 2);
+        assert_eq!(people[0].id, "@ava:x.org");
+        assert_eq!(people[0].name, "ava");
+        assert_eq!(people[0].avatar_url.as_deref(), Some("mxc://x.org/ava"));
+        assert_eq!(people[1].name, "leo");
+        assert_eq!(people[1].avatar_url, None);
+    }
+
+    #[test]
+    fn viewer_falls_back_to_the_id_without_a_name() {
+        let mut thumbs = group(1, &["ava"]);
+        thumbs.senders.clear();
+        thumbs.sender_avatars.clear();
+        let people = viewer_people(&thumbs);
+        assert_eq!(people[0].name, "@ava:x.org");
+        assert_eq!(people[0].avatar_url, None);
+    }
+
+    #[test]
     fn a_reply_to_a_file_quotes_its_name() {
         let TimelineItem {
             kind: ItemKind::Event(mut file),
@@ -531,6 +607,23 @@ mod tests {
         assert_eq!(snippet, "[File] report.pdf");
         // There is no text to copy or to edit.
         assert_eq!(message_text(&file), None);
+    }
+
+    #[test]
+    fn a_reply_to_markdown_quotes_the_rendered_text() {
+        let mut message = event_of(event("x", false, true));
+        message.content = EventContent::Message {
+            style: MessageStyle::Text,
+            body: "Hallo **fett**".into(),
+            formatted_html: Some("Hallo <strong>fett</strong>".into()),
+            edited: false,
+        };
+        let Some(ComposerMode::Reply { snippet, .. }) = ComposerMode::reply_to(&message) else {
+            panic!("expected a reply");
+        };
+        assert_eq!(snippet, "Hallo fett");
+        // Copying and editing still start from what was typed.
+        assert_eq!(message_text(&message).as_deref(), Some("Hallo **fett**"));
     }
 
     #[test]
@@ -685,6 +778,21 @@ mod tests {
             ..member
         };
         assert!(Available::for_event(&other, moderator, false).delete);
+
+        // Polls end from the thread panel too, by whoever may end them.
+        let mut poll = own.clone();
+        poll.content = EventContent::Poll(Box::new(diddy_core::PollContent {
+            question: "Lunch?".into(),
+            answers: Vec::new(),
+            max_selections: 1,
+            disclosed: true,
+            ended: false,
+        }));
+        assert!(Available::for_event(&poll, member, true).end_poll);
+        let mut theirs = poll.clone();
+        theirs.is_own = false;
+        assert!(!Available::for_event(&theirs, member, true).end_poll);
+        assert!(Available::for_event(&theirs, moderator, true).end_poll);
     }
 
     #[test]
@@ -751,13 +859,81 @@ mod tests {
 
     #[test]
     fn thread_labels_pluralise() {
-        let summary = |reply_count| ThreadSummary {
-            reply_count,
-            latest: None,
+        assert_eq!(thread_reply_count_label(1), "1 reply");
+        assert_eq!(thread_reply_count_label(0), "0 replies");
+        assert_eq!(thread_reply_count_label(7), "7 replies");
+    }
+
+    #[test]
+    fn thread_replies_in_the_room_offer_no_reply_in_thread() {
+        let member = RoomPermissions::default();
+        let mut reply = event_of(event("r", false, false));
+        reply.relations.can_reply = true;
+        assert!(Available::for_event(&reply, member, false).thread);
+        reply.relations.thread_root = Some("$root".into());
+        let actions = Available::for_event(&reply, member, false);
+        assert!(!actions.thread);
+        // Answering it in the room and reacting stay.
+        assert!(actions.reply && actions.react);
+    }
+
+    #[test]
+    fn thread_row_quotes_the_loaded_root() {
+        let items = vec![event("root", false, false), event("r", false, false)];
+        let fallback = ReplyPreview {
+            event_id: "$other".into(),
+            state: ReplyState::Loading,
         };
-        assert_eq!(thread_reply_label(&summary(1)), "1 reply");
-        assert_eq!(thread_reply_label(&summary(0)), "0 replies");
-        assert_eq!(thread_reply_label(&summary(7)), "7 replies");
+        let quote = thread_root_quote(&items, "$root", Some(&fallback));
+        assert_eq!(quote.event_id, "$root");
+        assert_eq!(
+            quote.state,
+            ReplyState::Ready {
+                sender: "Alice".into(),
+                sender_id: "@a:example.org".into(),
+                snippet: "root".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn thread_row_without_the_root_uses_a_quote_of_it_or_waits() {
+        let items = vec![event("r", false, false)];
+        let root = ReplyPreview {
+            event_id: "$root".into(),
+            state: ReplyState::Ready {
+                sender: "Bob".into(),
+                sender_id: "@b:example.org".into(),
+                snippet: "hi".into(),
+            },
+        };
+        assert_eq!(thread_root_quote(&items, "$root", Some(&root)), root);
+        // The reply fallback of a later reply points at the previous reply,
+        // not at the root.
+        let previous = ReplyPreview {
+            event_id: "$r".into(),
+            ..root.clone()
+        };
+        assert_eq!(
+            thread_root_quote(&items, "$root", Some(&previous)).state,
+            ReplyState::Loading
+        );
+        assert_eq!(
+            thread_root_quote(&items, "$root", None).state,
+            ReplyState::Loading
+        );
+    }
+
+    #[test]
+    fn thread_row_of_a_deleted_root_says_it_is_gone() {
+        let mut root = event("root", false, false);
+        if let ItemKind::Event(e) = &mut root.kind {
+            e.content = EventContent::Redacted { reason: None };
+        }
+        assert_eq!(
+            thread_root_quote(&[root], "$root", None).state,
+            ReplyState::Unavailable
+        );
     }
 
     #[test]

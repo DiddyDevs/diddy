@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use diddy_core::{
     CoreEvent, EventContent, EventItem, ItemKind, Outgoing, PAGINATION_BATCH, RoomPermissions,
-    RoomSenders, SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate, is_pinned,
+    RoomSenders, SendState, TimelineFilter, TimelineItem, TimelineUpdate, is_pinned,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -35,6 +35,7 @@ use crate::media_model::IMAGE_MAX;
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
     Available, ComposerMode, index_of_event, is_for_me, last_editable, message_text, outgoing_text,
+    thread_root_quote,
 };
 
 use super::message_body::{Bodies, mention_context, message_body};
@@ -51,6 +52,7 @@ use crate::timeline_model::{
     typing_visible, unread_chips_visible, wants_newer_page,
 };
 
+mod cover;
 mod state_rows;
 
 /// Back-pagination starts when this many rows or fewer are above the viewport.
@@ -168,8 +170,15 @@ impl TimelineView {
             if std::mem::replace(&mut this.covered, covered) && !covered {
                 this.mark_read(window.is_window_active(), cx);
             }
+            // The workspace draws the timeline as a cached view (#533), so it
+            // redraws only when notified: the rows read the app state
+            // (profiles, own ID, permissions).
+            cx.notify();
         })
         .detach();
+        // The message menu reads whether a message is saved.
+        let saved = crate::saved_store::store(cx);
+        cx.observe(&saved, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
             this.on_core_event(event, window, cx)
         })
@@ -247,12 +256,6 @@ impl TimelineView {
             spacing: crate::settings::current(cx).message_spacing,
             layout: crate::settings::current(cx).message_layout,
         }
-    }
-
-    /// The unread replies of the thread that `root_event_id` started.
-    fn thread_unread(&self, root_event_id: Option<&str>, cx: &App) -> Option<ThreadUnread> {
-        let threads = self.state.read(cx).threads_of(self.room_id.as_deref()?)?;
-        threads.unread.get(root_event_id?).copied()
     }
 
     /// The power tags and bots of the open room, for names outside the
@@ -337,17 +340,22 @@ impl TimelineView {
             .state
             .read(cx)
             .core()
-            .set_pinned(room_id, event_id, pin);
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = request.await {
-                tracing::warn!("changing the pinned messages failed: {err:#}");
+            .set_pinned(room_id.clone(), event_id, pin);
+        cx.spawn(async move |this, cx| match request.await {
+            // Not read anew: the room's local state only learns of the change
+            // with the next sync.
+            Ok(pinned) => {
+                this.update(cx, |this, cx| {
+                    if this.is_current(&room_id) {
+                        this.pinned = pinned.clone();
+                        cx.notify();
+                    }
+                    // The header counts the pins.
+                    cx.emit(MessageIntent::PinsChanged { room_id, pinned });
+                })
+                .ok();
             }
-            this.update(cx, |this, cx| {
-                this.load_pinned(cx);
-                // The header counts the pins.
-                cx.emit(MessageIntent::PinsChanged);
-            })
-            .ok();
+            Err(err) => tracing::warn!("changing the pinned messages failed: {err:#}"),
         })
         .detach();
     }
@@ -375,11 +383,11 @@ impl TimelineView {
             return;
         };
         self.failed_votes.remove(&event_id);
-        let request = self
-            .state
-            .read(cx)
-            .core()
-            .vote_poll(room_id, event_id.clone(), answers);
+        let request =
+            self.state
+                .read(cx)
+                .core()
+                .vote_poll(room_id, None, event_id.clone(), answers);
         cx.spawn(async move |this, cx| {
             if let Err(err) = request.await {
                 tracing::warn!("voting failed: {err:#}");
@@ -396,7 +404,7 @@ impl TimelineView {
 
     fn end_poll(&self, event_id: String, cx: &mut Context<Self>) {
         if let Some(room_id) = self.room_id.clone() {
-            let request = self.state.read(cx).core().end_poll(room_id, event_id);
+            let request = self.state.read(cx).core().end_poll(room_id, None, event_id);
             detach_logged(cx, request, "ending the poll");
         }
     }
@@ -861,6 +869,11 @@ impl TimelineView {
     fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.state.read(cx).core().data_dir());
         self.menu = Some((position, Box::new(event.clone())));
+        // Read what we may do again, so the menu never offers Delete (or
+        // Pin) on rights we have lost since the room opened.
+        if let Some(room_id) = self.room_id.clone() {
+            self.load_permissions(room_id, cx);
+        }
         if self.permissions.can_pin {
             self.load_pinned(cx);
         }
@@ -1039,8 +1052,11 @@ impl TimelineView {
             }
             TimelineUpdate::Diffs(diffs) => {
                 if let Some(room_id) = self.room_id.clone()
-                    && diffs.iter().any(model::diff_touches_state)
+                    && model::diffs_bring_new_state(&self.items, diffs)
                 {
+                    // A power level change can take away (or give) the right
+                    // to delete other people's messages.
+                    self.load_permissions(room_id.clone(), cx);
                     self.load_senders(room_id, cx);
                 }
                 for diff in diffs {
@@ -1360,19 +1376,24 @@ impl TimelineView {
                 ),
             )
         } else {
-            // Follow-up messages show their time in the avatar column while hovered.
-            div()
-                .w(GUTTER)
-                .flex_none()
-                .pt(px(3.))
-                .pr(px(12.))
-                .text_size(px(font_size::CAPTION2))
-                .text_color(theme.muted_foreground)
-                .invisible()
-                .group_hover(SharedString::from(format!("message-{ix}")), |style| {
-                    style.visible()
-                })
-                .child(time)
+            // Follow-up messages show their time in the avatar column while
+            // hovered: on one line and out of the layout, so the row is only
+            // as tall as its text, as in the previous client.
+            div().w(GUTTER).flex_none().relative().child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .left(px(0.))
+                    .whitespace_nowrap()
+                    .text_size(px(font_size::CAPTION2))
+                    .line_height(px(16.))
+                    .text_color(theme.muted_foreground)
+                    .invisible()
+                    .group_hover(SharedString::from(format!("message-{ix}")), |style| {
+                        style.visible()
+                    })
+                    .child(time),
+            )
         };
 
         let header = shape.header_above.then(|| {
@@ -1439,32 +1460,46 @@ impl TimelineView {
             available = Available::default();
         }
         let handler = self.action_handler(event, cx);
-        let quote = event
-            .relations
-            .in_reply_to
-            .as_ref()
-            .filter(|_| group_start)
-            .map(|reply| {
-                let indent = px(model::body_indent(self.layout, f32::from(GUTTER)));
-                let avatar = if shape.avatar_column {
-                    AVATAR_SIZE
-                } else {
-                    px(0.)
-                };
-                actions::reply_quote(ix, reply, indent, avatar, &self.senders, &handler, cx)
-            });
+        // A thread's reply quotes the thread's first message under "Thread"
+        // instead of the reply fallback it carries, as in the previous client.
+        let quoted = match &event.relations.thread_root {
+            Some(root) => Some((
+                thread_root_quote(&self.items, root, event.relations.in_reply_to.as_ref()),
+                actions::QuoteKind::Thread,
+            )),
+            None => event
+                .relations
+                .in_reply_to
+                .clone()
+                .map(|reply| (reply, actions::QuoteKind::Reply)),
+        };
+        let quote = quoted.filter(|_| group_start).map(|(reply, kind)| {
+            let indent = px(model::body_indent(self.layout, f32::from(GUTTER)));
+            let avatar = if shape.avatar_column {
+                AVATAR_SIZE
+            } else {
+                px(0.)
+            };
+            actions::reply_quote(
+                ix,
+                &reply,
+                kind,
+                indent,
+                avatar,
+                &self.senders,
+                &handler,
+                cx,
+            )
+        });
         let chips = actions::reaction_chips(
             ix,
             &event.relations.reactions,
             &handler,
             available.react,
             &theme,
+            Some(cx.entity_id()),
             cx,
         );
-        let thread = event.relations.thread_summary.as_ref().map(|summary| {
-            let unread = self.thread_unread(event.event_id.as_deref(), cx);
-            actions::thread_summary(ix, summary, unread, &handler, &theme)
-        });
         let group = SharedString::from(format!("message-{ix}"));
         let context_event = event.clone();
         let highlighted = event.event_id.is_some() && event.event_id == self.highlight;
@@ -1503,7 +1538,8 @@ impl TimelineView {
             // groups are the padding of the wrapper below.
             .pl(px(12.))
             .pr(px(8.))
-            .py(px(4.))
+            .pt(px(model::row_padding_top(self.layout, group_start)))
+            .pb(px(4.))
             .rounded(radius::ROW)
             .text_size(px(15.))
             .line_height(px(22.))
@@ -1555,7 +1591,6 @@ impl TimelineView {
                             link_cards,
                         ))
                         .children(chips)
-                        .children(thread)
                         .children(actions),
                 ),
             )
@@ -1773,7 +1808,9 @@ impl Render for TimelineView {
             })
         });
 
+        // Fills the cached view's bounds (see `Workspace::render_room`).
         v_flex()
+            .size_full()
             .flex_1()
             .min_h_0()
             .child(
@@ -1847,15 +1884,23 @@ impl Render for TimelineView {
                         )
                     })
                     // The typing pill hangs over the bottom edge of the list and
-                    // takes no room of its own.
+                    // takes no room of its own. It sits in the composer's column
+                    // (centred, at most 900 px, 16 px inside) so that it starts
+                    // where the composer starts.
                     .children(typing.map(|pill| {
                         h_flex()
                             .absolute()
                             .bottom(px(4.))
                             .left_0()
                             .right_0()
-                            .px(px(16.))
-                            .child(pill)
+                            .justify_center()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .max_w(px(model::COMPOSER_COLUMN_WIDTH))
+                                    .px(px(16.))
+                                    .child(pill),
+                            )
                     })),
             )
             .children(menu)

@@ -79,7 +79,7 @@ pub const INDEX: [Entry; 11] = [
     },
     Entry {
         page: Page::Appearance,
-        keywords: "theme dark light colour color font app icon wallpaper animation animated gif language sprache langue idioma translate translation",
+        keywords: "theme dark light colour color font app icon wallpaper animation animated gif language sprache langue idioma translate translation startup ram memory performance",
         titles: &[
             "Language",
             "Translate Diddy",
@@ -105,6 +105,7 @@ pub const INDEX: [Entry; 11] = [
             "Monochrome Mode",
             "Dynamic Page Title",
             "Direct Messages in Spaces",
+            "Startup Time & Memory",
             "Animated profile pictures",
             "Pictures move in",
             "Only while speaking",
@@ -209,12 +210,13 @@ pub const INDEX: [Entry; 11] = [
     },
     Entry {
         page: Page::Developer,
-        keywords: "debug account data developer token",
+        keywords: "debug account data developer token json event editor",
         titles: &[
             "Developer Tools",
             "Enable Developer Tools",
             "Access Token",
             "Account Data",
+            "Account Data Types",
             "Options",
         ],
     },

@@ -43,7 +43,7 @@ pub const ROOM_EMOTES: &str = "im.ponies.room_emotes";
 /// Pack name when neither the pack nor its room has one (Cinny: "Unknown").
 const UNKNOWN_PACK: &str = "Unknown";
 /// Name of the user's pack without a `display_name` (Cinny: "Personal Pack").
-const PERSONAL_PACK: &str = "Personal Pack";
+pub const PERSONAL_PACK: &str = "Personal Pack";
 
 /// A sticker pack: the user's own, a room's or a global one.
 ///
