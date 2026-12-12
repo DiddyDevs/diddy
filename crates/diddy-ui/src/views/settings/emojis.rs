@@ -5,6 +5,7 @@ use diddy_core::StickerPack;
 use diddy_core::room_pack::{GlobalPack, RoomPacks};
 use diddy_core::stickers::{PERSONAL_PACK, PackUsage};
 use diddy_core::user_pack::{PackImage, suggest_shortcode};
+use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, ImageSource, PathPromptOptions, SharedString, Window, div, px,
@@ -174,15 +175,16 @@ impl SettingsView {
             Some("PNG, JPG, GIF or WebP. The file name becomes its shortcode.".into()),
             Some(upload.into_any_element()),
         )];
+        let on_usage = Self::index_handler(cx, |this, index, cx| {
+            this.emojis.usage = PackUsage::ALL[index];
+            cx.notify();
+        });
         let usage = kit::segmented(
             cx,
             "personal-pack-usage",
             &PackUsage::LABELS,
             self.emojis.usage.index(),
-            Self::index_handler(cx, |this, index, cx| {
-                this.emojis.usage = PackUsage::ALL[index];
-                cx.notify();
-            }),
+            on_usage,
         );
         rows.push(row(cx, "Use new images as", None, Some(usage)));
         match &self.emojis.images {
