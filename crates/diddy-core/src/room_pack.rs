@@ -289,13 +289,14 @@ impl Core {
                     path, shortcode, ..
                 } => {
                     let before = fetch_pack(&room, &key).await?;
-                    // Validate before uploading, and again against the latest copy afterwards.
-                    changed_pack(
-                        &before,
-                        &key,
-                        &change,
-                        Some(&(String::new(), StickerInfo::default())),
-                    )?;
+                    ensure!(
+                        before["pack"].is_object() || before["images"].is_object(),
+                        "The pack no longer exists."
+                    );
+                    ensure!(
+                        before["images"].get(shortcode).is_none(),
+                        "There is already an emoji called :{shortcode}:."
+                    );
                     if let Some(problem) = shortcode_problem(shortcode) {
                         bail!("{problem}");
                     }
@@ -364,5 +365,86 @@ impl Core {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favourites_preserve_other_rooms_keys_and_extensions() {
+        let start =
+            json!({"rooms":{"!a:s":{"cats":{"source":1},"off":false},"!b:s":{"":{}}},"v":1});
+        let next = with_global_pack(&start, "!a:s", "", true).unwrap();
+        assert_eq!(next["rooms"]["!a:s"][""], json!({}));
+        assert_eq!(with_global_pack(&next, "!a:s", "", false).unwrap(), start);
+        assert_eq!(
+            with_global_pack(&start, "!a:s", "cats", true).unwrap(),
+            start
+        );
+        let removed = with_global_pack(&start, "!b:s", "", false).unwrap();
+        assert!(removed["rooms"].get("!b:s").is_none());
+        let enabled = with_global_pack(&start, "!a:s", "off", true).unwrap();
+        assert!(global_pack_refs(&enabled).contains(&("!a:s".into(), "off".into())));
+        assert!(with_global_pack(&json!({"rooms":[]}), "!a:s", "", true).is_err());
+    }
+
+    #[test]
+    fn packs_are_created_empty_and_never_overwrite_an_existing_key() {
+        let mut contents = Contents::new();
+        let create = |key| changed_pack(&Value::Null, key, &PackChange::Create, None);
+        assert!(create(" ").is_err());
+        assert!(create("@reserved").is_err());
+        contents.insert("Zoo".into(), create("Zoo").unwrap());
+        contents.insert("gone".into(), json!({}));
+        contents.insert("".into(), json!({"images":{}}));
+        let packs = editable_packs(&contents, "Animals");
+        assert_eq!(
+            packs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["Animals", "Zoo"]
+        );
+        assert!(changed_pack(&contents["Zoo"], "Zoo", &PackChange::Create, None).is_err());
+    }
+
+    #[test]
+    fn edits_keep_image_metadata_and_usage_round_trips() {
+        let start =
+            json!({"pack":{"usage":["sticker"]},"images":{"old":{"url":"mxc://s/o","x":1}}});
+        let add = PackChange::Add {
+            shortcode: "new".into(),
+            path: PathBuf::new(),
+            usage: PackUsage::Emoji,
+        };
+        let added = changed_pack(
+            &start,
+            "",
+            &add,
+            Some(&("mxc://s/n".into(), StickerInfo::default())),
+        )
+        .unwrap();
+        assert_eq!(pack_images(&added)[0].usage, PackUsage::Emoji);
+        assert_eq!(pack_images(&added)[1].usage, PackUsage::Sticker);
+        let rename = |name: &str| {
+            changed_pack(
+                &added,
+                "",
+                &PackChange::Edit {
+                    old: "old".into(),
+                    shortcode: name.into(),
+                    usage: PackUsage::Both,
+                },
+                None,
+            )
+        };
+        assert!(rename("new").is_err());
+        assert!(rename("bad code").is_err());
+        let renamed = rename("other").unwrap();
+        assert_eq!(renamed["images"]["other"]["x"], 1);
+        assert_eq!(pack_images(&renamed)[1].usage, PackUsage::Both);
+        assert_eq!(
+            changed_pack(&added, "", &PackChange::Remove("new".into()), None).unwrap(),
+            start
+        );
     }
 }
