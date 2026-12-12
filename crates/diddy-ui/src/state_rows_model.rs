@@ -189,6 +189,21 @@ pub fn intro_topic(topic: Option<&str>) -> &str {
     }
 }
 
+/// Room under the last row of the timeline, so the newest message does not
+/// sit on the composer: the previous client's `S600` (24 px) padding below
+/// the timeline column.
+pub const TIMELINE_END_PADDING: f32 = 24.;
+
+/// Space below row `ix` of `len` rows: [`TIMELINE_END_PADDING`] under the
+/// last one, whatever it draws, and none elsewhere.
+pub fn row_bottom_padding(ix: usize, len: usize) -> f32 {
+    if ix + 1 == len {
+        TIMELINE_END_PADDING
+    } else {
+        0.
+    }
+}
+
 /// What the button for an upgraded room says.
 pub fn old_room_label(joined: bool) -> &'static str {
     if joined {
@@ -380,5 +395,14 @@ mod tests {
         assert_eq!(intro_topic(Some("Hello")), "Hello");
         assert_eq!(old_room_label(true), "Open Old Room");
         assert_eq!(old_room_label(false), "Join Old Room");
+    }
+
+    #[test]
+    fn only_the_last_row_has_room_below() {
+        assert_eq!(row_bottom_padding(4, 5), TIMELINE_END_PADDING);
+        assert_eq!(row_bottom_padding(0, 1), TIMELINE_END_PADDING);
+        assert_eq!(row_bottom_padding(0, 5), 0.);
+        assert_eq!(row_bottom_padding(3, 5), 0.);
+        assert_eq!(row_bottom_padding(0, 0), 0.);
     }
 }

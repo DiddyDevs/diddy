@@ -30,8 +30,9 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 tempfile = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-# Remote video frames are handed to GPUI as `RenderImage`s.
-image = { version = "0.25", default-features = false }
+# Remote video frames and the frames of animated PNGs are handed to GPUI as
+# `RenderImage`s.
+image = { version = "0.25", default-features = false, features = ["png"] }
 # Blurhash placeholders while an image loads.
 blurhash = "0.2"
 # The push-to-talk key while Diddy is in the background (#84): Windows, macOS
