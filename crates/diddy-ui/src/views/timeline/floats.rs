@@ -13,7 +13,10 @@ use gpui::{
 use crate::components::{Tooltip, h_flex, icon};
 use crate::icons::Icon;
 use crate::theme::Theme;
-use crate::timeline_model::{TypingPart, typing_dot_opacity};
+use crate::timeline_model::{
+    TYPING_PILL_HEIGHT, TYPING_PILL_RISE, TypingPart, css_ease, typing_dot_opacity,
+    typing_pill_rise,
+};
 
 /// The previous client's `--diddy-shadow-2` of the floating capsules.
 fn capsule_shadow() -> Vec<gpui::BoxShadow> {
@@ -46,8 +49,8 @@ fn typing_dots(theme: &Theme) -> AnyElement {
 }
 
 /// "**Ava** and **Leo** are typing..." in a 24 px capsule with animated dots
-/// and a small × that hides it. The caller anchors it at the bottom edge of
-/// the list so that it takes no room.
+/// and a small × that hides it. It slides up into place when it appears. The
+/// caller anchors it at the bottom edge of the list so that it takes no room.
 pub fn typing_pill(
     parts: Vec<TypingPart>,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
@@ -70,7 +73,7 @@ pub fn typing_pill(
             }
         }));
     h_flex()
-        .h(px(24.))
+        .h(px(TYPING_PILL_HEIGHT))
         .min_w_0()
         .max_w_full()
         .pl(px(12.))
@@ -98,6 +101,17 @@ pub fn typing_pill(
                 .tooltip(|_, cx| Tooltip::text("Drop Typing Status", cx))
                 .on_click(move |_, window, cx| on_dismiss(window, cx))
                 .child(icon(Icon::Cross, px(12.))),
+        )
+        .relative()
+        // Runs again each time the pill comes back, because a hidden pill
+        // drops its animation state; skipped when the system reduces motion.
+        .with_animation(
+            "typing-pill-rise",
+            Animation::new(TYPING_PILL_RISE).with_easing(css_ease),
+            |pill, progress| {
+                let (opacity, below) = typing_pill_rise(progress);
+                pill.opacity(opacity).top(px(below))
+            },
         )
         .into_any_element()
 }
