@@ -19,10 +19,10 @@ use matrix_sdk::ruma::{
         },
     },
 };
-use matrix_sdk::sync::RoomUpdate;
+use matrix_sdk::sync::{RoomUpdate, State};
 use matrix_sdk::{Client, Room, RoomState};
 use serde_json::Value;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, watch};
 use tracing::warn;
 
 use crate::call_permissions::{
@@ -419,12 +419,94 @@ pub(crate) async fn founders(room: &Room) -> Vec<String> {
     founders
 }
 
+/// A one-off local snapshot for callers like autocomplete, which should
+/// not need to ask the server about role colours.
+pub(crate) async fn local_role_tags(room: &Room) -> Value {
+    state_content(room, POWER_LEVEL_TAGS_EVENT).await
+}
+
+/// For a one-off member list outside the live panel.
+pub(crate) async fn role_tags(room: &Room) -> Value {
+    match server_content(&room.client(), room, POWER_LEVEL_TAGS_EVENT).await {
+        Ok(content) => content,
+        Err(_) => local_role_tags(room).await,
+    }
+}
+
+/// Sliding sync does not request custom roles in required_state and the SDK
+/// does not store them from the timeline. Show the local version immediately,
+/// then refresh from the server whenever sync brings a new version or a gap.
+/// Dropping the receiver also cancels an outstanding request.
+pub(crate) async fn watch_role_tags(room: &Room) -> watch::Receiver<Value> {
+    let client = room.client();
+    let mut updates = client.subscribe_to_room_updates(room.room_id());
+    let (tx, rx) = watch::channel(local_role_tags(room).await);
+    let room = room.clone();
+    tokio::spawn(async move {
+        let refresh = async {
+            let mut current = false;
+            loop {
+                if !current {
+                    match server_content(&client, &room, POWER_LEVEL_TAGS_EVENT).await {
+                        Ok(content) => {
+                            tx.send_if_modified(|tags| replace_role_tags(tags, content));
+                            current = true;
+                        }
+                        Err(err) => warn!("loading the role names failed: {err:#}"),
+                    }
+                }
+                match updates.recv().await {
+                    Ok(RoomUpdate::Joined { updates, .. })
+                        if updates.timeline.limited
+                            || brings_role_tags(&updates.state, &updates.timeline.events) =>
+                    {
+                        current = false;
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => current = false,
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        };
+        tokio::select! {
+            _ = tx.closed() => {},
+            _ = refresh => {},
+        }
+    });
+    rx
+}
+
+/// A missing or cleared event resets the tags. A failed request never
+/// reaches this function, leaving the last good version in place.
+fn replace_role_tags(tags: &mut Value, content: Value) -> bool {
+    if *tags == content {
+        return false;
+    }
+    *tags = content;
+    true
+}
+
 /// Whether a sync update carries a new version of the role names.
-fn brings_role_tags(timeline: &[TimelineEvent]) -> bool {
-    timeline.iter().any(|event| {
-        let kind = event.raw().get_field::<String>("type");
-        kind.ok().flatten().as_deref() == Some(POWER_LEVEL_TAGS_EVENT)
-    })
+fn brings_role_tags(state: &State, timeline: &[TimelineEvent]) -> bool {
+    has_state_type(state, timeline, |kind| kind == POWER_LEVEL_TAGS_EVENT)
+}
+
+/// State can arrive alongside the timeline or as an event inside it.
+pub(crate) fn has_state_type(
+    state: &State,
+    timeline: &[TimelineEvent],
+    matches: impl Fn(&str) -> bool,
+) -> bool {
+    let (State::Before(state) | State::After(state)) = state;
+    state
+        .iter()
+        .map(|event| event.get_field::<String>("type"))
+        .chain(
+            timeline
+                .iter()
+                .map(|event| event.raw().get_field::<String>("type")),
+        )
+        .any(|kind| kind.ok().flatten().as_deref().is_some_and(&matches))
 }
 
 /// `tags` is the content of the role names' event, which the store does not
@@ -592,40 +674,17 @@ impl Core {
         // Subscribed before the first read, so no change falls in between.
         let mut updates = client.subscribe_to_room_updates(room.room_id());
         let mut last = None;
-        // Sliding sync never puts the role names into the store: their event
-        // is not among the state it asks for, and it takes no state from the
-        // timeline. So the server is asked, now and whenever a new version
-        // comes by.
-        let mut role_tags = state_content(&room, POWER_LEVEL_TAGS_EVENT).await;
-        let mut role_tags_current = false;
+        let mut roles = watch_role_tags(&room).await;
         loop {
-            let settings = load(&room, &role_tags).await;
+            let tags = roles.borrow_and_update().clone();
+            let settings = load(&room, &tags).await;
             if last.as_ref() != Some(&settings) {
                 last = Some(settings.clone());
                 self.emit(CoreEvent::RoomSettings(settings));
             }
-            // Asked after the settings are out, so a slow answer holds
-            // nothing up.
-            if !role_tags_current {
-                match server_content(&client, &room, POWER_LEVEL_TAGS_EVENT).await {
-                    Ok(content) => {
-                        role_tags = content;
-                        role_tags_current = true;
-                        continue;
-                    }
-                    Err(err) => warn!("loading the role names failed: {err:#}"),
-                }
-            }
-            match updates.recv().await {
-                Ok(RoomUpdate::Joined { updates, .. })
-                    if brings_role_tags(&updates.timeline.events) =>
-                {
-                    role_tags_current = false;
-                }
-                Ok(_) => {}
-                // A new version may have been among the missed ones.
-                Err(RecvError::Lagged(_)) => role_tags_current = false,
-                Err(RecvError::Closed) => break,
+            tokio::select! {
+                result = roles.changed() => if result.is_err() { break; },
+                result = updates.recv() => if matches!(result, Err(RecvError::Closed)) { break; },
             }
         }
     }
@@ -895,21 +954,60 @@ mod tests {
     }
 
     #[test]
-    fn new_role_names_are_noticed_in_the_timeline() {
+    fn role_updates_replace_custom_names_and_colours_in_both_views() {
+        use crate::senders::{RoomSenders, parse_tags, power_tag};
+        let mut tags = Value::Null;
+        let custom = serde_json::json!({"50": {"name": "Helper", "color": "#def"}});
+        assert!(replace_role_tags(&mut tags, custom.clone()));
+        assert!(!replace_role_tags(&mut tags, custom));
+        let check = |tags: &Value, name: &str, color: &str| {
+            let levels = serde_json::json!({"users":{"@a:x.org":50}});
+            let senders = RoomSenders::new(
+                &levels,
+                tags,
+                Default::default(),
+                Default::default(),
+                Vec::new(),
+            );
+            let tag = senders.tag_of("@a:x.org");
+            assert_eq!(tag, power_tag(50, &parse_tags(tags)));
+            assert_eq!(tag.name, name);
+            assert_eq!(tag.color.as_deref(), Some(color));
+        };
+        check(&tags, "Helper", "#def");
+        assert!(replace_role_tags(
+            &mut tags,
+            serde_json::json!({
+                "50": {"name": "Guide", "color": "#123456"}
+            })
+        ));
+        check(&tags, "Guide", "#123456");
+        assert!(replace_role_tags(&mut tags, Value::Null));
+        check(&tags, "Moderator", "#2fb556");
+    }
+
+    #[test]
+    fn new_role_names_are_noticed_in_the_timeline_and_state() {
         use matrix_sdk::ruma::serde::Raw;
         let event = |kind: &str| {
             let json = format!(r#"{{"type":"{kind}","state_key":"","content":{{}}}}"#);
             TimelineEvent::from_plaintext(Raw::from_json_string(json).unwrap())
         };
-        assert!(brings_role_tags(&[
-            event("m.room.message"),
-            event(POWER_LEVEL_TAGS_EVENT)
-        ]));
-        assert!(!brings_role_tags(&[
-            event("m.room.message"),
-            event("m.room.power_levels")
-        ]));
-        assert!(!brings_role_tags(&[]));
+        let state = State::Before(Vec::new());
+        assert!(brings_role_tags(
+            &state,
+            &[event("m.room.message"), event(POWER_LEVEL_TAGS_EVENT)]
+        ));
+        assert!(!brings_role_tags(
+            &state,
+            &[event("m.room.message"), event("m.room.power_levels")]
+        ));
+        assert!(!brings_role_tags(&state, &[]));
+        let roles = Raw::from_json_string(format!(
+            r#"{{"type":"{POWER_LEVEL_TAGS_EVENT}","state_key":"","content":{{}}}}"#
+        ))
+        .unwrap();
+        assert!(brings_role_tags(&State::After(vec![roles]), &[]));
     }
 
     #[test]

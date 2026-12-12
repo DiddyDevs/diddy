@@ -233,11 +233,11 @@ impl InviteGroup {
     pub fn empty_text(self) -> (&'static str, &'static str) {
         match self {
             Self::Primary => (
-                "No Invites",
+                "No Primary Invites",
                 "When someone you share a room with sends you an invite, it’ll show up here.",
             ),
             Self::Public => (
-                "No Invites",
+                "No Public Invites",
                 "Invites from people outside your rooms will appear here.",
             ),
             Self::Spam => ("No Spam Invites", "Invites detected as spam appear here."),
@@ -564,6 +564,9 @@ mod tests {
         assert_eq!(invite_from(&space), "From: Unknown");
         assert_eq!(invite_reason("hi"), "Reason: hi");
         assert_eq!(spam_count_title(3), "3 Spam Invites");
+        for group in InviteGroup::ALL {
+            assert!(group.empty_text().0.contains(group.label()));
+        }
         assert_eq!(InviteGroup::Public.label(), "Public");
         assert_eq!(InviteGroup::Spam.empty_text().0, "No Spam Invites");
         let invites = [dm.clone(), dm.clone(), space];

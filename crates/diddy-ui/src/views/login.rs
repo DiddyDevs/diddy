@@ -30,6 +30,75 @@ const SERVERS: [&str; 5] = [
     "xmr.se",
 ];
 
+pub(super) trait ServerPicker: Sized + 'static {
+    fn menu_position(&mut self) -> &mut Option<Point<Pixels>>;
+    fn server_input(&self) -> &Entity<TextInput>;
+
+    /// The homeserver row of the previous client: a text input in the grey
+    /// row, with the picker chevron at its right end.
+    fn homeserver_field(&mut self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let chevron = auth::row_button(
+            "homeserver-picker",
+            px(32.),
+            theme.ghost_hover,
+            icon(Icon::ChevronBottom, px(20.)),
+            cx.listener(|this, event: &ClickEvent, _, cx| {
+                *this.menu_position() = Some(event.position());
+                cx.notify();
+            }),
+        );
+        auth::field(
+            "Homeserver",
+            auth::input_row(
+                cx,
+                self.server_input().clone(),
+                Some(chevron.into_any_element()),
+            ),
+        )
+    }
+
+    /// The picker menu of [`SERVERS`].
+    fn render_server_menu(&mut self, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let position = (*self.menu_position())?;
+        let this = cx.weak_entity();
+        let dismiss = this.clone();
+        let mut menu = ContextMenu::new(position, move |_, cx| {
+            dismiss
+                .update(cx, |this, cx| {
+                    *this.menu_position() = None;
+                    cx.notify();
+                })
+                .ok();
+        });
+        for server in SERVERS {
+            let this = this.clone();
+            menu = menu.item(server, None, false, move |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    *this.menu_position() = None;
+                    this.server_input().update(cx, |input, cx| {
+                        input.set_value(server, window, cx);
+                        cx.emit(InputEvent::Change);
+                    });
+                    cx.notify();
+                })
+                .ok();
+            });
+        }
+        Some(menu)
+    }
+}
+
+impl ServerPicker for LoginView {
+    fn menu_position(&mut self) -> &mut Option<Point<Pixels>> {
+        &mut self.server_menu
+    }
+
+    fn server_input(&self) -> &Entity<TextInput> {
+        &self.homeserver
+    }
+}
+
 pub struct LoginView {
     homeserver: Entity<TextInput>,
     username: Entity<TextInput>,
@@ -306,30 +375,6 @@ impl LoginView {
         .detach();
     }
 
-    /// The homeserver row of the previous client: a text input in the grey
-    /// row, with the picker chevron at its right end.
-    fn homeserver_field(&mut self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let chevron = auth::row_button(
-            "homeserver-picker",
-            px(32.),
-            theme.ghost_hover,
-            icon(Icon::ChevronBottom, px(20.)),
-            cx.listener(|this, event: &ClickEvent, _, cx| {
-                this.server_menu = Some(event.position());
-                cx.notify();
-            }),
-        );
-        auth::field(
-            "Homeserver",
-            auth::input_row(
-                cx,
-                self.homeserver.clone(),
-                Some(chevron.into_any_element()),
-            ),
-        )
-    }
-
     fn username_field(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let hint = auth::row_button(
@@ -389,35 +434,6 @@ impl LoginView {
                 ))
                 .child(div().flex().justify_end().child(link)),
         )
-    }
-
-    /// The picker menu of [`SERVERS`].
-    fn render_server_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let position = self.server_menu?;
-        let this = cx.weak_entity();
-        let dismiss = this.clone();
-        let mut menu = ContextMenu::new(position, move |_, cx| {
-            dismiss
-                .update(cx, |this, cx| {
-                    this.server_menu = None;
-                    cx.notify();
-                })
-                .ok();
-        });
-        for server in SERVERS {
-            let this = this.clone();
-            menu = menu.item(server, None, false, move |_, window, cx| {
-                this.update(cx, |this, cx| {
-                    this.server_menu = None;
-                    this.homeserver.update(cx, |input, cx| {
-                        input.set_value(server, window, cx);
-                    });
-                    cx.notify();
-                })
-                .ok();
-            });
-        }
-        Some(menu)
     }
 
     /// The username hint of the previous client (`UsernameHint`).
@@ -537,7 +553,7 @@ impl Render for LoginView {
                         .child("New here?"),
                 )
                 .child(
-                    Button::new("create-account", format!("Create an account on {label}"))
+                    Button::new("create-account", create_account_label(&label))
                         .secondary()
                         .large()
                         .disabled(self.busy || waiting)
@@ -563,5 +579,37 @@ impl Render for LoginView {
             page = page.child(menu);
         }
         page
+    }
+}
+
+/// Keep the action on one line. The editable field above always shows the
+/// full server, so avoid showing a truncated (possibly misleading) domain.
+fn create_account_label(server: &str) -> String {
+    if server.is_empty() || server.len() > 14 {
+        "Create an account".to_owned()
+    } else {
+        format!("Create an account on {server}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_servers_fit_and_long_servers_are_never_cut_off() {
+        for server in SERVERS {
+            assert_eq!(
+                create_account_label(server),
+                format!("Create an account on {server}")
+            );
+        }
+        for server in [
+            "",
+            "matrix.somewhere.example.org",
+            "非常に長いサーバー名.example",
+        ] {
+            assert_eq!(create_account_label(server), "Create an account");
+        }
     }
 }

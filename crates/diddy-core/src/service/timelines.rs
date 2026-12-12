@@ -542,6 +542,7 @@ impl Core {
                 self.clone()
                     .forward_timeline(room_id.clone(), shown, room.clone()),
             ),
+            self.spawn(self.clone().forward_senders(room.clone())),
             self.spawn(self.clone().forward_typing(room_id.clone(), room)),
         ];
         self.inner.timelines.set_tasks(&room_id, tasks);

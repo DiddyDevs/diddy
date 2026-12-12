@@ -12,8 +12,8 @@ use gpui::{
 
 /// Size of the first window, as in the previous client.
 const DEFAULT_SIZE: (f32, f32) = (1200., 800.);
-/// Smallest the window can be made.
-pub(crate) const MIN_SIZE: (i32, i32) = (720, 480);
+/// Leaves 452 px for the room beside the rail, room list and card edge.
+pub(crate) const MIN_SIZE: (i32, i32) = (800, 540);
 /// Moving and resizing report many changes; the file is written once
 /// things settle, as in the previous client.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -37,6 +37,24 @@ pub(crate) fn init(path: PathBuf, cx: &mut App) {
 
 pub(crate) fn min_size() -> Size<Pixels> {
     size(px(MIN_SIZE.0 as f32), px(MIN_SIZE.1 as f32))
+}
+
+/// A window manager can ignore the native minimum (for example on X11).
+/// Leave maximised, fullscreen and minimised windows to the OS.
+fn resize_target(bounds: WindowBounds) -> Option<Size<Pixels>> {
+    let WindowBounds::Windowed(bounds) = bounds else {
+        return None;
+    };
+    let current = bounds.size;
+    if current.width <= px(0.) || current.height <= px(0.) {
+        return None;
+    }
+    let minimum = min_size();
+    let target = size(
+        current.width.max(minimum.width),
+        current.height.max(minimum.height),
+    );
+    (target != current).then_some(target)
 }
 
 /// Where the main window opens: the saved bounds moved onto a display, or a
@@ -71,7 +89,16 @@ pub(crate) fn remember<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
         return;
     };
     let mut pending: Option<Task<()>> = None;
+    // Ask only once if a tiling window manager insists on smaller bounds.
+    let mut correcting = false;
     cx.observe_window_bounds(window, move |_, window, cx| {
+        let target = resize_target(window.window_bounds());
+        if let Some(size) = target
+            && !correcting
+        {
+            window.resize(size);
+        }
+        correcting = target.is_some();
         let state = current(window);
         let path = path.clone();
         let executor = cx.background_executor().clone();
@@ -135,4 +162,32 @@ fn work_areas(cx: &App) -> Vec<Rect> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_undersized_windowed_bounds_are_corrected() {
+        let small = Bounds::new(point(px(0.), px(0.)), size(px(420.), px(300.)));
+        assert_eq!(
+            resize_target(WindowBounds::Windowed(small)),
+            Some(min_size())
+        );
+        assert_eq!(resize_target(WindowBounds::Maximized(small)), None);
+        assert_eq!(resize_target(WindowBounds::Fullscreen(small)), None);
+        let windowed = |w, h| WindowBounds::Windowed(Bounds::new(small.origin, size(px(w), px(h))));
+        assert_eq!(
+            resize_target(windowed(700., 600.)),
+            Some(size(px(800.), px(600.)))
+        );
+        assert_eq!(
+            resize_target(windowed(1000., 500.)),
+            Some(size(px(1000.), px(540.)))
+        );
+        assert_eq!(resize_target(windowed(800., 540.)), None);
+        assert_eq!(resize_target(windowed(1200., 800.)), None);
+        assert_eq!(resize_target(windowed(0., 0.)), None);
+    }
 }

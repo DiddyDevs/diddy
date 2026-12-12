@@ -165,6 +165,13 @@ fn round_button(id: &'static str, glyph: Icon) -> Stateful<gpui::Div> {
         .child(icon(glyph, px(16.)))
 }
 
+fn close_button() -> Stateful<gpui::Div> {
+    round_button("viewer-close", Icon::Cross)
+        .size(px(36.))
+        .bg(hsla(0., 0., 0.12, 0.6))
+        .hover(|el| el.bg(hsla(0., 0., 0.24, 0.8)))
+}
+
 impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -361,13 +368,7 @@ impl Render for ImageViewer {
                         gpui::linear_color_stop(hsla(0., 0., 0., 0.45), 0.),
                         gpui::linear_color_stop(hsla(0., 0., 0., 0.), 1.),
                     ))
-                    .child(
-                        round_button("viewer-close", Icon::Cross)
-                            .size(px(36.))
-                            .bg(hsla(0., 0., 0.12, 0.6))
-                            .hover(|el| el.bg(hsla(0., 0., 0.24, 0.8)))
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                    )
+                    .child(close_button().on_click(cx.listener(|this, _, _, cx| this.close(cx))))
                     .child(
                         v_flex()
                             .flex_1()
@@ -536,5 +537,16 @@ impl ImageViewer {
                 .on_click(move |_, _, cx| media_cache::play_externally(&media, cx)),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn viewer_buttons_set_hover_only_once() {
+        // GPUI debug-asserts on a second hover during construction, before
+        // drawing the window or loading the media.
+        let _ = super::close_button();
+        let _ = super::control("viewer-save", super::Icon::Download, true);
     }
 }

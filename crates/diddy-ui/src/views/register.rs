@@ -2,24 +2,38 @@ use std::time::Duration;
 
 use diddy_core::{
     LoginOptions, OAuthLoginRequest, RegistrationAction, RegistrationCommand, RegistrationRequest,
-    RegistrationStep, RegistrationVerification, normalize_registration_username,
+    RegistrationStep, RegistrationVerification, UsernameAvailability,
+    normalize_registration_username,
 };
 use gpui::prelude::*;
 use gpui::{
-    Div, ElementId, Entity, EventEmitter, Focusable as _, Role, SharedString, Stateful, Task,
-    Window, div, px,
+    Div, ElementId, Entity, EventEmitter, Focusable as _, Pixels, Point, Role, SharedString,
+    Stateful, Task, Window, div, px,
 };
 
-use super::connections::OpenConnections;
+use super::login::ServerPicker;
 use super::{auth, oauth};
-use crate::components::{Button, InputEvent, TextInput, icon, v_flex};
-use crate::icons::Icon;
+use crate::components::{Button, InputEvent, TextInput, h_flex, v_flex};
+
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
 pub(super) struct BackToLogin;
 
+impl ServerPicker for RegisterView {
+    fn menu_position(&mut self) -> &mut Option<Point<Pixels>> {
+        &mut self.server_menu
+    }
+
+    fn server_input(&self) -> &Entity<TextInput> {
+        &self.homeserver
+    }
+}
+
 pub(super) struct RegisterView {
+    server_menu: Option<Point<Pixels>>,
+    availability: Option<UsernameAvailability>,
+    name_lookup: Option<Task<()>>,
     homeserver: Entity<TextInput>,
     username: Entity<TextInput>,
     password: Entity<TextInput>,
@@ -67,14 +81,14 @@ impl RegisterView {
         });
         let confirmation = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Confirm password")
+                .placeholder("Confirm Password")
                 .masked(true)
                 .bare(true)
                 .text_size(15.)
         });
         let token = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Registration token")
+                .placeholder("Registration Token")
                 .masked(true)
                 .bare(true)
                 .text_size(15.)
@@ -107,7 +121,17 @@ impl RegisterView {
         })
         .detach();
 
+        cx.subscribe(&username, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.lookup_username(cx);
+            }
+        })
+        .detach();
+
         let mut this = Self {
+            server_menu: None,
+            availability: None,
+            name_lookup: None,
             homeserver,
             username,
             password,
@@ -128,6 +152,8 @@ impl RegisterView {
     /// Asks the homeserver (after `delay`) whether accounts are made in the
     /// browser, in which case there is no form to fill in.
     fn discover(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.name_lookup = None;
+        self.availability = None;
         self.options = None;
         self.checking = true;
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
@@ -138,10 +164,42 @@ impl RegisterView {
             |this, options, cx| {
                 this.options = options;
                 this.checking = false;
+                this.lookup_username(cx);
                 cx.notify();
             },
         ));
         cx.notify();
+    }
+
+    /// Replacing the task cancels a stale result on either field changing.
+    fn lookup_username(&mut self, cx: &mut Context<Self>) {
+        self.name_lookup = None;
+        self.availability = None;
+        cx.notify();
+        if self.checking || self.browser_only().is_some() || self.step.is_some() {
+            return;
+        }
+        let server = self.homeserver.read(cx).value().trim().to_owned();
+        let Ok(name) = normalize_registration_username(self.username.read(cx).value()) else {
+            return;
+        };
+        if server.is_empty() {
+            return;
+        }
+        let core = AppState::global(cx).read(cx).core().clone();
+        self.name_lookup = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(oauth::DISCOVERY_DELAY).await;
+            let availability = core
+                .username_availability(server, name)
+                .await
+                .ok()
+                .flatten();
+            this.update(cx, |this, cx| {
+                this.availability = availability;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Set while the first step should send people to the browser.
@@ -293,10 +351,6 @@ impl RegisterView {
         let mut content = v_flex().gap_3();
         match &self.step {
             None => {
-                content = content.child(auth::field(
-                    "Homeserver",
-                    auth::input_row(cx, self.homeserver.clone(), None),
-                ));
                 content = match self.browser_only() {
                     // Asking for a username and password before we know the
                     // server wants them would be wasted typing.
@@ -316,12 +370,20 @@ impl RegisterView {
                             "Username",
                             auth::input_row(cx, self.username.clone(), None),
                         ))
+                        .children(self.availability.map(|status| {
+                            let color = if status == UsernameAvailability::Free {
+                                cx.theme().success
+                            } else {
+                                cx.theme().danger
+                            };
+                            div().text_sm().text_color(color).child(status.message())
+                        }))
                         .child(auth::field(
                             "Password",
                             auth::input_row(cx, self.password.clone(), None),
                         ))
                         .child(auth::field(
-                            "Confirm password",
+                            "Confirm Password",
                             auth::input_row(cx, self.confirmation.clone(), None),
                         )),
                 };
@@ -330,7 +392,7 @@ impl RegisterView {
                 content = content
                     .child("This server requires a registration token.")
                     .child(auth::field(
-                        "Registration token",
+                        "Registration Token",
                         auth::input_row(cx, self.token.clone(), None),
                     ));
             }
@@ -418,20 +480,20 @@ impl RegisterView {
     fn render_continue(&self, cx: &Context<Self>) -> Option<Button> {
         let button = match &self.step {
             None if self.checking || self.browser_only().is_some() => return None,
-            None => Button::new("register", "Create account")
+            None => Button::new("register", "Create Account")
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
             Some(RegistrationStep::Token) => Button::new("register-token", "Continue")
                 .on_click(cx.listener(|this, _, window, cx| this.submit_token(window, cx))),
             Some(RegistrationStep::Terms { .. }) => {
-                Button::new("register-terms", "I accept the policies").on_click(cx.listener(
-                    |this, _, window, cx| {
+                Button::new("register-terms", "I accept server Terms and Conditions").on_click(
+                    cx.listener(|this, _, window, cx| {
                         this.send(
                             RegistrationCommand::Submit(RegistrationAction::AcceptTerms),
                             window,
                             cx,
                         );
-                    },
-                ))
+                    }),
+                )
             }
             Some(RegistrationStep::Fallback { .. }) => Button::new("register-fallback", "Continue")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -449,26 +511,22 @@ impl RegisterView {
 
 impl Render for RegisterView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let connections = auth::connections_button(cx);
+        let mut content = v_flex().gap(px(20.));
+        if self.step.is_none() {
+            content = content.child(self.homeserver_field(cx));
+        }
         let theme = cx.theme();
-        let connections = Button::new("connections", "Connections")
-            .ghost()
-            .pill()
-            .before(icon(Icon::Link, px(16.)))
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(OpenConnections), cx);
-            });
-
         let server = oauth::server_label(self.homeserver.read(cx).value());
-        let mut content = v_flex().gap(px(44.));
         content = content.child(
             v_flex()
                 .gap(px(4.))
-                .child(auth::heading("Create an account"))
+                .child(auth::heading("Create an Account"))
                 .child(
                     div()
                         .text_size(px(13.))
                         .text_color(theme.muted_foreground)
-                        .child(format!("Your account lives on {server}.")),
+                        .child(server_hint(&server, self.step.is_none())),
                 ),
         );
         content = content.child(self.render_step(cx));
@@ -483,15 +541,25 @@ impl Render for RegisterView {
             );
         }
         content = content.child(
-            account_link(
-                "back-to-login",
-                "Back to login",
-                self.busy || self.waiting_for_browser,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.leave_step(true, window, cx))),
+            h_flex()
+                .justify_center()
+                .gap_1()
+                .text_sm()
+                .child("Already have an account?")
+                .child(
+                    account_link(
+                        "back-to-login",
+                        "Log in",
+                        self.busy || self.waiting_for_browser,
+                    )
+                    .text_color(theme.primary)
+                    .on_click(cx.listener(|this, _, window, cx| this.leave_step(true, window, cx))),
+                ),
         );
 
-        auth::page(cx, connections.into_any_element(), content).id("registration")
+        auth::page(cx, connections.into_any_element(), content)
+            .id("registration")
+            .children(self.render_server_menu(cx))
     }
 }
 
@@ -521,4 +589,33 @@ fn browser_link(
     account_link(id, label, disabled).when(!disabled, |el| {
         el.on_click(move |_, _, cx| cx.open_url(&url))
     })
+}
+
+fn server_hint(server: &str, editable: bool) -> String {
+    if server.is_empty() {
+        return "Pick a server above.".to_owned();
+    }
+    let mut hint = format!("Your account lives on {server}.");
+    if editable {
+        hint.push_str(" Pick another server above if you prefer.");
+    }
+    hint
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_offer_a_server_change_when_the_picker_is_present() {
+        assert_eq!(server_hint("", true), "Pick a server above.");
+        assert_eq!(
+            server_hint("example.org", true),
+            "Your account lives on example.org. Pick another server above if you prefer."
+        );
+        assert_eq!(
+            server_hint("example.org", false),
+            "Your account lives on example.org."
+        );
+    }
 }

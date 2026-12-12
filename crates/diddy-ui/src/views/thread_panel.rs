@@ -25,7 +25,7 @@ use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::message_menu;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
-use super::thread_list::drawer_header;
+use super::thread_list::{PANEL_WIDTH, drawer_header};
 use super::timeline::{self, sender};
 use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
@@ -39,7 +39,6 @@ use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{self as model, RowChange, apply_diff, is_group_start, neighbours};
 
-const PANEL_WIDTH: Pixels = px(400.);
 const OVERDRAW: Pixels = px(400.);
 const AVATAR_SIZE: Pixels = px(28.);
 /// Widest picture or file card that fits beside the avatar in the panel.

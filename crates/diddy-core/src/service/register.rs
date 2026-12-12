@@ -212,7 +212,12 @@ impl PendingRegistration {
             .await
             .context("Homeserver not found.")?;
 
-        check_username(&client, &username).await?;
+        // Some homeservers omit the endpoint. Registration is authoritative.
+        if let Some(status) = availability(&client, &username).await
+            && status != UsernameAvailability::Free
+        {
+            bail!("{}", status.message());
+        }
 
         let mut request = register::v3::Request::new();
         request.username = Some(username);
@@ -301,28 +306,64 @@ impl PendingRegistration {
     }
 }
 
-async fn check_username(client: &Client, username: &str) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsernameAvailability {
+    Free,
+    Taken,
+    Reserved,
+    Invalid,
+}
+
+impl UsernameAvailability {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Free => "This username is free.",
+            Self::Taken => "This username is already taken.",
+            Self::Reserved => "This username is reserved.",
+            Self::Invalid => "The server rejected that username.",
+        }
+    }
+
+    fn from_error(kind: &ErrorKind) -> Option<Self> {
+        match kind {
+            ErrorKind::UserInUse => Some(Self::Taken),
+            ErrorKind::Exclusive => Some(Self::Reserved),
+            ErrorKind::InvalidUsername => Some(Self::Invalid),
+            _ => None,
+        }
+    }
+}
+
+impl Core {
+    /// An advisory check. A missing endpoint or transient error must never
+    /// be advertised as an available name.
+    pub fn username_availability(
+        &self,
+        homeserver: String,
+        username: String,
+    ) -> CoreFuture<Option<UsernameAvailability>> {
+        self.run(async move {
+            let username = normalize_registration_username(&username)?;
+            let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+            let client = super::homeserver::build(builder, &homeserver).await?;
+            Ok(availability(&client, &username).await)
+        })
+    }
+}
+
+async fn availability(client: &Client, username: &str) -> Option<UsernameAvailability> {
     match client
         .send(get_username_availability::v3::Request::new(
             username.to_owned(),
         ))
         .await
     {
-        Ok(response) if !response.available => {
-            bail!("{}", registration_error(Some(&ErrorKind::UserInUse), None));
-        }
-        Err(err) => {
-            if let Some(
-                kind @ (ErrorKind::UserInUse | ErrorKind::InvalidUsername | ErrorKind::Exclusive),
-            ) = err.client_api_error_kind()
-            {
-                bail!("{}", registration_error(Some(kind), None));
-            }
-        }
-        _ => {}
+        Ok(response) if response.available => Some(UsernameAvailability::Free),
+        Ok(_) => Some(UsernameAvailability::Taken),
+        Err(err) => err
+            .client_api_error_kind()
+            .and_then(UsernameAvailability::from_error),
     }
-    // Some homeservers omit the availability check. The registration request is authoritative.
-    Ok(())
 }
 
 #[derive(Default)]
@@ -522,7 +563,8 @@ async fn browser_signup(client: &Client) -> Option<RegistrationStep> {
 
 fn registration_error(kind: Option<&ErrorKind>, submitted: Option<&AuthType>) -> &'static str {
     match (kind, submitted) {
-        (Some(ErrorKind::UserInUse | ErrorKind::Exclusive), _) => "That username is taken.",
+        (Some(ErrorKind::UserInUse), _) => UsernameAvailability::Taken.message(),
+        (Some(ErrorKind::Exclusive), _) => UsernameAvailability::Reserved.message(),
         (Some(ErrorKind::InvalidUsername), _) => "The server rejected that username.",
         (Some(ErrorKind::WeakPassword), _) => {
             "The password is too weak. Choose a stronger password."
@@ -599,10 +641,30 @@ mod tests {
     }
 
     #[test]
+    fn availability_distinguishes_reserved_names_and_unknown_failures() {
+        use UsernameAvailability as Status;
+        assert_eq!(Status::Free.message(), "This username is free.");
+        assert_eq!(
+            Status::from_error(&ErrorKind::UserInUse),
+            Some(Status::Taken)
+        );
+        assert_eq!(
+            Status::from_error(&ErrorKind::Exclusive),
+            Some(Status::Reserved)
+        );
+        assert_eq!(Status::Reserved.message(), "This username is reserved.");
+        assert_eq!(
+            Status::from_error(&ErrorKind::InvalidUsername),
+            Some(Status::Invalid)
+        );
+        assert_eq!(Status::from_error(&ErrorKind::Unrecognized), None);
+    }
+
+    #[test]
     fn maps_account_and_stage_errors() {
         assert_eq!(
             registration_error(Some(&ErrorKind::UserInUse), None),
-            "That username is taken."
+            "This username is already taken."
         );
         assert_eq!(
             registration_error(Some(&ErrorKind::WeakPassword), Some(&AuthType::Dummy)),

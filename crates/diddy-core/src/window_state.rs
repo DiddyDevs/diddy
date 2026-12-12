@@ -102,12 +102,20 @@ pub fn restore(saved: Rect, areas: &[Rect], min: (i32, i32)) -> Option<Rect> {
         .filter(|(_, shared)| *shared > 0)
         .max_by_key(|(_, shared)| *shared)
         .map_or(primary, |(area, _)| area);
-    let fitted = fit_into_area(saved, area);
-    Some(Rect {
-        width: fitted.width.max(min.0),
-        height: fitted.height.max(min.1),
-        ..fitted
-    })
+    // Clamp the origin using the final size. Enlarging a small saved
+    // window afterwards could put its right or bottom edge off screen.
+    Some(fit_into_area(
+        Rect {
+            width: saved.width.max(min.0),
+            height: saved.height.max(min.1),
+            ..saved
+        },
+        Rect {
+            width: area.width.max(min.0),
+            height: area.height.max(min.1),
+            ..area
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -218,6 +226,14 @@ mod tests {
         assert_eq!(
             restore(rect(100, -5000, 1000, 700), &[MAIN, SIDE], MIN),
             Some(rect(100, 0, 1000, 700))
+        );
+    }
+
+    #[test]
+    fn restore_keeps_an_enlarged_window_inside_the_display() {
+        assert_eq!(
+            restore(rect(1500, 780, 420, 300), &[MAIN], MIN),
+            Some(rect(1200, 600, 720, 480))
         );
     }
 

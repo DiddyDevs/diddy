@@ -174,6 +174,11 @@ pub enum CoreEvent {
         room_id: String,
         update: TimelineUpdate,
     },
+    /// The names, colours and bot badges for the open timeline.
+    RoomSenders {
+        room_id: String,
+        senders: crate::RoomSenders,
+    },
     /// Display names of the other users currently typing in an open room.
     Typing {
         room_id: String,
@@ -225,6 +230,11 @@ pub enum CoreEvent {
     /// `space_id`, removed from it or moved. Drives "Auto-Join Rooms".
     SpaceChildChanged {
         space_id: String,
+    },
+    /// Auto-join completed. Hidden options rooms do not cause a visible
+    /// room list update, but onboarding may still be offering to join.
+    OptionsRoomJoined {
+        room_id: String,
     },
     /// The threads of an open room: which are unread, and the thread list.
     /// Sent after `Core::open_room` and whenever it changes.

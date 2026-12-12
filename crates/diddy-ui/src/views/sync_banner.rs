@@ -7,7 +7,7 @@ use diddy_core::SyncState;
 use gpui::prelude::*;
 use gpui::{Action as _, App, Div, div, px};
 
-use super::OpenConnections;
+use super::connections::OpenConnectionsMenu;
 use crate::components::{h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
@@ -96,7 +96,7 @@ pub(super) fn render(sync: &SyncState, cx: &App) -> Option<Div> {
                                 .font_weight(gpui::FontWeight::NORMAL)
                                 .hover(move |el| el.bg(hover))
                                 .on_click(|_, window, cx| {
-                                    window.dispatch_action(OpenConnections.boxed_clone(), cx)
+                                    window.dispatch_action(OpenConnectionsMenu.boxed_clone(), cx)
                                 })
                                 .child(icon(Icon::Link, px(16.)))
                                 .child("Connections"),

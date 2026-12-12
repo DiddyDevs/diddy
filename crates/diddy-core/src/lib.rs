@@ -173,7 +173,7 @@ pub use service::{
     PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand, RegistrationPolicy,
     RegistrationProgress, RegistrationRequest, RegistrationStep, RegistrationVerification,
     RoomAvatar, RoutePreview, ScheduleOutcome, ScheduleRequest, SsoAuthorization, SsoLoginRequest,
-    SwitchedAccount, normalize_registration_username,
+    SwitchedAccount, UsernameAvailability, normalize_registration_username,
 };
 pub use service::{DeviceAccountAction, device_account_url};
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
