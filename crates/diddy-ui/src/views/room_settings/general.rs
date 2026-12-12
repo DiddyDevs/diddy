@@ -316,7 +316,7 @@ impl RoomSettingsDialog {
     }
 
     /// A handler for `kit::select` that runs `change` on this view.
-    fn index_handler(
+    pub(super) fn index_handler(
         cx: &mut Context<Self>,
         change: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
     ) -> impl Fn(usize, &mut Window, &mut App) + 'static {
