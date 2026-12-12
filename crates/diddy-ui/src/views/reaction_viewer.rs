@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use diddy_core::ReactionGroup;
+use diddy_core::{ReactionGroup, UserRef};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ElementId, FontWeight, Window, anchored, deferred, div, hsla, point, px,
