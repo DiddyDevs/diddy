@@ -52,13 +52,9 @@ pub fn nameplate_of(profile: Option<&UserProfile>, cx: &App) -> Option<Nameplate
 
 fn picture(mxc: &str, animate: bool, cx: &mut App) -> Option<ImageSource> {
     if animate {
-        // The whole file: a server's thumbnail of a GIF stands still.
-        media_cache::image(
-            &MediaSourceRef::Plain(mxc.to_owned()),
-            FetchFormat::File,
-            cx,
-        )
-        .map(ImageSource::from)
+        // The whole file: a server's thumbnail of a GIF stands still, and
+        // an animated PNG needs its frames split out to move.
+        media_cache::moving_image(&MediaSourceRef::Plain(mxc.to_owned()), cx)
     } else {
         images::banner(mxc, cx).map(ImageSource::from)
     }
