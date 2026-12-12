@@ -52,13 +52,13 @@ use tokio::task::JoinHandle;
 // (`JoinSessionParams::sticky_duration_ms`), which re-sends the membership at
 // half that interval to stay in the map.
 //
-// NOTE: this host sends no delayed leave (`send_delayed_sticky_event` refuses
-// until matrix-rust-sdk#6973): a plain delayed event would fire without ending
-// the sticky membership (spec 038 R13). The core then joins on a 5 minute
-// membership lifetime, which bounds a crash (R43). Both
-// `org.matrix.msc4140.delay` and `org.matrix.msc4354.sticky_duration_ms` are
-// query parameters on the same `PUT /send`; ruma's request types cannot
-// express both yet.
+// Diddy: upstream's host still refuses `send_delayed_sticky_event` (it waited
+// for matrix-rust-sdk#6973), so the core joined without a dead man's switch on
+// a 5 minute lifetime. matrix-sdk at the pinned rev has the fix: a raw send
+// made sticky with `with_sticky_duration` and then delayed with `into_delayed`
+// goes to MSC4140's `PUT .../delayed_event/{type}/{txn}` with the sticky
+// duration in the body, so the delayed leave replaces the sticky membership
+// when it fires (spec 038 R13). See `send_delayed_sticky_event`.
 
 /// An SDK error that may carry the server's standard error body.
 trait ClientApiError: std::fmt::Display {
@@ -143,6 +143,33 @@ fn delayed_command_error(error: matrix_sdk::HttpError) -> CommandError {
             CommandError::DelayedEventsNotSupported(error.to_string())
         }
         _ => command_error(error),
+    }
+}
+
+/// Diddy: whether a refused delayed sticky send means the homeserver lacks the
+/// dedicated MSC4140 endpoint or has delayed events switched off, rather than
+/// a failure worth retrying. Besides the errcodes of [`delayed_command_error`],
+/// an endpoint the server does not route at all can come back as a bare 404 or
+/// 405 with no Matrix error body.
+fn delayed_sticky_unsupported(errcode: Option<&str>, status: Option<u16>) -> bool {
+    match errcode {
+        Some(errcode) => matches!(errcode, "M_UNRECOGNIZED" | "M_FORBIDDEN"),
+        None => matches!(status, Some(404 | 405)),
+    }
+}
+
+/// [`delayed_command_error`] for the delayed sticky send, which fails with the
+/// SDK's own error rather than a bare HTTP one.
+fn delayed_sticky_command_error(error: matrix_sdk::Error) -> CommandError {
+    let api_error = error.client_api_error();
+    let errcode = api_error
+        .and_then(ruma::api::error::Error::error_kind)
+        .map(|kind| kind.errcode().to_string());
+    let status = api_error.map(|api_error| api_error.status_code.as_u16());
+    if delayed_sticky_unsupported(errcode.as_deref(), status) {
+        CommandError::DelayedEventsNotSupported(error.to_string())
+    } else {
+        command_error(error)
     }
 }
 
@@ -393,21 +420,29 @@ impl MatrixBackend for SdkMatrixBackend {
             .delay_id)
     }
 
-    /// Not yet: the SDK cannot attach a sticky duration to a delayed send
-    /// (matrix-org/matrix-rust-sdk#6973), and a plain delayed event would fire
-    /// without replacing the sticky membership. The core then joins without a
-    /// dead man's switch, on a shorter membership lifetime.
+    /// Diddy: the dead man's switch of the spec-current format. The delayed
+    /// leave is prepared like the membership itself (encrypted in an encrypted
+    /// room), made sticky for as long as the join would stay in the sticky map,
+    /// and scheduled on the homeserver; the core keeps restarting it while we
+    /// are alive. Returns the MSC4140 delay id.
     async fn send_delayed_sticky_event(
         &self,
-        _room_id: String,
-        _event_type: String,
-        _content: Value,
-        _sticky_duration_ms: u64,
-        _delay_ms: u64,
+        room_id: String,
+        event_type: String,
+        content: Value,
+        sticky_duration_ms: u64,
+        delay_ms: u64,
     ) -> Result<String, CommandError> {
-        Err(CommandError::DelayedEventsNotSupported(
-            "the SDK cannot send a delayed sticky event yet (matrix-rust-sdk#6973)".to_owned(),
-        ))
+        let room = self.room(&room_id)?;
+        let event_type = wire_event_type(event_type).to_string();
+        let response = room
+            .send_raw(&event_type, &content)
+            .with_sticky_duration(Duration::from_millis(sticky_duration_ms))
+            .into_delayed(Duration::from_millis(delay_ms))
+            .with_request_config(rtc_request_config())
+            .await
+            .map_err(delayed_sticky_command_error)?;
+        Ok(response.delay_id)
     }
 
     async fn restart_delayed_event(
@@ -1136,6 +1171,25 @@ mod tests {
 
     fn raw_event(json: &str) -> Raw<AnySyncTimelineEvent> {
         Raw::from_json_string(json.to_owned()).expect("valid json")
+    }
+
+    #[test]
+    fn a_server_without_delayed_sticky_events_is_told_apart_from_a_failure() {
+        assert!(delayed_sticky_unsupported(
+            Some("M_UNRECOGNIZED"),
+            Some(404)
+        ));
+        assert!(delayed_sticky_unsupported(Some("M_FORBIDDEN"), Some(403)));
+        assert!(delayed_sticky_unsupported(None, Some(404)));
+        assert!(delayed_sticky_unsupported(None, Some(405)));
+
+        assert!(!delayed_sticky_unsupported(
+            Some("M_LIMIT_EXCEEDED"),
+            Some(429)
+        ));
+        assert!(!delayed_sticky_unsupported(Some("M_UNKNOWN"), Some(500)));
+        assert!(!delayed_sticky_unsupported(None, Some(502)));
+        assert!(!delayed_sticky_unsupported(None, None));
     }
 
     #[test]
