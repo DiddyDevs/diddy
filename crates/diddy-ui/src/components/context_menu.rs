@@ -4,13 +4,14 @@
 //! the end, accent and red ("danger") rows, about 160 px wide. Text is
 //! folds `T300` (13 px).
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnchoredPositionMode, AnyElement, App, ClickEvent, Hsla, IntoElement, ParentElement, Pixels,
-    Point, RenderOnce, SharedString, Styled, Window, anchored, deferred, div, point, prelude::*,
-    px,
+    AnchoredPositionMode, AnyElement, App, ClickEvent, Hsla, IntoElement, Keystroke, ParentElement,
+    Pixels, Point, RenderOnce, SharedString, Styled, Subscription, Window, anchored, deferred, div,
+    point, prelude::*, px,
 };
 
 use super::{h_flex, icon, v_flex};
@@ -68,7 +69,7 @@ enum Entry {
 }
 
 /// Rendered by its owner while open; closes itself through `on_dismiss` after
-/// a click on an item or anywhere outside it.
+/// a click on an item or anywhere outside it, or on Escape.
 ///
 /// Rows are added with [`item`](Self::item) or
 /// [`item_with_icon`](Self::item_with_icon); [`accent`](Self::accent),
@@ -245,6 +246,40 @@ fn groups(is_separator: &[bool]) -> Vec<Range<usize>> {
     groups
 }
 
+/// Escape alone closes an open menu; with a modifier it is another shortcut.
+fn closes_menu(keystroke: &Keystroke) -> bool {
+    keystroke.key == "escape" && !keystroke.modifiers.modified()
+}
+
+/// Hears Escape while the menu is drawn, wherever the keyboard focus is: the
+/// menu takes no focus, so the key would otherwise only reach the view that
+/// has it. Kept as the menu's element state, so it goes with the menu.
+struct EscapeWatch {
+    /// The menu's latest `on_dismiss`.
+    dismiss: Rc<RefCell<Dismiss>>,
+    _keys: Subscription,
+}
+
+impl EscapeWatch {
+    fn new(dismiss: Dismiss, window: &Window, cx: &mut App) -> Self {
+        let dismiss = Rc::new(RefCell::new(dismiss));
+        let current = dismiss.clone();
+        let menu_window = window.window_handle();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == menu_window && closes_menu(&event.keystroke) {
+                // The Escape closes the menu and nothing else.
+                cx.stop_propagation();
+                let dismiss = current.borrow().clone();
+                dismiss(window, cx);
+            }
+        });
+        Self {
+            dismiss,
+            _keys: keys,
+        }
+    }
+}
+
 /// Text colour, hover fill and pressed fill of a row.
 fn tone_colors(tone: Tone, theme: &Theme) -> (Hsla, Hsla, Hsla) {
     match tone {
@@ -322,9 +357,13 @@ fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyEle
 }
 
 impl RenderOnce for ContextMenu {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let dismiss = self.on_dismiss.clone();
+        let watch = window.use_keyed_state("context-menu-escape", cx, |window, cx| {
+            EscapeWatch::new(dismiss.clone(), window, cx)
+        });
+        *watch.read(cx).dismiss.borrow_mut() = dismiss.clone();
         let ranges = groups(
             &self
                 .entries
@@ -403,6 +442,14 @@ mod tests {
         assert_eq!(groups(&[]), Vec::<Range<usize>>::new());
         assert_eq!(groups(&[false, false]), vec![0..2]);
         assert_eq!(groups(&[false, true, false, false]), [0..1, 2..4]);
+    }
+
+    #[test]
+    fn escape_alone_closes_the_menu() {
+        assert!(closes_menu(&Keystroke::parse("escape").unwrap()));
+        assert!(!closes_menu(&Keystroke::parse("shift-escape").unwrap()));
+        assert!(!closes_menu(&Keystroke::parse("ctrl-escape").unwrap()));
+        assert!(!closes_menu(&Keystroke::parse("enter").unwrap()));
     }
 
     #[test]

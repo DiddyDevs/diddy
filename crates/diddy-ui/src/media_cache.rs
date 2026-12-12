@@ -2,8 +2,8 @@
 //! "Save" downloads.
 //!
 //! The core caches the downloaded bytes; this keeps the `gpui::Image` per
-//! source so a render pass never asks twice, and refreshes the windows when a
-//! picture arrives. Like [`crate::images`], but keyed by media source and
+//! source so a render pass never asks twice, and redraws the views that
+//! waited for a picture when it arrives ([`crate::waiting`]). Like [`crate::images`], but keyed by media source and
 //! format instead of an avatar URI and size.
 
 use std::collections::{HashMap, HashSet};
@@ -11,12 +11,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
-use gpui::{App, AppContext as _, Global, Image, RenderImage};
+use gpui::{App, AppContext as _, EntityId, Global, Image, ImageFormat, ImageSource, RenderImage};
 use image::{Frame, RgbaImage};
 
 use crate::images::sniff_format;
 use crate::media_model::{blurhash_rgba, playback_file_name, safe_file_name};
 use crate::state::AppState;
+use crate::waiting::{self, Waiting};
 
 /// Decoded pictures kept at once; older ones are reloaded from the core's
 /// byte cache on demand.
@@ -44,9 +45,37 @@ pub enum PlayState {
     Failed(String),
 }
 
+/// A picture that may move: what GPUI decodes itself, or the frames of an
+/// animated PNG, which it would show still.
+enum Moving {
+    Loading,
+    Ready(ImageSource),
+    /// Not retried this session.
+    Failed,
+}
+
+/// What the background decoding of a moving picture found.
+enum Decoded {
+    Frames(Vec<Frame>),
+    Bytes(ImageFormat, Vec<u8>),
+    Unknown,
+}
+
+/// How much of a picture is kept: all of it (the image viewer, frames) or
+/// no more than an inline preview shows ([`crate::preview_shrink`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Fit {
+    Whole,
+    Preview,
+}
+
 #[derive(Default)]
 struct MediaUi {
-    images: HashMap<(MediaSourceRef, FetchFormat), Entry>,
+    images: HashMap<(MediaSourceRef, FetchFormat, Fit), Entry>,
+    images_waiting: Waiting<(MediaSourceRef, FetchFormat, Fit)>,
+    /// Few and small (nameplates), so kept for the session.
+    moving: HashMap<MediaSourceRef, Moving>,
+    moving_waiting: Waiting<MediaSourceRef>,
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
     saves: HashMap<MediaSourceRef, SaveState>,
     plays: HashMap<MediaSourceRef, PlayState>,
@@ -57,14 +86,49 @@ struct MediaUi {
 impl Global for MediaUi {}
 
 /// The decoded picture, or `None` while it loads or if it failed.
-pub fn image(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Option<Arc<Image>> {
-    let key = (source.clone(), format);
+///
+/// `view` is the view drawing it (`window.current_view()`, or
+/// `cx.entity_id()` in a view's own render), redrawn once it arrives; `None`
+/// redraws every window.
+pub fn image(
+    source: &MediaSourceRef,
+    format: FetchFormat,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
+    load(source, format, Fit::Whole, view, cx)
+}
+
+/// [`image`] for a picture shown inline in the timeline: a big still one is
+/// scaled down to what the timeline can show before GPUI decodes it.
+pub fn preview(
+    source: &MediaSourceRef,
+    format: FetchFormat,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
+    load(source, format, Fit::Preview, view, cx)
+}
+
+fn load(
+    source: &MediaSourceRef,
+    format: FetchFormat,
+    fit: Fit,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
+    let key = (source.clone(), format, fit);
     let ui = cx.default_global::<MediaUi>();
     match ui.images.get(&key) {
         Some(Entry::Ready(image)) => return Some(image.clone()),
-        Some(Entry::Loading | Entry::Failed) => return None,
+        Some(Entry::Failed) => return None,
+        Some(Entry::Loading) => {
+            ui.images_waiting.wait(key, view);
+            return None;
+        }
         None => {}
     }
+    ui.images_waiting.wait(key.clone(), view);
     let evicted: Vec<_> = if ui.images.len() >= MAX_IMAGES {
         ui.images
             .extract_if(|_, entry| matches!(entry, Entry::Ready(_)))
@@ -87,7 +151,23 @@ pub fn image(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Opti
     cx.spawn(async move |cx| {
         let entry = match request.await {
             Ok(bytes) => match sniff_format(&bytes) {
-                Some(format) => Entry::Ready(Arc::new(Image::from_bytes(format, bytes.to_vec()))),
+                Some(format) => {
+                    let (format, bytes) = match fit {
+                        Fit::Whole => (format, bytes.to_vec()),
+                        Fit::Preview => {
+                            cx.background_spawn(async move {
+                                crate::preview_shrink::shrink(
+                                    format,
+                                    &bytes,
+                                    crate::preview_shrink::PREVIEW_MAX_SIDE,
+                                )
+                                .unwrap_or_else(|| (format, bytes.to_vec()))
+                            })
+                            .await
+                        }
+                    };
+                    Entry::Ready(Arc::new(Image::from_bytes(format, bytes)))
+                }
                 None => Entry::Failed,
             },
             Err(err) => {
@@ -96,22 +176,94 @@ pub fn image(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> Opti
             }
         };
         cx.update(|cx| {
-            cx.default_global::<MediaUi>().images.insert(key, entry);
-            cx.refresh_windows();
+            let ui = cx.default_global::<MediaUi>();
+            let redraw = ui.images_waiting.arrived(&key);
+            ui.images.insert(key, entry);
+            waiting::redraw(redraw, cx);
         });
     })
     .detach();
     None
 }
 
+/// The whole file of a picture that may move, or `None` while it loads or
+/// if it failed. GIF and WebP play as GPUI decodes them; an animated PNG is
+/// split into its frames here (`crate::apng`) so it plays too. `view` as
+/// for [`image`].
+pub fn moving_image(
+    source: &MediaSourceRef,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<ImageSource> {
+    let ui = cx.default_global::<MediaUi>();
+    match ui.moving.get(source) {
+        Some(Moving::Ready(image)) => return Some(image.clone()),
+        Some(Moving::Failed) => return None,
+        Some(Moving::Loading) => {
+            ui.moving_waiting.wait(source.clone(), view);
+            return None;
+        }
+        None => {}
+    }
+    ui.moving.insert(source.clone(), Moving::Loading);
+    ui.moving_waiting.wait(source.clone(), view);
+
+    let request = AppState::global(cx)
+        .read(cx)
+        .core()
+        .fetch_media_source(source.clone(), FetchFormat::File);
+    let source = source.clone();
+    cx.spawn(async move |cx| {
+        let decoded = match request.await {
+            Ok(bytes) => {
+                cx.background_spawn(async move { decode_moving(&bytes) })
+                    .await
+            }
+            Err(err) => {
+                tracing::debug!("loading {} failed: {err:#}", source.uri());
+                Decoded::Unknown
+            }
+        };
+        let entry = match decoded {
+            Decoded::Frames(frames) => {
+                Moving::Ready(ImageSource::Render(Arc::new(RenderImage::new(frames))))
+            }
+            Decoded::Bytes(format, bytes) => Moving::Ready(ImageSource::Image(Arc::new(
+                Image::from_bytes(format, bytes),
+            ))),
+            Decoded::Unknown => Moving::Failed,
+        };
+        cx.update(|cx| {
+            let ui = cx.default_global::<MediaUi>();
+            let redraw = ui.moving_waiting.arrived(&source);
+            ui.moving.insert(source, entry);
+            waiting::redraw(redraw, cx);
+        });
+    })
+    .detach();
+    None
+}
+
+fn decode_moving(bytes: &[u8]) -> Decoded {
+    match sniff_format(bytes) {
+        Some(ImageFormat::Png) => match crate::apng::frames(bytes, crate::apng::MAX_FRAME_BYTES) {
+            Some(frames) => Decoded::Frames(frames),
+            None => Decoded::Bytes(ImageFormat::Png, bytes.to_vec()),
+        },
+        Some(format) => Decoded::Bytes(format, bytes.to_vec()),
+        None => Decoded::Unknown,
+    }
+}
+
 /// Whether loading the picture failed for good, e.g. because it is an SVG.
 pub fn failed(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> bool {
-    matches!(
-        cx.default_global::<MediaUi>()
-            .images
-            .get(&(source.clone(), format)),
-        Some(Entry::Failed)
-    )
+    let images = &cx.default_global::<MediaUi>().images;
+    [Fit::Whole, Fit::Preview].into_iter().any(|fit| {
+        matches!(
+            images.get(&(source.clone(), format, fit)),
+            Some(Entry::Failed)
+        )
+    })
 }
 
 /// A blurred stand-in for a picture, decoded once per hash and box size.

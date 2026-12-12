@@ -8,11 +8,24 @@
 //! Diddy sends: the unstable `org.matrix.msc3381.poll.*` types with the text
 //! in `org.matrix.msc1767.text`, like Element and the previous client, so
 //! every client reads them.
+//!
+//! Polls sent as the stable `m.poll.start` (Matrix 1.10+, as newer Element
+//! sends them) are not read by the SDK: the timeline lets them through and
+//! reads the poll itself ([`stable_start`]), counts its votes from the room
+//! ([`PollContent::recount`]) and answers them with the stable
+//! `m.poll.response` and `m.poll.end`.
+//!
+//! The SDK takes an end event from anyone. MSC3381 only honours one from the
+//! poll's sender or from someone who may redact others ([`effective_end`]);
+//! where the SDK took another, the timeline counts the poll again from its
+//! votes ([`PollContent::recount`]).
 
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context as _, Result};
 use matrix_sdk::ruma::events::AnyMessageLikeEventContent;
+use matrix_sdk::ruma::events::poll::end::PollEndEventContent;
+use matrix_sdk::ruma::events::poll::response::PollResponseEventContent;
 use matrix_sdk::ruma::events::poll::start::PollKind;
 use matrix_sdk::ruma::events::poll::unstable_end::UnstablePollEndEventContent;
 use matrix_sdk::ruma::events::poll::unstable_response::UnstablePollResponseEventContent;
@@ -211,6 +224,172 @@ pub fn end_text(poll: &PollContent, tally: &PollTally) -> String {
     )
 }
 
+/// An end event of a poll, as read from the room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollEnd {
+    pub sender: String,
+    pub timestamp_ms: u64,
+}
+
+/// A vote (a poll response event), as read from the room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollVote {
+    pub sender: String,
+    pub timestamp_ms: u64,
+    pub answers: Vec<String>,
+}
+
+/// An event that relates to a poll.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PollRelation {
+    End(PollEnd),
+    Vote(PollVote),
+}
+
+const UNSTABLE_END: &str = "org.matrix.msc3381.poll.end";
+const UNSTABLE_RESPONSE: &str = "org.matrix.msc3381.poll.response";
+/// The stable event types (Matrix 1.10+).
+pub const STABLE_START: &str = "m.poll.start";
+const STABLE_END: &str = "m.poll.end";
+const STABLE_RESPONSE: &str = "m.poll.response";
+
+/// Reads a poll end or vote from an event's JSON, in its unstable or stable
+/// form; anything else is `None`.
+pub fn poll_relation(event: &serde_json::Value) -> Option<PollRelation> {
+    let sender = event.get("sender")?.as_str()?.to_owned();
+    let timestamp_ms = event.get("origin_server_ts")?.as_u64()?;
+    let content = event.get("content")?;
+    let answers = match event.get("type")?.as_str()? {
+        UNSTABLE_END | STABLE_END => {
+            return Some(PollRelation::End(PollEnd {
+                sender,
+                timestamp_ms,
+            }));
+        }
+        UNSTABLE_RESPONSE => content.get(UNSTABLE_RESPONSE)?.get("answers")?,
+        STABLE_RESPONSE => content.get("m.selections")?,
+        _ => return None,
+    };
+    let answers = answers
+        .as_array()?
+        .iter()
+        .map(|a| a.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    Some(PollRelation::Vote(PollVote {
+        sender,
+        timestamp_ms,
+        answers,
+    }))
+}
+
+/// The poll a stable `m.poll.response` or `m.poll.end` event refers to.
+pub fn stable_relation_target(event: &serde_json::Value) -> Option<String> {
+    match event.get("type")?.as_str()? {
+        STABLE_END | STABLE_RESPONSE => {}
+        _ => return None,
+    }
+    let relates_to = event.get("content")?.get("m.relates_to")?;
+    if relates_to.get("rel_type")?.as_str()? != "m.reference" {
+        return None;
+    }
+    Some(relates_to.get("event_id")?.as_str()?.to_owned())
+}
+
+/// The poll of a stable `m.poll.start` event's content, without votes;
+/// `None` for an edit or content that is not a valid poll.
+pub fn stable_start(content: &serde_json::Value) -> Option<PollContent> {
+    use matrix_sdk::ruma::events::poll::start::PollStartEventContent;
+    use matrix_sdk::ruma::events::room::message::Relation;
+    let start: PollStartEventContent = serde_json::from_value(content.clone()).ok()?;
+    if matches!(start.relates_to, Some(Relation::Replacement(_))) {
+        return None;
+    }
+    let poll = start.poll;
+    let answers: Vec<PollAnswer> = poll
+        .answers
+        .iter()
+        .map(|answer| PollAnswer {
+            text: answer.text.find_plain().unwrap_or(&answer.id).to_owned(),
+            id: answer.id.clone(),
+            voters: Vec::new(),
+        })
+        .collect();
+    let max_selections = u64::from(poll.max_selections) as usize;
+    Some(PollContent {
+        question: poll.question.text.find_plain()?.to_owned(),
+        max_selections: max_selections.clamp(1, answers.len().max(1)),
+        answers,
+        disclosed: poll.kind == PollKind::Disclosed,
+        ended: false,
+    })
+}
+
+/// Whether `sender` may end a poll that `poll_sender` started: MSC3381 only
+/// honours an end from the poll's sender or from someone who may redact
+/// other people's events.
+pub fn may_end(sender: &str, poll_sender: &str, may_redact_others: bool) -> bool {
+    sender == poll_sender || may_redact_others
+}
+
+/// When the poll ended: the earliest end event from someone allowed to end
+/// it, `None` while it is open. Other end events are ignored.
+pub fn effective_end(
+    poll_sender: &str,
+    ends: &[PollEnd],
+    may_redact_others: impl Fn(&str) -> bool,
+) -> Option<u64> {
+    ends.iter()
+        .filter(|end| may_end(&end.sender, poll_sender, may_redact_others(&end.sender)))
+        .map(|end| end.timestamp_ms)
+        .min()
+}
+
+impl PollContent {
+    /// The poll counted again from its votes, ending at `end`, after
+    /// MSC3381's rules as the SDK applies them: a person's latest vote up to
+    /// the end counts; one naming an unknown answer counts for nothing; only
+    /// the first `max_selections` answers of a vote count.
+    pub fn recount(&self, votes: &[PollVote], end: Option<u64>) -> PollContent {
+        let mut latest: HashMap<&str, &PollVote> = HashMap::new();
+        for vote in votes {
+            if end.is_some_and(|end| vote.timestamp_ms > end) {
+                continue;
+            }
+            match latest.get(vote.sender.as_str()) {
+                Some(kept) if kept.timestamp_ms >= vote.timestamp_ms => {}
+                _ => {
+                    latest.insert(&vote.sender, vote);
+                }
+            }
+        }
+        let known: HashSet<&str> = self.answers.iter().map(|a| a.id.as_str()).collect();
+        let mut voters: HashMap<&str, Vec<String>> = HashMap::new();
+        for (sender, vote) in latest {
+            if vote.answers.iter().any(|a| !known.contains(a.as_str())) {
+                continue;
+            }
+            for answer in vote.answers.iter().take(self.max_selections) {
+                let list = voters.entry(answer.as_str()).or_default();
+                if !list.iter().any(|v| v == sender) {
+                    list.push(sender.to_owned());
+                }
+            }
+        }
+        PollContent {
+            answers: self
+                .answers
+                .iter()
+                .map(|a| PollAnswer {
+                    voters: voters.remove(a.id.as_str()).unwrap_or_default(),
+                    ..a.clone()
+                })
+                .collect(),
+            ended: end.is_some(),
+            ..self.clone()
+        }
+    }
+}
+
 /// A poll ready to send.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PollDraft {
@@ -310,41 +489,80 @@ impl Core {
         })
     }
 
-    /// Votes for `answers` in a poll; an empty list withdraws the vote.
+    /// Votes for `answers` in a poll; an empty list withdraws the vote. A
+    /// poll in a thread is voted on through the open thread's timeline.
     pub fn vote_poll(
         &self,
         room_id: String,
+        thread_root: Option<String>,
         poll_event_id: String,
         answers: Vec<String>,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let (timeline, _) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
-            let content =
-                UnstablePollResponseEventContent::new(answers, EventId::parse(&poll_event_id)?);
-            timeline
-                .send(AnyMessageLikeEventContent::UnstablePollResponse(content))
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
+            let event_id = EventId::parse(&poll_event_id)?;
+            // A stable poll is answered with the stable type.
+            let stable = timeline
+                .item_by_event_id(&event_id)
+                .await
+                .is_some_and(|item| crate::timeline::stable_poll_start(&item).is_some());
+            let content = if stable {
+                AnyMessageLikeEventContent::PollResponse(PollResponseEventContent::new(
+                    answers.into(),
+                    event_id,
+                ))
+            } else {
+                AnyMessageLikeEventContent::UnstablePollResponse(
+                    UnstablePollResponseEventContent::new(answers, event_id),
+                )
+            };
+            timeline.send(content).await?;
             Ok(())
         })
     }
 
-    /// Ends a poll, naming the top answers for clients without polls.
-    pub fn end_poll(&self, room_id: String, poll_event_id: String) -> CoreFuture<()> {
+    /// Ends a poll, naming the top answers for clients without polls. A poll
+    /// in a thread is ended through the open thread's timeline.
+    pub fn end_poll(
+        &self,
+        room_id: String,
+        thread_root: Option<String>,
+        poll_event_id: String,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let (timeline, room) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
+                .await?;
             let event_id = EventId::parse(&poll_event_id)?;
             let item = timeline
                 .item_by_event_id(&event_id)
                 .await
                 .context("The poll is no longer loaded.")?;
+            if let Some(start) = crate::timeline::stable_poll_start(&item) {
+                let votes = crate::timeline::poll_relations(timeline.room(), &event_id)
+                    .await
+                    .map(|(_, votes)| votes)
+                    .unwrap_or_default();
+                let poll = start.recount(&votes, None);
+                let text = end_text(&poll, &poll.tally(None));
+                timeline
+                    .send(AnyMessageLikeEventContent::PollEnd(
+                        PollEndEventContent::with_plain_text(text, event_id),
+                    ))
+                    .await
+                    .context("Could not end the poll.")?;
+                return Ok(());
+            }
             let poll = item
                 .content()
                 .as_poll()
                 .context("This message is not a poll.")?;
             let poll = PollContent::from_result(poll.results());
-            let text = end_text(&poll, &poll.tally(Some(room.own_user_id().as_str())));
+            let text = end_text(&poll, &poll.tally(None));
             timeline
                 .send(AnyMessageLikeEventContent::UnstablePollEnd(
                     UnstablePollEndEventContent::new(text, event_id),
@@ -477,6 +695,208 @@ mod tests {
         );
         let many: Vec<String> = (0..21).map(|i| i.to_string()).collect();
         assert_eq!(check_draft("Q", &many, true, 1), Err("At most 20 answers."));
+    }
+
+    fn end(sender: &str, timestamp_ms: u64) -> PollEnd {
+        PollEnd {
+            sender: sender.into(),
+            timestamp_ms,
+        }
+    }
+
+    fn vote(sender: &str, timestamp_ms: u64, answers: &[&str]) -> PollVote {
+        PollVote {
+            sender: sender.into(),
+            timestamp_ms,
+            answers: answers.iter().map(|a| (*a).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn only_the_sender_or_a_moderator_ends_a_poll() {
+        assert!(may_end("@ann:x", "@ann:x", false));
+        assert!(may_end("@mod:x", "@ann:x", true));
+        assert!(!may_end("@bob:x", "@ann:x", false));
+
+        let moderators = |user: &str| user == "@mod:x";
+        let ends = [end("@bob:x", 10), end("@mod:x", 30), end("@ann:x", 20)];
+        assert_eq!(effective_end("@ann:x", &ends, moderators), Some(20));
+        assert_eq!(effective_end("@ann:x", &ends[..1], moderators), None);
+        assert_eq!(effective_end("@ann:x", &[], moderators), None);
+    }
+
+    #[test]
+    fn recounts_take_each_persons_latest_vote_up_to_the_end() {
+        let open = poll(&[&["@stale:x"], &[]]);
+        let votes = [
+            vote("@a:x", 1, &["a0"]),
+            vote("@a:x", 5, &["a1"]),
+            vote("@b:x", 2, &["a0"]),
+            vote("@b:x", 9, &["a1"]),
+            vote("@c:x", 3, &["a0", "nope"]),
+            vote("@d:x", 4, &[]),
+        ];
+        let ended = open.recount(&votes, Some(6));
+        assert!(ended.ended);
+        assert_eq!(ended.answers[0].voters, vec!["@b:x".to_owned()]);
+        assert_eq!(ended.answers[1].voters, vec!["@a:x".to_owned()]);
+        let still_open = open.recount(&votes, None);
+        assert!(!still_open.ended);
+        assert!(still_open.answers[0].voters.is_empty());
+        let mut later = still_open.answers[1].voters.clone();
+        later.sort();
+        assert_eq!(later, vec!["@a:x".to_owned(), "@b:x".to_owned()]);
+    }
+
+    #[test]
+    fn recounts_keep_only_the_allowed_number_of_answers() {
+        let mut multi = poll(&[&[], &[], &[]]);
+        multi.max_selections = 2;
+        let counted = multi.recount(&[vote("@a:x", 1, &["a2", "a0", "a1"])], None);
+        let counts: Vec<usize> = counted.answers.iter().map(|a| a.voters.len()).collect();
+        assert_eq!(counts, vec![1, 0, 1]);
+    }
+
+    #[test]
+    fn ends_and_votes_are_read_from_event_json() {
+        let end_event = serde_json::json!({
+            "type": "org.matrix.msc3381.poll.end",
+            "sender": "@ann:x",
+            "origin_server_ts": 42,
+            "content": {"m.relates_to": {"rel_type": "m.reference", "event_id": "$p"}},
+        });
+        assert_eq!(
+            poll_relation(&end_event),
+            Some(PollRelation::End(end("@ann:x", 42)))
+        );
+        let vote_event = serde_json::json!({
+            "type": "org.matrix.msc3381.poll.response",
+            "sender": "@bob:x",
+            "origin_server_ts": 43,
+            "content": {"org.matrix.msc3381.poll.response": {"answers": ["a1"]}},
+        });
+        assert_eq!(
+            poll_relation(&vote_event),
+            Some(PollRelation::Vote(vote("@bob:x", 43, &["a1"])))
+        );
+        let reaction = serde_json::json!({
+            "type": "m.reaction",
+            "sender": "@bob:x",
+            "origin_server_ts": 44,
+        });
+        assert_eq!(poll_relation(&reaction), None);
+    }
+
+    #[test]
+    fn stable_ends_and_votes_are_read_and_point_at_their_poll() {
+        let vote_event = serde_json::json!({
+            "type": "m.poll.response",
+            "sender": "@bob:x",
+            "origin_server_ts": 43,
+            "content": {
+                "m.selections": ["a0", "a1"],
+                "m.relates_to": {"rel_type": "m.reference", "event_id": "$p"},
+            },
+        });
+        assert_eq!(
+            poll_relation(&vote_event),
+            Some(PollRelation::Vote(vote("@bob:x", 43, &["a0", "a1"])))
+        );
+        assert_eq!(stable_relation_target(&vote_event).as_deref(), Some("$p"));
+        let end_event = serde_json::json!({
+            "type": "m.poll.end",
+            "sender": "@ann:x",
+            "origin_server_ts": 44,
+            "content": {
+                "m.text": [{"body": "The poll has ended."}],
+                "m.relates_to": {"rel_type": "m.reference", "event_id": "$p"},
+            },
+        });
+        assert_eq!(
+            poll_relation(&end_event),
+            Some(PollRelation::End(end("@ann:x", 44)))
+        );
+        assert_eq!(stable_relation_target(&end_event).as_deref(), Some("$p"));
+        // Only the stable types point at a poll this way, and only by reference.
+        let unstable = serde_json::json!({
+            "type": "org.matrix.msc3381.poll.end",
+            "content": {"m.relates_to": {"rel_type": "m.reference", "event_id": "$p"}},
+        });
+        assert_eq!(stable_relation_target(&unstable), None);
+        let mut threaded = vote_event.clone();
+        threaded["content"]["m.relates_to"]["rel_type"] = "m.thread".into();
+        assert_eq!(stable_relation_target(&threaded), None);
+    }
+
+    #[test]
+    fn stable_starts_read_the_question_answers_and_kind() {
+        let content = serde_json::json!({
+            "m.text": [{"body": "Lunch?\n1. Pizza\n2. Pasta"}],
+            "m.poll": {
+                "kind": "m.disclosed",
+                "max_selections": 5,
+                "question": {"m.text": [{"body": "Lunch?"}]},
+                "answers": [
+                    {"m.id": "p", "m.text": [{"mimetype": "text/html", "body": "<b>Pizza</b>"}, {"body": "Pizza"}]},
+                    {"m.id": "q", "m.text": [{"body": "Pasta"}]},
+                ],
+            },
+        });
+        let poll = stable_start(&content).unwrap();
+        assert_eq!(poll.question, "Lunch?");
+        let answers: Vec<(&str, &str)> = poll
+            .answers
+            .iter()
+            .map(|a| (a.id.as_str(), a.text.as_str()))
+            .collect();
+        assert_eq!(answers, vec![("p", "Pizza"), ("q", "Pasta")]);
+        // More selections than answers are clamped.
+        assert_eq!(poll.max_selections, 2);
+        assert!(poll.disclosed);
+        assert!(!poll.ended);
+        assert!(poll.answers.iter().all(|a| a.voters.is_empty()));
+
+        // Without a kind the poll is undisclosed; one selection by default.
+        let mut plain = content.clone();
+        plain["m.poll"].as_object_mut().unwrap().remove("kind");
+        plain["m.poll"]
+            .as_object_mut()
+            .unwrap()
+            .remove("max_selections");
+        let plain = stable_start(&plain).unwrap();
+        assert!(!plain.disclosed);
+        assert_eq!(plain.max_selections, 1);
+
+        // An edit is no new poll, and broken content is none.
+        let mut edit = content.clone();
+        edit["m.relates_to"] = serde_json::json!({"rel_type": "m.replace", "event_id": "$p"});
+        edit["m.new_content"] = content.clone();
+        assert_eq!(stable_start(&edit), None);
+        assert_eq!(stable_start(&serde_json::json!({"m.text": []})), None);
+    }
+
+    #[test]
+    fn stable_polls_count_their_votes_like_unstable_ones() {
+        let content = serde_json::json!({
+            "m.text": [{"body": "Lunch?"}],
+            "m.poll": {
+                "question": {"m.text": [{"body": "Lunch?"}]},
+                "answers": [
+                    {"m.id": "p", "m.text": [{"body": "Pizza"}]},
+                    {"m.id": "q", "m.text": [{"body": "Pasta"}]},
+                ],
+            },
+        });
+        let poll = stable_start(&content).unwrap();
+        let votes = [
+            vote("@a:x", 1, &["p"]),
+            vote("@a:x", 2, &["q"]),
+            vote("@b:x", 3, &["q"]),
+            vote("@c:x", 9, &["p"]),
+        ];
+        let counted = poll.recount(&votes, Some(5));
+        assert!(counted.ended);
+        assert_eq!(counted.tally(None).counts, vec![0, 2]);
     }
 
     #[test]

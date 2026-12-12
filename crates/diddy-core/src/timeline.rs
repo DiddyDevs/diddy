@@ -13,17 +13,20 @@ use crate::message_actions::{self, MessageRelations};
 use crate::state_text;
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
+use matrix_sdk::ruma::events::relation::RelationType;
+use matrix_sdk::ruma::events::room::member::RoomMemberEventContent;
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType, Relation};
 use matrix_sdk::ruma::events::{
     AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, StateEventType,
     SyncStateEvent,
 };
-use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk::store::StateStoreExt as _;
 use matrix_sdk_base::crypto::types::events::UtdCause;
-use matrix_sdk_ui::eyeball_im::VectorDiff;
+use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
-    MsgLikeKind, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
+    MsgLikeKind, PollState, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
     VirtualTimelineItem,
 };
 
@@ -285,6 +288,37 @@ pub(crate) struct NameCache {
     /// timeline is rebuilt and loses it.
     wanted_replies: Vec<OwnedEventId>,
     requested_replies: HashSet<OwnedEventId>,
+    /// Ended polls, checked against MSC3381's rule on who may end them, which
+    /// the SDK does not apply: the end the SDK took, and the poll counted
+    /// again where that end does not count.
+    polls: HashMap<OwnedEventId, (u64, Option<crate::polls::PollContent>)>,
+    /// Stable `m.poll.start` polls, which the SDK does not read: who sent
+    /// each, the poll without votes, and the poll counted from its votes and
+    /// ends in the room.
+    stable_polls: HashMap<
+        OwnedEventId,
+        (
+            OwnedUserId,
+            crate::polls::PollContent,
+            crate::polls::PollContent,
+        ),
+    >,
+    /// Stable polls whose count changed since the last batch of diffs; their
+    /// items are drawn again by [`Self::refresh_stable_polls`].
+    changed_polls: Vec<OwnedEventId>,
+}
+
+/// The users of `wanted` whose name is not cached yet, each once, in order.
+fn missing_users(
+    cached: &HashMap<OwnedUserId, String>,
+    wanted: &[OwnedUserId],
+) -> Vec<OwnedUserId> {
+    let mut seen = HashSet::new();
+    wanted
+        .iter()
+        .filter(|user_id| !cached.contains_key(*user_id) && seen.insert(*user_id))
+        .cloned()
+        .collect()
 }
 
 impl NameCache {
@@ -296,6 +330,9 @@ impl NameCache {
             avatars: HashMap::new(),
             wanted_replies: Vec::new(),
             requested_replies: HashSet::new(),
+            polls: HashMap::new(),
+            stable_polls: HashMap::new(),
+            changed_polls: Vec::new(),
         }
     }
 
@@ -325,9 +362,73 @@ impl NameCache {
         name
     }
 
+    /// Looks up the names and avatars of `wanted` that are not cached yet with
+    /// two store reads for all of them. [`Self::resolve`] takes five per user
+    /// (member event, profile, power levels, display-name ambiguity, ignored
+    /// users), one user after the other, and a room's first snapshot waited
+    /// for all of them. Users the store has no member event for get the
+    /// fallback name, as from [`Self::resolve`]; on a store error nothing is
+    /// cached and [`Self::resolve`] looks each up as before.
+    async fn prefetch(&mut self, wanted: &[OwnedUserId]) {
+        let missing = missing_users(&self.names, wanted);
+        if missing.len() < 2 {
+            return;
+        }
+        let client = self.room.client();
+        let store = client.state_store();
+        let room_id = self.room.room_id();
+        let (events, profiles) = futures_util::future::join(
+            store.get_state_events_for_keys_static::<RoomMemberEventContent, _, _>(
+                room_id, &missing,
+            ),
+            store.get_profiles(room_id, &missing),
+        )
+        .await;
+        let (Ok(events), Ok(profiles)) = (events, profiles) else {
+            return;
+        };
+        for raw in events {
+            let Ok(event) = raw.deserialize() else {
+                continue;
+            };
+            let user_id = event.user_id();
+            // As `RoomMember`: the member's own latest profile where the
+            // store has one, else the member event.
+            let (name, avatar) = match profiles.get(user_id) {
+                Some(profile) => (
+                    profile.content.displayname.clone(),
+                    profile.content.avatar_url.as_ref().map(ToString::to_string),
+                ),
+                None => (
+                    event.displayname_value().map(str::to_owned),
+                    event.avatar_url().map(ToString::to_string),
+                ),
+            };
+            if let Some(avatar) = avatar {
+                self.avatars.insert(user_id.to_owned(), avatar);
+            }
+            let name = name.unwrap_or_else(|| fallback_name(user_id.as_str()));
+            self.names.insert(user_id.to_owned(), name);
+        }
+        for user_id in missing {
+            let name = fallback_name(user_id.as_str());
+            self.names.entry(user_id).or_insert(name);
+        }
+    }
+
     /// Looks up the names that items need but the SDK did not provide: receipt
     /// users and senders whose profile is not loaded yet.
     async fn warm_up<'a>(&mut self, items: impl IntoIterator<Item = &'a Arc<SdkItem>>) {
+        let items: Vec<&Arc<SdkItem>> = items.into_iter().collect();
+        let mut wanted = Vec::new();
+        for event in items.iter().filter_map(|item| item.as_event()) {
+            if !matches!(event.sender_profile(), TimelineDetails::Ready(_)) {
+                wanted.push(event.sender().to_owned());
+            }
+            wanted.extend(event.read_receipts().keys().cloned());
+            wanted.extend(message_actions::related_users(event));
+        }
+        self.prefetch(&wanted).await;
         for item in items {
             if let Some(event) = item.as_event() {
                 if !matches!(event.sender_profile(), TimelineDetails::Ready(_)) {
@@ -339,6 +440,22 @@ impl NameCache {
                 for user_id in message_actions::related_users(event) {
                     self.resolve(&user_id).await;
                 }
+                if let (Some(event_id), Some(poll)) = (event.event_id(), poll_state(event)) {
+                    self.check_poll(event_id, event.sender(), poll).await;
+                }
+                if let (Some(event_id), Some(poll)) = (event.event_id(), stable_poll_start(event)) {
+                    if !self.stable_polls.contains_key(event_id) {
+                        let counted = self
+                            .count_stable_poll(event_id, event.sender(), poll.clone())
+                            .await;
+                        self.stable_polls.insert(
+                            event_id.to_owned(),
+                            (event.sender().to_owned(), poll, counted),
+                        );
+                    }
+                } else if let Some(poll_id) = stable_poll_relation_target(event) {
+                    self.recount_stable_poll(&poll_id).await;
+                }
                 if let Some(event_id) = event.event_id() {
                     if !message_actions::needs_reply_details(event) {
                         self.requested_replies.remove(event_id);
@@ -348,6 +465,111 @@ impl NameCache {
                 }
             }
         }
+    }
+
+    /// Checks an ended poll's end against the room: only the earliest end
+    /// from the poll's sender or from someone who may redact others counts.
+    /// Without the end the SDK took among the poll's relations (not loaded),
+    /// the SDK's view stands and is checked again on the next update.
+    async fn check_poll(&mut self, poll_id: &EventId, poll_sender: &UserId, poll: &PollState) {
+        let results = poll.results();
+        let Some(sdk_end) = results.end_time.map(|ts| u64::from(ts.0)) else {
+            self.polls.remove(poll_id);
+            return;
+        };
+        if matches!(self.polls.get(poll_id), Some((end, None)) if *end == sdk_end) {
+            return;
+        }
+        let Some((ends, votes)) = self.poll_relations(poll_id).await else {
+            return;
+        };
+        if !ends.iter().any(|end| end.timestamp_ms == sdk_end) {
+            self.polls.remove(poll_id);
+            return;
+        }
+        let levels = self.room.power_levels().await.ok();
+        let may_redact_others = |user: &str| {
+            let (Some(levels), Ok(user)) = (&levels, UserId::parse(user)) else {
+                return false;
+            };
+            levels.user_can_redact_event_of_other(&user)
+        };
+        let end = crate::polls::effective_end(poll_sender.as_str(), &ends, may_redact_others);
+        let recounted = (end != Some(sdk_end))
+            .then(|| crate::polls::PollContent::from_result(results).recount(&votes, end));
+        self.polls.insert(poll_id.to_owned(), (sdk_end, recounted));
+    }
+
+    /// The end events and votes of a poll that the event cache holds.
+    async fn poll_relations(
+        &self,
+        poll_id: &EventId,
+    ) -> Option<(Vec<crate::polls::PollEnd>, Vec<crate::polls::PollVote>)> {
+        poll_relations(&self.room, poll_id).await
+    }
+
+    /// A stable poll counted from the votes and ends the event cache holds;
+    /// only an end from someone allowed to end it counts.
+    async fn count_stable_poll(
+        &self,
+        poll_id: &EventId,
+        poll_sender: &UserId,
+        poll: crate::polls::PollContent,
+    ) -> crate::polls::PollContent {
+        let Some((ends, votes)) = self.poll_relations(poll_id).await else {
+            return poll;
+        };
+        let levels = self.room.power_levels().await.ok();
+        let may_redact_others = |user: &str| {
+            let (Some(levels), Ok(user)) = (&levels, UserId::parse(user)) else {
+                return false;
+            };
+            levels.user_can_redact_event_of_other(&user)
+        };
+        let end = crate::polls::effective_end(poll_sender.as_str(), &ends, may_redact_others);
+        poll.recount(&votes, end)
+    }
+
+    /// Counts a known stable poll again after a vote or end for it arrived,
+    /// and marks its item to be drawn again if the count changed.
+    async fn recount_stable_poll(&mut self, poll_id: &EventId) {
+        let Some((sender, poll, known)) = self.stable_polls.get(poll_id).cloned() else {
+            return;
+        };
+        let counted = self.count_stable_poll(poll_id, &sender, poll.clone()).await;
+        if counted != known {
+            self.stable_polls
+                .insert(poll_id.to_owned(), (sender, poll, counted));
+            if !self.changed_polls.iter().any(|id| id == poll_id) {
+                self.changed_polls.push(poll_id.to_owned());
+            }
+        }
+    }
+
+    /// `Set` diffs for the stable polls in `items` whose count changed, as
+    /// the SDK does not update their items when a vote or end arrives.
+    /// `items` is the timeline after the diffs just mapped.
+    pub(crate) fn refresh_stable_polls(
+        &mut self,
+        items: &Vector<Arc<SdkItem>>,
+    ) -> Vec<TimelineDiff> {
+        let changed = std::mem::take(&mut self.changed_polls);
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.as_event()
+                    .and_then(EventTimelineItem::event_id)
+                    .is_some_and(|id| changed.iter().any(|c| c == id))
+            })
+            .map(|(index, item)| TimelineDiff::Set {
+                index,
+                item: self.map_item(item),
+            })
+            .collect()
     }
 
     fn cached(&self, user_id: &UserId) -> UserRef {
@@ -458,6 +680,20 @@ impl NameCache {
         if let EventContent::Redacted { reason } = &mut content {
             *reason = non_blank(event.redaction_reason());
         }
+        if let (EventContent::Poll(poll), Some(event_id)) = (&mut content, event.event_id())
+            && let Some((_, Some(checked))) = self.polls.get(event_id)
+        {
+            **poll = checked.clone();
+        }
+        let stable_poll = stable_poll_start(event).map(|start| {
+            event
+                .event_id()
+                .and_then(|id| self.stable_polls.get(id))
+                .map_or(start, |(_, _, counted)| counted.clone())
+        });
+        if let Some(poll) = &stable_poll {
+            content = EventContent::Poll(Box::new(poll.clone()));
+        }
         if let EventContent::Media(media) = &mut content {
             media.spoiler = match event.original_json() {
                 Some(raw) => raw
@@ -504,17 +740,99 @@ impl NameCache {
             content,
             category: if call_membership.is_some() {
                 EventCategory::Call
+            } else if stable_poll.is_some() {
+                EventCategory::Message
             } else {
                 category_of(event.content())
             },
             mentions_me: mentions_me(event.content(), &self.own_user_id),
             card: card.map(Arc::new),
             card_action,
-            relations: message_actions::map_relations(event, &self.own_user_id, &|user| {
-                self.cached(user).name
-            }),
+            relations: message_actions::map_relations(
+                event,
+                &self.own_user_id,
+                &|user| self.cached(user).name,
+                &|user| self.cached(user).avatar_url,
+            ),
         }
     }
+}
+
+/// The poll an event shows, if it is one.
+fn poll_state(event: &EventTimelineItem) -> Option<&PollState> {
+    match event.content() {
+        TimelineItemContent::MsgLike(msg) => match &msg.kind {
+            MsgLikeKind::Poll(poll) => Some(poll),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The poll of a stable `m.poll.start` event, which the SDK keeps as an
+/// unknown message, without votes.
+pub(crate) fn stable_poll_start(event: &EventTimelineItem) -> Option<crate::polls::PollContent> {
+    other_message_json(event, crate::polls::STABLE_START)
+        .and_then(|json| crate::polls::stable_start(json.get("content")?))
+}
+
+/// The poll a stable `m.poll.response` or `m.poll.end` item is for.
+fn stable_poll_relation_target(event: &EventTimelineItem) -> Option<OwnedEventId> {
+    let TimelineItemContent::MsgLike(msg) = event.content() else {
+        return None;
+    };
+    if !matches!(&msg.kind, MsgLikeKind::Other(_)) {
+        return None;
+    }
+    let json = event
+        .original_json()?
+        .deserialize_as_unchecked::<serde_json::Value>()
+        .ok()?;
+    EventId::parse(crate::polls::stable_relation_target(&json)?).ok()
+}
+
+/// The JSON of an event the SDK keeps as an unknown message of `event_type`.
+fn other_message_json(event: &EventTimelineItem, event_type: &str) -> Option<serde_json::Value> {
+    let TimelineItemContent::MsgLike(msg) = event.content() else {
+        return None;
+    };
+    let MsgLikeKind::Other(other) = &msg.kind else {
+        return None;
+    };
+    if other.event_type().to_string() != event_type {
+        return None;
+    }
+    event
+        .original_json()?
+        .deserialize_as_unchecked::<serde_json::Value>()
+        .ok()
+}
+
+/// The end events and votes of a poll that the room's event cache holds.
+pub(crate) async fn poll_relations(
+    room: &Room,
+    poll_id: &EventId,
+) -> Option<(Vec<crate::polls::PollEnd>, Vec<crate::polls::PollVote>)> {
+    use crate::polls::{PollRelation, poll_relation};
+    let client = room.client();
+    let event_cache = client.event_cache()?;
+    let (cache, _drop_handles) = event_cache.room(room.room_id()).await.ok()?;
+    let related = cache
+        .find_event_relations(poll_id, Some(vec![RelationType::Reference]))
+        .await
+        .ok()?;
+    let (mut ends, mut votes) = (Vec::new(), Vec::new());
+    for event in &related {
+        let Ok(json) = event.raw().deserialize_as_unchecked::<serde_json::Value>() else {
+            continue;
+        };
+        match poll_relation(&json) {
+            Some(PollRelation::End(end)) => ends.push(end),
+            Some(PollRelation::Vote(vote)) => votes.push(vote),
+            None => {}
+        }
+    }
+    Some((ends, votes))
 }
 
 /// Whether a message's `m.mentions` names the signed-in user or the whole room.
@@ -712,6 +1030,23 @@ pub(crate) fn is_unknown_message_type(event: &AnySyncTimelineEvent) -> bool {
         && matches!(content.msgtype, MessageType::_Custom(_))
 }
 
+/// Stable poll events (`m.poll.start`, `m.poll.response`, `m.poll.end`),
+/// which the SDK's default filter drops: the start shows as a poll, the
+/// votes and ends as hidden items that update its count.
+pub(crate) fn is_stable_poll_event(event: &AnySyncTimelineEvent) -> bool {
+    match event {
+        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::PollStart(start)) => {
+            start.as_original().is_some_and(|start| {
+                !matches!(start.content.relates_to, Some(Relation::Replacement(_)))
+            })
+        }
+        AnySyncTimelineEvent::MessageLike(
+            AnySyncMessageLikeEvent::PollResponse(_) | AnySyncMessageLikeEvent::PollEnd(_),
+        ) => true,
+        _ => false,
+    }
+}
+
 /// Whether the timeline leaves this event out altogether.
 pub(crate) fn is_call_plumbing_event(event_type: &str) -> bool {
     CALL_PLUMBING_EVENT_TYPES.contains(&event_type)
@@ -801,6 +1136,17 @@ mod tests {
         ImageMessageEventContent, RoomMessageEventContent,
     };
     use matrix_sdk::ruma::owned_mxc_uri;
+
+    #[test]
+    fn only_uncached_users_are_looked_up_once_each() {
+        let ann = matrix_sdk::ruma::owned_user_id!("@ann:example.org");
+        let bob = matrix_sdk::ruma::owned_user_id!("@bob:example.org");
+        let cat = matrix_sdk::ruma::owned_user_id!("@cat:example.org");
+        let cached = HashMap::from([(ann.clone(), "Ann".to_owned())]);
+        let wanted = [bob.clone(), ann, cat.clone(), bob.clone()];
+        assert_eq!(missing_users(&cached, &wanted), [bob, cat]);
+        assert!(missing_users(&cached, &[]).is_empty());
+    }
 
     fn message_type(content: RoomMessageEventContent) -> MessageType {
         content.msgtype

@@ -21,6 +21,7 @@ use crate::components::{
     Avatar, Button, ContextMenu, InputEvent, Spinner, TextInput, h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
+use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::search_model::{
     ENCRYPTED_NOTE, NO_ROOMS_TEXT, SearchFilter, SearchList, SearchRequest, SearchScope,
     SearchStatus, base_label, match_ranges, no_results_text, order_label, results_title,
@@ -31,9 +32,6 @@ use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 use crate::timeline_model::local_message_time_label;
-
-/// More results are asked for when the end of the list is this close.
-const LOAD_MORE_WITHIN: Pixels = px(400.);
 
 pub struct MessageSearchView {
     state: Entity<AppState>,
@@ -553,21 +551,12 @@ impl MessageSearchView {
             })
             .collect();
         let end: Option<AnyElement> = match self.list.status() {
-            SearchStatus::Loading => Some(
+            // More results load as the end of the list comes near.
+            SearchStatus::Loading | SearchStatus::More => Some(
                 h_flex()
                     .justify_center()
                     .py(px(16.))
                     .child(Spinner::new())
-                    .into_any_element(),
-            ),
-            SearchStatus::More => Some(
-                h_flex()
-                    .justify_center()
-                    .child(
-                        Button::new("search-more", "Load more")
-                            .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-                    )
                     .into_any_element(),
             ),
             SearchStatus::Failed(error) => Some(
@@ -773,9 +762,17 @@ impl Render for MessageSearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         // Near the end of the results the next page is asked for.
-        let offset = self.scroll.offset().y;
-        let max = self.scroll.max_offset().y;
-        if self.list.status() == &SearchStatus::More && max + offset < LOAD_MORE_WITHIN {
+        let status = self.list.status();
+        let paging = Paging {
+            has_more: status == &SearchStatus::More,
+            loading: status == &SearchStatus::Loading,
+            failed: matches!(status, SearchStatus::Failed(_)),
+        };
+        let remaining = remaining_below(
+            f32::from(self.scroll.offset().y),
+            f32::from(self.scroll.max_offset().y),
+        );
+        if should_load_more(remaining, paging) {
             cx.defer_in(window, |this, _, cx| this.load_more(cx));
         }
         let header = page_header(Icon::Search, "Message Search", cx);

@@ -21,8 +21,9 @@ use crate::{
     },
     time,
     version::{
-        Channel, channel_of_tag, is_plain_release, next_patch, nightly_target_version, parse,
-        prerelease_version, previous_tag, release_name, stable_version,
+        Channel, channel_of_tag, is_plain_release, next_nightly_number, next_patch,
+        nightly_target_version, nightly_version, parse, preview_version, previous_tag,
+        release_name, stable_version,
     },
 };
 
@@ -191,6 +192,7 @@ pub fn run() -> Result<()> {
     }
 
     let releases = published_releases()?;
+    let tags: Vec<String> = releases.iter().map(|r| r.tag_name.clone()).collect();
     let mut git_ref = sha.clone();
 
     if is_automatic_nightly(&event) {
@@ -249,14 +251,17 @@ pub fn run() -> Result<()> {
         }
         version
     } else {
+        // Nightlies and previews preview the version Cargo.toml names: the next stable
+        // release. The nightly number counts the nightlies of that version and starts at 1.
         let manifest = fs::read_to_string("Cargo.toml").context("Cannot read Cargo.toml")?;
-        let date = time::yyyymmdd(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64);
-        prerelease_version(
-            &next_patch(&files::workspace_version(&manifest)?)?,
-            channel,
-            &date,
-            run_number,
-        )
+        let base = files::workspace_version(&manifest)?;
+        if channel == Channel::Nightly {
+            nightly_version(&base, next_nightly_number(&tags, &base))
+        } else {
+            let date =
+                time::yyyymmdd(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64);
+            preview_version(&base, &date, run_number)
+        }
     };
 
     let checks = checks_decision(channel, &event, || Ok(ci_state(&ci_runs(&repo, &git_ref)?)))?;
@@ -268,13 +273,15 @@ pub fn run() -> Result<()> {
     let tag = format!("v{version}");
     let short_sha: String = git_ref.chars().take(12).collect();
     let plain = channel == Channel::Stable && is_plain_release(&version);
-    let tags: Vec<String> = releases.iter().map(|r| r.tag_name.clone()).collect();
     output(&[
         ("release", "true".into()),
         ("verified", checks.verified.to_string()),
         ("channel", channel.to_string()),
         ("ref", git_ref),
         ("version", version.clone()),
+        // The version main moves to after this stable ships; `finalize` uses it. Nightly and
+        // preview runs compute it as well and simply do not use it.
+        ("next_version", next_patch(&version)?),
         ("name", release_name(channel, &version, &short_sha)),
         (
             "previous_tag",

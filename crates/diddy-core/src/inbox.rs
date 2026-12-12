@@ -116,6 +116,7 @@ async fn convert(
         room_name,
         event: &event,
         sender_name,
+        own_user_id: Some(room.own_user_id().to_string()),
         is_read: notification.read,
         is_highlight: notification.actions.iter().any(Action::is_highlight),
     })
@@ -138,6 +139,8 @@ struct NotificationParts<'a> {
     room_name: String,
     event: &'a Value,
     sender_name: Option<String>,
+    /// The user's own id: an event about them says "you".
+    own_user_id: Option<String>,
     is_read: bool,
     is_highlight: bool,
 }
@@ -162,7 +165,7 @@ fn build_notification(parts: NotificationParts<'_>) -> Option<InboxNotification>
         sender_id,
         sender_name,
         timestamp_ms,
-        body: event_text(event),
+        body: event_text(event, parts.own_user_id.as_deref()),
         is_read: parts.is_read,
         is_highlight: parts.is_highlight,
     })
@@ -185,8 +188,9 @@ const POLL_START_TYPES: [&str; 2] = ["m.poll.start", "org.matrix.msc3381.poll.st
 
 /// The plain text the inbox shows for an event, with the previous client's
 /// labels for anything that is not text (`savedMessagePreview`,
-/// `pollPreview`, `MessageDeletedContent`).
-pub(crate) fn event_text(event: &Value) -> String {
+/// `pollPreview`, `MessageDeletedContent`). `own_user_id` turns the user
+/// into "you" where an event is about them.
+pub(crate) fn event_text(event: &Value, own_user_id: Option<&str>) -> String {
     let kind = event_type(event);
     let redacted = event
         .get("unsigned")
@@ -209,7 +213,7 @@ pub(crate) fn event_text(event: &Value) -> String {
         };
     }
     if kind != "m.room.message" {
-        return format!("{kind} event");
+        return state_event_text(event, own_user_id);
     }
     let Some(content) = content else {
         return "Message".into();
@@ -237,6 +241,113 @@ pub(crate) fn event_text(event: &Value) -> String {
             }
         }
     }
+}
+
+/// What a state event (or a call invite) did, said without its sender: the
+/// inbox shows the sender's name right above it ("bob" / "Joined the room").
+/// Types without wording of their own get a plain sentence, never the raw
+/// event type.
+fn state_event_text(event: &Value, own_user_id: Option<&str>) -> String {
+    let content = event.get("content");
+    let has = |key: &str| {
+        content
+            .and_then(|content| content.get(key))
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+    };
+    let text = match event_type(event) {
+        "m.room.member" => return member_text(event, own_user_id),
+        "m.room.name" if has("name") => "Changed the room name",
+        "m.room.name" => "Removed the room name",
+        "m.room.topic" if has("topic") => "Changed the room topic",
+        "m.room.topic" => "Removed the room topic",
+        "m.room.avatar" if has("url") => "Changed the room avatar",
+        "m.room.avatar" => "Removed the room avatar",
+        "m.room.create" => "Created the room",
+        "m.room.encryption" => "Turned on end-to-end encryption",
+        "m.room.canonical_alias" => "Changed the room address",
+        "m.room.history_visibility" => "Changed who can read the history",
+        "m.room.join_rules" => "Changed who can join the room",
+        "m.room.guest_access" => "Changed guest access",
+        "m.room.power_levels" => "Changed the permissions",
+        "m.room.pinned_events" => "Changed the pinned messages",
+        "m.room.tombstone" => "Upgraded the room",
+        "m.call.invite" => "Started a call",
+        _ if event.get("state_key").is_some() => "Changed the room settings",
+        _ => "Sent something this app cannot show",
+    };
+    text.into()
+}
+
+/// An `m.room.member` event in words, from what it changed: the previous
+/// membership comes from `unsigned.prev_content`, as the server sends it.
+fn member_text(event: &Value, own_user_id: Option<&str>) -> String {
+    let content = event.get("content");
+    let previous = event
+        .get("unsigned")
+        .and_then(|unsigned| unsigned.get("prev_content"));
+    let membership = field(content, "membership").unwrap_or_default();
+    let before = field(previous, "membership").unwrap_or("leave");
+    let sender = event.get("sender").and_then(Value::as_str);
+    let target_id = event
+        .get("state_key")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let is_you = !target_id.is_empty() && own_user_id == Some(target_id);
+    let target = if is_you {
+        "you".to_owned()
+    } else {
+        field(content, "displayname")
+            .or(field(previous, "displayname"))
+            .unwrap_or_else(|| localpart(target_id))
+            .to_owned()
+    };
+    let targets = if is_you {
+        "your".to_owned()
+    } else {
+        format!("{target}'s")
+    };
+    let by_self = sender == Some(target_id);
+    match (membership, before) {
+        ("join", "join") => {
+            let (name, old_name) = (
+                field(content, "displayname"),
+                field(previous, "displayname"),
+            );
+            let (avatar, old_avatar) =
+                (field(content, "avatar_url"), field(previous, "avatar_url"));
+            match name {
+                _ if name == old_name && avatar == old_avatar => "Updated their profile".into(),
+                Some(name) if name != old_name.unwrap_or_default() => {
+                    format!("Changed their display name to {name}")
+                }
+                None if old_name.is_some() => "Removed their display name".into(),
+                _ if avatar.is_some() => "Changed their avatar".into(),
+                _ => "Removed their avatar".into(),
+            }
+        }
+        ("join", _) => "Joined the room".into(),
+        ("invite", _) => format!("Invited {target}"),
+        ("leave", "invite") if by_self => "Rejected the invitation".into(),
+        ("leave", "invite") => format!("Revoked {targets} invitation"),
+        ("leave", "ban") => format!("Unbanned {target}"),
+        ("leave", "knock") if by_self => "Withdrew the request to join".into(),
+        ("leave", "knock") => format!("Turned down {targets} request to join"),
+        ("leave", _) if by_self => "Left the room".into(),
+        ("leave", _) => format!("Kicked {target}"),
+        ("ban", _) => format!("Banned {target}"),
+        ("knock", _) => "Asked to join the room".into(),
+        _ => "Changed a membership".into(),
+    }
+}
+
+/// A non-blank text field of a member event's content, trimmed.
+fn field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
+    value
+        .and_then(|value| value.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
 }
 
 /// The question of a poll start event, in either content shape (MSC3381 as
@@ -323,12 +434,17 @@ mod tests {
         })
     }
 
+    fn event_text_plain(event: &Value) -> String {
+        event_text(event, None)
+    }
+
     fn parts(event: &Value) -> NotificationParts<'_> {
         NotificationParts {
             room_id: "!room:example.org".into(),
             room_name: "General".into(),
             event,
             sender_name: Some("Alice".into()),
+            own_user_id: Some("@bob:example.org".into()),
             is_read: false,
             is_highlight: true,
         }
@@ -385,9 +501,9 @@ mod tests {
             "msgtype": "m.text",
             "body": "> <@bob:example.org> question\n\nthanks [Bob](https://matrix.to/#/@bob:example.org)!",
         }));
-        assert_eq!(event_text(&event), "thanks Bob!");
+        assert_eq!(event_text_plain(&event), "thanks Bob!");
         let empty = message(json!({ "msgtype": "m.text", "body": "  " }));
-        assert_eq!(event_text(&empty), "Message");
+        assert_eq!(event_text_plain(&empty), "Message");
     }
 
     #[test]
@@ -418,23 +534,207 @@ mod tests {
             ),
         ];
         for (content, label) in cases {
-            assert_eq!(event_text(&message(content)), label);
+            assert_eq!(event_text_plain(&message(content)), label);
         }
         assert_eq!(
-            event_text(&json!({ "type": "m.room.encrypted", "content": {} })),
+            event_text_plain(&json!({ "type": "m.room.encrypted", "content": {} })),
             "Encrypted message"
         );
         assert_eq!(
-            event_text(&json!({ "type": "m.sticker", "content": { "body": "s" } })),
+            event_text_plain(&json!({ "type": "m.sticker", "content": { "body": "s" } })),
             "Sticker"
-        );
-        assert_eq!(
-            event_text(&json!({ "type": "m.room.member", "content": {} })),
-            "m.room.member event"
         );
         let mut redacted = message(json!({}));
         redacted["unsigned"] = json!({ "redacted_because": {} });
-        assert_eq!(event_text(&redacted), "This message has been deleted");
+        assert_eq!(event_text_plain(&redacted), "This message has been deleted");
+    }
+
+    fn member(sender: &str, target: &str, content: Value, previous: Option<Value>) -> Value {
+        let mut event = json!({
+            "type": "m.room.member",
+            "sender": sender,
+            "state_key": target,
+            "content": content,
+        });
+        if let Some(previous) = previous {
+            event["unsigned"] = json!({ "prev_content": previous });
+        }
+        event
+    }
+
+    #[test]
+    fn membership_changes_are_worded() {
+        let me = Some("@me:x");
+        let text = |event: &Value| event_text(event, me);
+        let join = json!({ "membership": "join" });
+        let invite = json!({ "membership": "invite" });
+        let leave = json!({ "membership": "leave" });
+        let cases = [
+            (
+                member("@bob:x", "@bob:x", join.clone(), None),
+                "Joined the room",
+            ),
+            (
+                member("@bob:x", "@bob:x", join.clone(), Some(invite.clone())),
+                "Joined the room",
+            ),
+            (
+                member("@bob:x", "@me:x", invite.clone(), None),
+                "Invited you",
+            ),
+            (
+                member(
+                    "@bob:x",
+                    "@ann:x",
+                    json!({ "membership": "invite", "displayname": "Ann" }),
+                    None,
+                ),
+                "Invited Ann",
+            ),
+            (
+                member("@bob:x", "@ann:x", invite.clone(), None),
+                "Invited ann",
+            ),
+            (
+                member("@bob:x", "@bob:x", leave.clone(), Some(join.clone())),
+                "Left the room",
+            ),
+            (
+                member("@bob:x", "@bob:x", leave.clone(), Some(invite.clone())),
+                "Rejected the invitation",
+            ),
+            (
+                member("@bob:x", "@me:x", leave.clone(), Some(invite.clone())),
+                "Revoked your invitation",
+            ),
+            (
+                member("@bob:x", "@ann:x", leave.clone(), Some(invite)),
+                "Revoked ann's invitation",
+            ),
+            (
+                member("@bob:x", "@me:x", leave.clone(), Some(join)),
+                "Kicked you",
+            ),
+            (
+                member(
+                    "@bob:x",
+                    "@ann:x",
+                    leave.clone(),
+                    Some(json!({ "membership": "ban" })),
+                ),
+                "Unbanned ann",
+            ),
+            (
+                member("@bob:x", "@ann:x", json!({ "membership": "ban" }), None),
+                "Banned ann",
+            ),
+            (
+                member("@bob:x", "@bob:x", json!({ "membership": "knock" }), None),
+                "Asked to join the room",
+            ),
+            (
+                member(
+                    "@bob:x",
+                    "@bob:x",
+                    leave.clone(),
+                    Some(json!({ "membership": "knock" })),
+                ),
+                "Withdrew the request to join",
+            ),
+            (
+                member(
+                    "@bob:x",
+                    "@ann:x",
+                    leave,
+                    Some(json!({ "membership": "knock" })),
+                ),
+                "Turned down ann's request to join",
+            ),
+            (
+                member("@bob:x", "@bob:x", json!({}), None),
+                "Changed a membership",
+            ),
+        ];
+        for (event, expected) in cases {
+            assert_eq!(text(&event), expected, "{event}");
+        }
+    }
+
+    #[test]
+    fn profile_changes_are_worded() {
+        let profile = |name: Option<&str>, avatar: Option<&str>| json!({ "membership": "join", "displayname": name, "avatar_url": avatar });
+        let change = |before: Value, after: Value| {
+            event_text_plain(&member("@bob:x", "@bob:x", after, Some(before)))
+        };
+        assert_eq!(
+            change(profile(Some("bob"), None), profile(Some("Bob"), None)),
+            "Changed their display name to Bob"
+        );
+        assert_eq!(
+            change(profile(Some("bob"), None), profile(None, None)),
+            "Removed their display name"
+        );
+        assert_eq!(
+            change(profile(None, None), profile(None, Some("mxc://x/a"))),
+            "Changed their avatar"
+        );
+        assert_eq!(
+            change(profile(None, Some("mxc://x/a")), profile(None, None)),
+            "Removed their avatar"
+        );
+        assert_eq!(
+            change(profile(Some("b"), None), profile(Some("b"), None)),
+            "Updated their profile"
+        );
+    }
+
+    #[test]
+    fn other_state_events_never_show_their_type() {
+        let state = |kind: &str, content: Value| {
+            event_text_plain(&json!({ "type": kind, "state_key": "", "content": content }))
+        };
+        assert_eq!(
+            state("m.room.name", json!({ "name": "Rust" })),
+            "Changed the room name"
+        );
+        assert_eq!(
+            state("m.room.name", json!({ "name": "" })),
+            "Removed the room name"
+        );
+        assert_eq!(
+            state("m.room.topic", json!({ "topic": "t" })),
+            "Changed the room topic"
+        );
+        assert_eq!(state("m.room.avatar", json!({})), "Removed the room avatar");
+        assert_eq!(
+            state("m.room.encryption", json!({})),
+            "Turned on end-to-end encryption"
+        );
+        assert_eq!(
+            state("org.example.custom", json!({})),
+            "Changed the room settings"
+        );
+        assert_eq!(
+            event_text_plain(&json!({ "type": "m.call.invite", "content": {} })),
+            "Started a call"
+        );
+        assert_eq!(
+            event_text_plain(&json!({ "type": "org.example.thing", "content": {} })),
+            "Sent something this app cannot show"
+        );
+    }
+
+    #[test]
+    fn notification_about_the_user_says_you() {
+        let event = json!({
+            "type": "m.room.member",
+            "event_id": "$event",
+            "sender": "@alice:example.org",
+            "state_key": "@bob:example.org",
+            "content": { "membership": "invite", "displayname": "Bob" },
+        });
+        let item = build_notification(parts(&event)).expect("valid event");
+        assert_eq!(item.body, "Invited you");
     }
 
     #[test]
@@ -445,16 +745,16 @@ mod tests {
                 "question": { "org.matrix.msc1767.text": "Pizza?" }, "answers": []
             } },
         });
-        assert_eq!(event_text(&element), "📊 Pizza?");
+        assert_eq!(event_text_plain(&element), "📊 Pizza?");
         let stable = json!({
             "type": "m.poll.start",
             "content": { "m.poll": {
                 "question": { "m.text": [{ "mimetype": "text/html", "body": "<b>x</b>" }, { "body": "Tea?" }] },
             } },
         });
-        assert_eq!(event_text(&stable), "📊 Tea?");
+        assert_eq!(event_text_plain(&stable), "📊 Tea?");
         let broken = json!({ "type": "m.poll.start", "content": {} });
-        assert_eq!(event_text(&broken), "📊 Poll");
+        assert_eq!(event_text_plain(&broken), "📊 Poll");
     }
 
     #[test]

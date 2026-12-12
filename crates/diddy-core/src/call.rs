@@ -208,6 +208,13 @@ impl Core {
         self.run(async move { core.set_camera_inner(on).await })
     }
 
+    /// Raises or lowers our hand in the call (#87). Others see it on our tile,
+    /// as Element Call shows it.
+    pub fn set_call_hand_raised(&self, raised: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.set_hand_raised_inner(raised).await })
+    }
+
     /// Loads the saved device preferences before calls can be started.
     pub fn initialize_call_devices(&self, preferences: CallDevicePreferences) {
         *self
@@ -793,6 +800,11 @@ impl Core {
         call.set_camera(on).await
     }
 
+    async fn set_hand_raised_inner(&self, raised: bool) -> Result<()> {
+        let call = self.calls().current().context("You are not in a call.")?;
+        call.set_hand_raised(raised).await
+    }
+
     async fn switch_device(&self, kind: CallDeviceKind, id: Option<String>) -> Result<()> {
         let Some(call) = self.calls().current() else {
             return Ok(());
@@ -882,6 +894,10 @@ impl Core {
     }
 
     async fn set_camera_inner(&self, _on: bool) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    async fn set_hand_raised_inner(&self, _raised: bool) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 

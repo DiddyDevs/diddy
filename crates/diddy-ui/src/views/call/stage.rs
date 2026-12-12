@@ -34,6 +34,8 @@ struct Tile {
     avatar_url: Option<String>,
     speaking: bool,
     muted: bool,
+    /// The person raised their hand (#87).
+    hand_raised: bool,
     image: Option<Arc<RenderImage>>,
     /// Label under a person's name, e.g. while ringing.
     waiting: bool,
@@ -125,6 +127,7 @@ impl CallView {
                 avatar_url: person.avatar_url,
                 speaking: participant.speaking,
                 muted: participant.mic_muted,
+                hand_raised: participant.hand_raised,
                 image,
                 waiting: false,
                 offer: None,
@@ -150,6 +153,7 @@ impl CallView {
                     .volumes
                     .get(&(share.member_id, Sound::Stream))
                     .is_some_and(|volume| volume.is_silent()),
+                hand_raised: false,
                 image,
                 waiting: false,
                 offer: (!share.watched).then(|| call_state::share_offer(&person.name)),
@@ -172,6 +176,7 @@ impl CallView {
                 avatar_url: room.avatar_url.clone(),
                 speaking: false,
                 muted: false,
+                hand_raised: false,
                 image: None,
                 waiting: true,
                 offer: None,
@@ -601,6 +606,9 @@ impl CallView {
                                 tag_text
                             }),
                         )
+                        .when(tile.hand_raised, |el| {
+                            el.child(div().flex_none().child("\u{270b}"))
+                        })
                         .child(div().min_w_0().truncate().child(if tile.waiting {
                             format!("{} \u{b7} Calling\u{2026}", tile.name)
                         } else {

@@ -1,7 +1,9 @@
 use std::time::Instant;
 
 use gpui::prelude::*;
-use gpui::{Entity, ExternalPaths, Focusable, FontWeight, SharedString, Window, div, px};
+use gpui::{
+    Entity, ExternalPaths, Focusable, FontWeight, SharedString, StyleRefinement, Window, div, px,
+};
 
 use super::attachments::{Attachments, AttachmentsEvent};
 use super::image_viewer::{ImageViewer, ViewerEvent};
@@ -13,7 +15,7 @@ use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::text_viewer::{TextViewer, TextViewerEvent};
 use super::timeline::TimelineView;
-use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
+use super::voice_recorder::{VoiceEvent, VoiceRecorderButton, notice_after_input};
 use super::{
     CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SidebarEvent, SpaceRail,
 };
@@ -25,7 +27,7 @@ use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size, radius};
-use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
+use crate::timeline_model::{COMPOSER_COLUMN_WIDTH, TYPING_IDLE, TypingNotifier};
 
 mod actions;
 mod autocomplete;
@@ -94,6 +96,8 @@ pub struct Workspace {
     heading_menu_open: bool,
     /// The composer's microphone button and the recording it runs.
     voice: Entity<VoiceRecorderButton>,
+    /// The recording failure last put in `notice`, cleared by a new try.
+    voice_failure: Option<SharedString>,
     /// The pages shown in place of the room.
     pages: pages::Pages,
     /// The `@`, `#`, `:` and `/` menu above the composer.
@@ -139,10 +143,15 @@ impl Workspace {
         self.security.clone()
     }
 
-    /// While the settings are open, they draw the security dialogs.
+    /// While the settings are open, they draw the security dialogs. Once they
+    /// close, the room's messages show again (#427).
     pub fn set_settings_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.settings_open != open {
             self.settings_open = open;
+            if !open {
+                self.timeline
+                    .update(cx, |timeline, cx| timeline.uncovered(cx));
+            }
             cx.notify();
         }
     }
@@ -217,6 +226,7 @@ impl Workspace {
                     if this.composer.read(cx).value().is_empty() {
                         this.mentions.clear();
                     }
+                    this.clear_voice_failure(cx);
                     this.on_composer_change(cx);
                     this.update_autocomplete(window, cx);
                 }
@@ -347,6 +357,7 @@ impl Workspace {
             toolbar_open: false,
             heading_menu_open: false,
             voice,
+            voice_failure: None,
             pages: Default::default(),
             autocomplete: None,
             members: None,
@@ -911,7 +922,7 @@ impl Workspace {
                 v_flex()
                     .relative()
                     .w_full()
-                    .max_w(px(900.))
+                    .max_w(px(COMPOSER_COLUMN_WIDTH))
                     .mx_auto()
                     .px(px(16.))
                     .child(self.attachments.clone())
@@ -963,7 +974,14 @@ impl Workspace {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(self.timeline.clone())
+                // Cached: the composer's blinking cursor and typing redraw
+                // the workspace, but not the messages unless the timeline
+                // itself changed (#533).
+                .child(
+                    self.timeline
+                        .clone()
+                        .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
+                )
                 .child(composer),
         );
         let column = if call_view {
@@ -1104,7 +1122,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.rail.clone())
+                    .child(super::sidebar::cached_rail(&self.rail))
                     // The card of the previous client: list, room and side
                     // panels on one raised surface, with the window colour
                     // showing around it.
@@ -1122,15 +1140,19 @@ impl Render for Workspace {
                             .border_color(theme.border)
                             .bg(theme.card)
                             .shadow(theme.shadow_2())
-                            .child(self.sidebar.clone())
+                            .child(super::sidebar::cached(&self.sidebar))
                             .map(|row| match page {
                                 Some(page) => row
                                     .child(page)
                                     .children(on_lobby.then(|| self.member_panel()).flatten()),
                                 None => row
                                     .child(self.render_room(window, cx))
-                                    .children(self.thread_panel())
-                                    .children(self.thread_list())
+                                    .children(self.thread_panel().map(|panel| {
+                                        super::thread_panel::cached(&panel).into_any_element()
+                                    }))
+                                    .children(self.thread_list().map(|list| {
+                                        super::thread_list::cached(&list).into_any_element()
+                                    }))
                                     // Like the previous client, only a wide
                                     // window has room for the members.
                                     .children(members_fit.then(|| self.member_panel()).flatten()),
@@ -1262,8 +1284,22 @@ impl Workspace {
                 self.timeline
                     .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
             }
-            VoiceEvent::Failed(message) => self.notice = Some(message.clone().into()),
+            VoiceEvent::Started => self.clear_voice_failure(cx),
+            VoiceEvent::Failed(message) => {
+                let message = SharedString::from(message.clone());
+                self.notice = Some(message.clone());
+                self.voice_failure = Some(message);
+            }
         }
+        cx.notify();
+    }
+
+    /// The user records or types again, so a recording failure is stale.
+    fn clear_voice_failure(&mut self, cx: &mut Context<Self>) {
+        let Some(failure) = self.voice_failure.take() else {
+            return;
+        };
+        self.notice = notice_after_input(self.notice.take(), Some(&failure));
         cx.notify();
     }
 

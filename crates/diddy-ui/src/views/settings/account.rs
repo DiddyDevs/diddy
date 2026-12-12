@@ -260,14 +260,22 @@ impl SettingsView {
             prompt: Some("Choose picture".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                this.update(cx, |this, cx| {
-                    this.account_change(|core| core.set_avatar(path), cx)
-                })
-                .ok();
-            }
+            let result = picked.await;
+            this.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.account_change(|core| core.set_avatar(path), cx);
+                    }
+                }
+                Ok(Err(err)) => {
+                    this.account.error =
+                        Some(format!("Could not open the file dialog: {err:#}").into());
+                    cx.notify();
+                }
+                // Cancelled.
+                _ => {}
+            })
+            .ok();
         })
         .detach();
     }

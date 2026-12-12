@@ -1,7 +1,8 @@
 //! The "General" page: the room's picture, name and topic under "Profile",
 //! how it notifies under "Notifications", joining, history, encryption, the
 //! directory and calls under "Options", then the addresses (see
-//! [`super::addresses`]) and the room ID.
+//! [`super::addresses`]) and the room ID. [`super::pages::general_parts`]
+//! says which of them a room, a space or a direct chat shows.
 //! Controls the user may not use stay visible, disabled, with the reason
 //! below.
 
@@ -14,8 +15,9 @@ use gpui::{
     Window, div, px,
 };
 
-use super::RoomSettingsDialog;
 use super::addresses::AddressesState;
+use super::pages::{GeneralPart, RoomKind, general_parts};
+use super::{Partner, RoomSettingsDialog};
 use crate::components::{InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
 use crate::theme::ActiveTheme as _;
 use crate::views::room_menu::mode_label;
@@ -124,36 +126,49 @@ impl RoomSettingsDialog {
     pub(super) fn general_page(
         &mut self,
         settings: &RoomSettings,
-        is_space: bool,
+        kind: RoomKind,
+        partner: Option<&Partner>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let profile = vec![
-            self.picture_row(settings, cx),
-            self.text_row(settings, RoomSetting::Name, "Name", cx),
-            self.text_row(settings, RoomSetting::Topic, "Topic", cx),
-        ];
-        // A space has no messages of its own to be notified about.
-        let notifications = (!is_space).then(|| {
-            let row = self.notifications_row(window, cx);
-            kit::section("Notifications", vec![kit::card(cx, vec![row])])
-        });
-        let options = vec![
-            self.join_rule_row(settings, is_space, window, cx),
-            self.history_row(settings, window, cx),
-            self.encryption_row(settings, cx),
-            self.directory_row(settings, is_space, cx),
-            self.calls_row(settings, cx),
-        ];
-        let id = self.id_row(settings, cx);
-        let mut sections = vec![kit::section("Profile", vec![kit::card(cx, profile)])];
-        sections.extend(notifications);
-        sections.extend([
-            kit::section("Options", vec![kit::card(cx, options)]),
-            self.addresses_section(settings, cx),
-            kit::section("Advanced Options", vec![kit::card(cx, vec![id])]),
-        ]);
+        let is_space = kind == RoomKind::Space;
+        let mut sections: Vec<Section> = Vec::new();
+        for part in general_parts(kind) {
+            let rows = match part {
+                GeneralPart::Profile => vec![
+                    self.picture_row(settings, cx),
+                    self.text_row(settings, RoomSetting::Name, "Name", cx),
+                    self.text_row(settings, RoomSetting::Topic, "Topic", cx),
+                ],
+                // Without a known partner (the room list has not caught up
+                // yet) the header waits rather than show an empty name.
+                GeneralPart::Partner => match partner {
+                    Some(partner) => vec![partner_row(partner, cx)],
+                    None => Vec::new(),
+                },
+                GeneralPart::Notifications => vec![self.notifications_row(window, cx)],
+                GeneralPart::JoinRule => vec![self.join_rule_row(settings, is_space, window, cx)],
+                GeneralPart::History => vec![self.history_row(settings, window, cx)],
+                GeneralPart::Encryption => vec![self.encryption_row(settings, cx)],
+                GeneralPart::Directory => vec![self.directory_row(settings, is_space, cx)],
+                GeneralPart::Calls => vec![self.calls_row(settings, cx)],
+                GeneralPart::Addresses => {
+                    // A section of its own, with its own heading and controls.
+                    sections.push(Section::Whole(self.addresses_section(settings, cx)));
+                    continue;
+                }
+                GeneralPart::RoomId => vec![self.id_row(settings, cx)],
+            };
+            push_rows(&mut sections, part.section(), rows);
+        }
         sections
+            .into_iter()
+            .filter_map(|section| match section {
+                Section::Card(_, rows) if rows.is_empty() => None,
+                Section::Card(title, rows) => Some(kit::section(title, vec![kit::card(cx, rows)])),
+                Section::Whole(element) => Some(element),
+            })
+            .collect()
     }
 
     pub(super) fn load_directory_listing(&mut self, cx: &mut Context<Self>) {
@@ -691,6 +706,44 @@ impl RoomSettingsDialog {
             Some(copy.into_any_element()),
         )
     }
+}
+
+/// A section of the page while it is put together.
+enum Section {
+    /// Rows that share one card under a heading.
+    Card(&'static str, Vec<AnyElement>),
+    /// A section that brings its own heading and card.
+    Whole(AnyElement),
+}
+
+/// Adds rows to the card under that heading, or starts one.
+fn push_rows(sections: &mut Vec<Section>, title: &'static str, rows: Vec<AnyElement>) {
+    let existing = sections.iter_mut().find_map(|section| match section {
+        Section::Card(other, existing) if *other == title => Some(existing),
+        _ => None,
+    });
+    match existing {
+        Some(existing) => existing.extend(rows),
+        None => sections.push(Section::Card(title, rows)),
+    }
+}
+
+/// The other person of a direct chat, in place of the room's profile: their
+/// picture, name and user ID, nothing to change.
+fn partner_row(partner: &Partner, cx: &App) -> AnyElement {
+    let avatar = crate::components::Avatar::new(partner.name.clone())
+        .seed(partner.user_id.clone())
+        .image(partner.avatar_url.clone())
+        .tinted()
+        .radius(px(12.))
+        .size(px(56.));
+    kit::row_between(
+        cx,
+        Some(avatar.into_any_element()),
+        partner.name.clone(),
+        Some(partner.user_id.clone().into()),
+        None,
+    )
 }
 
 /// The text under a row's title: what the setting does, then anything else

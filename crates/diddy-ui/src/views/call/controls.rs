@@ -96,6 +96,41 @@ impl CallView {
         }))
     }
 
+    /// Opens the reactions menu above itself. Lit while our hand is up, so
+    /// we see that the others see it.
+    fn reactions_button(&self, hand_raised: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self
+            .menu
+            .is_some_and(|(menu, _)| menu == BarMenu::Reactions);
+        control_button(
+            "bar-reactions",
+            Icon::Smile,
+            open || hand_raised,
+            if open || hand_raised {
+                Tone::Primary
+            } else {
+                Tone::Neutral
+            },
+            if hand_raised {
+                "Reactions (your hand is raised)"
+            } else {
+                "Reactions"
+            },
+            cx,
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if open {
+                this.close_menu(cx);
+                return;
+            }
+            let mut position = event.position();
+            position.y -= px(26.);
+            this.close_menu(cx);
+            this.menu = Some((BarMenu::Reactions, position));
+            cx.notify();
+        }))
+    }
+
     /// A button of the bar that is not built yet: shows the message of its
     /// planned command above the bar.
     fn stub_button(
@@ -448,13 +483,7 @@ impl CallView {
                         |core| core.start_call_companion(),
                     ))
                     .when(!compact, |el| el.child(divider(&theme)))
-                    .child(self.stub_button(
-                        "bar-reactions",
-                        Icon::Smile,
-                        "Reactions",
-                        cx,
-                        |core| core.send_call_reaction("👍".to_owned()),
-                    ))
+                    .child(self.reactions_button(call_state::own_hand_raised(session), cx))
                     .child(self.soundboard_button(cx))
                     .child(self.stub_button(
                         "bar-watch",
@@ -543,6 +572,60 @@ impl CallView {
                             run_command(&state, cx, |core| core.stop_call_screen_share());
                         })),
                     ),
+                )
+            }
+            BarMenu::Reactions => {
+                let raised = state
+                    .read(cx)
+                    .calls
+                    .session
+                    .as_ref()
+                    .is_some_and(call_state::own_hand_raised);
+                popover(
+                    "call-reactions-menu",
+                    position,
+                    Anchor::BottomCenter,
+                    px(220.),
+                    cx,
+                    dismiss,
+                    v_flex()
+                        .child(
+                            menu_row(
+                                "reaction-hand",
+                                None,
+                                format!("\u{270b} {}", call_state::hand_label(raised)),
+                                raised,
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener({
+                                let state = state.clone();
+                                move |this, _, _, cx| {
+                                    this.close_menu(cx);
+                                    run_command(&state, cx, |core| {
+                                        core.set_call_hand_raised(!raised)
+                                    });
+                                }
+                            })),
+                        )
+                        .child(
+                            menu_row(
+                                "reaction-thumbs-up",
+                                None,
+                                "\u{1f44d} Thumbs up",
+                                false,
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.close_menu(cx);
+                                    run_command(&state, cx, |core| {
+                                        core.send_call_reaction("\u{1f44d}".to_owned())
+                                    });
+                                },
+                            )),
+                        ),
                 )
             }
             BarMenu::More => popover(

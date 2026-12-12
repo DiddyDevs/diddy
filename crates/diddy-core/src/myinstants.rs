@@ -175,8 +175,8 @@ pub fn parse_instant(html: &str, url: &str) -> Option<Sound> {
 }
 
 /// Adds the sounds of page `number` to those shown, and says which page
-/// "Load more" reads next. A page with nothing new means the site repeats
-/// itself: that is the end.
+/// loads next. A page with nothing new means the site repeats itself: that
+/// is the end.
 pub fn add_page(shown: &mut Vec<Sound>, page: SearchPage, number: u32) -> Option<u32> {
     let before = shown.len();
     for sound in page.sounds {

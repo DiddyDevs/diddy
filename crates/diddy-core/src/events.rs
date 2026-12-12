@@ -51,6 +51,8 @@ pub enum SyncState {
 pub struct RoomSummary {
     pub id: String,
     pub name: String,
+    /// A direct chat: listed in `m.direct` with at most two people in it
+    /// (see [`crate::direct::is_direct_chat`]).
     pub is_direct: bool,
     pub unread_notifications: u64,
     pub unread_highlights: u64,
@@ -80,6 +82,9 @@ pub struct RoomSummary {
     pub is_call_room: bool,
     /// Tagged `m.favourite`, so it shows under "Favourites" in Home.
     pub is_favourite: bool,
+    /// A direct chat the user closed ("Close DM", #501) that has had no new
+    /// activity since: it stays joined but is left out of the room list.
+    pub is_closed: bool,
 }
 
 impl RoomSummary {
@@ -233,6 +238,8 @@ pub enum CoreEvent {
     /// Sync brought a new list of the soundboard's sounds
     /// (`app.diddy.soundboard`).
     SoundboardChanged,
+    /// Sync brought new shared settings (`app.diddy.settings`).
+    SyncedSettingsChanged,
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
     /// badges). Sent in answer to `Core::request_profile`.
     Profile {

@@ -12,12 +12,14 @@ name: Release
 #   nightly  automatic: whenever CI passed on main and on a schedule (the catch-up, GitHub
 #            delivers scheduled runs best effort and may drop them). Publishes when main moved
 #            since the last nightly (more than documentation) and that one is at least 6 h
-#            old. GitHub prerelease.
+#            old. Version `<next stable>-nightly<N>`, e.g. 0.1.0-nightly1: N counts the
+#            nightlies of the stable version they preview and starts at 1. GitHub prerelease.
 #   preview  manual (`channel=preview`, any branch): the whole pipeline for a commit nobody
 #            should install. Draft release.
 #   stable   manual (`channel=stable` on main): promotes the commit of the latest nightly, the
 #            version defaults to the one it previewed. Or push a `vX.Y.Z` tag to release that
-#            commit. Latest release; then the version in Cargo.toml on main is bumped.
+#            commit. Latest release; then the version in Cargo.toml on main moves to the next
+#            one, so the nightlies that follow preview it and number themselves from 1 again.
 #
 # Nothing is published unless every check and every installer build passed. The checks run
 # here only when CI has no passed run for the commit (`verified`, see checks_decision in
@@ -31,8 +33,8 @@ on:
   push:
     tags:
       - 'v*.*.*'
-      - '!v*-nightly.*'
-      - '!v*-preview.*'
+      - '!v*-nightly*'
+      - '!v*-preview*'
   # Nightly gate check as soon as CI passed on main (the push run; PR runs have other branches).
   workflow_run:
     workflows: [CI]
@@ -108,6 +110,7 @@ jobs:
       channel: ${{ steps.plan.outputs.channel }}
       ref: ${{ steps.plan.outputs.ref }}
       version: ${{ steps.plan.outputs.version }}
+      next_version: ${{ steps.plan.outputs.next_version }}
       tag: ${{ steps.plan.outputs.tag }}
       name: ${{ steps.plan.outputs.name }}
       previous_tag: ${{ steps.plan.outputs.previous_tag }}
@@ -275,7 +278,7 @@ jobs:
         run: |
           rm -f -- *.sha256
           # GitHub stores "~" in asset names as "." (the .deb and .rpm of nightlies and previews:
-          # diddy_0.2.1~nightly.… becomes diddy_0.2.1.nightly.…). Rename first, so SHA256SUMS
+          # diddy_0.1.0~nightly1.… becomes diddy_0.1.0.nightly1.…). Rename first, so SHA256SUMS
           # names the files as they are downloaded and `sha256sum -c` finds them.
           for file in *~*; do
             if [ -e "$file" ]; then mv -- "$file" "${file//\~/.}"; fi
@@ -344,8 +347,8 @@ jobs:
           fi
           echo "release → $REF"
 
-  # Stable only: Cargo.toml on main now names the released version, so the next nightlies
-  # preview the patch after it.
+  # Stable only: Cargo.toml on main now names the next version to release, so the nightlies
+  # that follow preview it and number themselves from 1 again.
   finalize:
     name: Bump version on main
     needs: [plan, release]
@@ -357,7 +360,7 @@ jobs:
     outputs:
       pushed: ${{ steps.bump.outputs.pushed }}
     env:
-      VERSION: ${{ needs.plan.outputs.version }}
+      NEXT_VERSION: ${{ needs.plan.outputs.next_version }}
       BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -376,14 +379,14 @@ jobs:
         id: bump
         run: |
           # Only forwards: a re-run of an older release leaves a newer version alone.
-          changed="$(cargo run --quiet --profile ci --package xtask -- set-version "$VERSION" --if-newer | sed -n 's/^changed=//p')"
+          changed="$(cargo run --quiet --profile ci --package xtask -- set-version "$NEXT_VERSION" --if-newer | sed -n 's/^changed=//p')"
           if [ "$changed" != true ]; then
-            echo "main is already at $VERSION or newer."
+            echo "main is already at $NEXT_VERSION or newer."
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -am "chore(release): v$VERSION"
+          git commit -am "chore(release): bump to v$NEXT_VERSION"
           for attempt in 1 2 3 4 5; do
             git push origin "HEAD:$BRANCH" && echo "pushed=true" >> "$GITHUB_OUTPUT" && exit 0
             echo "Push rejected (attempt $attempt), rebasing onto $BRANCH."

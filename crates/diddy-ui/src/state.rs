@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 use diddy_core::accounts::keep_in_background;
 use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
-    ConnectionProfile, Core, CoreEvent, EncryptionStatus, IncomingCall, IncomingCallKind,
-    InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings, RoomSummary,
-    RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence, UserProfile,
-    VerificationFlow,
+    ConnectionProfile, Core, CoreEvent, CoreFuture, EncryptionStatus, IncomingCall,
+    IncomingCallKind, InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings,
+    RoomSummary, RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence,
+    UserProfile, VerificationFlow,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task};
@@ -103,8 +103,6 @@ pub struct AppState {
     /// What covers the room, if anything. Selecting a room or a rail entry
     /// closes it.
     pub page: Option<Page>,
-    /// The Inbox page shown last, which the Inbox tile opens again.
-    last_inbox_page: Option<Page>,
     /// What Explore shows: Featured or a server's directory.
     pub explore: crate::explore_model::ExploreTarget,
     pub encryption: EncryptionStatus,
@@ -239,6 +237,20 @@ fn invite_notification(count: usize) -> (String, String) {
     )
 }
 
+/// Whether a presence update changes nothing on screen: only the state and
+/// the status message are shown. Servers repeat a user's presence each time
+/// their last activity moves, and every redraw for it renders the whole window.
+fn presence_shows_the_same(known: &UserPresence, reported: &UserPresence) -> bool {
+    known.state == reported.state && known.status_msg == reported.status_msg
+}
+
+/// Whether a profile answer repeats the one already known. Each visible
+/// sender, member and room-list partner is asked for again every
+/// [`PROFILE_TTL`], and the answer is mostly the same.
+fn profile_repeats(known: Option<&UserProfile>, reported: &UserProfile) -> bool {
+    known.is_some_and(|known| known == reported)
+}
+
 /// Timeline and typing events are forwarded as they come, so the timeline view
 /// can update its list incrementally instead of re-reading all of the state.
 /// Member lists go straight to the member panel.
@@ -281,7 +293,6 @@ impl AppState {
             left_rooms: Vec::new(),
             show_members: false,
             page: None,
-            last_inbox_page: None,
             explore: Default::default(),
             encryption: EncryptionStatus::default(),
             verifications: Vec::new(),
@@ -463,7 +474,7 @@ impl AppState {
                 Some(room_id) => state.select_room_when_available(room_id, cx),
                 None => {
                     if !state.invites.is_empty() {
-                        state.open_inbox(Some(Page::Invites), cx);
+                        state.open_inbox(Page::Invites, cx);
                     }
                 }
             })
@@ -859,10 +870,49 @@ impl AppState {
         {
             self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
         }
+        self.reopen_if_closed(&room_id, cx);
         self.selected_room = Some(room_id);
         self.page = None;
         self.update_focused_room();
         cx.notify();
+    }
+
+    /// "Close DM" (#501): takes a direct chat off the list at once, without
+    /// leaving it, and stops showing it. The returned request keeps it
+    /// closed on all of the user's devices; the next room list from the core
+    /// corrects this one if it fails.
+    pub fn close_dm(&mut self, room_id: String, cx: &mut Context<Self>) -> CoreFuture<()> {
+        if let Some(room) = self.rooms.iter_mut().find(|room| room.id == room_id) {
+            room.is_closed = true;
+        }
+        let shown = RailView::Room(room_id.clone());
+        self.rail_views.retain(|_, view| *view != shown);
+        if self.selected_room.as_ref() == Some(&room_id) {
+            self.selected_room = None;
+            self.update_focused_room();
+        }
+        cx.notify();
+        self.core.close_dm(room_id)
+    }
+
+    /// Opening a closed direct chat puts it back on the list, with its
+    /// history, as a new message would.
+    fn reopen_if_closed(&mut self, room_id: &str, cx: &mut Context<Self>) {
+        let Some(room) = self
+            .rooms
+            .iter_mut()
+            .find(|room| room.id == room_id && room.is_closed)
+        else {
+            return;
+        };
+        room.is_closed = false;
+        let request = self.core.reopen_dm(room_id.to_owned());
+        cx.background_spawn(async move {
+            if let Err(err) = request.await {
+                tracing::warn!("opening a closed direct chat again failed: {err:#}");
+            }
+        })
+        .detach();
     }
 
     /// Selects `room_id` and has the timeline scroll to `event_id` and
@@ -914,13 +964,9 @@ impl AppState {
         cx.notify();
     }
 
-    /// Opens the Inbox the way its tile does, on `page` or else the one
-    /// [`rail::inbox_page_to_open`] picks.
-    pub fn open_inbox(&mut self, page: Option<Page>, cx: &mut Context<Self>) {
+    /// Opens the Inbox on `page`.
+    pub fn open_inbox(&mut self, page: Page, cx: &mut Context<Self>) {
         self.remember_rail_view();
-        let page = page.unwrap_or_else(|| {
-            rail::inbox_page_to_open(self.last_inbox_page.as_ref(), self.invites.len())
-        });
         self.rail = RailSelection::Inbox;
         self.selected_room = None;
         self.open_page(page, cx);
@@ -944,9 +990,6 @@ impl AppState {
     }
 
     pub fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if rail::is_inbox_page(&page) {
-            self.last_inbox_page = Some(page.clone());
-        }
         self.page = Some(page);
         self.update_focused_room();
         cx.notify();
@@ -1191,7 +1234,7 @@ impl AppState {
             Some(room_id) => self.select_room(room_id, cx),
             None => {
                 if !self.invites.is_empty() {
-                    self.open_inbox(Some(Page::Invites), cx);
+                    self.open_inbox(Page::Invites, cx);
                 }
             }
         }
@@ -1283,7 +1326,6 @@ impl AppState {
                     self.left_rooms.clear();
                     self.show_members = false;
                     self.page = None;
-                    self.last_inbox_page = None;
                     self.explore = Default::default();
                     self.encryption = EncryptionStatus::default();
                     self.verifications.clear();
@@ -1526,7 +1568,14 @@ impl AppState {
                 self.notification_defaults = Some(defaults);
             }
             CoreEvent::Presence(presence) => {
+                let unchanged = self
+                    .presences
+                    .get(&presence.user_id)
+                    .is_some_and(|known| presence_shows_the_same(known, &presence));
                 self.presences.insert(presence.user_id.clone(), presence);
+                if unchanged {
+                    return;
+                }
             }
             CoreEvent::RoomThreads { room_id, threads } => {
                 // A late report for a room we left must not replace the
@@ -1539,10 +1588,16 @@ impl AppState {
             CoreEvent::Profile { user_id, profile } => {
                 // No avatar can also mean the server did not answer, then the
                 // known one stays.
+                let mut unchanged =
+                    profile_repeats(self.profiles.get(&user_id).map(Arc::as_ref), &profile);
                 if self.own_user_id() == Some(user_id.as_str()) && profile.matrix_loaded {
+                    unchanged &= self.own_avatar_url == profile.avatar_url;
                     self.own_avatar_url = profile.avatar_url.clone();
                 }
                 self.profiles.insert(user_id, profile);
+                if unchanged {
+                    return;
+                }
             }
             CoreEvent::Timeline { .. }
             | CoreEvent::Typing { .. }
@@ -1550,7 +1605,8 @@ impl AppState {
             | CoreEvent::Members { .. }
             | CoreEvent::RoomSettings(_)
             | CoreEvent::SpaceChildChanged { .. }
-            | CoreEvent::SoundboardChanged => {
+            | CoreEvent::SoundboardChanged
+            | CoreEvent::SyncedSettingsChanged => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);
                 return;
@@ -1589,7 +1645,7 @@ fn play_message_sound(is_highlight: bool, cx: &App) {
 
 #[cfg(test)]
 mod tests {
-    use diddy_core::InviteKind;
+    use diddy_core::{InviteKind, Presence};
 
     use super::*;
 
@@ -1649,5 +1705,41 @@ mod tests {
             invite_notification(3).1,
             "You have 3 new invitation request."
         );
+    }
+
+    #[test]
+    fn only_a_shown_presence_change_redraws() {
+        let presence = |state, status_msg: Option<&str>, last_active_ago| UserPresence {
+            user_id: "@ava:example.org".to_owned(),
+            state,
+            status_msg: status_msg.map(str::to_owned),
+            last_active_ago,
+        };
+        let known = presence(Presence::Online, Some("lunch"), Some(1_000));
+        // Only the last activity moved: nothing shows it.
+        assert!(presence_shows_the_same(
+            &known,
+            &presence(Presence::Online, Some("lunch"), Some(61_000))
+        ));
+        assert!(!presence_shows_the_same(
+            &known,
+            &presence(Presence::Idle, Some("lunch"), Some(1_000))
+        ));
+        assert!(!presence_shows_the_same(
+            &known,
+            &presence(Presence::Online, None, Some(1_000))
+        ));
+    }
+
+    #[test]
+    fn a_repeated_profile_needs_no_redraw() {
+        let profile = |name: &str| UserProfile {
+            display_name: Some(name.to_owned()),
+            ..UserProfile::default()
+        };
+        assert!(profile_repeats(Some(&profile("Ava")), &profile("Ava")));
+        assert!(!profile_repeats(Some(&profile("Ava")), &profile("Leo")));
+        // The first answer always shows.
+        assert!(!profile_repeats(None, &profile("Ava")));
     }
 }
