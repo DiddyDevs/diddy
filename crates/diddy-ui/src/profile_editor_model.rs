@@ -4,7 +4,7 @@
 //! and which preview fits a tab.
 
 use diddy_core::profile::{MAX_BIO_CHARS, MAX_SHOWN_BADGES};
-use diddy_core::profile_layout::CardLayoutSettings;
+use diddy_core::profile_layout::{CardLayout, CardLayoutSettings};
 use diddy_core::{Presence, UserProfile};
 
 use crate::profile_model::{ProfileForm, profile_update};
@@ -74,6 +74,16 @@ pub fn changed_tabs(stored: &UserProfile, form: &ProfileForm) -> Vec<EditorTab> 
             !matches!(profile_update(stored, &only, Presence::Online), Ok(None))
         })
         .collect()
+}
+
+/// The save bar's line: which tabs hold unsaved changes.
+pub fn unsaved_line(changed: &[EditorTab]) -> String {
+    let names: Vec<&str> = changed.iter().map(|tab| tab.label()).collect();
+    match names.as_slice() {
+        [] => "You have unsaved changes".to_owned(),
+        [one] => format!("Unsaved changes in {one}"),
+        [rest @ .., last] => format!("Unsaved changes in {} and {last}", rest.join(", ")),
+    }
 }
 
 /// Which card the preview column draws.
@@ -167,6 +177,26 @@ pub fn badge_summary(shown: usize) -> String {
 /// has nothing to remove.
 pub fn link_removable(row: &str) -> bool {
     !row.trim().is_empty()
+}
+
+/// The line under the modules for a card layout: what the order and the
+/// switches do in it, if that is not plain.
+pub fn module_hint(layout: CardLayout) -> Option<&'static str> {
+    match layout {
+        CardLayout::Compact => {
+            Some("The compact layout only shows the bio. Pick another layout to show more modules.")
+        }
+        CardLayout::Tabs => Some(
+            "In the tab layout the modules are grouped into tabs; the order applies inside a tab.",
+        ),
+        CardLayout::Standard | CardLayout::Expanded => None,
+    }
+}
+
+/// Whether the module rows do anything in a card layout: the compact card
+/// shows the bio only.
+pub fn modules_apply(layout: CardLayout) -> bool {
+    layout != CardLayout::Compact
 }
 
 /// Width of the preview column (px).
@@ -342,7 +372,7 @@ mod tests {
 
     #[test]
     fn a_layout_change_shows_where_it_applies() {
-        use diddy_core::profile_layout::{CardLayout, CardTheme};
+        use diddy_core::profile_layout::CardTheme;
         let before = CardLayoutSettings::default();
         let mut big = before.clone();
         big.big.large_avatar = !big.big.large_avatar;
@@ -402,6 +432,34 @@ mod tests {
         assert!(link_removable("https://github.com/alice"));
         assert!(!link_removable(""));
         assert!(!link_removable("  "));
+    }
+
+    #[test]
+    fn the_module_rows_explain_themselves_per_layout() {
+        assert!(!modules_apply(CardLayout::Compact));
+        assert!(module_hint(CardLayout::Compact).is_some());
+        assert!(module_hint(CardLayout::Tabs).is_some());
+        for layout in [CardLayout::Standard, CardLayout::Expanded] {
+            assert!(modules_apply(layout));
+            assert_eq!(module_hint(layout), None);
+        }
+    }
+
+    #[test]
+    fn the_save_bar_names_the_changed_tabs() {
+        assert_eq!(unsaved_line(&[]), "You have unsaved changes");
+        assert_eq!(
+            unsaved_line(&[EditorTab::Layout]),
+            "Unsaved changes in Layout"
+        );
+        assert_eq!(
+            unsaved_line(&[EditorTab::Identity, EditorTab::About]),
+            "Unsaved changes in Identity and About"
+        );
+        assert_eq!(
+            unsaved_line(&[EditorTab::Identity, EditorTab::Card, EditorTab::Layout]),
+            "Unsaved changes in Identity, Card and Layout"
+        );
     }
 
     #[test]
