@@ -1,13 +1,19 @@
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
-use diddy_core::{LoginOptions, LoginRequest, OAuthLoginRequest, normalize_reset_email};
+use diddy_core::{
+    LoginOptions, LoginRequest, OAuthLoginRequest, SsoLoginRequest, normalize_reset_email,
+};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, Entity, EventEmitter, Focusable as _, Pixels, Point,
+    AnyElement, App, ClickEvent, Div, Entity, EventEmitter, Focusable as _, Image, Pixels, Point,
     SharedString, Task, Window, div, px,
 };
 
+use super::oauth::{BrowserButton, BrowserLogin};
 use super::{auth, oauth};
+use crate::images::sniff_format;
 
 use crate::components::{Button, ContextMenu, InputEvent, TextInput, icon, v_flex};
 use crate::icons::Icon;
@@ -38,6 +44,9 @@ pub struct LoginView {
     discovery: Option<Task<()>>,
     /// The browser is open and Diddy waits for it.
     waiting_for_browser: bool,
+    /// Identity provider logos by URL; `None` while loading or if the
+    /// server did not serve one, which leaves the button without a picture.
+    provider_icons: HashMap<String, Option<Arc<Image>>>,
     /// The homeserver picker is open.
     server_menu: Option<Point<Pixels>>,
     /// The username hint is open.
@@ -113,6 +122,7 @@ impl LoginView {
             options: None,
             discovery: None,
             waiting_for_browser: false,
+            provider_icons: HashMap::new(),
             server_menu: None,
             hint_menu: None,
         }
@@ -131,24 +141,58 @@ impl LoginView {
             // real error when the user submits it.
             |this, options, cx| {
                 this.options = options;
+                this.load_provider_icons(cx);
                 cx.notify();
             },
         ));
         cx.notify();
     }
 
-    fn browser_login_offered(&self) -> bool {
-        self.options.as_ref().is_some_and(|options| options.oauth)
-    }
-
-    /// The password form stays unless the server is known to only do OAuth.
-    fn password_login_offered(&self) -> bool {
+    /// The buttons that continue in the browser, one per identity provider.
+    fn browser_buttons(&self) -> Vec<BrowserButton> {
         self.options
             .as_ref()
-            .is_none_or(|options| options.password || !options.oauth)
+            .map(oauth::browser_buttons)
+            .unwrap_or_default()
     }
 
-    fn start_browser_login(&mut self, cx: &mut Context<Self>) {
+    fn password_login_offered(&self) -> bool {
+        oauth::password_login_offered(self.options.as_ref())
+    }
+
+    /// Fetches the logos of the identity providers not asked for yet.
+    fn load_provider_icons(&mut self, cx: &mut Context<Self>) {
+        let core = AppState::global(cx).read(cx).core().clone();
+        for url in self
+            .browser_buttons()
+            .into_iter()
+            .filter_map(|button| button.icon_url)
+        {
+            if self.provider_icons.contains_key(&url) {
+                continue;
+            }
+            self.provider_icons.insert(url.clone(), None);
+            let request = core.fetch_login_icon(url.clone());
+            cx.spawn(async move |this, cx| {
+                let image = match request.await {
+                    Ok(bytes) => sniff_format(&bytes)
+                        .map(|format| Arc::new(Image::from_bytes(format, bytes.to_vec()))),
+                    Err(err) => {
+                        tracing::debug!("loading the provider logo {url} failed: {err:#}");
+                        None
+                    }
+                };
+                this.update(cx, |this, cx| {
+                    this.provider_icons.insert(url, image);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn start_browser_login(&mut self, login: BrowserLogin, cx: &mut Context<Self>) {
         if self.busy || self.waiting_for_browser {
             return;
         }
@@ -161,21 +205,32 @@ impl LoginView {
         self.waiting_for_browser = true;
         self.error = None;
         cx.notify();
-        oauth::start(
-            OAuthLoginRequest {
-                homeserver,
-                create_account: false,
-            },
-            cx,
-            |this, result, cx| {
-                this.waiting_for_browser = false;
-                // Success switches the app to the signed-in view.
-                if let Err(err) = result {
-                    this.error = Some(format!("{err:#}").into());
-                }
-                cx.notify();
-            },
-        );
+        let done = |this: &mut Self, result: anyhow::Result<bool>, cx: &mut Context<Self>| {
+            this.waiting_for_browser = false;
+            // Success switches the app to the signed-in view.
+            if let Err(err) = result {
+                this.error = Some(format!("{err:#}").into());
+            }
+            cx.notify();
+        };
+        match login {
+            BrowserLogin::OAuth => oauth::start(
+                OAuthLoginRequest {
+                    homeserver,
+                    create_account: false,
+                },
+                cx,
+                done,
+            ),
+            BrowserLogin::Sso(provider) => oauth::start_sso(
+                SsoLoginRequest {
+                    homeserver,
+                    provider,
+                },
+                cx,
+                done,
+            ),
+        }
     }
 
     fn cancel_browser_login(&mut self, cx: &mut App) {
@@ -204,8 +259,13 @@ impl LoginView {
             return;
         }
         // Servers without passwords have nothing to submit but the browser.
+        // With several identity providers, Enter takes the first, the one
+        // on top.
         if !self.password_login_offered() {
-            return self.start_browser_login(cx);
+            if let Some(button) = self.browser_buttons().into_iter().next() {
+                self.start_browser_login(button.login, cx);
+            }
+            return;
         }
         let request = LoginRequest {
             homeserver: self.homeserver.read(cx).value().to_string(),
@@ -401,25 +461,39 @@ impl Render for LoginView {
 
         let connections = auth::connections_button(cx);
 
+        let buttons = self.browser_buttons();
         let browser: Option<AnyElement> = if waiting {
             Some(oauth::waiting("login-browser-cancel", muted).into_any_element())
-        } else if self.browser_login_offered() {
-            // The previous client calls this "Continue with SSO"; the list of
-            // identity providers (its per-provider labels) needs a Core
-            // command that does not exist yet.
-            let mut button = Button::new("login-browser", "Continue with SSO")
-                .disabled(self.busy)
-                .large()
-                .on_click(cx.listener(|this, _, _, cx| this.start_browser_login(cx)));
-            // With the password form below, the browser is the alternative.
-            button = if password_form {
-                button.secondary()
-            } else {
-                button.primary()
-            };
-            Some(button.into_any_element())
-        } else {
+        } else if buttons.is_empty() {
             None
+        } else {
+            // One button per identity provider, like the previous client's
+            // `SSOLogin`.
+            let mut column = v_flex().gap(px(8.));
+            for (index, button) in buttons.into_iter().enumerate() {
+                let icon = button
+                    .icon_url
+                    .as_ref()
+                    .and_then(|url| self.provider_icons.get(url).cloned().flatten());
+                let login = button.login;
+                let mut element = Button::new(("login-browser", index), button.label)
+                    .disabled(self.busy)
+                    .large()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.start_browser_login(login.clone(), cx)
+                    }));
+                if let Some(icon) = icon {
+                    element = element.before_image(icon);
+                }
+                // With the password form below, the browser is the alternative.
+                element = if password_form {
+                    element.secondary()
+                } else {
+                    element.primary()
+                };
+                column = column.child(element);
+            }
+            Some(column.into_any_element())
         };
 
         let mut fields = v_flex().gap(px(16.));

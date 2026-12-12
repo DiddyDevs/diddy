@@ -23,7 +23,7 @@ use matrix_sdk::reqwest::Url;
 use matrix_sdk::ruma::api::client::discovery::get_authorization_server_metadata::v1::{
     AuthorizationServerMetadata, Prompt,
 };
-use matrix_sdk::ruma::api::client::session::get_login_types::v3::LoginType;
+use matrix_sdk::ruma::api::client::session::get_login_types::v3::{IdentityProvider, LoginType};
 use matrix_sdk::ruma::serde::Raw;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -55,6 +55,80 @@ pub struct LoginOptions {
     pub password: bool,
     /// Where the issuer lets the user manage their account.
     pub account_url: Option<String>,
+    /// The server lists `m.login.sso`, the browser login that predates OAuth
+    /// 2.0. Servers with OAuth take people through the OAuth flow instead, so
+    /// this only matters where [`LoginOptions::oauth`] is not set.
+    pub sso: bool,
+    /// The identity providers of `m.login.sso`, in the order the server lists
+    /// them. Empty for a server with a single, unnamed sign-in page.
+    pub sso_providers: Vec<SsoProvider>,
+}
+
+/// One identity provider of the `m.login.sso` flow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SsoProvider {
+    /// Passed back to the server to start the flow with this provider.
+    pub id: String,
+    /// What the button says: "Continue with {name}".
+    pub name: String,
+    /// The provider's logo as an `http(s)` URL, for servers that serve media
+    /// without signing in.
+    pub icon_url: Option<String>,
+}
+
+impl SsoProvider {
+    fn from_flow(provider: &IdentityProvider, homeserver: &Url) -> Self {
+        Self {
+            id: provider.id.clone(),
+            name: provider.name.clone(),
+            icon_url: provider
+                .icon
+                .as_ref()
+                .and_then(|icon| icon_thumbnail_url(homeserver, icon.as_str())),
+        }
+    }
+}
+
+/// Edge length, in pixels, of the provider logos we ask the server for.
+const ICON_SIZE: u32 = 48;
+
+/// Where the server serves a 48 px thumbnail of `mxc://server/media` from, or
+/// `None` for anything that is not an `mxc://` URI.
+///
+/// Nobody is signed in yet, so this is the unauthenticated media endpoint:
+/// servers that have turned it off simply show the button without a logo.
+pub(crate) fn icon_thumbnail_url(homeserver: &Url, mxc: &str) -> Option<String> {
+    let (server, media) = mxc.strip_prefix("mxc://")?.split_once('/')?;
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']')
+            })
+    };
+    if !valid(server) || !valid(media) {
+        return None;
+    }
+    let mut url = homeserver.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    let base = url.as_str().trim_end_matches('/');
+    Some(format!(
+        "{base}/_matrix/media/v3/thumbnail/{server}/{media}?width={ICON_SIZE}&height={ICON_SIZE}&method=scale"
+    ))
+}
+
+/// What the `m.login.sso` flow of a server's login flows says: `None` if there
+/// is none, else its identity providers.
+pub(crate) fn sso_providers(flows: &[LoginType], homeserver: &Url) -> Option<Vec<SsoProvider>> {
+    flows.iter().find_map(|flow| match flow {
+        LoginType::Sso(sso) => Some(
+            sso.identity_providers
+                .iter()
+                .map(|provider| SsoProvider::from_flow(provider, homeserver))
+                .collect(),
+        ),
+        _ => None,
+    })
 }
 
 impl LoginOptions {
@@ -96,6 +170,7 @@ impl LoginOptions {
             account_url: metadata
                 .and_then(|metadata| metadata.account_management_uri.as_ref())
                 .and_then(web_url),
+            ..Self::default()
         }
     }
 }
@@ -115,23 +190,31 @@ pub(crate) async fn discover(client: &Client, ids: &ClientIds) -> LoginOptions {
             None
         }
     };
-    let password = match client.matrix_auth().get_login_types().await {
-        Ok(types) => Some(
-            types
-                .flows
-                .iter()
-                .any(|flow| matches!(flow, LoginType::Password(_))),
-        ),
+    let flows = match client.matrix_auth().get_login_types().await {
+        Ok(types) => Some(types.flows),
         Err(err) => {
             debug!("reading the login flows failed: {err}");
             None
         }
     };
-    LoginOptions::from_discovery(
+    let password = flows.as_ref().map(|flows| {
+        flows
+            .iter()
+            .any(|flow| matches!(flow, LoginType::Password(_)))
+    });
+    let mut options = LoginOptions::from_discovery(
         metadata.as_ref(),
         |issuer| ids.get(issuer).is_some(),
         password,
-    )
+    );
+    if let Some(providers) = flows
+        .as_deref()
+        .and_then(|flows| sso_providers(flows, &client.homeserver()))
+    {
+        options.sso = true;
+        options.sso_providers = providers;
+    }
+    options
 }
 
 /// The client metadata Diddy registers with an issuer.
@@ -297,6 +380,34 @@ pub(crate) fn parse_redirect(target: &str, expected_state: &str) -> Option<Redir
     }
 }
 
+/// Like [`parse_redirect`], for the `m.login.sso` flow: the server sends the
+/// browser back with `loginToken` and the `state` we put into the redirect URL
+/// ourselves (it keeps the query it was given). The returned `query` is what
+/// the SDK takes to sign in.
+pub(crate) fn parse_sso_redirect(target: &str, expected_state: &str) -> Option<Redirect> {
+    let url = Url::parse("http://loopback").ok()?.join(target).ok()?;
+    if url.path() != "/" {
+        return None;
+    }
+    let query = url.query()?;
+    let mut state_matches = false;
+    let mut token = false;
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "state" => state_matches = value == expected_state,
+            "loginToken" => token = !value.is_empty(),
+            _ => {}
+        }
+    }
+    (state_matches && token).then(|| Redirect::Authorized {
+        query: query.to_owned(),
+    })
+}
+
+/// Decides whether a request target is the browser's answer, see
+/// [`parse_redirect`] and [`parse_sso_redirect`].
+type RedirectParser = fn(&str, &str) -> Option<Redirect>;
+
 /// A listener on a free port of the IPv4 loopback interface.
 pub(crate) struct LoopbackListener {
     listener: TcpListener,
@@ -328,6 +439,11 @@ impl LoopbackListener {
     /// Serves until the browser delivers the answer to the request carrying
     /// `state`. Dropping the future closes the port.
     pub async fn wait(self, state: &str) -> Result<Redirect> {
+        self.wait_with(state, parse_redirect).await
+    }
+
+    /// [`LoopbackListener::wait`] for another kind of answer.
+    pub async fn wait_with(self, state: &str, parse: RedirectParser) -> Result<Redirect> {
         let (found, mut redirects) = mpsc::unbounded_channel();
         loop {
             tokio::select! {
@@ -340,7 +456,7 @@ impl LoopbackListener {
                     tokio::spawn(async move {
                         let handled = tokio::time::timeout(
                             REQUEST_TIMEOUT,
-                            handle_connection(stream, &state),
+                            handle_connection(stream, &state, parse),
                         )
                         .await;
                         if let Ok(Some(redirect)) = handled {
@@ -355,7 +471,11 @@ impl LoopbackListener {
 }
 
 /// Answers one connection; returns the redirect if it was the real one.
-async fn handle_connection(mut stream: TcpStream, state: &str) -> Option<Redirect> {
+async fn handle_connection(
+    mut stream: TcpStream,
+    state: &str,
+    parse: RedirectParser,
+) -> Option<Redirect> {
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -369,7 +489,7 @@ async fn handle_connection(mut stream: TcpStream, state: &str) -> Option<Redirec
         }
     }
     let head = String::from_utf8_lossy(&buffer);
-    let redirect = request_target(&head).and_then(|target| parse_redirect(target, state));
+    let redirect = request_target(&head).and_then(|target| parse(target, state));
     match &redirect {
         Some(Redirect::Authorized { .. }) => {
             respond(
@@ -427,6 +547,131 @@ mod tests {
     use super::*;
 
     const STATE: &str = "s3cr3t-state";
+
+    fn flows(json: serde_json::Value) -> Vec<LoginType> {
+        serde_json::from_value(json["flows"].clone()).unwrap()
+    }
+
+    fn homeserver() -> Url {
+        Url::parse("https://matrix.example.org/").unwrap()
+    }
+
+    #[test]
+    fn thumbnails_come_from_the_unauthenticated_media_endpoint() {
+        assert_eq!(
+            icon_thumbnail_url(&homeserver(), "mxc://example.org/AbC123").as_deref(),
+            Some(
+                "https://matrix.example.org/_matrix/media/v3/thumbnail/example.org/AbC123\
+                 ?width=48&height=48&method=scale"
+            )
+        );
+        // A homeserver below a path keeps it.
+        let nested = Url::parse("https://example.org/matrix/").unwrap();
+        assert!(
+            icon_thumbnail_url(&nested, "mxc://example.org/x")
+                .unwrap()
+                .starts_with("https://example.org/matrix/_matrix/media/v3/thumbnail/")
+        );
+    }
+
+    #[test]
+    fn thumbnails_need_a_plain_mxc_uri() {
+        for bad in [
+            "https://example.org/x",
+            "mxc://example.org",
+            "mxc://example.org/",
+            "mxc:///media",
+            "mxc://example.org/a/b",
+            "mxc://example.org/a?b=1",
+            "mxc://exam ple.org/a",
+        ] {
+            assert_eq!(icon_thumbnail_url(&homeserver(), bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn sso_providers_keep_the_servers_order() {
+        let found = sso_providers(
+            &flows(json!({"flows": [
+                {"type": "m.login.password"},
+                {"type": "m.login.sso", "identity_providers": [
+                    {"id": "oidc-github", "name": "GitHub", "icon": "mxc://example.org/gh"},
+                    {"id": "oidc-google", "name": "Google"}
+                ]}
+            ]})),
+            &homeserver(),
+        )
+        .unwrap();
+        assert_eq!(
+            found.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["oidc-github", "oidc-google"]
+        );
+        assert_eq!(found[0].name, "GitHub");
+        assert!(
+            found[0]
+                .icon_url
+                .as_deref()
+                .is_some_and(|url| url.contains("/example.org/gh"))
+        );
+        assert_eq!(found[1].icon_url, None);
+    }
+
+    #[test]
+    fn sso_without_providers_is_one_unnamed_page() {
+        assert_eq!(
+            sso_providers(
+                &flows(json!({"flows": [{"type": "m.login.sso"}]})),
+                &homeserver()
+            ),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
+    fn no_sso_flow_means_no_sso() {
+        assert_eq!(
+            sso_providers(
+                &flows(json!({"flows": [{"type": "m.login.password"}]})),
+                &homeserver()
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn accepts_the_sso_redirect_with_our_state() {
+        assert_eq!(
+            parse_sso_redirect("/?state=s3cr3t-state&loginToken=abc", STATE),
+            Some(Redirect::Authorized {
+                query: "state=s3cr3t-state&loginToken=abc".into()
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_sso_requests_that_are_not_our_redirect() {
+        // Another attempt, no state, no token, another path.
+        assert_eq!(
+            parse_sso_redirect("/?state=other&loginToken=abc", STATE),
+            None
+        );
+        assert_eq!(parse_sso_redirect("/?loginToken=abc", STATE), None);
+        assert_eq!(parse_sso_redirect("/?state=s3cr3t-state", STATE), None);
+        assert_eq!(
+            parse_sso_redirect("/?state=s3cr3t-state&loginToken=", STATE),
+            None
+        );
+        assert_eq!(parse_sso_redirect("/favicon.ico", STATE), None);
+        assert_eq!(
+            parse_sso_redirect("/x?state=s3cr3t-state&loginToken=a", STATE),
+            None
+        );
+        // An OAuth answer is not an SSO answer.
+        assert_eq!(
+            parse_sso_redirect("/?code=abc&state=s3cr3t-state", STATE),
+            None
+        );
+    }
 
     #[test]
     fn client_metadata_describes_a_native_loopback_client() {
@@ -638,6 +883,7 @@ mod tests {
                 oauth_registration: true,
                 password: false,
                 account_url: Some("https://auth.example.org/account".into()),
+                ..LoginOptions::default()
             }
         );
         // Both enabled.
@@ -656,7 +902,7 @@ mod tests {
             oauth,
             oauth_registration,
             password,
-            account_url: None,
+            ..LoginOptions::default()
         };
         // The issuer has a sign-up form, with or without password login.
         assert!(options(true, true, false).registers_in_browser());
