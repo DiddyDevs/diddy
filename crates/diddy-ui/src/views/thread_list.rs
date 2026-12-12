@@ -6,13 +6,14 @@ use std::rc::Rc;
 use diddy_core::{Core, RoomThreads, ThreadListEntry, ThreadListState};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, EventEmitter, FontWeight, Pixels, SharedString, Window,
-    div, px, uniform_list,
+    AnyElement, App, ClickEvent, Entity, EventEmitter, FontWeight, Pixels, SharedString,
+    WeakEntity, Window, div, px, uniform_list,
 };
 
 use super::message_actions::thread_unread_badge;
 use crate::components::{Button, Spinner, Tooltip, h_flex, icon_20, v_flex};
 use crate::icons::Icon;
+use crate::load_more_model::{Paging, should_load_more};
 use crate::message_model::thread_reply_count_label;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
@@ -59,9 +60,16 @@ impl ThreadList {
         .detach();
     }
 
-    fn render_list(&self, threads: Rc<RoomThreads>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(
+        &self,
+        threads: Rc<RoomThreads>,
+        paging: Paging,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let panel = cx.weak_entity();
         uniform_list("thread-list", threads.list.len(), move |range, _, cx| {
+            let below = threads.list.len().saturating_sub(range.end);
+            load_near_end(&panel, below as f32 * f32::from(ROW_HEIGHT), paging, cx);
             let theme = cx.theme().clone();
             range
                 .map(|ix| {
@@ -132,6 +140,27 @@ pub fn drawer_header(
         )
 }
 
+/// Asks for older threads once the end of the list, `remaining` pixels below
+/// the screen, comes near.
+fn load_near_end(panel: &WeakEntity<ThreadList>, remaining: f32, paging: Paging, cx: &mut App) {
+    if should_load_more(remaining, paging) {
+        // The list is laid out right now; loading waits until it is done.
+        let panel = panel.clone();
+        cx.defer(move |cx| {
+            panel.update(cx, |this, cx| this.load_more(cx)).ok();
+        });
+    }
+}
+
+/// Where the thread list stands, for loading its next page.
+fn paging(state: &ThreadListState) -> Paging {
+    Paging {
+        has_more: matches!(state, ThreadListState::Ready { has_more: true }),
+        loading: matches!(state, ThreadListState::Loading),
+        failed: matches!(state, ThreadListState::Failed(_)),
+    }
+}
+
 fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use<> {
     let line = |text: String| div().min_w_0().truncate().child(text);
     let latest = match &thread.latest {
@@ -197,31 +226,28 @@ impl Render for ThreadList {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
+        let paging = paging(&list_state);
         let body = match threads.filter(|threads| !threads.list.is_empty()) {
-            Some(threads) => self.render_list(threads, cx),
+            Some(threads) => self.render_list(threads, paging, cx),
             None if list_state == (ThreadListState::Ready { has_more: false }) => {
                 note("No threads in this room yet.".into()).into_any_element()
             }
-            None => div().flex_1().into_any_element(),
+            None => {
+                // Nothing to scroll: the end is on screen.
+                load_near_end(&cx.weak_entity(), 0., paging, cx);
+                div().flex_1().into_any_element()
+            }
         };
         let footer = match list_state {
-            ThreadListState::Loading => Some(
+            // Older threads load as the end of the list comes near.
+            ThreadListState::Loading | ThreadListState::Ready { has_more: true } => Some(
                 h_flex()
                     .p_3()
                     .justify_center()
                     .child(Spinner::new())
                     .into_any_element(),
             ),
-            ThreadListState::Ready { has_more } => has_more.then(|| {
-                h_flex()
-                    .p_2()
-                    .justify_center()
-                    .child(
-                        Button::new("threads-more", "Load older threads")
-                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-                    )
-                    .into_any_element()
-            }),
+            ThreadListState::Ready { has_more: false } => None,
             ThreadListState::Failed(error) => Some(
                 v_flex()
                     .p_3()
@@ -249,5 +275,23 @@ impl Render for ThreadList {
             .child(drawer_header("Threads", close, &theme))
             .child(body)
             .children(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_list_with_older_threads_loads_on() {
+        let more = paging(&ThreadListState::Ready { has_more: true });
+        assert!(should_load_more(0., more));
+        for state in [
+            ThreadListState::Loading,
+            ThreadListState::Ready { has_more: false },
+            ThreadListState::Failed("offline".into()),
+        ] {
+            assert!(!should_load_more(0., paging(&state)), "{state:?}");
+        }
     }
 }

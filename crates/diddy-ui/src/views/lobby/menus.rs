@@ -101,6 +101,11 @@ impl LobbyView {
             }),
             suggested: child.suggested,
             may_edit_parent: self.may_edit(parent),
+            is_direct: joined
+                && state
+                    .rooms
+                    .iter()
+                    .any(|room| room.id == child.room_id && room.is_direct),
         }
     }
 
@@ -325,6 +330,7 @@ impl LobbyView {
                 dialogs.update(cx, |dialogs, cx| dialogs.open_leave_space(id, name, cx))
             }
             ItemEntry::Leave => dialogs.update(cx, |dialogs, cx| dialogs.open_leave(id, name, cx)),
+            ItemEntry::CloseDm => room_menu.update(cx, |menu, cx| menu.close_dm(id, cx)),
             ItemEntry::SetSuggested | ItemEntry::UnsetSuggested => {
                 let suggested = entry == ItemEntry::SetSuggested;
                 let request = self.state.read(cx).core().set_space_child_suggested(

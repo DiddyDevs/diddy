@@ -3,7 +3,8 @@
 //! them hold unsaved changes, one or two columns for the width the page has,
 //! and which preview fits a tab.
 
-use diddy_core::profile_layout::CardLayoutSettings;
+use diddy_core::profile::{MAX_BIO_CHARS, MAX_SHOWN_BADGES};
+use diddy_core::profile_layout::{CardLayout, CardLayoutSettings};
 use diddy_core::{Presence, UserProfile};
 
 use crate::profile_model::{ProfileForm, profile_update};
@@ -75,6 +76,16 @@ pub fn changed_tabs(stored: &UserProfile, form: &ProfileForm) -> Vec<EditorTab> 
         .collect()
 }
 
+/// The save bar's line: which tabs hold unsaved changes.
+pub fn unsaved_line(changed: &[EditorTab]) -> String {
+    let names: Vec<&str> = changed.iter().map(|tab| tab.label()).collect();
+    match names.as_slice() {
+        [] => "You have unsaved changes".to_owned(),
+        [one] => format!("Unsaved changes in {one}"),
+        [rest @ .., last] => format!("Unsaved changes in {} and {last}", rest.join(", ")),
+    }
+}
+
 /// Which card the preview column draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PreviewTarget {
@@ -119,6 +130,73 @@ pub fn preview_target_for_layout_change(
     } else {
         None
     }
+}
+
+/// A control of the "Name colour" card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColourField {
+    /// The preset swatches and "Automatic".
+    Presets,
+    /// The solid colour as hex.
+    Custom,
+    GradientStart,
+    GradientEnd,
+    Angle,
+}
+
+/// The controls under "Fill": the presets and the hex field for a solid
+/// colour, the two stops and the angle for a gradient.
+pub fn colour_fields(gradient: bool) -> &'static [ColourField] {
+    if gradient {
+        &[
+            ColourField::GradientStart,
+            ColourField::GradientEnd,
+            ColourField::Angle,
+        ]
+    } else {
+        &[ColourField::Presets, ColourField::Custom]
+    }
+}
+
+/// The counter under the bio: characters used of the most allowed, and
+/// whether there are too many to save.
+pub fn bio_count(bio: &str) -> (String, bool) {
+    let used = bio.trim().chars().count();
+    (format!("{used}/{MAX_BIO_CHARS}"), used > MAX_BIO_CHARS)
+}
+
+/// The line on the badges card: how many are shown first of how many may be.
+pub fn badge_summary(shown: usize) -> String {
+    match shown {
+        0 => format!("Pick up to {MAX_SHOWN_BADGES} to show next to your name."),
+        n => format!("{n} of {MAX_SHOWN_BADGES} shown next to your name."),
+    }
+}
+
+/// Whether a link row gets a remove button: the empty row for a new link
+/// has nothing to remove.
+pub fn link_removable(row: &str) -> bool {
+    !row.trim().is_empty()
+}
+
+/// The line under the modules for a card layout: what the order and the
+/// switches do in it, if that is not plain.
+pub fn module_hint(layout: CardLayout) -> Option<&'static str> {
+    match layout {
+        CardLayout::Compact => {
+            Some("The compact layout only shows the bio. Pick another layout to show more modules.")
+        }
+        CardLayout::Tabs => Some(
+            "In the tab layout the modules are grouped into tabs; the order applies inside a tab.",
+        ),
+        CardLayout::Standard | CardLayout::Expanded => None,
+    }
+}
+
+/// Whether the module rows do anything in a card layout: the compact card
+/// shows the bio only.
+pub fn modules_apply(layout: CardLayout) -> bool {
+    layout != CardLayout::Compact
 }
 
 /// Width of the preview column (px).
@@ -294,7 +372,7 @@ mod tests {
 
     #[test]
     fn a_layout_change_shows_where_it_applies() {
-        use diddy_core::profile_layout::{CardLayout, CardTheme};
+        use diddy_core::profile_layout::CardTheme;
         let before = CardLayoutSettings::default();
         let mut big = before.clone();
         big.big.large_avatar = !big.big.large_avatar;
@@ -317,6 +395,71 @@ mod tests {
         look.calm = !look.calm;
         assert_eq!(preview_target_for_layout_change(&before, &look), None);
         assert_eq!(preview_target_for_layout_change(&before, &before), None);
+    }
+
+    #[test]
+    fn the_fill_decides_the_colour_controls() {
+        assert_eq!(
+            colour_fields(false),
+            &[ColourField::Presets, ColourField::Custom]
+        );
+        assert_eq!(
+            colour_fields(true),
+            &[
+                ColourField::GradientStart,
+                ColourField::GradientEnd,
+                ColourField::Angle
+            ]
+        );
+    }
+
+    #[test]
+    fn the_bio_counter_counts_characters_and_flags_too_many() {
+        assert_eq!(bio_count(" Hi "), (format!("2/{MAX_BIO_CHARS}"), false));
+        let long = "é".repeat(MAX_BIO_CHARS);
+        assert!(!bio_count(&long).1);
+        assert!(bio_count(&format!("{long}x")).1);
+    }
+
+    #[test]
+    fn the_badge_line_says_how_many_are_shown() {
+        assert!(badge_summary(0).starts_with("Pick up to 4"));
+        assert_eq!(badge_summary(2), "2 of 4 shown next to your name.");
+    }
+
+    #[test]
+    fn only_filled_link_rows_can_be_removed() {
+        assert!(link_removable("https://github.com/alice"));
+        assert!(!link_removable(""));
+        assert!(!link_removable("  "));
+    }
+
+    #[test]
+    fn the_module_rows_explain_themselves_per_layout() {
+        assert!(!modules_apply(CardLayout::Compact));
+        assert!(module_hint(CardLayout::Compact).is_some());
+        assert!(module_hint(CardLayout::Tabs).is_some());
+        for layout in [CardLayout::Standard, CardLayout::Expanded] {
+            assert!(modules_apply(layout));
+            assert_eq!(module_hint(layout), None);
+        }
+    }
+
+    #[test]
+    fn the_save_bar_names_the_changed_tabs() {
+        assert_eq!(unsaved_line(&[]), "You have unsaved changes");
+        assert_eq!(
+            unsaved_line(&[EditorTab::Layout]),
+            "Unsaved changes in Layout"
+        );
+        assert_eq!(
+            unsaved_line(&[EditorTab::Identity, EditorTab::About]),
+            "Unsaved changes in Identity and About"
+        );
+        assert_eq!(
+            unsaved_line(&[EditorTab::Identity, EditorTab::Card, EditorTab::Layout]),
+            "Unsaved changes in Identity, Card and Layout"
+        );
     }
 
     #[test]

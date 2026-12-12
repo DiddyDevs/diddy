@@ -338,17 +338,22 @@ impl TimelineView {
             .state
             .read(cx)
             .core()
-            .set_pinned(room_id, event_id, pin);
-        cx.spawn(async move |this, cx| {
-            if let Err(err) = request.await {
-                tracing::warn!("changing the pinned messages failed: {err:#}");
+            .set_pinned(room_id.clone(), event_id, pin);
+        cx.spawn(async move |this, cx| match request.await {
+            // Not read anew: the room's local state only learns of the change
+            // with the next sync.
+            Ok(pinned) => {
+                this.update(cx, |this, cx| {
+                    if this.is_current(&room_id) {
+                        this.pinned = pinned.clone();
+                        cx.notify();
+                    }
+                    // The header counts the pins.
+                    cx.emit(MessageIntent::PinsChanged { room_id, pinned });
+                })
+                .ok();
             }
-            this.update(cx, |this, cx| {
-                this.load_pinned(cx);
-                // The header counts the pins.
-                cx.emit(MessageIntent::PinsChanged);
-            })
-            .ok();
+            Err(err) => tracing::warn!("changing the pinned messages failed: {err:#}"),
         })
         .detach();
     }
@@ -376,11 +381,11 @@ impl TimelineView {
             return;
         };
         self.failed_votes.remove(&event_id);
-        let request = self
-            .state
-            .read(cx)
-            .core()
-            .vote_poll(room_id, event_id.clone(), answers);
+        let request =
+            self.state
+                .read(cx)
+                .core()
+                .vote_poll(room_id, None, event_id.clone(), answers);
         cx.spawn(async move |this, cx| {
             if let Err(err) = request.await {
                 tracing::warn!("voting failed: {err:#}");
@@ -397,7 +402,7 @@ impl TimelineView {
 
     fn end_poll(&self, event_id: String, cx: &mut Context<Self>) {
         if let Some(room_id) = self.room_id.clone() {
-            let request = self.state.read(cx).core().end_poll(room_id, event_id);
+            let request = self.state.read(cx).core().end_poll(room_id, None, event_id);
             detach_logged(cx, request, "ending the poll");
         }
     }

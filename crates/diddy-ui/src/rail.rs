@@ -197,6 +197,12 @@ fn home_sort_key(room: &RoomSummary) -> String {
     room.title().replace('#', "").to_lowercase()
 }
 
+/// A direct chat that the room list shows: every one but those the user
+/// closed ("Close DM", #501) that have had no new message since.
+fn is_listed_dm(room: &RoomSummary) -> bool {
+    room.is_direct && !room.is_closed
+}
+
 fn is_home_favourite(room: &RoomSummary) -> bool {
     room.is_favourite && !room.is_direct
 }
@@ -231,7 +237,7 @@ pub fn home_direct_messages<'a>(
     folded: bool,
     kept: Kept<'_>,
 ) -> Vec<&'a RoomSummary> {
-    let direct = rooms.iter().filter(|room| room.is_direct).collect();
+    let direct = rooms.iter().filter(|room| is_listed_dm(room)).collect();
     // As in Home's "Rooms", no call room stays in the fold.
     let kept = Kept { call: None, ..kept };
     category_rooms(direct, folded, kept, |_| {})
@@ -262,7 +268,7 @@ pub fn space_direct_messages<'a>(
 
 /// Whether Home shows its "Direct Messages" category: when it has any.
 pub fn shows_home_direct(rooms: &[RoomSummary]) -> bool {
-    rooms.iter().any(|room| room.is_direct)
+    rooms.iter().any(is_listed_dm)
 }
 
 /// Whether Home shows its "Rooms" category: when it has rooms that are not
@@ -483,7 +489,7 @@ pub fn empty_list(
             let known = known_spaces(spaces);
             let empty = !rooms
                 .iter()
-                .any(|room| room.is_direct || room.is_favourite || is_home_room(room, &known));
+                .any(|room| is_listed_dm(room) || room.is_favourite || is_home_room(room, &known));
             empty.then_some(EmptyList::Home)
         }
         RailSelection::Space(_) | RailSelection::Inbox => None,
@@ -532,7 +538,7 @@ pub fn unread_for(
         unread.add(room);
     }
     if *selection == RailSelection::Home {
-        for room in rooms.iter().filter(|room| room.is_direct) {
+        for room in rooms.iter().filter(|room| is_listed_dm(room)) {
             unread.add(room);
         }
     }
@@ -568,9 +574,9 @@ pub fn inbox_page_title(page: &Page) -> Option<&'static str> {
 }
 
 /// Whether the list of `selection` has `room`, folded sections included.
-/// Home also lists every direct chat.
+/// Home also lists every direct chat that is not closed.
 fn lists_room(selection: &RailSelection, room: &RoomSummary, spaces: &[SpaceSummary]) -> bool {
-    if *selection == RailSelection::Home && room.is_direct {
+    if *selection == RailSelection::Home && is_listed_dm(room) {
         return true;
     }
     room_list(
@@ -697,6 +703,22 @@ pub fn shows_typing(typing: bool, active: bool, unread: Unread) -> bool {
     typing && !active && unread.notifications == 0
 }
 
+/// The picture of a direct chat's row: the other person's profile picture,
+/// as the previous client shows it (`getDirectRoomAvatarUrl`), else the
+/// room's own, which a direct chat rarely has. Any other room keeps its own.
+pub fn dm_row_picture<'a>(
+    room: &'a RoomSummary,
+    partner_picture: Option<&'a str>,
+) -> Option<&'a str> {
+    if room.is_direct {
+        partner_picture
+            .filter(|uri| !uri.is_empty())
+            .or(room.avatar_url.as_deref())
+    } else {
+        room.avatar_url.as_deref()
+    }
+}
+
 /// The shield at the bottom of the rail, as in the previous client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnverifiedShield {
@@ -786,6 +808,43 @@ mod tests {
         assert!(!shows_typing(false, false, quiet));
         assert!(!shows_typing(true, true, quiet));
         assert!(!shows_typing(true, false, unread));
+    }
+
+    #[test]
+    fn a_direct_chat_row_shows_the_other_persons_picture() {
+        let dm = super::RoomSummary {
+            is_direct: true,
+            dm_user_id: Some("@bob:x".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::dm_row_picture(&dm, Some("mxc://x/bob")),
+            Some("mxc://x/bob")
+        );
+        // Their picture wins over a room picture; without either, the letter.
+        let with_room_picture = super::RoomSummary {
+            avatar_url: Some("mxc://x/room".into()),
+            ..dm.clone()
+        };
+        assert_eq!(
+            super::dm_row_picture(&with_room_picture, Some("mxc://x/bob")),
+            Some("mxc://x/bob")
+        );
+        assert_eq!(
+            super::dm_row_picture(&with_room_picture, None),
+            Some("mxc://x/room")
+        );
+        assert_eq!(super::dm_row_picture(&dm, Some("")), None);
+        assert_eq!(super::dm_row_picture(&dm, None), None);
+        // A group keeps its own picture.
+        let group = super::RoomSummary {
+            is_direct: false,
+            ..with_room_picture
+        };
+        assert_eq!(
+            super::dm_row_picture(&group, Some("mxc://x/bob")),
+            Some("mxc://x/room")
+        );
     }
 
     use super::*;
@@ -1172,6 +1231,42 @@ mod tests {
         assert_eq!(direct(&rooms, true, open), ["!dm", "!dm-in-space"]);
         assert_eq!(direct(&rooms, true, call), ["!dm-in-space"]);
         assert!(!shows_home_direct(&rooms[2..4]));
+    }
+
+    #[test]
+    fn closed_direct_chats_are_neither_listed_nor_counted() {
+        let rooms = vec![
+            RoomSummary {
+                is_closed: true,
+                ..room("!closed", &[], true, (2, 1))
+            },
+            room("!open", &[], true, (1, 0)),
+        ];
+        let listed: Vec<&str> = home_direct_messages(&rooms, false, Kept::default())
+            .iter()
+            .map(|room| room.id.as_str())
+            .collect();
+        assert_eq!(listed, ["!open"]);
+        assert_eq!(
+            unread_for(&RailSelection::Home, &rooms, &[]),
+            Unread {
+                notifications: 1,
+                highlights: 0
+            }
+        );
+        // Home does not come back to a chat closed meanwhile.
+        let remembered = RailView::Room("!closed".into());
+        assert_eq!(
+            view_to_restore(&RailSelection::Home, Some(&remembered), &rooms, &[]),
+            RailView::Welcome
+        );
+        // Only closed chats: Home has nothing to show.
+        assert!(!shows_home_direct(&rooms[..1]));
+        assert_eq!(
+            empty_list(&RailSelection::Home, &rooms[..1], &[]),
+            Some(EmptyList::Home)
+        );
+        assert_eq!(empty_list(&RailSelection::Home, &rooms, &[]), None);
     }
 
     #[test]

@@ -165,6 +165,14 @@ impl RoomMenu {
         cx.notify();
     }
 
+    /// "Close DM": the chat leaves the list at once, see [`AppState::close_dm`].
+    pub fn close_dm(&mut self, room_id: String, cx: &mut Context<Self>) {
+        let request = self
+            .state
+            .update(cx, |state, cx| state.close_dm(room_id, cx));
+        self.report_failure(request, "Could not close the DM", cx);
+    }
+
     fn set_level(&mut self, room_id: String, level: NotificationLevel, cx: &mut Context<Self>) {
         let request = self
             .state
@@ -253,12 +261,18 @@ pub enum RoomEntry {
     /// Opens the room at a moment; the room header's menu only.
     JumpToTime,
     Leave,
+    /// Takes a direct chat off the list without leaving it, in place of
+    /// "Leave Room" (#501): leaving a direct chat would send the next message
+    /// into a new, empty room.
+    CloseDm,
 }
 
 /// What the entries of a room's menu depend on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoomFacts {
     pub is_favourite: bool,
+    /// A direct chat: "Close DM" instead of "Leave Room".
+    pub is_direct: bool,
     /// The server cannot search an encrypted room, so the header's menu
     /// offers no "Search Messages" there.
     pub is_encrypted: bool,
@@ -301,6 +315,7 @@ impl RoomEntry {
             Self::MediaFiles => "Media & Files",
             Self::JumpToTime => "Jump to Time",
             Self::Leave => "Leave Room",
+            Self::CloseDm => "Close DM",
         }
     }
 
@@ -318,6 +333,15 @@ impl RoomEntry {
             Self::MediaFiles => Icon::Photo,
             Self::JumpToTime => Icon::RecentClock,
             Self::Leave => Icon::ArrowGoLeft,
+            Self::CloseDm => Icon::Cross,
+        }
+    }
+
+    /// The entry a menu shows for `self`: a direct chat is closed, never left.
+    pub fn for_room(self, facts: &RoomFacts) -> Self {
+        match self {
+            Self::Leave if facts.is_direct => Self::CloseDm,
+            entry => entry,
         }
     }
 
@@ -375,6 +399,7 @@ pub fn room_facts(view: &Entity<RoomMenu>, room_id: &str, cx: &App) -> RoomFacts
         .find(|room| room.id == room_id);
     RoomFacts {
         is_favourite: room.is_some_and(|room| room.is_favourite),
+        is_direct: room.is_some_and(|room| room.is_direct),
         is_encrypted: room.is_some_and(|room| room.is_encrypted),
         has_unread: room.is_some_and(|room| Unread::of(room).notifications > 0),
         can_invite: view.read(cx).can_invite.get(room_id) == Some(&true),
@@ -479,7 +504,8 @@ fn group_items(
         if ix > 0 {
             menu = menu.separator();
         }
-        for &entry in group.iter().filter(|entry| !entry.hidden(&facts)) {
+        let entries = group.iter().map(|entry| entry.for_room(&facts));
+        for entry in entries.filter(|entry| !entry.hidden(&facts)) {
             let handler_view = view.clone();
             let dialogs = dialogs.clone();
             let handler_room = room_id.to_owned();
@@ -519,6 +545,8 @@ fn group_items(
                         RoomEntry::Leave => dialogs.update(cx, |dialogs, cx| {
                             dialogs.open_leave(handler_room.clone(), name.clone(), cx)
                         }),
+                        RoomEntry::CloseDm => handler_view
+                            .update(cx, |view, cx| view.close_dm(handler_room.clone(), cx)),
                     },
                 )
                 .disabled(entry.disabled(&facts));
@@ -721,6 +749,32 @@ mod tests {
             labels,
             ["Default", "All Messages", "Mention & Keywords", "Mute"]
         );
+    }
+
+    #[test]
+    fn direct_chats_are_closed_instead_of_left() {
+        let direct = RoomFacts {
+            is_direct: true,
+            ..RoomFacts::default()
+        };
+        for groups in [&RoomEntry::GROUPS, &RoomEntry::HEADER_GROUPS] {
+            let last = |facts: &RoomFacts| -> Vec<&'static str> {
+                groups[2]
+                    .iter()
+                    .map(|entry| entry.for_room(facts).label(facts))
+                    .collect()
+            };
+            assert_eq!(last(&direct), ["Close DM"]);
+            assert_eq!(last(&RoomFacts::default()), ["Leave Room"]);
+        }
+        assert_eq!(RoomEntry::CloseDm.icon(&direct), Icon::Cross);
+        // Every other entry stays as it is in a direct chat.
+        for entry in RoomEntry::HEADER_GROUPS.concat() {
+            if entry != RoomEntry::Leave {
+                assert_eq!(entry.for_room(&direct), entry);
+            }
+        }
+        assert!(!RoomEntry::CloseDm.disabled(&direct));
     }
 
     #[test]

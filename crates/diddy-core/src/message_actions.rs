@@ -148,6 +148,28 @@ pub fn is_pinned(event_id: Option<&str>, pinned: &[String]) -> bool {
     event_id.is_some_and(|id| pinned.iter().any(|pinned| pinned == id))
 }
 
+/// The room's pins after pinning (`pin`) or unpinning `event_id`: a new pin
+/// goes last, as the newest. `None` if nothing has to change.
+pub(crate) fn pins_after_change<T: PartialEq + Clone>(
+    pinned: &[T],
+    event_id: &T,
+    pin: bool,
+) -> Option<Vec<T>> {
+    let present = pinned.contains(event_id);
+    if pin == present {
+        return None;
+    }
+    let mut next: Vec<T> = pinned
+        .iter()
+        .filter(|id| *id != event_id)
+        .cloned()
+        .collect();
+    if pin {
+        next.push(event_id.clone());
+    }
+    Some(next)
+}
+
 /// The kinds of message an edit can replace. Edits are sent as plain text, so
 /// emotes would lose their style; media captions and polls are edited
 /// elsewhere, if at all.
@@ -232,6 +254,136 @@ pub fn quote_snippet(body: &str, max_chars: usize) -> String {
     cut
 }
 
+/// The text that stands for a text message where it is quoted: the plain text
+/// of its HTML when the sender sent some, so `Hallo **fett**` typed as
+/// Markdown reads "Hallo fett", otherwise its body without a reply fallback.
+pub fn quote_text(body: &str, formatted_html: Option<&str>) -> String {
+    formatted_html
+        .map(html_plain_text)
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| strip_reply_fallback(body).to_owned())
+}
+
+/// Tags that end a line of text.
+const LINE_TAGS: [&str; 17] = [
+    "br",
+    "p",
+    "div",
+    "li",
+    "ul",
+    "ol",
+    "tr",
+    "table",
+    "blockquote",
+    "pre",
+    "hr",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+];
+
+/// Message HTML as plain text: tags dropped, entities decoded, line breaks and
+/// blocks as new lines, an image as its alt text (custom emoji), the
+/// `<mx-reply>` fallback left out and each spoiler as "[Spoiler]".
+fn html_plain_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    // The element whose content is skipped, and how deep inside it we are.
+    let mut hidden: Option<(String, usize)> = None;
+    let mut rest = html;
+    while !rest.is_empty() {
+        let Some(start) = rest.find('<') else {
+            if hidden.is_none() {
+                out.push_str(&crate::link_preview::decode_entities(rest));
+            }
+            break;
+        };
+        if hidden.is_none() {
+            out.push_str(&crate::link_preview::decode_entities(&rest[..start]));
+        }
+        let Some(len) = rest[start..].find('>') else {
+            if hidden.is_none() {
+                out.push_str(&crate::link_preview::decode_entities(&rest[start..]));
+            }
+            break;
+        };
+        let tag = &rest[start + 1..start + len];
+        rest = &rest[start + len + 1..];
+        let closing = tag.starts_with('/');
+        let name: String = tag
+            .trim_start_matches('/')
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if let Some((hidden_name, depth)) = &mut hidden {
+            if name == *hidden_name {
+                if closing {
+                    *depth -= 1;
+                } else if !tag.ends_with('/') {
+                    *depth += 1;
+                }
+            }
+            if *depth == 0 {
+                hidden = None;
+            }
+            continue;
+        }
+        if closing {
+            if LINE_TAGS.contains(&name.as_str()) {
+                out.push('\n');
+            }
+            continue;
+        }
+        match name.as_str() {
+            "mx-reply" => hidden = Some(("mx-reply".to_owned(), 1)),
+            "span" if html_attr(tag, "data-mx-spoiler").is_some() => {
+                out.push_str("[Spoiler]");
+                hidden = Some(("span".to_owned(), 1));
+            }
+            "img" => {
+                if let Some(alt) = html_attr(tag, "alt") {
+                    out.push_str(&crate::link_preview::decode_entities(alt));
+                }
+            }
+            name if LINE_TAGS.contains(&name) => out.push('\n'),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The value of attribute `name` in the inside of a start tag, `""` for one
+/// without a value.
+fn html_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut search = tag;
+    while let Some(at) = search.find(name) {
+        let starts_word = search[..at].ends_with(|c: char| c.is_ascii_whitespace());
+        let after = &search[at + name.len()..];
+        search = after;
+        match after.chars().next() {
+            _ if !starts_word => continue,
+            None | Some('/') => return Some(""),
+            Some(c) if c.is_ascii_whitespace() || c == '=' => {}
+            Some(_) => continue,
+        }
+        let Some(value) = after.trim_start().strip_prefix('=') else {
+            return Some("");
+        };
+        let value = value.trim_start();
+        return Some(match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].split(quote).next().unwrap_or_default(),
+            _ => value
+                .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                .next()
+                .unwrap_or_default(),
+        });
+    }
+    None
+}
+
 fn embedded_snippet(event: &EmbeddedEvent) -> String {
     content_snippet(&event.content)
 }
@@ -242,8 +394,14 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
         TimelineItemContent::MsgLike(msg) => match &msg.kind {
             MsgLikeKind::Message(message) => {
                 match map_message_type(message.msgtype(), message.is_edited()) {
-                    EventContent::Message { body, style, .. } => {
-                        let snippet = quote_snippet(&body, SNIPPET_CHARS);
+                    EventContent::Message {
+                        body,
+                        formatted_html,
+                        style,
+                        ..
+                    } => {
+                        let text = quote_text(&body, formatted_html.as_deref());
+                        let snippet = quote_snippet(&text, SNIPPET_CHARS);
                         if style == MessageStyle::Emote {
                             format!("* {snippet}")
                         } else {
@@ -397,6 +555,30 @@ pub(crate) fn map_relations(
 mod tests {
     use super::*;
 
+    #[test]
+    fn pinning_adds_the_newest_pin_last() {
+        let pinned = ["$a".to_owned(), "$b".to_owned()];
+        assert_eq!(
+            pins_after_change(&pinned, &"$c".to_owned(), true),
+            Some(vec!["$a".to_owned(), "$b".to_owned(), "$c".to_owned()])
+        );
+        assert_eq!(pins_after_change(&pinned, &"$a".to_owned(), true), None);
+    }
+
+    #[test]
+    fn unpinning_removes_only_that_pin() {
+        let pinned = ["$a".to_owned(), "$b".to_owned(), "$c".to_owned()];
+        assert_eq!(
+            pins_after_change(&pinned, &"$b".to_owned(), false),
+            Some(vec!["$a".to_owned(), "$c".to_owned()])
+        );
+        assert_eq!(
+            pins_after_change(&["$a".to_owned()], &"$a".to_owned(), false),
+            Some(Vec::new())
+        );
+        assert_eq!(pins_after_change(&pinned, &"$x".to_owned(), false), None);
+    }
+
     fn raw(key: &str, senders: &[(&str, u64)]) -> RawReaction {
         RawReaction {
             key: key.into(),
@@ -490,6 +672,85 @@ mod tests {
         assert_eq!(quote_snippet("> <@a:b> x\n\nreply text", 50), "reply text");
         // Cuts on characters, not bytes.
         assert_eq!(quote_snippet("ééééé", 3), "éé…");
+    }
+
+    #[test]
+    fn quote_text_renders_markdown_html() {
+        assert_eq!(
+            quote_text("Hallo **fett**", Some("Hallo <strong>fett</strong>")),
+            "Hallo fett"
+        );
+        assert_eq!(
+            quote_snippet(
+                &quote_text("x", Some("<p>one</p>\n<ul><li>two</li></ul>")),
+                50
+            ),
+            "one two"
+        );
+    }
+
+    #[test]
+    fn quote_text_without_html_uses_the_body() {
+        assert_eq!(quote_text("Hallo **fett**", None), "Hallo **fett**");
+        assert_eq!(quote_text("> <@a:b> x\n\nanswer", None), "answer");
+        // HTML with no text, such as an image without alt text.
+        assert_eq!(quote_text("pic", Some("<img src=\"mxc://a/b\">")), "pic");
+    }
+
+    #[test]
+    fn quote_text_leaves_out_the_reply_fallback() {
+        assert_eq!(
+            quote_text(
+                "> <@a:b> old\n\nnew one",
+                Some("<mx-reply><blockquote>old</blockquote></mx-reply>new <em>one</em>")
+            ),
+            "new one"
+        );
+    }
+
+    #[test]
+    fn quote_text_decodes_entities_and_breaks() {
+        assert_eq!(
+            quote_text("", Some("a &amp; b<br/>c &lt;d&gt;")),
+            "a & b\nc <d>"
+        );
+    }
+
+    #[test]
+    fn quote_text_hides_spoilers() {
+        assert_eq!(
+            quote_text(
+                "see ||secret|| now",
+                Some("see <span data-mx-spoiler>secret <span>x</span></span> now")
+            ),
+            "see [Spoiler] now"
+        );
+        assert_eq!(
+            quote_text("", Some("<span data-mx-spoiler=\"why\">secret</span>")),
+            "[Spoiler]"
+        );
+    }
+
+    #[test]
+    fn quote_text_shows_custom_emoji_by_alt_text() {
+        assert_eq!(
+            quote_text(
+                "hi :wave:",
+                Some("hi <img data-mx-emoticon src=\"mxc://a/b\" alt=\":wave:\" title=\"wave\">")
+            ),
+            "hi :wave:"
+        );
+    }
+
+    #[test]
+    fn html_attr_finds_whole_names() {
+        assert_eq!(html_attr("img alt='a b' src=x", "alt"), Some("a b"));
+        assert_eq!(html_attr("img data-alt=x", "alt"), None);
+        assert_eq!(
+            html_attr("span data-mx-spoiler", "data-mx-spoiler"),
+            Some("")
+        );
+        assert_eq!(html_attr("img src=x/", "src"), Some("x"));
     }
 
     #[test]

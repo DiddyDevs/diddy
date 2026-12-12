@@ -46,6 +46,7 @@ pub use register::{
 
 mod accounts;
 mod cache;
+mod closed_dms;
 mod create_space;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
@@ -161,6 +162,8 @@ struct Inner {
     scheduled: scheduled::ScheduledState,
     /// Set while [`Core::clear_cache`] runs.
     clearing_cache: AtomicBool,
+    /// The direct chats the user closed, see [`Core::close_dm`].
+    closed_dms: closed_dms::ClosedDmCache,
 }
 
 impl Drop for Inner {
@@ -230,6 +233,7 @@ impl Core {
                 threads: Default::default(),
                 thread_watch: Default::default(),
                 stale_counts: Default::default(),
+                closed_dms: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 update_checks,
@@ -684,6 +688,7 @@ impl Core {
         );
 
         crate::space_order::watch_space_order(&client, self.inner.events.clone()).await;
+        self.watch_closed_dms(&client);
         crate::soundboard_sync::watch(&client, self.inner.events.clone());
         crate::settings_sync::watch(&client, self.inner.events.clone());
 
@@ -771,6 +776,8 @@ impl Core {
         let show_options_rooms = self.inner.show_options_rooms.load(Ordering::Relaxed);
         let mut state =
             room_state::load(client, show_options_rooms, &self.inner.stale_counts).await;
+        let closed = self.closed_dms(client).await;
+        crate::closed_dms::apply_closed(&mut state.rooms, &closed);
         self.apply_notification_levels(&mut state.rooms).await;
         self.emit(CoreEvent::Invites(state.invites));
         self.emit(CoreEvent::LeftRooms(state.left_rooms));
@@ -809,6 +816,7 @@ impl Core {
         self.inner.threads.close();
         self.inner.thread_watch.clear();
         self.inner.stale_counts.clear();
+        self.inner.closed_dms.clear();
         self.inner.members.close();
         self.inner.space_listings.clear();
         self.inner.profiles.clear();
@@ -999,6 +1007,7 @@ mod tests {
             is_public: false,
             is_call_room: false,
             is_favourite: false,
+            is_closed: false,
         }
     }
 

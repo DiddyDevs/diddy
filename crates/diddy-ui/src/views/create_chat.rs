@@ -31,6 +31,7 @@ impl CreateChatView {
             &user_id,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.edited(cx),
                 InputEvent::PressEnter { .. } => this.create(window, cx),
                 InputEvent::PressEscape => this.state.update(cx, |state, cx| state.close_page(cx)),
                 _ => {}
@@ -45,6 +46,16 @@ impl CreateChatView {
             invalid_user_id: false,
             busy: false,
             error: None,
+        }
+    }
+
+    /// The user changed the user ID, so the errors about the old one are
+    /// stale.
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.invalid_user_id || self.error.is_some() {
+            self.invalid_user_id = false;
+            self.error = None;
+            cx.notify();
         }
     }
 

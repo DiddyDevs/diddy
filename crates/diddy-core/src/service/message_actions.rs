@@ -18,6 +18,7 @@ use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::api::client::room::get_room_event;
 use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, default_event_filter,
@@ -26,7 +27,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::message_actions::{EventSource, MessageSource, RoomPermissions};
+use crate::message_actions::{EventSource, MessageSource, RoomPermissions, pins_after_change};
 use crate::outgoing::{Outgoing, text_content};
 use crate::timeline::{NameCache, TimelineUpdate};
 
@@ -133,7 +134,7 @@ fn without_relation(message: Outgoing) -> RoomMessageEventContentWithoutRelation
 
 impl Core {
     /// The room's timeline, or the open thread's if `thread_root` is set.
-    pub(super) async fn scoped_timeline(
+    pub(crate) async fn scoped_timeline(
         &self,
         room_id: &str,
         thread_root: Option<&str>,
@@ -340,17 +341,33 @@ impl Core {
     }
 
     /// Pins a message (`pin`) or unpins it by sending an updated
-    /// `m.room.pinned_events`. Resolves to `false` if nothing had to change.
-    pub fn set_pinned(&self, room_id: String, event_id: String, pin: bool) -> CoreFuture<bool> {
+    /// `m.room.pinned_events`. Resolves to the room's pinned event ids after
+    /// the change, oldest pin first.
+    ///
+    /// The pins are read from the server, not from the local state: that only
+    /// learns of our own change with the next sync, so reading it right after
+    /// would show the old pins, and a second change before that sync would
+    /// undo the first.
+    pub fn set_pinned(
+        &self,
+        room_id: String,
+        event_id: String,
+        pin: bool,
+    ) -> CoreFuture<Vec<String>> {
         let core = self.clone();
         self.run(async move {
             let room = core.known_room(&room_id).await?;
             let event_id = EventId::parse(&event_id)?;
-            Ok(if pin {
-                room.pin_event(&event_id).await?
-            } else {
-                room.unpin_event(&event_id).await?
-            })
+            let current = room.load_pinned_events().await?.unwrap_or_default();
+            let pinned = match pins_after_change(&current, &event_id, pin) {
+                Some(next) => {
+                    room.send_state_event(RoomPinnedEventsEventContent::new(next.clone()))
+                        .await?;
+                    next
+                }
+                None => current,
+            };
+            Ok(pinned.into_iter().map(|id| id.to_string()).collect())
         })
     }
 
