@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use diddy_core::{
     CoreEvent, EventContent, EventItem, ItemKind, Outgoing, PAGINATION_BATCH, RoomPermissions,
-    RoomSenders, SendState, ThreadUnread, TimelineFilter, TimelineItem, TimelineUpdate, is_pinned,
+    RoomSenders, SendState, TimelineFilter, TimelineItem, TimelineUpdate, is_pinned,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -35,6 +35,7 @@ use crate::media_model::IMAGE_MAX;
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
     Available, ComposerMode, index_of_event, is_for_me, last_editable, message_text, outgoing_text,
+    thread_root_quote,
 };
 
 use super::message_body::{Bodies, mention_context, message_body};
@@ -248,12 +249,6 @@ impl TimelineView {
             spacing: crate::settings::current(cx).message_spacing,
             layout: crate::settings::current(cx).message_layout,
         }
-    }
-
-    /// The unread replies of the thread that `root_event_id` started.
-    fn thread_unread(&self, root_event_id: Option<&str>, cx: &App) -> Option<ThreadUnread> {
-        let threads = self.state.read(cx).threads_of(self.room_id.as_deref()?)?;
-        threads.unread.get(root_event_id?).copied()
     }
 
     /// The power tags and bots of the open room, for names outside the
@@ -1458,20 +1453,37 @@ impl TimelineView {
             available = Available::default();
         }
         let handler = self.action_handler(event, cx);
-        let quote = event
-            .relations
-            .in_reply_to
-            .as_ref()
-            .filter(|_| group_start)
-            .map(|reply| {
-                let indent = px(model::body_indent(self.layout, f32::from(GUTTER)));
-                let avatar = if shape.avatar_column {
-                    AVATAR_SIZE
-                } else {
-                    px(0.)
-                };
-                actions::reply_quote(ix, reply, indent, avatar, &self.senders, &handler, cx)
-            });
+        // A thread's reply quotes the thread's first message under "Thread"
+        // instead of the reply fallback it carries, as in the previous client.
+        let quoted = match &event.relations.thread_root {
+            Some(root) => Some((
+                thread_root_quote(&self.items, root, event.relations.in_reply_to.as_ref()),
+                actions::QuoteKind::Thread,
+            )),
+            None => event
+                .relations
+                .in_reply_to
+                .clone()
+                .map(|reply| (reply, actions::QuoteKind::Reply)),
+        };
+        let quote = quoted.filter(|_| group_start).map(|(reply, kind)| {
+            let indent = px(model::body_indent(self.layout, f32::from(GUTTER)));
+            let avatar = if shape.avatar_column {
+                AVATAR_SIZE
+            } else {
+                px(0.)
+            };
+            actions::reply_quote(
+                ix,
+                &reply,
+                kind,
+                indent,
+                avatar,
+                &self.senders,
+                &handler,
+                cx,
+            )
+        });
         let chips = actions::reaction_chips(
             ix,
             &event.relations.reactions,
@@ -1480,10 +1492,6 @@ impl TimelineView {
             &theme,
             cx,
         );
-        let thread = event.relations.thread_summary.as_ref().map(|summary| {
-            let unread = self.thread_unread(event.event_id.as_deref(), cx);
-            actions::thread_summary(ix, summary, unread, &handler, &theme)
-        });
         let group = SharedString::from(format!("message-{ix}"));
         let context_event = event.clone();
         let highlighted = event.event_id.is_some() && event.event_id == self.highlight;
@@ -1575,7 +1583,6 @@ impl TimelineView {
                             link_cards,
                         ))
                         .children(chips)
-                        .children(thread)
                         .children(actions),
                 ),
             )
