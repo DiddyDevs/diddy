@@ -1,4 +1,4 @@
-//! The space rail's tiles: Home, Inbox, the spaces, Explore, "+" and the
+//! The space rail's tiles: Home, the spaces, Explore, "+" and the
 //! unverified shield, with the previous client's tooltips beside them, the
 //! accent pill on hover, the right-click menus and the "+" popover
 //! (`app/components/sidebar/`, `app/pages/client/sidebar/`).
@@ -15,7 +15,7 @@ use gpui::{
 
 use super::Sidebar;
 use super::membership::Menu;
-use crate::components::{self, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
 use crate::rail_tiles::{self, AddEntry};
@@ -70,7 +70,6 @@ impl Sidebar {
         let selection = (!exploring).then(|| state.rail.clone());
         let rooms = state.rooms.clone();
         let spaces = state.spaces.clone();
-        let inbox_badge = rail::inbox_badge(state.invites.len(), &rooms);
         // Other sessions are counted once the device list (#75) is in.
         let shield = rail::unverified_shield(&state.encryption, 0);
 
@@ -94,38 +93,6 @@ impl Sidebar {
             cx.listener(|this, _, _, cx| {
                 this.state
                     .update(cx, |state, cx| state.open_rail(RailSelection::Home, cx));
-            }),
-        );
-        // Always there, right under Home, like the previous client's Inbox
-        // (`app/pages/client/sidebar/InboxTab.tsx`).
-        let in_inbox = selection == Some(RailSelection::Inbox);
-        let inbox = self.rail_tile(
-            Tile {
-                id: "rail-inbox".into(),
-                tooltip: rail_tiles::INBOX_TOOLTIP.into(),
-                selected: in_inbox,
-                badge: match inbox_badge {
-                    rail::InboxBadge::None => None,
-                    rail::InboxBadge::Invites(count) => Some(
-                        components::unread_badge(Some(count.to_string().into()), true, &theme)
-                            .into_any_element(),
-                    ),
-                    rail::InboxBadge::MentionDot => {
-                        Some(components::unread_badge(None, true, &theme).into_any_element())
-                    }
-                },
-                body: icon(Icon::Inbox, px(24.))
-                    .filled(in_inbox)
-                    .into_any_element(),
-                menu: None,
-                size: TILE,
-                drag: None,
-            },
-            &theme,
-            cx,
-            cx.listener(|this, _, _, cx| {
-                this.state
-                    .update(cx, |state, cx| state.open_inbox(None, cx));
             }),
         );
         let tiles = self.render_rail_items(selection.as_ref(), &theme, cx);
@@ -171,7 +138,7 @@ impl Sidebar {
             .w(px(super::RAIL_WIDTH))
             .h_full()
             .flex_none()
-            .child(group().child(home).child(inbox))
+            .child(group().child(home))
             .child(divider())
             .child(
                 v_flex()
