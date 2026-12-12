@@ -266,6 +266,7 @@ impl TimelineView {
         )
         .group(group.clone())
         .relative()
+        .on_hover(self.track_hover(ix, cx))
         .when(available.any(), |row| {
             row.on_mouse_down(
                 MouseButton::Right,
@@ -273,7 +274,9 @@ impl TimelineView {
                     this.open_menu(down.position, &context_event, cx)
                 }),
             )
-            .child(
+        })
+        .when(available.any() && self.hovered_row == Some(ix), |row| {
+            row.child(
                 div()
                     .absolute()
                     .top(px(-16.))
