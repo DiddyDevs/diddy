@@ -36,6 +36,7 @@ pub mod name_style_model;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
 pub mod profile_card_model;
+pub mod profile_editor_model;
 pub mod profile_model;
 mod push_to_talk;
 mod push_to_talk_model;
