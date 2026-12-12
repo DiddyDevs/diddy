@@ -108,6 +108,11 @@ struct Group {
     pages: &'static [Page],
 }
 
+/// Width of the page list on the left.
+pub(super) const SIDEBAR_WIDTH: f32 = 270.;
+/// Space between the window's edge and the settings sheet.
+pub(super) const SHEET_INSET: f32 = 16.;
+
 const GROUPS: [Group; 4] = [
     Group {
         label: None,
@@ -411,7 +416,7 @@ impl SettingsView {
         }
 
         v_flex()
-            .w(px(270.))
+            .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_none()
             .bg(theme.window)
@@ -537,29 +542,39 @@ impl Render for SettingsView {
         let (sections, actions) = self.page_body(window, cx);
 
         // The page: a centred column with a gutter on the right where the
-        // previous client has its scrollbar.
-        let wide = self.page == Page::Profile;
-        let column = v_flex()
-            .when(!wide, |el| el.w(px(kit::COLUMN_WIDTH)))
-            .when(wide, |el| el.w_full())
-            .max_w_full()
-            .gap(px(30.))
-            .pt(px(36.))
-            .pb(px(96.))
-            .children(sections);
-        let page = div()
-            .id(("settings-page", self.page as usize))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .justify_center()
-                    .pr(px(32.))
-                    .child(column.mx(px(24.))),
-            );
+        // previous client has its scrollbar. The profile editor scrolls its
+        // columns itself, so that its preview stays in view.
+        let page = if self.page == Page::Profile {
+            div()
+                .id(("settings-page", self.page as usize))
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children(sections)
+        } else {
+            let column = v_flex()
+                .w(px(kit::COLUMN_WIDTH))
+                .max_w_full()
+                .gap(px(30.))
+                .pt(px(36.))
+                .pb(px(96.))
+                .children(sections);
+            div()
+                .id(("settings-page", self.page as usize))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .justify_center()
+                        .pr(px(32.))
+                        .child(column.mx(px(24.))),
+                )
+        };
 
         let header = kit::sheet_header(
             cx,
@@ -570,10 +585,10 @@ impl Render for SettingsView {
         );
         let panel = h_flex()
             .absolute()
-            .top(px(16.))
-            .left(px(16.))
-            .right(px(16.))
-            .bottom(px(16.))
+            .top(px(SHEET_INSET))
+            .left(px(SHEET_INSET))
+            .right(px(SHEET_INSET))
+            .bottom(px(SHEET_INSET))
             .items_start()
             .overflow_hidden()
             .rounded(px(16.))
