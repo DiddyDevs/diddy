@@ -2,21 +2,26 @@
 //! decoding, play/pause, seeking, speed and volume, and the timer that keeps
 //! the position on screen moving. The views only ask [`playback`] and call
 //! the actions here.
+//!
+//! The sound plays while it downloads and decodes (#640): it starts once
+//! half a second is decoded instead of after the whole file.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use diddy_audio::{TrackHandle, TrackPcm, decode_track};
+use diddy_audio::{PcmFeed, TrackHandle};
 use diddy_core::music_card::preview_extension;
-use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
-use gpui::{App, AppContext as _, Global};
+use diddy_core::{MediaContent, MediaSourceRef};
+use gpui::{App, Global};
 
 use crate::audio::Audio;
-use crate::audio_model::{at_fraction, decode_hint, next_rate};
+use crate::audio_model::{at_fraction, decode_hint, next_rate, start_position, track_length};
 use crate::state::AppState;
 
 /// How often the position on screen is refreshed while playing.
 const TICK: Duration = Duration::from_millis(100);
+/// How often a starting track looks whether enough sound is decoded.
+const START_POLL: Duration = Duration::from_millis(20);
 
 /// What plays: a file of a message, or a song preview from the web.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -31,6 +36,8 @@ pub enum TrackKey {
 pub struct Track {
     pub key: TrackKey,
     hint: String,
+    /// The length the message says, while the sound is not decoded yet.
+    length: Option<Duration>,
 }
 
 impl Track {
@@ -39,6 +46,7 @@ impl Track {
         Self {
             key: TrackKey::Media(media.source.clone()),
             hint: decode_hint(&media.filename, media.mimetype.as_deref()),
+            length: media.duration_ms.map(Duration::from_millis),
         }
     }
 
@@ -47,6 +55,7 @@ impl Track {
         Self {
             key: TrackKey::Preview(url.to_owned()),
             hint: preview_extension(url).to_owned(),
+            length: None,
         }
     }
 }
@@ -54,7 +63,19 @@ impl Track {
 struct Current {
     source: TrackKey,
     handle: TrackHandle,
-    duration: Duration,
+    /// The sound as it is decoded; the player owns it alone, so a finished
+    /// track does not keep its samples.
+    feed: PcmFeed,
+    /// The length the message says.
+    length: Option<Duration>,
+    /// Keeps the download of a message's file going.
+    _download: Option<diddy_core::media_stream::MediaStream>,
+}
+
+impl Current {
+    fn duration(&self) -> Duration {
+        track_length(self.length, self.feed.duration(), self.feed.finished())
+    }
 }
 
 struct TrackUi {
@@ -122,8 +143,8 @@ pub fn playback(source: &TrackKey, cx: &mut App) -> Playback {
             Playback::Loading
         } else {
             Playback::Active {
-                position: current.handle.position().min(current.duration),
-                duration: current.duration,
+                position: current.handle.position().min(current.duration()),
+                duration: current.duration(),
                 paused: current.handle.paused(),
             }
         };
@@ -208,7 +229,7 @@ pub fn toggle(track: &Track, cx: &mut App) {
 pub fn seek(track: &Track, fraction: f32, cx: &mut App) {
     let ui = cx.default_global::<TrackUi>();
     if let Some(current) = ui.active(&track.key) {
-        let target = at_fraction(fraction, current.duration);
+        let target = at_fraction(fraction, current.duration());
         if current.handle.seek(target) {
             cx.refresh_windows();
             return;
@@ -253,31 +274,75 @@ fn apply_volume(ui: &TrackUi) {
 }
 
 /// Starts the track, at `fraction` of its length if given. Only the player
-/// owns decoded samples. Replay decodes from the compressed media cache,
-/// so finished tracks cannot pin up to 128 MiB of PCM each.
+/// owns decoded samples. Replay decodes from the media cache on disk, so
+/// finished tracks cannot pin up to 128 MiB of PCM each.
 fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
     let source = track.key.clone();
+    let core = AppState::global(cx).read(cx).core();
+    let hint = track.hint.clone();
+    let length = track.length;
+    // A message's file plays while it downloads; a preview from the web is
+    // short and comes whole.
+    let opened: anyhow::Result<(Option<_>, Option<_>)> = match &source {
+        TrackKey::Media(media) => core.stream_media(media).map(|download| {
+            let feed = PcmFeed::decode(download.reader(), None, &hint);
+            (Some(download), Some(feed))
+        }),
+        TrackKey::Preview(_) => Ok((None, None)),
+    };
+    let preview = match &source {
+        TrackKey::Preview(url) => Some(core.fetch_music_preview(url.clone())),
+        TrackKey::Media(_) => None,
+    };
     let ui = cx.default_global::<TrackUi>();
     ui.failed.remove(&source);
-    ui.loading.push(source.clone());
-    let core = AppState::global(cx).read(cx).core();
-    let request = match &source {
-        TrackKey::Media(media) => core.fetch_media_source(media.clone(), FetchFormat::File),
-        TrackKey::Preview(url) => core.fetch_music_preview(url.clone()),
+    let (download, feed) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            tracing::warn!("playing audio failed: {error:#}");
+            ui.failed.insert(source, format!("{error:#}"));
+            cx.refresh_windows();
+            return;
+        }
     };
-    let hint = track.hint.clone();
+    ui.loading.push(source.clone());
+    cx.refresh_windows();
     cx.spawn(async move |cx| {
-        let decoded = async {
-            let bytes = request.await?;
-            cx.background_spawn(async move { decode_track(bytes, &hint) })
-                .await
+        let started = async {
+            let feed = match (feed, preview) {
+                (Some(feed), _) => feed,
+                (None, Some(request)) => {
+                    let bytes = request.await?;
+                    PcmFeed::decode(std::io::Cursor::new(bytes.to_vec()), None, &hint)
+                }
+                (None, None) => anyhow::bail!("nothing to play"),
+            };
+            // Until enough is decoded to start (or decoding failed).
+            loop {
+                let (decoded, finished) = (feed.duration(), feed.finished());
+                if finished && feed.format().is_none() {
+                    anyhow::bail!(
+                        "{}",
+                        feed.error()
+                            .unwrap_or_else(|| "the audio has no samples".into())
+                    );
+                }
+                if let Some(start) = start_position(fraction, length, decoded, finished) {
+                    return anyhow::Ok((feed, start));
+                }
+                cx.background_executor().timer(START_POLL).await;
+            }
         }
         .await;
         cx.update(|cx| {
             let ui = cx.default_global::<TrackUi>();
+            // Stopped or started over meanwhile.
+            if !ui.loading.contains(&source) {
+                return;
+            }
             ui.loading.retain(|loading| *loading != source);
-            match decoded {
-                Ok(pcm) => play(source, pcm, fraction, cx),
+            match started {
+                Ok((feed, start)) => play(source, feed, start, length, download, cx),
                 Err(error) => {
                     tracing::warn!("playing audio failed: {error:#}");
                     ui.failed.insert(source, format!("{error:#}"));
@@ -289,7 +354,14 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
     .detach();
 }
 
-fn play(source: TrackKey, pcm: TrackPcm, fraction: Option<f32>, cx: &mut App) {
+fn play(
+    source: TrackKey,
+    feed: PcmFeed,
+    start: Duration,
+    length: Option<Duration>,
+    download: Option<diddy_core::media_stream::MediaStream>,
+    cx: &mut App,
+) {
     let Some(audio) = cx.try_global::<Audio>() else {
         let ui = cx.default_global::<TrackUi>();
         ui.failed
@@ -298,15 +370,15 @@ fn play(source: TrackKey, pcm: TrackPcm, fraction: Option<f32>, cx: &mut App) {
         return;
     };
     let player = audio.player.clone();
-    let duration = pcm.duration();
     let ui = cx.default_global::<TrackUi>();
-    let start = fraction.map_or(Duration::ZERO, |f| at_fraction(f, duration));
-    let handle = player.play_track(pcm, start, ui.rate);
+    let handle = player.play_feed(feed.clone(), start, ui.rate);
     handle.set_volume(ui.effective_volume());
     ui.current = Some(Current {
         source,
         handle,
-        duration,
+        feed,
+        length,
+        _download: download,
     });
     ensure_ticker(cx);
     cx.refresh_windows();
