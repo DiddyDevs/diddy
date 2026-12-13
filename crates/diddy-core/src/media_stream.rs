@@ -1,0 +1,746 @@
+//! Media that plays while it downloads (#640).
+//!
+//! The file goes to disk as it arrives and [`MediaReader`]s block until the
+//! bytes they ask for are there, so a player can start long before the end
+//! has arrived. Encrypted media stays encrypted on disk and is decrypted
+//! while reading (AES-CTR can start at any byte); its SHA-256 is checked
+//! once the download is complete. Finished files stay in a size-bounded
+//! cache on disk, so playing them again starts at once.
+//!
+//! Synapse does not answer range requests, so the file always arrives from
+//! its first byte to its last.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, SystemTime};
+
+use aes::Aes256;
+use aes::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
+use anyhow::{Context as _, Result, anyhow, bail};
+use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
+use matrix_sdk::ruma::api::Metadata as _;
+use matrix_sdk::ruma::api::client::authenticated_media;
+use matrix_sdk::ruma::events::room::{
+    EncryptedFile, EncryptedFileHash, EncryptedFileHashAlgorithm, EncryptedFileInfo, MediaSource,
+};
+use reqwest::Url;
+use sha2::{Digest, Sha256};
+
+use crate::media_message::MediaSourceRef;
+use crate::service::Core;
+
+type Aes256Ctr = ctr::Ctr128BE<Aes256>;
+
+/// Finished downloads kept on disk at most, all files together.
+const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
+/// A download that gets no bytes for this long has failed.
+const STALL: Duration = Duration::from_secs(60);
+/// Unfinished downloads older than this are left over from a crash.
+const STALE_PART: Duration = Duration::from_secs(24 * 60 * 60);
+const PART: &str = "part";
+
+/// What has arrived so far.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct State {
+    /// Bytes on disk, from the start of the file.
+    written: u64,
+    /// The length of the whole file, once the server said it.
+    total: Option<u64>,
+    done: bool,
+    error: Option<String>,
+    /// Where the file is: the partial file, then its place in the cache.
+    path: PathBuf,
+}
+
+/// What a read of up to `want` bytes at `pos` can do now.
+#[derive(Debug, PartialEq, Eq)]
+enum Available {
+    Bytes(usize),
+    End,
+    Wait,
+    Failed(String),
+}
+
+impl State {
+    fn available(&self, pos: u64, want: usize) -> Available {
+        if pos < self.written {
+            let left = self.written - pos;
+            return Available::Bytes(usize::try_from(left).unwrap_or(usize::MAX).min(want));
+        }
+        if let Some(error) = &self.error {
+            return Available::Failed(error.clone());
+        }
+        if self.done {
+            return Available::End;
+        }
+        Available::Wait
+    }
+
+    /// The length a reader can seek from the end of, or `None` to wait.
+    fn length(&self) -> Option<Result<u64, String>> {
+        if let Some(error) = &self.error {
+            return Some(Err(error.clone()));
+        }
+        if self.done {
+            return Some(Ok(self.written));
+        }
+        self.total.map(Ok)
+    }
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Shared {
+    fn new(state: State) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(state),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn update(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.lock());
+        self.changed.notify_all();
+    }
+
+    fn fail(&self, error: String) {
+        self.update(|state| {
+            if !state.done {
+                state.error.get_or_insert(error);
+            }
+        });
+    }
+
+    /// Blocks until `want` bytes at `pos` (or fewer) are there, the file
+    /// ends or the download fails.
+    fn wait_for(&self, pos: u64, want: usize) -> io::Result<(usize, PathBuf)> {
+        let mut state = self.lock();
+        loop {
+            match state.available(pos, want) {
+                Available::Bytes(n) => return Ok((n, state.path.clone())),
+                Available::End => return Ok((0, state.path.clone())),
+                Available::Failed(error) => return Err(io::Error::other(error)),
+                Available::Wait => {
+                    state = self
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+            }
+        }
+    }
+
+    fn wait_length(&self) -> io::Result<u64> {
+        let mut state = self.lock();
+        loop {
+            match state.length() {
+                Some(Ok(length)) => return Ok(length),
+                Some(Err(error)) => return Err(io::Error::other(error)),
+                None => {
+                    state = self
+                        .changed
+                        .wait(state)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+            }
+        }
+    }
+}
+
+/// The key of an encrypted file.
+#[derive(Clone)]
+struct Cipher {
+    key: [u8; 32],
+    iv: [u8; 16],
+}
+
+impl Cipher {
+    fn of(file: &EncryptedFile) -> Result<(Self, [u8; 32])> {
+        let EncryptedFileInfo::V2(info) = &file.info else {
+            bail!("this file is encrypted in a way Diddy does not know");
+        };
+        let Some(EncryptedFileHash::Sha256(hash)) =
+            file.hashes.get(&EncryptedFileHashAlgorithm::Sha256)
+        else {
+            bail!("the encrypted file has no SHA-256 hash");
+        };
+        let cipher = Self {
+            key: *info.k.as_inner(),
+            iv: *info.iv.as_inner(),
+        };
+        Ok((cipher, *hash.as_inner()))
+    }
+
+    /// Decrypts `buf`, which sits at `pos` in the file.
+    fn apply(&self, pos: u64, buf: &mut [u8]) {
+        let mut aes = Aes256Ctr::new(&self.key.into(), &self.iv.into());
+        aes.seek(pos);
+        aes.apply_keystream(buf);
+    }
+}
+
+/// Cancels the download when the last [`MediaStream`] goes.
+struct Download {
+    shared: Arc<Shared>,
+    task: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.lock().ok().and_then(|mut task| task.take()) {
+            task.abort();
+        }
+        let path = {
+            let state = self.shared.lock();
+            (!state.done).then(|| state.path.clone())
+        };
+        self.shared.fail("the download was cancelled".to_owned());
+        if let Some(path) = path {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// A file being downloaded (or already on disk). Cheap to clone; the
+/// download stops when the last clone is dropped.
+#[derive(Clone)]
+pub struct MediaStream {
+    download: Arc<Download>,
+    cipher: Option<Cipher>,
+}
+
+/// How far a [`MediaStream`] got.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StreamProgress {
+    pub received: u64,
+    pub total: Option<u64>,
+    pub done: bool,
+    pub error: Option<String>,
+}
+
+impl MediaStream {
+    /// A reader from the start of the file; reads block until their bytes
+    /// have arrived.
+    pub fn reader(&self) -> MediaReader {
+        MediaReader {
+            shared: self.download.shared.clone(),
+            cipher: self.cipher.clone(),
+            file: None,
+            pos: 0,
+        }
+    }
+
+    pub fn progress(&self) -> StreamProgress {
+        let state = self.download.shared.lock();
+        StreamProgress {
+            received: state.written,
+            total: if state.done {
+                Some(state.written)
+            } else {
+                state.total
+            },
+            done: state.done,
+            error: state.error.clone(),
+        }
+    }
+
+    /// Blocks until the length of the file is known.
+    pub fn wait_length(&self) -> io::Result<u64> {
+        self.download.shared.wait_length()
+    }
+}
+
+/// Reads a [`MediaStream`], decrypting if needed, and waits for bytes that
+/// have not arrived yet. Use it on a thread of its own.
+pub struct MediaReader {
+    shared: Arc<Shared>,
+    cipher: Option<Cipher>,
+    file: Option<File>,
+    pos: u64,
+}
+
+impl MediaReader {
+    /// Blocks until the length of the file is known.
+    pub fn length(&self) -> io::Result<u64> {
+        self.shared.wait_length()
+    }
+}
+
+impl Read for MediaReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let (n, path) = self.shared.wait_for(self.pos, buf.len())?;
+        if n == 0 {
+            return Ok(0);
+        }
+        // Opened only now: before the first byte the file may still move
+        // into the cache. An open file keeps reading after the move.
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => self.file.insert(File::open(path)?),
+        };
+        file.seek(SeekFrom::Start(self.pos))?;
+        let n = file.read(&mut buf[..n])?;
+        if let Some(cipher) = &self.cipher {
+            cipher.apply(self.pos, &mut buf[..n]);
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for MediaReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let target = match pos {
+            SeekFrom::Start(to) => Some(to),
+            SeekFrom::Current(by) => self.pos.checked_add_signed(by),
+            SeekFrom::End(by) => self.shared.wait_length()?.checked_add_signed(by),
+        };
+        self.pos = target.ok_or_else(|| io::Error::other("seek before the start of the file"))?;
+        Ok(self.pos)
+    }
+
+    fn stream_position(&mut self) -> io::Result<u64> {
+        Ok(self.pos)
+    }
+}
+
+/// The file name of `uri` in the cache: anything else in the name could be
+/// chosen by the server.
+fn cache_name(uri: &str) -> String {
+    hex::encode(Sha256::digest(uri.as_bytes()))
+}
+
+/// The download URL of `uri` on `homeserver`.
+fn download_url(homeserver: &Url, uri: &str, authenticated: bool) -> Result<Url> {
+    let mxc = crate::media::validate_mxc(uri)?;
+    let (server, id) = mxc.parts().context("not a valid mxc URI")?;
+    let mut url = homeserver.clone();
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|()| anyhow!("the homeserver URL cannot have a path"))?;
+        segments.pop_if_empty();
+        if authenticated {
+            segments.extend(["_matrix", "client", "v1", "media", "download"]);
+        } else {
+            segments.extend(["_matrix", "media", "v3", "download"]);
+        }
+        segments.extend([server.as_str(), id]);
+    }
+    Ok(url)
+}
+
+/// A file of the cache: its name, size and last use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Cached {
+    name: String,
+    size: u64,
+    used: SystemTime,
+}
+
+/// The files to delete so the rest fit in `limit`: the least recently used
+/// first.
+fn evictions(mut files: Vec<Cached>, limit: u64) -> Vec<String> {
+    let mut total: u64 = files.iter().map(|file| file.size).sum();
+    files.sort_by_key(|file| file.used);
+    let mut gone = Vec::new();
+    for file in files {
+        if total <= limit {
+            break;
+        }
+        total -= file.size;
+        gone.push(file.name);
+    }
+    gone
+}
+
+fn evict(dir: &Path, limit: u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let files = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let meta = entry.metadata().ok()?;
+            (meta.is_file() && !name.ends_with(PART)).then(|| Cached {
+                name,
+                size: meta.len(),
+                used: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            })
+        })
+        .collect();
+    for name in evictions(files, limit) {
+        let _ = fs::remove_file(dir.join(name));
+    }
+}
+
+/// Deletes downloads a crash left unfinished. Once per process.
+fn sweep_parts(dir: &Path) {
+    static SWEPT: OnceLock<()> = OnceLock::new();
+    SWEPT.get_or_init(|| {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let now = SystemTime::now();
+        for entry in entries.flatten() {
+            let stale = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .is_some_and(|modified| {
+                    now.duration_since(modified).unwrap_or_default() > STALE_PART
+                });
+            if stale && entry.file_name().to_string_lossy().ends_with(PART) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    });
+}
+
+impl Core {
+    /// Starts downloading `source` into the disk cache, or opens it there.
+    /// Returns at once; read the file with [`MediaStream::reader`].
+    pub fn stream_media(&self, source: &MediaSourceRef) -> Result<MediaStream> {
+        let sdk_source = source.to_sdk()?;
+        let (uri, cipher, hash) = match &sdk_source {
+            MediaSource::Plain(uri) => (uri.to_string(), None, None),
+            MediaSource::Encrypted(file) => {
+                let (cipher, hash) = Cipher::of(file.as_ref())?;
+                (file.url.to_string(), Some(cipher), Some(hash))
+            }
+        };
+        let dir = self.media_cache_dir();
+        fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+        sweep_parts(&dir);
+        let cached = dir.join(cache_name(&uri));
+        if let Ok(meta) = fs::metadata(&cached)
+            && meta.is_file()
+        {
+            // Marks it as used, so the cache keeps it longest.
+            if let Ok(file) = OpenOptions::new().append(true).open(&cached) {
+                let _ = file.set_modified(SystemTime::now());
+            }
+            let shared = Shared::new(State {
+                written: meta.len(),
+                total: Some(meta.len()),
+                done: true,
+                error: None,
+                path: cached,
+            });
+            return Ok(MediaStream {
+                download: Arc::new(Download {
+                    shared,
+                    task: Mutex::new(None),
+                }),
+                cipher,
+            });
+        }
+        // Each download writes its own partial file, so two players of the
+        // same file do not step on each other.
+        let part = dir.join(format!(
+            "{}.{}.{PART}",
+            cache_name(&uri),
+            crate::session::random_string(8)
+        ));
+        let file =
+            File::create(&part).with_context(|| format!("could not create {}", part.display()))?;
+        let shared = Shared::new(State {
+            path: part.clone(),
+            ..State::default()
+        });
+        let download = Arc::new(Download {
+            shared: shared.clone(),
+            task: Mutex::new(None),
+        });
+        let core = self.clone();
+        let task = self.spawn(async move {
+            let result = download_into(&core, &uri, file, &shared, hash).await;
+            match result {
+                Ok(()) => {
+                    // Into the cache under its final name; readers that
+                    // have the partial file open keep reading it.
+                    shared.update(|state| {
+                        if fs::rename(&part, &cached).is_ok() {
+                            state.path = cached;
+                        }
+                        state.done = true;
+                    });
+                    let _ = tokio::task::spawn_blocking(move || evict(&dir, CACHE_LIMIT)).await;
+                }
+                Err(error) => {
+                    tracing::warn!("downloading a media file failed: {error:#}");
+                    shared.fail(format!("{error:#}"));
+                    let _ = fs::remove_file(&part);
+                }
+            }
+        });
+        *download
+            .task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task.abort_handle());
+        Ok(MediaStream { download, cipher })
+    }
+}
+
+/// Writes the file to `file` as it arrives and checks its hash at the end.
+async fn download_into(
+    core: &Core,
+    uri: &str,
+    mut file: File,
+    shared: &Shared,
+    hash: Option<[u8; 32]>,
+) -> Result<()> {
+    let client = core.client().await?;
+    let versions = client.supported_versions().await?;
+    let authenticated =
+        authenticated_media::get_content::v1::Request::PATH_BUILDER.is_supported(&versions);
+    let url = download_url(&client.homeserver(), uri, authenticated)?;
+    let mut request = client
+        .http_client()
+        .raw()
+        .get(url)
+        // The client's own timeout is meant for API calls, not for videos.
+        .timeout(Duration::from_secs(24 * 60 * 60));
+    if authenticated && let Some(token) = client.access_token() {
+        request = request.bearer_auth(token);
+    }
+    let mut sha = Sha256::new();
+    let response = request.send().await?;
+    if response.status().is_success() {
+        shared.update(|state| state.total = response.content_length());
+        let mut response = response;
+        loop {
+            let chunk = tokio::time::timeout(STALL, response.chunk())
+                .await
+                .map_err(|_| anyhow!("the download stalled"))??;
+            let Some(chunk) = chunk else {
+                break;
+            };
+            file.write_all(&chunk)?;
+            sha.update(&chunk);
+            shared.update(|state| state.written += chunk.len() as u64);
+        }
+    } else {
+        // An expired token, a server that wants something else: the SDK
+        // knows how to deal with that, at the price of waiting for the
+        // whole file. Encrypted files come back as they are on the server.
+        tracing::debug!(
+            status = %response.status(),
+            "streaming a media file failed, downloading it through the SDK"
+        );
+        let request = MediaRequestParameters {
+            source: MediaSource::Plain(crate::media::validate_mxc(uri)?),
+            format: MediaFormat::File,
+        };
+        let bytes = client.media().get_media_content(&request, false).await?;
+        file.write_all(&bytes)?;
+        sha.update(&bytes);
+        shared.update(|state| {
+            state.total = Some(bytes.len() as u64);
+            state.written = bytes.len() as u64;
+        });
+    }
+    if let Some(expected) = hash
+        && sha.finalize().as_slice() != expected.as_slice()
+    {
+        bail!("the file was changed on the server (its hash does not match)");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(written: u64, done: bool) -> State {
+        State {
+            written,
+            total: Some(100),
+            done,
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn reads_take_what_has_arrived_and_wait_for_the_rest() {
+        assert_eq!(state(10, false).available(0, 64), Available::Bytes(10));
+        assert_eq!(state(10, false).available(4, 2), Available::Bytes(2));
+        assert_eq!(state(10, false).available(10, 64), Available::Wait);
+        assert_eq!(state(10, false).available(50, 64), Available::Wait);
+        assert_eq!(state(10, true).available(10, 64), Available::End);
+        let mut failed = state(10, false);
+        failed.error = Some("gone".into());
+        // What is on disk can still be read.
+        assert_eq!(failed.available(0, 64), Available::Bytes(10));
+        assert_eq!(failed.available(10, 64), Available::Failed("gone".into()));
+    }
+
+    #[test]
+    fn the_length_is_known_from_the_server_or_the_end() {
+        assert_eq!(state(10, false).length(), Some(Ok(100)));
+        let unknown = State {
+            written: 10,
+            ..State::default()
+        };
+        assert_eq!(unknown.length(), None);
+        let finished = State {
+            written: 42,
+            done: true,
+            ..State::default()
+        };
+        assert_eq!(finished.length(), Some(Ok(42)));
+    }
+
+    #[test]
+    fn download_urls_use_the_authenticated_endpoint_when_there_is_one() {
+        let homeserver = Url::parse("https://matrix.example.org/").unwrap();
+        assert_eq!(
+            download_url(&homeserver, "mxc://example.org/abc123", true)
+                .unwrap()
+                .as_str(),
+            "https://matrix.example.org/_matrix/client/v1/media/download/example.org/abc123"
+        );
+        assert_eq!(
+            download_url(&homeserver, "mxc://example.org/abc123", false)
+                .unwrap()
+                .as_str(),
+            "https://matrix.example.org/_matrix/media/v3/download/example.org/abc123"
+        );
+        let below = Url::parse("https://example.org/matrix").unwrap();
+        assert_eq!(
+            download_url(&below, "mxc://example.org/abc", true)
+                .unwrap()
+                .as_str(),
+            "https://example.org/matrix/_matrix/client/v1/media/download/example.org/abc"
+        );
+        assert!(download_url(&homeserver, "https://example.org/abc", true).is_err());
+    }
+
+    #[test]
+    fn cache_names_do_not_come_from_the_server() {
+        let name = cache_name("mxc://example.org/../../etc");
+        assert_eq!(name.len(), 64);
+        assert!(name.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn the_least_recently_used_files_leave_first() {
+        let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let files = vec![
+            Cached {
+                name: "new".into(),
+                size: 40,
+                used: at(30),
+            },
+            Cached {
+                name: "old".into(),
+                size: 40,
+                used: at(10),
+            },
+            Cached {
+                name: "middle".into(),
+                size: 40,
+                used: at(20),
+            },
+        ];
+        assert_eq!(evictions(files.clone(), 200), Vec::<String>::new());
+        assert_eq!(evictions(files.clone(), 80), vec!["old".to_owned()]);
+        assert_eq!(
+            evictions(files, 39),
+            vec!["old".to_owned(), "middle".to_owned(), "new".to_owned()]
+        );
+    }
+
+    fn encrypted(plain: &[u8]) -> (Vec<u8>, EncryptedFile) {
+        use matrix_sdk_base::crypto::AttachmentEncryptor;
+        let mut cursor = io::Cursor::new(plain.to_vec());
+        let mut encryptor = AttachmentEncryptor::new(&mut cursor);
+        let mut cipher = Vec::new();
+        encryptor.read_to_end(&mut cipher).unwrap();
+        let info = encryptor.finish();
+        let mut value = serde_json::to_value(&info).unwrap();
+        value["url"] = "mxc://example.org/abc".into();
+        let file: EncryptedFile = serde_json::from_value(value).unwrap();
+        (cipher, file)
+    }
+
+    fn reader_over(bytes: &[u8], cipher: Option<Cipher>, written: u64, done: bool) -> MediaReader {
+        // Deleted when the reader goes; already open, so no path is needed.
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        MediaReader {
+            shared: Shared::new(State {
+                written,
+                total: Some(bytes.len() as u64),
+                done,
+                ..State::default()
+            }),
+            cipher,
+            file: Some(file),
+            pos: 0,
+        }
+    }
+
+    #[test]
+    fn encrypted_files_decrypt_from_any_position() {
+        let plain: Vec<u8> = (0..5000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let (cipher_bytes, file) = encrypted(&plain);
+        let (cipher, hash) = Cipher::of(&file).unwrap();
+        assert_eq!(Sha256::digest(&cipher_bytes).as_slice(), hash.as_slice());
+        let mut reader = reader_over(&cipher_bytes, Some(cipher), plain.len() as u64, true);
+        for start in [0usize, 1, 15, 16, 17, 1000, 4999] {
+            reader.seek(SeekFrom::Start(start as u64)).unwrap();
+            let mut out = vec![0; 300];
+            let n = reader.read(&mut out).unwrap();
+            assert_eq!(&out[..n], &plain[start..start + n], "at {start}");
+        }
+        reader.seek(SeekFrom::End(-3)).unwrap();
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, &plain[plain.len() - 3..]);
+    }
+
+    #[test]
+    fn readers_wait_for_bytes_that_arrive_later() {
+        let bytes = b"hello world".to_vec();
+        let mut reader = reader_over(&bytes, None, 5, false);
+        let shared = reader.shared.clone();
+        let waiting = std::thread::spawn(move || {
+            let mut all = Vec::new();
+            reader.read_to_end(&mut all).unwrap();
+            all
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        shared.update(|state| state.written = 11);
+        shared.update(|state| state.done = true);
+        assert_eq!(waiting.join().unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_failed_download_ends_waiting_readers() {
+        let mut reader = reader_over(b"hello", None, 2, false);
+        let shared = reader.shared.clone();
+        let waiting = std::thread::spawn(move || {
+            let mut all = Vec::new();
+            reader.read_to_end(&mut all)
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        shared.fail("network".into());
+        assert!(waiting.join().unwrap().is_err());
+    }
+}

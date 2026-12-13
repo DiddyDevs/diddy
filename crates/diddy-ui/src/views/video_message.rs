@@ -61,10 +61,13 @@ pub(crate) fn shown(media: &MediaContent, cx: &mut App) -> Shown {
             position,
             duration,
             paused,
+            waiting,
             frame,
         } => {
             shown.active = true;
             shown.paused = paused;
+            // Waiting for the download: the spinner, as while opening.
+            shown.loading = waiting && !paused;
             shown.position = position;
             shown.duration = duration;
             shown.frame = frame;
@@ -163,9 +166,10 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
             el.child(spoiler_cover(key, media.spoiler.as_ref(), &theme))
         })
         .when(held, |el| el.child(view_cover(&theme)))
-        .when(playable && (!state.active || state.paused), |el| {
-            el.child(big_play_button(state.loading))
-        })
+        .when(
+            playable && (!state.active || state.paused || state.loading),
+            |el| el.child(big_play_button(state.loading)),
+        )
         .when(playable && state.active, |el| {
             el.child(controls(key, media, &state, cx))
                 .child(paint_hook(media))

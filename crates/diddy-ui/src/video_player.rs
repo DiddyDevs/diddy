@@ -3,21 +3,28 @@
 //! voice message never play together), play/pause, seeking, muting and the
 //! timer that puts the frame that is due on screen. The views only ask
 //! [`playback`] and call the actions here.
+//!
+//! A video plays while it downloads (#640): it opens once its header has
+//! arrived, starts with a second of it there and waits whenever playing
+//! catches up with the download.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use diddy_audio::{TrackHandle, TrackPcm, decode_track};
-use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
-use diddy_video::{FrameQueue, PlaybackClock, VideoFile, VideoFrame, VideoStream};
-use gpui::{App, AppContext as _, Global, RenderImage, Window};
+use diddy_audio::{AudioPlayer, PcmFeed, TrackHandle};
+use diddy_core::media_stream::MediaStream;
+use diddy_core::{MediaContent, MediaSourceRef};
+use diddy_video::{FrameQueue, PlaybackClock, Readiness, VideoFile, VideoFrame, VideoStream};
+use gpui::{App, Global, RenderImage, Window};
 use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
 use crate::audio_model::{at_fraction, decode_hint};
 use crate::state::AppState;
-use crate::video_model::{FRAME_TICK, POSITION_REFRESH, decode_size, merged_size, sound_lost};
+use crate::video_model::{
+    FRAME_TICK, POSITION_REFRESH, decode_size, merged_size, ready_until, sound_lost, waits,
+};
 
 /// What the player of one video shows.
 #[derive(Clone)]
@@ -31,6 +38,8 @@ pub enum VideoPlayback {
         position: Duration,
         duration: Duration,
         paused: bool,
+        /// Waiting for the download to get ahead.
+        waiting: bool,
         /// The frame on screen; `None` until the first one is decoded.
         frame: Option<Arc<RenderImage>>,
     },
@@ -38,15 +47,24 @@ pub enum VideoPlayback {
 
 struct Current {
     source: MediaSourceRef,
+    /// The file as it downloads; dropping it stops the download.
+    download: MediaStream,
+    /// Up to which moment the bytes that have arrived can be played.
+    readiness: Readiness,
     stream: VideoStream,
     duration: Duration,
-    /// The decoded sound track, if the video has one Diddy can play.
-    pcm: Option<TrackPcm>,
+    /// The sound track as it is decoded; it fails for a video without sound
+    /// (or with one Diddy cannot decode), which then plays silently.
+    feed: PcmFeed,
     /// The sound while it plays: its position is the clock.
     sound: Option<TrackHandle>,
+    /// There is no audio output; the video plays without sound.
+    no_output: bool,
     /// The clock without sound, kept in step with the sound while there is one.
     clock: PlaybackClock,
     paused: bool,
+    /// Waiting for the download, see [`waits`].
+    waiting: bool,
     queue: FrameQueue,
     image: Option<Arc<RenderImage>>,
     /// Whether `image` has been painted, so it has to leave the window's atlas.
@@ -112,6 +130,34 @@ impl Current {
         }
         .min(self.duration)
     }
+
+    /// Stops or runs the clock and the sound after `paused` or `waiting`
+    /// changed.
+    fn apply_halt(&mut self, now: Instant) {
+        if self.paused || self.waiting {
+            self.clock.pause(now);
+            if let Some(sound) = &self.sound {
+                sound.pause();
+            }
+        } else {
+            self.clock.resume(now);
+            if let Some(sound) = &self.sound {
+                sound.resume();
+            }
+        }
+    }
+
+    /// Up to where playing can go with what has downloaded and decoded.
+    fn ready(&self) -> Option<Duration> {
+        let progress = self.download.progress();
+        let file = if progress.done {
+            None
+        } else {
+            self.readiness.until(progress.received)
+        };
+        let sound = (!self.feed.finished()).then(|| self.feed.duration());
+        ready_until(file, sound)
+    }
 }
 
 pub fn playback(source: &MediaSourceRef, cx: &mut App) -> VideoPlayback {
@@ -121,6 +167,7 @@ pub fn playback(source: &MediaSourceRef, cx: &mut App) -> VideoPlayback {
             position: current.position(Instant::now()),
             duration: current.duration,
             paused: current.paused,
+            waiting: current.waiting,
             frame: current.image.clone(),
         };
     }
@@ -179,17 +226,7 @@ pub fn toggle(media: &MediaContent, cx: &mut App) {
     let now = Instant::now();
     if let Some(current) = ui.current.as_mut().filter(|c| c.source == media.source) {
         current.paused = !current.paused;
-        if current.paused {
-            current.clock.pause(now);
-            if let Some(sound) = &current.sound {
-                sound.pause();
-            }
-        } else {
-            current.clock.resume(now);
-            if let Some(sound) = &current.sound {
-                sound.resume();
-            }
-        }
+        current.apply_halt(now);
         cx.refresh_windows();
         return;
     }
@@ -201,7 +238,6 @@ pub fn toggle(media: &MediaContent, cx: &mut App) {
 
 /// Jumps to `fraction` of the video, starting it if it is not playing.
 pub fn seek(media: &MediaContent, fraction: f32, cx: &mut App) {
-    let player = cx.try_global::<Audio>().map(|audio| audio.player.clone());
     let ui = cx.default_global::<VideoUi>();
     let now = Instant::now();
     if let Some(current) = ui.current.as_mut().filter(|c| c.source == media.source) {
@@ -214,19 +250,9 @@ pub fn seek(media: &MediaContent, fraction: f32, cx: &mut App) {
             .as_ref()
             .is_some_and(|sound| sound.seek(target));
         if !seeked {
-            // The sound had played to its end (or there is none): it starts
-            // again where the picture is, if it reaches that far.
+            // The sound had played to its end (or there is none): the next
+            // tick starts it again where the picture is, if it reaches.
             current.sound = None;
-            if let Some(pcm) = current.pcm.as_ref().filter(|pcm| target < pcm.duration())
-                && let Some(player) = &player
-            {
-                let handle = player.play_track(pcm.clone(), target, 1.0);
-                handle.set_volume(if ui.muted { 0. } else { 1. });
-                if current.paused {
-                    handle.pause();
-                }
-                current.sound = Some(handle);
-            }
         }
         cx.refresh_windows();
         return;
@@ -263,47 +289,82 @@ pub fn painted(source: &MediaSourceRef, size: (f32, f32), window: &mut Window, c
     }
 }
 
+/// What opening a video brings: the decoder thread, the sound being
+/// decoded and how far the download can play.
+struct Opened {
+    stream: VideoStream,
+    feed: PcmFeed,
+    readiness: Readiness,
+}
+
+/// Opens the video that `download` brings, waiting for its header. Runs on
+/// a thread of its own: reading may wait for the network.
+fn open(
+    download: &MediaStream,
+    start: Duration,
+    size: (u32, u32),
+    hint: &str,
+) -> anyhow::Result<Opened> {
+    let mut probe = std::io::BufReader::new(download.reader());
+    let length = probe.get_ref().length()?;
+    let end = VideoFile::media_end(&mut probe, length)?;
+    let file = VideoFile::open_stream(download.reader(), length)?;
+    let readiness = file.readiness();
+    let stream = VideoStream::start(file, start, size)?;
+    // Read through a buffer: symphonia asks for small pieces.
+    let sound = std::io::BufReader::with_capacity(64 * 1024, download.reader());
+    let feed = PcmFeed::decode(sound, Some(end), hint);
+    Ok(Opened {
+        stream,
+        feed,
+        readiness,
+    })
+}
+
 /// Downloads, opens and starts the video at `start`.
 fn start(media: &MediaContent, start: Duration, cx: &mut App) {
     let source = media.source.clone();
+    let download = AppState::global(cx).read(cx).core().stream_media(&source);
     let ui = cx.default_global::<VideoUi>();
     ui.failed.remove(&source);
-    ui.loading.push(source.clone());
     let size = ui
         .current
         .as_ref()
         .map(|c| c.size)
         .or(ui.wanted)
         .unwrap_or(decode_size((800., 720.)));
-    cx.refresh_windows();
-    let core = AppState::global(cx).read(cx).core();
-    let request = core.fetch_media_source(source.clone(), FetchFormat::File);
-    let hint = decode_hint(&media.filename, media.mimetype.as_deref());
-    cx.spawn(async move |cx| {
-        let opened = async {
-            let bytes = request.await?;
-            cx.background_spawn(async move {
-                let file = VideoFile::open(bytes.clone())?;
-                let stream = VideoStream::start(file, start, size)?;
-                // A video without sound (or with one Diddy cannot decode)
-                // still plays.
-                let pcm = match decode_track(bytes, &hint) {
-                    Ok(pcm) => Some(pcm),
-                    Err(error) => {
-                        tracing::debug!("a video plays without sound: {error:#}");
-                        None
-                    }
-                };
-                anyhow::Ok((stream, pcm))
-            })
-            .await
+    let download = match download {
+        Ok(download) => download,
+        Err(error) => {
+            tracing::warn!("playing a video failed: {error:#}");
+            ui.failed.insert(source, format!("{error:#}"));
+            cx.refresh_windows();
+            return;
         }
-        .await;
+    };
+    ui.loading.push(source.clone());
+    cx.refresh_windows();
+    let hint = decode_hint(&media.filename, media.mimetype.as_deref());
+    let (sender, opened) = async_channel::bounded(1);
+    let reading = download.clone();
+    let spawned = std::thread::Builder::new()
+        .name("diddy-video-open".into())
+        .spawn(move || {
+            let _ = sender.send_blocking(open(&reading, start, size, &hint));
+        });
+    cx.spawn(async move |cx| {
+        let opened = match spawned {
+            Ok(_) => opened
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("opening the video stopped"))),
+            Err(error) => Err(error.into()),
+        };
         cx.update(|cx| {
             let ui = cx.default_global::<VideoUi>();
             ui.loading.retain(|loading| *loading != source);
             match opened {
-                Ok((stream, pcm)) => play(source, stream, pcm, start, size, cx),
+                Ok(opened) => play(source, download, opened, start, size, cx),
                 Err(error) => {
                     tracing::warn!("playing a video failed: {error:#}");
                     ui.failed.insert(source, format!("{error:#}"));
@@ -317,35 +378,32 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
 
 fn play(
     source: MediaSourceRef,
-    stream: VideoStream,
-    pcm: Option<TrackPcm>,
+    download: MediaStream,
+    opened: Opened,
     start: Duration,
     size: (u32, u32),
     cx: &mut App,
 ) {
-    let player = cx.try_global::<Audio>().map(|audio| audio.player.clone());
     let ui = cx.default_global::<VideoUi>();
     ui.stop_current();
-    let volume = if ui.muted { 0. } else { 1. };
-    let sound = pcm
-        .as_ref()
-        .filter(|pcm| start < pcm.duration())
-        .zip(player)
-        .map(|(pcm, player)| {
-            let handle = player.play_track(pcm.clone(), start, 1.0);
-            handle.set_volume(volume);
-            handle
-        });
-    let mut clock = PlaybackClock::paused_at(start);
-    clock.resume(Instant::now());
+    let Opened {
+        stream,
+        feed,
+        readiness,
+    } = opened;
     ui.current = Some(Current {
         source,
+        download,
+        readiness,
         duration: stream.info().duration,
         stream,
-        pcm,
-        sound,
-        clock,
+        feed,
+        sound: None,
+        no_output: false,
+        // Runs once enough has downloaded, see `step`.
+        clock: PlaybackClock::paused_at(start),
         paused: false,
+        waiting: true,
         queue: FrameQueue::default(),
         image: None,
         painted: false,
@@ -361,11 +419,13 @@ pub(crate) fn to_image(frame: VideoFrame) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
 }
 
-/// One step of the current video: follows the sound or the clock, takes the
-/// frame that is due and notices the end. Returns whether something changed
-/// on screen (a new frame, or the video stopped) and whether it still plays.
-fn step(ui: &mut VideoUi, now: Instant) -> (bool, bool) {
+/// One step of the current video: follows the download, the sound or the
+/// clock, takes the frame that is due and notices the end. Returns whether
+/// something changed on screen (a new frame, waiting started or stopped,
+/// the video stopped) and whether it still plays.
+fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, bool) {
     let wanted = ui.wanted.take();
+    let muted = ui.muted;
     let Some(current) = ui.current.as_mut() else {
         return (false, false);
     };
@@ -375,18 +435,22 @@ fn step(ui: &mut VideoUi, now: Instant) -> (bool, bool) {
         current.size = size;
         current.stream.set_max_size(size);
     }
+    if let Some(error) = current.download.progress().error {
+        // The network went away or the file was changed on the server.
+        let source = current.source.clone();
+        ui.stop_current();
+        ui.failed.insert(source, error);
+        return (true, false);
+    }
     // The sound sets the pace while it plays; the clock carries on after it
     // ends (a shorter sound track) or when there is no audio output.
     let mut lost = false;
     if let Some(sound) = &current.sound {
         if sound.unavailable() {
             current.sound = None;
+            current.no_output = true;
         } else if sound.finished() {
-            let length = current
-                .pcm
-                .as_ref()
-                .map_or(Duration::ZERO, TrackPcm::duration);
-            lost = sound_lost(current.clock.position(now), length);
+            lost = sound_lost(current.clock.position(now), current.feed.duration());
             current.sound = None;
         } else if !sound.starting() {
             current.clock.seek(sound.position(), now);
@@ -397,14 +461,35 @@ fn step(ui: &mut VideoUi, now: Instant) -> (bool, bool) {
         ui.stop_current();
         return (true, false);
     }
+    let position = current.position(now);
+    let waiting = waits(current.waiting, position, current.ready(), current.duration);
+    let mut changed = waiting != current.waiting;
+    if changed {
+        current.waiting = waiting;
+        current.apply_halt(now);
+    }
+    // The sound joins in once some of it is decoded, and again after a
+    // seek past its end, as long as it reaches the position.
+    let sound_reaches = !current.feed.finished() || position < current.feed.duration();
+    if current.sound.is_none()
+        && !current.no_output
+        && sound_reaches
+        && current.feed.format().is_some()
+        && let Some(player) = player
+    {
+        let handle = player.play_feed(current.feed.clone(), position, 1.0);
+        handle.set_volume(if muted { 0. } else { 1. });
+        if current.paused || current.waiting {
+            handle.pause();
+        }
+        current.sound = Some(handle);
+    }
     while current.queue.len() < QUEUED {
         match current.stream.try_frame() {
             Some(frame) => current.queue.push(frame),
             None => break,
         }
     }
-    let position = current.position(now);
-    let mut changed = false;
     let mut retired = None;
     if let Some(frame) = current.queue.take_due(position)
         && let Some(image) = to_image(frame)
@@ -436,15 +521,16 @@ fn ensure_ticker(cx: &mut App) {
         loop {
             cx.background_executor().timer(FRAME_TICK).await;
             let keep_going = cx.update(|cx| {
+                let player = cx.try_global::<Audio>().map(|audio| audio.player.clone());
                 let ui = cx.default_global::<VideoUi>();
                 let now = Instant::now();
-                let (changed, playing) = step(ui, now);
+                let (changed, playing) = step(ui, player.as_ref(), now);
                 if !playing {
                     ui.ticking = false;
                 }
                 // A new frame, or now and then the position of a video
                 // whose picture stands still.
-                let running = ui.current.as_ref().is_some_and(|c| !c.paused);
+                let running = ui.current.as_ref().is_some_and(|c| !c.paused && !c.waiting);
                 // The last frame may never be painted again (end of video,
                 // or the user switched rooms). Release it on this tick.
                 for image in std::mem::take(&mut ui.stale) {

@@ -321,6 +321,12 @@ impl Core {
         self.inner.paths.data_dir().to_path_buf()
     }
 
+    /// Downloaded media for playing, shared by all accounts of the profile
+    /// (encrypted files stay encrypted there), see [`crate::media_stream`].
+    pub(crate) fn media_cache_dir(&self) -> std::path::PathBuf {
+        self.inner.paths.root_dir().join("media-cache")
+    }
+
     pub fn set_notifications_enabled(&self, enabled: bool) {
         self.inner.notifications.set_enabled(enabled);
     }

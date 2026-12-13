@@ -5,7 +5,7 @@
 //! playing track lives on the audio thread; the [`TrackHandle`] only talks to
 //! its sink, so asking for the position never waits for that thread.
 
-use std::io::{Cursor, ErrorKind};
+use std::io::{Cursor, ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -52,27 +52,58 @@ pub(crate) fn to_i16(sample: f32) -> i16 {
     }
 }
 
+/// Where a decoder puts its samples: the rate and channels, then a piece of
+/// interleaved samples. An error stops decoding.
+pub(crate) type Output<'a> = &'a mut dyn FnMut(u32, u16, Vec<i16>) -> Result<()>;
+
 /// Decodes a whole file. `extension` (`ogg`, `m4a`, `mp3`, …) only helps to
 /// find the format; the content decides. Ogg Opus, the format of voice
 /// messages, is tried first, then everything symphonia reads.
 pub fn decode_track(bytes: Arc<Vec<u8>>, extension: &str) -> Result<TrackPcm> {
     if bytes.starts_with(b"OggS") {
-        match decode_opus(&bytes) {
+        match collect(|out| decode_opus(Cursor::new(bytes.as_slice()), out)) {
             Ok(track) => return Ok(track),
             // An Ogg file of another codec (Vorbis, FLAC) goes on below.
             Err(error) => tracing::debug!(%error, "not an Ogg Opus file"),
         }
     }
-    decode_symphonia(Box::new(Cursor::new(SharedBytes(bytes))), extension)
+    collect(|out| decode_symphonia(Box::new(Cursor::new(SharedBytes(bytes))), extension, out))
 }
 
 /// Read the sound of a local background video without buffering the file.
 pub fn decode_mp4_audio(file: std::fs::File) -> Result<TrackPcm> {
-    decode_symphonia(Box::new(file), "mp4")
+    collect(|out| decode_symphonia(Box::new(file), "mp4", out))
 }
 
-fn decode_opus(bytes: &[u8]) -> Result<TrackPcm> {
-    let mut reader = OggOpusReader::new(Cursor::new(bytes))?;
+/// Runs `decode` and keeps all it puts out.
+fn collect(decode: impl FnOnce(Output<'_>) -> Result<()>) -> Result<TrackPcm> {
+    let mut format = None;
+    let mut samples: Vec<i16> = Vec::new();
+    decode(&mut |rate, channels, piece| {
+        ensure!(
+            *format.get_or_insert((rate, channels)) == (rate, channels),
+            "the sample rate or channels change within the audio"
+        );
+        ensure!(
+            samples.len() + piece.len() <= MAX_TRACK_SAMPLES,
+            "this audio is too long to play here"
+        );
+        samples.extend_from_slice(&piece);
+        Ok(())
+    })?;
+    let Some((sample_rate, channels)) = format else {
+        bail!("the audio has no samples");
+    };
+    ensure!(!samples.is_empty(), "the audio has no samples");
+    Ok(TrackPcm {
+        sample_rate,
+        channels,
+        samples: samples.into(),
+    })
+}
+
+pub(crate) fn decode_opus(source: impl Read, out: Output<'_>) -> Result<()> {
+    let mut reader = OggOpusReader::new(source)?;
     let channels = usize::from(reader.head().channel_count);
     ensure!(
         (1..=2).contains(&channels),
@@ -81,23 +112,19 @@ fn decode_opus(bytes: &[u8]) -> Result<TrackPcm> {
     let mut decoder = reader.head().decoder(OPUS_RATE as i32)?;
     let mut trim = Trim::new(reader.head(), OPUS_RATE as i32, channels)?;
     let mut block = vec![0.0f32; MAX_PACKET_SAMPLES * channels];
-    let mut samples: Vec<i16> = Vec::new();
     for packet in reader.packets() {
         let packet = packet?;
         let frames = decoder.decode(&packet.data, MAX_PACKET_SAMPLES, &mut block)?;
         let kept = trim.keep(&packet, &block[..frames * channels]);
-        ensure!(
-            samples.len() + kept.len() <= MAX_TRACK_SAMPLES,
-            "this audio is too long to play here"
-        );
-        samples.extend(kept.iter().map(|s| to_i16(*s)));
+        if !kept.is_empty() {
+            out(
+                OPUS_RATE,
+                channels as u16,
+                kept.iter().map(|s| to_i16(*s)).collect(),
+            )?;
+        }
     }
-    ensure!(!samples.is_empty(), "the audio has no samples");
-    Ok(TrackPcm {
-        sample_rate: OPUS_RATE,
-        channels: channels as u16,
-        samples: samples.into(),
-    })
+    Ok(())
 }
 
 // Symphonia needs an owned, seekable source. Read the same buffer as the
@@ -110,10 +137,11 @@ impl AsRef<[u8]> for SharedBytes {
     }
 }
 
-fn decode_symphonia(
+pub(crate) fn decode_symphonia(
     source: Box<dyn symphonia::core::io::MediaSource>,
     extension: &str,
-) -> Result<TrackPcm> {
+    out: Output<'_>,
+) -> Result<()> {
     let input = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if !extension.is_empty() {
@@ -138,8 +166,6 @@ fn decode_symphonia(
     let mut decoder = get_codecs()
         .make(&track.codec_params, &Default::default())
         .context("this audio codec is not supported")?;
-    let mut spec = None;
-    let mut samples: Vec<i16> = Vec::new();
     loop {
         let packet = match format.next_packet() {
             Ok(packet) => packet,
@@ -165,32 +191,20 @@ fn decode_symphonia(
         if audio.frames() == 0 {
             continue;
         }
-        let current = *audio.spec();
+        let spec = *audio.spec();
         ensure!(
-            current.rate > 0 && current.channels.count() > 0,
+            spec.rate > 0 && spec.channels.count() > 0,
             "invalid audio format"
         );
-        ensure!(
-            *spec.get_or_insert(current) == current,
-            "the sample rate or channels change within the audio"
-        );
-        ensure!(
-            samples.len() + audio.frames() * current.channels.count() <= MAX_TRACK_SAMPLES,
-            "this audio is too long to play here"
-        );
-        let mut buffer = SampleBuffer::<f32>::new(audio.frames() as u64, current);
+        let mut buffer = SampleBuffer::<f32>::new(audio.frames() as u64, spec);
         buffer.copy_interleaved_ref(audio);
-        samples.extend(buffer.samples().iter().map(|s| to_i16(*s)));
+        out(
+            spec.rate,
+            spec.channels.count() as u16,
+            buffer.samples().iter().map(|s| to_i16(*s)).collect(),
+        )?;
     }
-    let Some(spec) = spec else {
-        bail!("the audio has no samples");
-    };
-    ensure!(!samples.is_empty(), "the audio has no samples");
-    Ok(TrackPcm {
-        sample_rate: spec.rate,
-        channels: spec.channels.count() as u16,
-        samples: samples.into(),
-    })
+    Ok(())
 }
 
 /// The decoded samples as a rodio source that can seek.

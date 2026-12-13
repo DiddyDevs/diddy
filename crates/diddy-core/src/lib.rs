@@ -33,6 +33,7 @@ pub mod link_preview;
 pub mod log_file;
 pub mod media;
 pub mod media_message;
+pub mod media_stream;
 pub mod member_moderation;
 pub mod membership;
 pub mod message_actions;

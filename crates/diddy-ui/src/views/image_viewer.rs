@@ -360,7 +360,7 @@ impl Render for ImageViewer {
                             el.cursor_pointer()
                                 .rounded(px(6.))
                                 .bg(hsla(0., 0., 0., 1.))
-                                .when(!state.active || state.paused, |el| {
+                                .when(!state.active || state.paused || state.loading, |el| {
                                     el.child(big_play_button(state.loading))
                                 })
                                 .when(state.active, |el| el.child(paint_hook(&self.media)))

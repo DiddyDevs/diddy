@@ -78,7 +78,7 @@ impl MediaSourceRef {
         }
     }
 
-    fn to_sdk(&self) -> Result<MediaSource> {
+    pub(crate) fn to_sdk(&self) -> Result<MediaSource> {
         match self {
             Self::Plain(url) => crate::media::validate_mxc(url).map(MediaSource::Plain),
             Self::Encrypted { json, .. } => {
