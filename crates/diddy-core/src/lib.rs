@@ -21,6 +21,7 @@ pub mod directory;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+mod faststart;
 pub mod ignored_users;
 pub mod inbox;
 mod incoming_call;
