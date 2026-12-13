@@ -45,8 +45,7 @@ pub(crate) fn init(cx: &mut App) {
 /// What the keys of the clips can clash with, from the settings.
 pub(crate) fn rivals(settings: &Settings) -> Rivals {
     Rivals {
-        agent_voice: settings
-            .agent_voice_detect
+        agent_voice: (settings.agent_voice_enabled && settings.agent_voice_detect)
             .then(|| parse_hotkey(&settings.agent_voice_hotkey))
             .flatten(),
         push_to_talk: (settings.input_mode == InputMode::PushToTalk)

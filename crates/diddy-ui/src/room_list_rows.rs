@@ -71,6 +71,8 @@ pub struct Parts {
     pub empty: bool,
     /// The rooms and categories of [`crate::rail::room_list`].
     pub entries: Vec<Entry>,
+    /// Home's favourite direct chats, right above its "Direct Messages".
+    pub direct_favourites: Option<Section>,
     pub direct: Option<Section>,
     pub space_direct: Option<Section>,
     pub left_rooms: bool,
@@ -118,6 +120,7 @@ pub fn rows(parts: Parts) -> Vec<Row> {
             Entry::Room(summary) => room(summary),
         });
     }
+    section(&mut rows, parts.direct_favourites);
     section(&mut rows, parts.direct);
     section(&mut rows, parts.space_direct);
     if parts.left_rooms {
@@ -174,6 +177,10 @@ mod tests {
             }),
             rooms_header: Some(header("home-rooms", false)),
             entries: vec![Entry::Room(summary("!a")), Entry::Room(summary("!b"))],
+            direct_favourites: Some(Section {
+                header: header("home-direct-favourites", true),
+                rooms: vec![summary("!fav-dm")],
+            }),
             direct: Some(Section {
                 header: header("home-direct", true),
                 rooms: vec![summary("!dm")],
@@ -191,6 +198,8 @@ mod tests {
                 "header:home-rooms:false:false",
                 "room:!a",
                 "room:!b",
+                "header:home-direct-favourites:false:true",
+                "room:!fav-dm",
                 "header:home-direct:false:true",
                 "room:!dm",
                 "left-rooms",
@@ -203,7 +212,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(active, [false, false, true, false]);
+        assert_eq!(active, [false, false, true, false, false]);
     }
 
     #[test]

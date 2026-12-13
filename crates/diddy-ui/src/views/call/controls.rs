@@ -558,20 +558,42 @@ impl CallView {
                     px(240.),
                     cx,
                     dismiss,
-                    v_flex().children(sound).child(
-                        menu_row(
-                            "share-stop",
-                            Some(Icon::Cross),
-                            "Stop sharing",
-                            false,
-                            true,
-                            cx,
+                    v_flex()
+                        .child(
+                            menu_row(
+                                "share-preview",
+                                Some(Icon::ScreenShare),
+                                if self.preview_hidden {
+                                    "Show preview"
+                                } else {
+                                    "Hide preview"
+                                },
+                                false,
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.preview_hidden = !this.preview_hidden;
+                                this.close_menu(cx);
+                            })),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.close_menu(cx);
-                            run_command(&state, cx, |core| core.stop_call_screen_share());
-                        })),
-                    ),
+                        .children(sound)
+                        .child(
+                            menu_row(
+                                "share-stop",
+                                Some(Icon::Cross),
+                                "Stop sharing",
+                                false,
+                                true,
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.close_menu(cx);
+                                    run_command(&state, cx, |core| core.stop_call_screen_share());
+                                },
+                            )),
+                        ),
                 )
             }
             BarMenu::Reactions => {

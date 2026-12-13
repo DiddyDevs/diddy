@@ -199,6 +199,7 @@ pub(super) enum BarMenu {
 
 /// The view of a room's call, in the place of its timeline.
 pub struct CallView {
+    preview_hidden: bool,
     pub(super) state: Entity<AppState>,
     /// The painted image per video stream, replaced when a newer frame arrives.
     images: HashMap<(String, VideoSource), PaintedFrame>,
@@ -245,10 +246,13 @@ impl CallView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |this, state, cx| {
-            if state.read(cx).calls.session.is_none() {
+            let session = state.read(cx).calls.session.as_ref();
+            if !session.is_some_and(|s| s.screen_sharing) {
+                this.preview_hidden = false;
+            }
+            if session.is_none() {
                 this.volumes.clear();
             }
-            this.ensure_repaint(cx);
             cx.notify();
         })
         .detach();
@@ -265,6 +269,7 @@ impl CallView {
             all_members: false,
             notice: None,
             dismissed_mic_problem: None,
+            preview_hidden: false,
             user_menu: None,
             volumes: HashMap::new(),
         }
@@ -273,7 +278,7 @@ impl CallView {
     /// Frames arrive outside GPUI's knowledge, so while video is shown the
     /// view repaints on a timer.
     fn ensure_repaint(&mut self, cx: &mut Context<Self>) {
-        if self.repainting || !self.state.read(cx).calls.has_video() {
+        if self.repainting || !self.state.read(cx).calls.has_video(self.preview_hidden) {
             return;
         }
         self.repainting = true;
@@ -282,7 +287,7 @@ impl CallView {
                 cx.background_executor().timer(REPAINT_INTERVAL).await;
                 let keep_going = this
                     .update(cx, |this, cx| {
-                        let more = this.state.read(cx).calls.has_video();
+                        let more = this.state.read(cx).calls.has_video(this.preview_hidden);
                         if more {
                             cx.notify();
                         } else {
@@ -338,9 +343,11 @@ impl CallView {
 
     pub(super) fn forget_stale(&mut self, streams: &[VideoStream], window: &mut Window) {
         self.images.retain(|(member, source), painted| {
-            let keep = streams
-                .iter()
-                .any(|v| v.member_id == *member && v.source == *source);
+            let keep = streams.iter().any(|v| {
+                v.member_id == *member
+                    && v.source == *source
+                    && !(self.preview_hidden && call_state::is_preview(v))
+            });
             if !keep && let Some(old) = painted.image.take() {
                 let _ = window.drop_image(old);
             }
@@ -439,6 +446,7 @@ impl Render for CallView {
             users.extend(session.participants.iter().map(|p| p.user_id.clone()));
         }
         self.ensure_people(&room_id, &users, cx);
+        self.ensure_repaint(cx);
         match &session {
             Some(session) => self.forget_stale(&session.video, window),
             None => {

@@ -1,6 +1,7 @@
 //! GPUI front end. Views read [`AppState`] and call commands on
 //! [`diddy_core::Core`]; this crate never sees matrix-sdk types.
 
+mod agent_voice;
 mod animation_model;
 mod animations;
 mod apng;
@@ -51,6 +52,7 @@ mod preview_shrink;
 pub mod profile_card_model;
 pub mod profile_editor_model;
 pub mod profile_model;
+pub use agent_voice::agent_voice_launch;
 mod push_to_talk;
 mod push_to_talk_model;
 pub mod rail;
@@ -161,6 +163,7 @@ pub fn init(
     idle::init(cx);
     system_hotkeys::init(system_key, cx);
     push_to_talk::init(cx);
+    agent_voice::init(cx);
     soundboard_hotkeys::init(cx);
     soundboard_sync::init(cx);
     settings_sync::init(cx);
@@ -169,6 +172,7 @@ pub fn init(
 
 /// A key the system reports while Diddy is in the background.
 fn system_key(event: global_hotkey::GlobalHotKeyEvent, cx: &mut gpui::App) {
+    agent_voice::system_key(&event, cx);
     push_to_talk::system_key(&event, cx);
     soundboard_hotkeys::system_key(&event, cx);
 }

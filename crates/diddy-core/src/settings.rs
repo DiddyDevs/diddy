@@ -391,6 +391,8 @@ pub struct Settings {
     pub push_to_talk_key: String,
     /// How long the microphone stays open after the key is released.
     pub push_to_talk_release_ms: u16,
+    /// Separate opt-in so saved dictation preferences never enable the feature.
+    pub agent_voice_enabled: bool,
     /// "Talking to an agent": holding the dictation tool's hotkey shows the
     /// user as talking to an agent.
     pub agent_voice_detect: bool,
@@ -492,6 +494,7 @@ impl Default for Settings {
             input_mode: InputMode::default(),
             push_to_talk_key: String::new(),
             push_to_talk_release_ms: 250,
+            agent_voice_enabled: false,
             agent_voice_detect: false,
             agent_voice_hotkey: String::new(),
             agent_voice_toggle: false,
@@ -739,6 +742,13 @@ pub fn format_date(pattern: &str, year: i32, month: u32, day: u32, weekday: u32)
 mod tests {
     use super::*;
     use crate::session::random_string;
+
+    #[test]
+    fn agent_voice_requires_explicit_opt_in() {
+        let saved: Settings = serde_json::from_str(r#"{"agent_voice_detect":true}"#).unwrap();
+        assert!(!saved.agent_voice_enabled);
+        assert!(!Settings::default().agent_voice_enabled);
+    }
 
     #[test]
     fn the_call_switches_make_the_voice_settings() {

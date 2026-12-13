@@ -408,6 +408,10 @@ impl Sidebar {
             space_direct_folded,
             kept,
         );
+        let direct_favourites_folded = rail::is_folded(&toggled, rail::HOME_DIRECT_FAVOURITES);
+        let shows_direct_favourites = in_home && rail::shows_home_direct_favourites(&rooms);
+        let direct_favourites = shows_direct_favourites
+            .then(|| rail::home_direct_favourites(&rooms, direct_favourites_folded, kept));
         let direct = if in_home && rail::shows_home_direct(&rooms) {
             Some(rail::home_direct_messages(&rooms, direct_folded, kept))
         } else {
@@ -468,14 +472,25 @@ impl Sidebar {
                     )),
                 })
                 .collect(),
-            // Home's "Direct Messages" come after "Rooms".
+            // Home's favourite direct chats and "Direct Messages" come after
+            // "Rooms".
+            direct_favourites: direct_favourites.map(|favourites| Section {
+                header: header(
+                    "home-direct-favourites",
+                    "Favourites",
+                    rail::HOME_DIRECT_FAVOURITES,
+                    direct_favourites_folded,
+                    shows_rooms || shows_favourites,
+                ),
+                rooms: owned(favourites),
+            }),
             direct: direct.map(|direct| Section {
                 header: header(
                     "home-direct",
                     "Direct Messages",
                     rail::HOME_DIRECT,
                     direct_folded,
-                    shows_rooms || shows_favourites,
+                    shows_rooms || shows_favourites || shows_direct_favourites,
                 ),
                 rooms: owned(direct),
             }),
