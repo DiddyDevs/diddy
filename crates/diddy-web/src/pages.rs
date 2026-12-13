@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn download_lists_every_package() {
-        let data = serde_json::json!([release("v0.1.1-nightly.20261211.184", true)]);
+        let data = serde_json::json!([release("v0.1.0-nightly3", true)]);
         let picked = select_release(&data).expect("complete");
         let page = download(&assets(), Some(&picked));
         for format in Format::ALL {
