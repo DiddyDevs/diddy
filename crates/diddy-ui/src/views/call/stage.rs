@@ -39,6 +39,7 @@ struct Tile {
     image: Option<Arc<RenderImage>>,
     /// Label under a person's name, e.g. while ringing.
     waiting: bool,
+    dictating: bool,
     /// The text of a screen share we do not watch yet.
     offer: Option<String>,
 }
@@ -124,6 +125,7 @@ impl CallView {
                 share: false,
                 user_id: participant.user_id.clone(),
                 name: person.name,
+                dictating: crate::agent_voice::shown(room_id, participant, cx),
                 avatar_url: person.avatar_url,
                 speaking: participant.speaking,
                 muted: participant.mic_muted,
@@ -144,6 +146,7 @@ impl CallView {
             tiles.push(Tile {
                 key: format!("s:{}", share.member_id),
                 share: true,
+                dictating: false,
                 user_id: share.user_id,
                 name: call_state::share_label(&person.name),
                 avatar_url: None,
@@ -179,6 +182,7 @@ impl CallView {
                 hand_raised: false,
                 image: None,
                 waiting: true,
+                dictating: false,
                 offer: None,
             });
         }
@@ -611,6 +615,8 @@ impl CallView {
                         })
                         .child(div().min_w_0().truncate().child(if tile.waiting {
                             format!("{} \u{b7} Calling\u{2026}", tile.name)
+                        } else if tile.dictating {
+                            format!("{} · Talking to an agent", tile.name)
                         } else {
                             tile.name.clone()
                         })),

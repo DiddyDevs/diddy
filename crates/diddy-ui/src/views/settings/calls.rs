@@ -353,17 +353,32 @@ impl SettingsView {
         );
 
         // Talking to an agent.
+        if self.recording == Some(HotkeyTarget::AgentVoice)
+            && !(s.agent_voice_enabled && s.agent_voice_detect)
+        {
+            self.set_recording(None, cx);
+        }
         let mut agent_rows = vec![switch_row(
             cx,
-            "agent-detect",
-            "Detect dictation hotkey",
+            "agent-enabled",
+            "Enable Talking to an agent",
             Some(
-                "While you hold the hotkey of your dictation tool, you are shown as talking to an agent.",
+                "Show when you’re dictating during a call. Choose whether to mute your microphone and share your status.",
             ),
-            s.agent_voice_detect,
-            |v, _, cx| prefs::edit(cx, |s| s.agent_voice_detect = v),
+            s.agent_voice_enabled,
+            |v, _, cx| prefs::edit(cx, |s| s.agent_voice_enabled = v),
         )];
-        if s.agent_voice_detect {
+        if s.agent_voice_enabled {
+            agent_rows.push(switch_row(
+                cx,
+                "agent-detect",
+                "Detect dictation hotkey",
+                Some("You can also use diddy --agent-voice start, stop or toggle during a call."),
+                s.agent_voice_detect,
+                |v, _, cx| prefs::edit(cx, |s| s.agent_voice_detect = v),
+            ));
+        }
+        if s.agent_voice_enabled && s.agent_voice_detect {
             let recording = self.recording == Some(HotkeyTarget::AgentVoice);
             agent_rows.push(row(
                 cx,
@@ -405,6 +420,11 @@ impl SettingsView {
                     |index, _, cx| prefs::edit(cx, |s| s.agent_voice_toggle = index == 1),
                 )),
             ));
+            if crate::agent_voice::clashes(&s) {
+                agent_rows.push(hint(cx, "This key is used by push to talk. Choose another key to enable dictation detection."));
+            }
+        }
+        if s.agent_voice_enabled {
             let mute_hint = match s.agent_voice_mute {
                 AgentMute::Off => "The call stays as it is while you talk to the agent.",
                 AgentMute::Mute => {
@@ -438,25 +458,13 @@ impl SettingsView {
             agent_rows.push(switch_row(
                 cx,
                 "agent-show",
-                "Show the others in the call",
-                Some("The others in your call see that you talk to an agent."),
+                "Share my status with others in the call",
+                Some("Send your dictation status to other participants’ devices."),
                 s.agent_voice_show_others,
                 |v, _, cx| prefs::edit(cx, |s| s.agent_voice_show_others = v),
             ));
         }
-        let agent = section(
-            "Talking to an agent",
-            vec![
-                card(cx, agent_rows),
-                hint(
-                    cx,
-                    format!(
-                        "Not implemented yet (#{}): calls do not react to the hotkey.",
-                        issue::AGENT_WATCH
-                    ),
-                ),
-            ],
-        );
+        let agent = section("Talking to an agent", vec![card(cx, agent_rows)]);
 
         let watch = section(
             "Watch together",
@@ -562,6 +570,7 @@ impl SettingsView {
     pub(super) fn set_recording(&mut self, target: Option<HotkeyTarget>, cx: &mut Context<Self>) {
         self.recording = target;
         crate::soundboard_hotkeys::set_recording(target.is_some(), cx);
+        crate::agent_voice::recording(target.is_some(), cx);
     }
 
     /// Ends a recording when the window closes.

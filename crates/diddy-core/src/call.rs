@@ -149,6 +149,16 @@ impl Core {
         })
     }
 
+    /// Enqueue synchronously so a rapid start and stop cannot change order.
+    pub fn set_agent_audio(&self, room: &str, mask: CallAudio) {
+        #[cfg(feature = "livekit")]
+        if let Some(call) = self.calls().current().filter(|c| c.room_id() == room) {
+            let _ = call.agent_audio(mask);
+        }
+        #[cfg(not(feature = "livekit"))]
+        let _ = (room, mask);
+    }
+
     pub fn set_call_muted(&self, muted: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.with_call(|call| call.set_muted(muted)) })

@@ -89,6 +89,7 @@ pub struct JoinOptions {
 }
 
 enum Command {
+    AgentAudio(CallAudio),
     SetMuted(bool),
     SetDeafened(bool),
     SetVoice(VoiceSettings),
@@ -153,6 +154,10 @@ impl CallHandle {
     /// False once the call has ended for any reason.
     pub fn is_running(&self) -> bool {
         !self.commands.is_closed()
+    }
+
+    pub fn agent_audio(&self, mask: CallAudio) -> Result<()> {
+        self.send(Command::AgentAudio(mask))
     }
 
     pub fn set_muted(&self, muted: bool) -> Result<()> {
@@ -385,6 +390,7 @@ pub async fn join(
         call: Some(call),
         events,
         local_member,
+        agent: CallAudio::default(),
         local: LocalFlags {
             muted: options.audio.muted,
             deafened: options.audio.deafened,
@@ -513,12 +519,35 @@ struct Screen {
     track: Arc<dyn LocalTrackHandle>,
 }
 
+// Keep requested audio separate so an intervening push-to-talk release or
+// manual mute survives the end of dictation.
+fn effective_audio(requested: &LocalFlags, mask: CallAudio) -> LocalFlags {
+    LocalFlags {
+        muted: requested.muted || mask.muted,
+        deafened: requested.deafened || mask.deafened,
+    }
+}
+
+#[test]
+fn dictation_masks_audio_without_overwriting_user_choices() {
+    let mut requested = LocalFlags::default();
+    let mask = CallAudio {
+        muted: true,
+        deafened: true,
+    };
+    assert!(effective_audio(&requested, mask).muted);
+    requested.muted = true;
+    let restored = effective_audio(&requested, CallAudio::default());
+    assert!(restored.muted && !restored.deafened);
+}
+
 struct Actor {
     room_id: String,
     /// Taken when leaving, since leaving consumes the call.
     call: Option<LiveKitCall>,
     events: EventSink,
     local_member: String,
+    agent: CallAudio,
     local: LocalFlags,
     notice: Option<String>,
     speaking: HashSet<String>,
@@ -772,17 +801,33 @@ impl Actor {
 
     async fn command(&mut self, command: Command) {
         match command {
+            Command::AgentAudio(mask) => {
+                self.agent = mask;
+                let flags = effective_audio(&self.local, mask);
+                let _ = self.mic_commands.try_send(MicCommand::Mute(flags.muted));
+                let _ = self
+                    .mic_commands
+                    .try_send(MicCommand::Deafen(flags.deafened));
+                if let Some(playback) = &self.playback {
+                    playback.set_deafened(flags.deafened);
+                }
+                self.publish();
+            }
             Command::SetMuted(muted) => {
                 self.local.muted = muted;
-                let _ = self.mic_commands.try_send(MicCommand::Mute(muted));
+                let _ = self
+                    .mic_commands
+                    .try_send(MicCommand::Mute(muted || self.agent.muted));
                 self.publish();
             }
             Command::SetVoice(voice) => self.processing.configure(voice),
             Command::SetDeafened(deafened) => {
                 self.local.deafened = deafened;
-                let _ = self.mic_commands.try_send(MicCommand::Deafen(deafened));
+                let _ = self
+                    .mic_commands
+                    .try_send(MicCommand::Deafen(deafened || self.agent.deafened));
                 if let Some(playback) = &self.playback {
-                    playback.set_deafened(deafened);
+                    playback.set_deafened(deafened || self.agent.deafened);
                 }
                 self.publish();
             }
@@ -949,7 +994,7 @@ impl Actor {
             }
         };
         if let Some(playback) = &self.playback {
-            playback.set_deafened(self.local.deafened);
+            playback.set_deafened(self.local.deafened || self.agent.deafened);
         }
         self.apply_volumes();
         // Soundboard clips follow the call to whichever device is open now.
@@ -1296,7 +1341,7 @@ impl Actor {
         let mut view = model::session_view(SessionInputs {
             room_id: &self.room_id,
             status: &status,
-            local: &self.local,
+            local: &effective_audio(&self.local, self.agent),
             participants: &participants,
             speaking: &self.speaking,
             video,
