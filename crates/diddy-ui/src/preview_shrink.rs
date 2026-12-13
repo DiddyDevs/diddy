@@ -8,57 +8,31 @@
 
 use std::io::Cursor;
 
-use gpui::ImageFormat;
-use image::{DynamicImage, ImageDecoder as _, ImageReader};
+use image::{DynamicImage, Frame, ImageDecoder as _, ImageReader};
 
-/// Longest side, in physical pixels, a picture shown inline needs: the
-/// biggest inline box (400 logical pixels) on a 2× screen.
-pub const PREVIEW_MAX_SIDE: u32 = 800;
+/// The biggest inline box (400 logical pixels) on a 2× screen.
+const PREVIEW_MAX_SIDE: u32 = 800;
 
-/// The picture to hand to GPUI for an inline preview: `bytes` as they are if
-/// they are small enough, may move (GIF, WebP, animated PNG) or cannot be
-/// read here; otherwise a copy scaled to fit `max_side`, as PNG if the
-/// picture has transparency and as JPEG if not.
-pub fn shrink(format: ImageFormat, bytes: &[u8], max_side: u32) -> Option<(ImageFormat, Vec<u8>)> {
-    let codec = match format {
-        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
-        // An animated PNG would lose its motion.
-        ImageFormat::Png if !crate::apng::is_apng(bytes) => image::ImageFormat::Png,
-        // GIF and WebP may move; BMP and the rest are rare.
-        _ => return None,
-    };
-    let (width, height) = ImageReader::with_format(Cursor::new(bytes), codec)
-        .into_dimensions()
-        .ok()?;
-    if !needs_shrinking(width, height, max_side) {
-        return None;
-    }
-    let mut decoder = ImageReader::with_format(Cursor::new(bytes), codec)
+/// Decode once, including orientation, and hand GPUI the final BGRA
+/// pixels. Animated media has a separate player. If that player declined
+/// a large animation, only its first frame belongs in the still cache.
+pub fn decode(bytes: &[u8]) -> Option<Frame> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
         .into_decoder()
         .ok()?;
-    // GPUI turns pictures as their EXIF data says; so must the copy.
     let orientation = decoder.orientation().ok()?;
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
     picture.apply_orientation(orientation);
-    let scaled = picture.thumbnail(max_side, max_side);
-
-    let mut out = Vec::new();
-    if scaled.color().has_alpha() {
-        scaled
-            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
-            .ok()?;
-        Some((ImageFormat::Png, out))
-    } else {
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
-            .encode_image(&scaled.to_rgb8())
-            .ok()?;
-        Some((ImageFormat::Jpeg, out))
+    if picture.width().max(picture.height()) > PREVIEW_MAX_SIDE {
+        picture = picture.thumbnail(PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE);
     }
-}
-
-/// Whether a picture of this size is bigger than an inline preview needs.
-pub fn needs_shrinking(width: u32, height: u32, max_side: u32) -> bool {
-    width > max_side || height > max_side
+    let mut buffer = picture.into_rgba8();
+    for pixel in buffer.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Some(Frame::new(buffer))
 }
 
 #[cfg(test)]
@@ -87,48 +61,32 @@ mod tests {
         out
     }
 
-    fn size_of(format: ImageFormat, bytes: &[u8]) -> (u32, u32) {
-        let codec = match format {
-            ImageFormat::Png => image::ImageFormat::Png,
-            _ => image::ImageFormat::Jpeg,
-        };
-        ImageReader::with_format(Cursor::new(bytes), codec)
-            .into_dimensions()
-            .expect("dimensions")
+    #[test]
+    fn large_photos_fit_the_box_and_small_ones_keep_their_size() {
+        for (size, expected) in [((2000, 1500), (800, 600)), ((640, 480), (640, 480))] {
+            let frame = decode(&jpeg(size.0, size.1)).expect("photo");
+            assert_eq!(frame.buffer().dimensions(), expected);
+        }
     }
 
     #[test]
-    fn only_pictures_bigger_than_the_box_shrink() {
-        assert!(!needs_shrinking(800, 600, 800));
-        assert!(!needs_shrinking(64, 64, 800));
-        assert!(needs_shrinking(801, 10, 800));
-        assert!(needs_shrinking(10, 4000, 800));
+    fn transparent_pixels_are_bgra() {
+        let frame = decode(&png_with_alpha(50, 40)).expect("png");
+        assert_eq!(frame.buffer().get_pixel(7, 0).0, [30, 20, 10, 7]);
     }
 
     #[test]
-    fn a_big_photo_is_scaled_to_fit_keeping_its_shape() {
-        let (format, bytes) = shrink(ImageFormat::Jpeg, &jpeg(2000, 1500), 800).expect("shrunk");
-        assert_eq!(format, ImageFormat::Jpeg);
-        assert_eq!(size_of(format, &bytes), (800, 600));
-    }
-
-    #[test]
-    fn a_small_photo_is_left_alone() {
-        assert!(shrink(ImageFormat::Jpeg, &jpeg(640, 480), 800).is_none());
-    }
-
-    #[test]
-    fn transparency_stays_png() {
-        let (format, bytes) =
-            shrink(ImageFormat::Png, &png_with_alpha(1000, 2000), 800).expect("shrunk");
-        assert_eq!(format, ImageFormat::Png);
-        assert_eq!(size_of(format, &bytes), (400, 800));
-    }
-
-    #[test]
-    fn pictures_that_may_move_or_cannot_be_read_are_left_alone() {
-        assert!(shrink(ImageFormat::Gif, b"GIF89a....", 800).is_none());
-        assert!(shrink(ImageFormat::Webp, b"RIFF\0\0\0\0WEBPVP8 ", 800).is_none());
-        assert!(shrink(ImageFormat::Jpeg, b"not a picture", 800).is_none());
+    fn fallback_decodes_only_the_first_frame_of_a_gif() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for red in [255, 0] {
+                let pixels = image::RgbaImage::from_pixel(8, 8, image::Rgba([red, 0, 0, 255]));
+                encoder.encode_frame(Frame::new(pixels)).expect("gif");
+            }
+        }
+        let frame = decode(&bytes).expect("still");
+        assert_eq!(frame.buffer().get_pixel(0, 0).0, [0, 0, 255, 255]);
+        assert!(decode(b"not a picture").is_none());
     }
 }

@@ -33,6 +33,7 @@ mod linux_notifications;
 pub mod list_menu;
 mod load_more_model;
 pub mod lobby_model;
+mod media_budget;
 mod media_cache;
 pub mod media_model;
 pub mod members_page_model;

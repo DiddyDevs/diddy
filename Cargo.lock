@@ -2041,6 +2041,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "async-lock",
  "blurhash",
  "chrono",
  "diddy-audio",

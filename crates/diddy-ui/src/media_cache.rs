@@ -1,10 +1,9 @@
 //! Decoded pictures of timeline media, blurhash placeholders and the state of
 //! "Save" downloads.
 //!
-//! The core caches the downloaded bytes; this keeps the `gpui::Image` per
-//! source so a render pass never asks twice, and redraws the views that
-//! waited for a picture when it arrives ([`crate::waiting`]). Like [`crate::images`], but keyed by media source and
-//! format instead of an avatar URI and size.
+//! The core caches downloaded bytes. Inline previews share a decoded pixel
+//! budget with animations ([`crate::media_budget`]). Full-size images load
+//! separately. Each result redraws the views waiting for it ([`crate::waiting`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -15,17 +14,18 @@ use gpui::{App, AppContext as _, EntityId, Global, Image, ImageFormat, ImageSour
 use image::{Frame, RgbaImage};
 
 use crate::images::sniff_format;
+use crate::media_budget::{self, Key, Source};
 use crate::media_model::{blurhash_rgba, playback_file_name, safe_file_name};
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
-/// Decoded pictures kept at once; older ones are reloaded from the core's
+/// Full-size pictures kept at once; older ones are reloaded from the core's
 /// byte cache on demand.
 const MAX_IMAGES: usize = 200;
 
-enum Entry {
+enum Entry<T> {
     Loading,
-    Ready(Arc<Image>),
+    Ready(Arc<T>),
     /// Not retried this session.
     Failed,
 }
@@ -61,18 +61,12 @@ enum Decoded {
     Unknown,
 }
 
-/// How much of a picture is kept: all of it (the image viewer, frames) or
-/// no more than an inline preview shows ([`crate::preview_shrink`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Fit {
-    Whole,
-    Preview,
-}
-
 #[derive(Default)]
 struct MediaUi {
-    images: HashMap<(MediaSourceRef, FetchFormat, Fit), Entry>,
-    images_waiting: Waiting<(MediaSourceRef, FetchFormat, Fit)>,
+    images: HashMap<Source, Entry<Image>>,
+    images_waiting: Waiting<Source>,
+    previews: HashMap<Source, Entry<RenderImage>>,
+    previews_waiting: Waiting<Source>,
     /// Few and small (nameplates), so kept for the session.
     moving: HashMap<MediaSourceRef, Moving>,
     moving_waiting: Waiting<MediaSourceRef>,
@@ -96,28 +90,7 @@ pub fn image(
     view: Option<EntityId>,
     cx: &mut App,
 ) -> Option<Arc<Image>> {
-    load(source, format, Fit::Whole, view, cx)
-}
-
-/// [`image`] for a picture shown inline in the timeline: a big still one is
-/// scaled down to what the timeline can show before GPUI decodes it.
-pub fn preview(
-    source: &MediaSourceRef,
-    format: FetchFormat,
-    view: Option<EntityId>,
-    cx: &mut App,
-) -> Option<Arc<Image>> {
-    load(source, format, Fit::Preview, view, cx)
-}
-
-fn load(
-    source: &MediaSourceRef,
-    format: FetchFormat,
-    fit: Fit,
-    view: Option<EntityId>,
-    cx: &mut App,
-) -> Option<Arc<Image>> {
-    let key = (source.clone(), format, fit);
+    let key = (source.clone(), format);
     let ui = cx.default_global::<MediaUi>();
     match ui.images.get(&key) {
         Some(Entry::Ready(image)) => return Some(image.clone()),
@@ -151,23 +124,7 @@ fn load(
     cx.spawn(async move |cx| {
         let entry = match request.await {
             Ok(bytes) => match sniff_format(&bytes) {
-                Some(format) => {
-                    let (format, bytes) = match fit {
-                        Fit::Whole => (format, bytes.to_vec()),
-                        Fit::Preview => {
-                            cx.background_spawn(async move {
-                                crate::preview_shrink::shrink(
-                                    format,
-                                    &bytes,
-                                    crate::preview_shrink::PREVIEW_MAX_SIDE,
-                                )
-                                .unwrap_or_else(|| (format, bytes.to_vec()))
-                            })
-                            .await
-                        }
-                    };
-                    Entry::Ready(Arc::new(Image::from_bytes(format, bytes)))
-                }
+                Some(format) => Entry::Ready(Arc::new(Image::from_bytes(format, bytes.to_vec()))),
                 None => Entry::Failed,
             },
             Err(err) => {
@@ -184,6 +141,80 @@ fn load(
     })
     .detach();
     None
+}
+
+/// Keep the final pixels directly so GPUI cannot decode a second copy or
+/// turn a still fallback into an unbounded multi-frame GIF.
+pub fn preview(
+    source: &MediaSourceRef,
+    format: FetchFormat,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let key = (source.clone(), format);
+    media_budget::draw(Key::Preview(key.clone()), view, cx);
+    let ui = cx.default_global::<MediaUi>();
+    match ui.previews.get(&key) {
+        Some(Entry::Ready(image)) => return Some(image.clone()),
+        Some(Entry::Failed) => return None,
+        Some(Entry::Loading) => {
+            ui.previews_waiting.wait(key, view);
+            return None;
+        }
+        None => {}
+    }
+    ui.previews_waiting.wait(key.clone(), view);
+    ui.previews.insert(key.clone(), Entry::Loading);
+    let request = AppState::global(cx)
+        .read(cx)
+        .core()
+        .fetch_media_source(source.clone(), format);
+    cx.spawn(async move |cx| {
+        let result = request.await;
+        let _permit = media_budget::DECODERS.acquire().await;
+        if cx.update(|cx| {
+            if !media_budget::scrolled_past(&Key::Preview(key.clone()), view, cx) {
+                return false;
+            }
+            let cache = cx.default_global::<MediaUi>();
+            cache.previews.remove(&key);
+            cache.previews_waiting.arrived(&key);
+            true
+        }) {
+            return;
+        }
+        let frame = match result {
+            Ok(bytes) => {
+                cx.background_spawn(async move { crate::preview_shrink::decode(&bytes) })
+                    .await
+            }
+            Err(err) => {
+                tracing::debug!("loading preview failed: {err:#}");
+                None
+            }
+        };
+        cx.update(|cx| {
+            let ui = cx.default_global::<MediaUi>();
+            let redraw = ui.previews_waiting.arrived(&key);
+            if let Some(frame) = frame {
+                let bytes = frame.buffer().as_raw().len();
+                let image = Arc::new(RenderImage::new(vec![frame]));
+                ui.previews.insert(key.clone(), Entry::Ready(image));
+                media_budget::ready(Key::Preview(key), bytes, cx);
+            } else {
+                ui.previews.insert(key, Entry::Failed);
+            }
+            waiting::redraw(redraw, cx);
+        });
+    })
+    .detach();
+    None
+}
+
+pub(crate) fn evict_preview(source: Source, cx: &mut App) {
+    if let Some(Entry::Ready(image)) = cx.default_global::<MediaUi>().previews.remove(&source) {
+        cx.drop_image(image, None);
+    }
 }
 
 /// The whole file of a picture that may move, or `None` while it loads or
@@ -257,13 +288,10 @@ fn decode_moving(bytes: &[u8]) -> Decoded {
 
 /// Whether loading the picture failed for good, e.g. because it is an SVG.
 pub fn failed(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> bool {
-    let images = &cx.default_global::<MediaUi>().images;
-    [Fit::Whole, Fit::Preview].into_iter().any(|fit| {
-        matches!(
-            images.get(&(source.clone(), format, fit)),
-            Some(Entry::Failed)
-        )
-    })
+    let ui = cx.default_global::<MediaUi>();
+    let key = (source.clone(), format);
+    matches!(ui.images.get(&key), Some(Entry::Failed))
+        || matches!(ui.previews.get(&key), Some(Entry::Failed))
 }
 
 /// A blurred stand-in for a picture, decoded once per hash and box size.
