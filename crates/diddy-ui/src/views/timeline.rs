@@ -1737,6 +1737,7 @@ fn detach_logged<T: Send + 'static>(
 
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         let rows = list(
             self.list.clone(),

@@ -7,15 +7,13 @@
 //! arrow keys skip five seconds, and the pill holds play/pause, the time, the
 //! position bar, mute and download instead of the zoom.
 
-use std::sync::Arc;
-
 use crate::theme::img;
 use diddy_core::{FetchFormat, MediaContent, MediaKind};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    Image, ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
-    Point, SharedString, Stateful, Window, div, hsla, px,
+    ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
+    SharedString, Stateful, Window, div, hsla, px,
 };
 
 use super::video_message::{self, Shown, big_play_button, paint_hook, position_bar};
@@ -174,6 +172,7 @@ fn close_button() -> Stateful<gpui::Div> {
 
 impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         let view = Some(cx.entity_id());
         let video = self
@@ -185,10 +184,13 @@ impl Render for ImageViewer {
             .then(|| media_cache::image(&self.media.source, FetchFormat::File, view, cx))
             .flatten();
         // Until the original arrives, the inline preview is better than nothing.
-        let shown = full.clone().or_else(|| {
-            let preview = self.media.preview.as_ref()?;
-            media_cache::preview(&preview.source, preview.format, view, cx)
-        });
+        let preview = full
+            .is_none()
+            .then(|| {
+                let preview = self.media.preview.as_ref()?;
+                media_cache::preview(&preview.source, preview.format, view, cx)
+            })
+            .flatten();
         let failed = video.is_none()
             && full.is_none()
             && media_cache::failed(&self.media.source, FetchFormat::File, cx);
@@ -199,17 +201,21 @@ impl Render for ImageViewer {
         // The original's size in image pixels: decoded, else as the sender
         // declared it (so the box does not jump when it arrives), else that of
         // the preview.
-        let mut pixels_of = |image: Option<Arc<Image>>, cx: &mut Context<Self>| {
-            let size = image?.use_render_image(window, cx)?.size(0);
-            Some((size.width.0 as f32, size.height.0 as f32))
+        let pixels_of = |image: &gpui::RenderImage| {
+            let size = image.size(0);
+            (size.width.0 as f32, size.height.0 as f32)
         };
         let declared = match (self.media.width, self.media.height) {
             (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f32, h as f32)),
             _ => None,
         };
-        let pixels = pixels_of(full, cx)
+        let pixels = full
+            .clone()
+            .and_then(|image| image.use_render_image(window, cx))
+            .as_deref()
+            .map(pixels_of)
             .or(declared)
-            .or_else(|| pixels_of(shown.clone(), cx));
+            .or_else(|| preview.as_deref().map(pixels_of));
         let scale = window.scale_factor();
         let natural = pixels.map(|(w, h)| (w / scale, h / scale));
         let viewport = window.viewport_size();
@@ -242,7 +248,8 @@ impl Render for ImageViewer {
         let frame = video.as_ref().and_then(|v| v.frame.clone());
         let picture = frame
             .map(ImageSource::Render)
-            .or(shown.map(ImageSource::from))
+            .or(full.map(ImageSource::from))
+            .or(preview.map(ImageSource::Render))
             .map(|image| {
                 img(image)
                     .size_full()

@@ -6,23 +6,20 @@
 //! when the frame shown is over. Like GPUI, a picture stands still while no
 //! window of the app is active or the system asks for reduced motion.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use diddy_core::{FetchFormat, MediaSourceRef};
-use gpui::{App, AppContext as _, Context, EntityId, Global, ImageFormat, RenderImage};
+use gpui::{App, Context, EntityId, Global, ImageFormat, RenderImage};
 use image::{AnimationDecoder as _, Frame};
 
 use crate::animation_model::{frame_at, played_delay};
 use crate::images::sniff_format;
+use crate::media_budget::{self, Key, Source};
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
-
-/// Moving pictures kept decoded at once; older ones are decoded again when
-/// they come back into view.
-const MAX_ANIMATIONS: usize = 24;
 
 /// The frames of one moving picture.
 pub struct Animation {
@@ -56,8 +53,6 @@ enum Entry {
 #[derive(Default)]
 struct Animations {
     entries: HashMap<(MediaSourceRef, FetchFormat), Entry>,
-    /// Ready entries, least recently shown first.
-    order: VecDeque<(MediaSourceRef, FetchFormat)>,
     /// The next render each view asked for, so it is asked for once.
     wakes: HashMap<EntityId, Instant>,
     /// The views to redraw once a picture is decoded.
@@ -75,16 +70,10 @@ pub fn moving(
     cx: &mut App,
 ) -> Moving {
     let key = (source.clone(), format);
+    media_budget::draw(Key::Animation(key.clone()), view, cx);
     let animations = cx.default_global::<Animations>();
     match animations.entries.get(&key) {
-        Some(Entry::Ready(animation)) => {
-            let animation = animation.clone();
-            if let Some(ix) = animations.order.iter().position(|k| *k == key) {
-                let shown = animations.order.remove(ix).expect("index exists");
-                animations.order.push_back(shown);
-            }
-            return Moving::Ready(animation);
-        }
+        Some(Entry::Ready(animation)) => return Moving::Ready(animation.clone()),
         Some(Entry::Loading) => {
             animations.waiting.wait(key, view);
             return Moving::Loading;
@@ -100,59 +89,64 @@ pub fn moving(
         .core()
         .fetch_media_source(source.clone(), format);
     cx.spawn(async move |cx| {
-        let decoded = match request.await {
-            Ok(bytes) => cx.background_spawn(async move { decode(&bytes) }).await,
-            Err(err) => {
+        let result = request.await;
+        let decoder = crate::media_decoder::Decoder::acquire().await;
+        if cx.update(|cx| {
+            if !media_budget::scrolled_past(&Key::Animation(key.clone()), view, cx) {
+                return false;
+            }
+            let cache = cx.default_global::<Animations>();
+            cache.entries.remove(&key);
+            cache.waiting.arrived(&key);
+            true
+        }) {
+            return;
+        }
+        let decoded = match (result, decoder) {
+            (Ok(bytes), Some(worker)) => worker.run(move || decode(&bytes)).await,
+            (Ok(_), None) => None,
+            (Err(err), _) => {
                 tracing::debug!("loading {} failed: {err:#}", key.0.uri());
                 None
             }
         };
         cx.update(|cx| {
-            let entry = match decoded {
-                Some((frames, delays_ms)) => Entry::Ready(Arc::new(Animation {
+            let animations = cx.default_global::<Animations>();
+            let redraw = animations.waiting.arrived(&key);
+            if let Some((frames, delays_ms)) = decoded {
+                let bytes = frames
+                    .iter()
+                    .map(|frame| frame.buffer().as_raw().len())
+                    .sum();
+                let animation = Arc::new(Animation {
                     frames: frames
                         .into_iter()
                         .map(|frame| Arc::new(RenderImage::new(vec![frame])))
                         .collect(),
                     delays_ms,
                     started: Instant::now(),
-                })),
-                None => Entry::Still,
-            };
-            let animations = cx.default_global::<Animations>();
-            let ready = matches!(entry, Entry::Ready(_));
-            let redraw = animations.waiting.arrived(&key);
-            animations.entries.insert(key.clone(), entry);
-            let mut evicted = Vec::new();
-            if ready {
-                animations.order.push_back(key);
-                while animations.order.len() > MAX_ANIMATIONS {
-                    let Some(old) = animations.order.pop_front() else {
-                        break;
-                    };
-                    if let Some(Entry::Ready(old)) = animations.entries.remove(&old) {
-                        evicted.push(old);
-                    }
-                }
-            }
-            // GPUI keeps uploaded pictures until told otherwise. A view
-            // reused from the last frame may still paint a dropped one, so
-            // then every view is drawn again.
-            let dropped = !evicted.is_empty();
-            for animation in evicted {
-                for frame in &animation.frames {
-                    cx.drop_image(frame.clone(), None);
-                }
-            }
-            if dropped {
-                cx.refresh_windows();
+                });
+                animations
+                    .entries
+                    .insert(key.clone(), Entry::Ready(animation));
+                media_budget::ready(Key::Animation(key), bytes, cx);
             } else {
-                waiting::redraw(redraw, cx);
+                animations.entries.insert(key, Entry::Still);
             }
+            waiting::redraw(redraw, cx);
         });
     })
     .detach();
     Moving::Loading
+}
+
+pub(crate) fn evict(source: Source, cx: &mut App) {
+    if let Some(Entry::Ready(animation)) = cx.default_global::<Animations>().entries.remove(&source)
+    {
+        for frame in &animation.frames {
+            cx.drop_image(frame.clone(), None);
+        }
+    }
 }
 
 /// The frame of `animation` to show now. Asks for `cx`'s view to render
@@ -202,7 +196,7 @@ fn wake_in<V: 'static>(wait: Duration, cx: &mut Context<V>) {
 /// has a single frame, is not a GIF, WebP or PNG, or its frames would take
 /// more than `crate::apng::MAX_FRAME_BYTES`.
 fn decode(bytes: &[u8]) -> Option<(Vec<Frame>, Vec<u32>)> {
-    let frames = match sniff_format(bytes)? {
+    let mut frames = match sniff_format(bytes)? {
         ImageFormat::Gif => collect(
             image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
                 .ok()?
@@ -229,7 +223,26 @@ fn decode(bytes: &[u8]) -> Option<(Vec<Frame>, Vec<u32>)> {
             played_delay(numer.checked_div(denom).unwrap_or(0))
         })
         .collect();
+    // Several animations can be on screen at once. Preserve all frames
+    // and their timing, scaling only the inline copy of large animations.
+    fit_frames(&mut frames, 12 * 1024 * 1024);
     Some((frames, delays))
+}
+
+fn fit_frames(frames: &mut [Frame], limit: usize) {
+    let bytes: usize = frames
+        .iter()
+        .map(|frame| frame.buffer().as_raw().len())
+        .sum();
+    if bytes <= limit {
+        return;
+    }
+    let scale = (limit as f64 / bytes as f64).sqrt();
+    for frame in frames {
+        let (w, h) = frame.buffer().dimensions();
+        let scaled = |n| ((f64::from(n) * scale) as u32).max(1);
+        *frame.buffer_mut() = image::imageops::thumbnail(frame.buffer(), scaled(w), scaled(h));
+    }
 }
 
 /// All frames in GPUI's BGRA order, or `None` if one fails or they would
@@ -274,6 +287,15 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn inline_frames_share_the_limit_and_keep_their_delays() {
+        let (mut frames, _) = decode(&gif(&[50, 100, 200])).expect("gif");
+        let delays: Vec<_> = frames.iter().map(Frame::delay).collect();
+        fit_frames(&mut frames, 3 * 2 * 2 * 4);
+        assert!(frames.iter().all(|f| f.buffer().dimensions() == (2, 2)));
+        assert_eq!(frames.iter().map(Frame::delay).collect::<Vec<_>>(), delays);
     }
 
     #[test]

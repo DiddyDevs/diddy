@@ -415,6 +415,7 @@ impl RoomSettingsDialog {
 
 impl Render for RoomSettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         let kind = self.kind(cx);
         let partner = self.partner(cx);
