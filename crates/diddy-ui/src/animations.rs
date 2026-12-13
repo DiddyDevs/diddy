@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use diddy_core::{FetchFormat, MediaSourceRef};
-use gpui::{App, AppContext as _, Context, EntityId, Global, ImageFormat, RenderImage};
+use gpui::{App, Context, EntityId, Global, ImageFormat, RenderImage};
 use image::{AnimationDecoder as _, Frame};
 
 use crate::animation_model::{frame_at, played_delay};
@@ -90,7 +90,7 @@ pub fn moving(
         .fetch_media_source(source.clone(), format);
     cx.spawn(async move |cx| {
         let result = request.await;
-        let _permit = media_budget::DECODERS.acquire().await;
+        let decoder = crate::media_decoder::Decoder::acquire().await;
         if cx.update(|cx| {
             if !media_budget::scrolled_past(&Key::Animation(key.clone()), view, cx) {
                 return false;
@@ -102,9 +102,10 @@ pub fn moving(
         }) {
             return;
         }
-        let decoded = match result {
-            Ok(bytes) => cx.background_spawn(async move { decode(&bytes) }).await,
-            Err(err) => {
+        let decoded = match (result, decoder) {
+            (Ok(bytes), Some(worker)) => worker.run(move || decode(&bytes)).await,
+            (Ok(_), None) => None,
+            (Err(err), _) => {
                 tracing::debug!("loading {} failed: {err:#}", key.0.uri());
                 None
             }

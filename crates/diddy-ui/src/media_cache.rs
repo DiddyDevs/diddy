@@ -171,7 +171,7 @@ pub fn preview(
         .fetch_media_source(source.clone(), format);
     cx.spawn(async move |cx| {
         let result = request.await;
-        let _permit = media_budget::DECODERS.acquire().await;
+        let decoder = crate::media_decoder::Decoder::acquire().await;
         if cx.update(|cx| {
             if !media_budget::scrolled_past(&Key::Preview(key.clone()), view, cx) {
                 return false;
@@ -183,12 +183,14 @@ pub fn preview(
         }) {
             return;
         }
-        let frame = match result {
-            Ok(bytes) => {
-                cx.background_spawn(async move { crate::preview_shrink::decode(&bytes) })
+        let frame = match (result, decoder) {
+            (Ok(bytes), Some(worker)) => {
+                worker
+                    .run(move || crate::preview_shrink::decode(&bytes))
                     .await
             }
-            Err(err) => {
+            (Ok(_), None) => None,
+            (Err(err), _) => {
                 tracing::debug!("loading preview failed: {err:#}");
                 None
             }

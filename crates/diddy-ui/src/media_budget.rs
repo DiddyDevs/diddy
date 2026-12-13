@@ -10,10 +10,6 @@ use gpui::{App, Context, EntityId, Global};
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 200;
 
-/// Limit simultaneous full-resolution scratch buffers when scrolling fast.
-/// The core can still fetch compressed files concurrently.
-pub static DECODERS: async_lock::Semaphore = async_lock::Semaphore::new(2);
-
 pub type Source = (MediaSourceRef, FetchFormat);
 
 #[derive(Clone, PartialEq, Eq, Hash)]

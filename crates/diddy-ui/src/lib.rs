@@ -35,6 +35,7 @@ mod load_more_model;
 pub mod lobby_model;
 mod media_budget;
 mod media_cache;
+mod media_decoder;
 pub mod media_model;
 pub mod members_page_model;
 pub mod membership_model;
