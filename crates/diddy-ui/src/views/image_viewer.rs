@@ -7,6 +7,8 @@
 //! arrow keys skip five seconds, and the pill holds play/pause, the time, the
 //! position bar, mute and download instead of the zoom.
 
+use std::sync::Arc;
+
 use crate::theme::img;
 use diddy_core::{FetchFormat, MediaContent, MediaKind};
 use gpui::prelude::*;
@@ -42,6 +44,8 @@ const ON_DARK_SOFT: Hsla = hsla(0., 0., 1., 0.62);
 
 pub struct ImageViewer {
     media: MediaContent,
+    /// Full-size originals belong to this overlay, not the session cache.
+    original: Option<Result<Arc<gpui::Image>, ()>>,
     focus: FocusHandle,
     /// Zoom relative to the fitted picture: 1 is "fit".
     zoom: f32,
@@ -63,8 +67,37 @@ impl ImageViewer {
     pub fn new(media: MediaContent, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        if media.kind != MediaKind::Video {
+            let request = crate::AppState::global(cx)
+                .read(cx)
+                .core()
+                .fetch_media_source(media.source.clone(), FetchFormat::File);
+            cx.spawn(async move |this, cx| {
+                let bytes = request.await;
+                // If the viewer closed during the download, skip decoding.
+                let _ = this.update(cx, |this, cx| {
+                    let image = bytes.ok().and_then(|bytes| {
+                        let format = crate::images::sniff_format(&bytes)?;
+                        let image =
+                            Arc::new(gpui::Image::from_bytes(format, Arc::unwrap_or_clone(bytes)));
+                        image.claim_asset(cx);
+                        Some(image)
+                    });
+                    this.original = Some(image.ok_or(()));
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.on_release(|this, cx| {
+                if let Some(Ok(image)) = this.original.take() {
+                    image.release_asset(cx);
+                }
+            })
+            .detach();
+        }
         Self {
             media,
+            original: None,
             focus,
             zoom: 1.,
             pan: (0., 0.),
@@ -179,10 +212,11 @@ impl Render for ImageViewer {
             .is_video()
             .then(|| video_message::shown(&self.media, cx));
         // A video's file is not a picture: its poster stands in until it plays.
-        let full = video
-            .is_none()
-            .then(|| media_cache::image(&self.media.source, FetchFormat::File, view, cx))
-            .flatten();
+        let full = self
+            .original
+            .as_ref()
+            .and_then(|image| image.as_ref().ok())
+            .cloned();
         // Until the original arrives, the inline preview is better than nothing.
         let preview = full
             .is_none()
@@ -191,9 +225,7 @@ impl Render for ImageViewer {
                 media_cache::preview(&preview.source, preview.format, view, cx)
             })
             .flatten();
-        let failed = video.is_none()
-            && full.is_none()
-            && media_cache::failed(&self.media.source, FetchFormat::File, cx);
+        let failed = matches!(self.original, Some(Err(())));
         let loading = video
             .as_ref()
             .map_or(full.is_none() && !failed, |v| v.loading);

@@ -7,7 +7,7 @@ use std::hash::Hash;
 use diddy_core::{FetchFormat, MediaSourceRef};
 use gpui::{App, Context, EntityId, Global};
 
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BYTES: usize = 12 * 1024 * 1024;
 const MAX_ENTRIES: usize = 200;
 
 pub type Source = (MediaSourceRef, FetchFormat);
@@ -63,8 +63,19 @@ impl<K: Eq + Hash, V: Eq + Hash> Budget<K, V> {
     }
 
     fn trim(&mut self) -> Vec<K> {
+        self.trim_to(MAX_BYTES)
+    }
+
+    fn leave_room(&mut self, view: V) -> Vec<K> {
+        if let Some(keys) = self.visible.get_mut(&view) {
+            keys.clear();
+        }
+        self.trim_to(0)
+    }
+
+    fn trim_to(&mut self, limit: usize) -> Vec<K> {
         let mut removed = Vec::new();
-        while self.over_budget() {
+        while self.bytes > limit || self.ready.len() > MAX_ENTRIES {
             let Some(i) = self.ready.iter().position(|(key, _)| !self.in_use(key)) else {
                 break;
             };
@@ -113,8 +124,20 @@ pub fn ready(key: Key, bytes: usize, cx: &mut App) {
     trim(cx);
 }
 
+/// The timeline entity survives a room switch and may not render again
+/// (e.g. on the welcome page). Retire its pixels even below the LRU limit.
+pub fn leave_room<V: 'static>(cx: &mut Context<V>) {
+    let view = cx.entity_id();
+    let removed = cx.default_global::<Media>().leave_room(view);
+    release(removed, cx);
+}
+
 fn trim(cx: &mut App) {
     let removed = cx.default_global::<Media>().trim();
+    release(removed, cx);
+}
+
+fn release(removed: Vec<Key>, cx: &mut App) {
     for key in removed {
         match key {
             Key::Preview(source) => crate::media_cache::evict_preview(source, cx),
@@ -173,6 +196,23 @@ mod tests {
         assert!(budget.scrolled_past(&"gif", Some(1)));
         assert!(!budget.scrolled_past(&"gif", None));
         assert!(!budget.scrolled_past(&"gif", Some(3)));
+    }
+
+    #[test]
+    fn leaving_a_room_frees_pixels_but_preserves_an_open_thread() {
+        let mut budget = Budget::default();
+        for view in [1, 2] {
+            budget.visible.entry(view).or_default();
+            budget.draw("shared", Some(view));
+        }
+        budget.draw("chat", Some(1));
+        budget.insert("chat", 100);
+        budget.insert("shared", 50);
+        assert_eq!(budget.leave_room(1), ["chat"]);
+        assert!(budget.scrolled_past(&"chat", Some(1)));
+        assert_eq!(budget.bytes, 50);
+        assert_eq!(budget.leave_room(2), ["shared"]);
+        assert_eq!(budget.bytes, 0);
     }
 
     #[test]

@@ -44,7 +44,7 @@ const BANNER_SIZE: (u32, u32) = (800, 600);
 /// add up while a session runs: scrolling through rooms and opening profiles
 /// decodes a picture per person and size seen. Past the budget the least
 /// recently drawn pictures make way for newer ones.
-const MAX_CACHE_BYTES: usize = 48 * 1024 * 1024;
+const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 /// The physical size to fetch for `size` logical pixels: twice it so HiDPI
 /// screens stay sharp, rounded the way the core rounds the request
@@ -355,15 +355,15 @@ mod tests {
     #[test]
     fn eviction_drops_the_least_recently_drawn_pictures() {
         let mut cache = ImageCache::default();
-        // The budget holds 26 banners of 1.9 MB each.
-        for index in 1..=26 {
+        let capacity = MAX_CACHE_BYTES / estimated_bytes(&Variant::Banner);
+        for index in 1..=capacity {
             put_banner(&mut cache, &format!("b{index}"), index as u64);
         }
         // Making room for one more drops the one drawn longest ago, and
         // hands it back so GPUI can drop its pixels too.
         let evicted = cache.evict(estimated_bytes(&Variant::Banner));
         assert_eq!(evicted.len(), 1);
-        assert_eq!(cache.entries.len(), 25);
+        assert_eq!(cache.entries.len(), capacity - 1);
         assert!(
             !cache
                 .entries
@@ -379,7 +379,8 @@ mod tests {
     #[test]
     fn eviction_keeps_loading_and_failed_pictures() {
         let mut cache = ImageCache::default();
-        for index in 1..=26 {
+        let capacity = MAX_CACHE_BYTES / estimated_bytes(&Variant::Banner);
+        for index in 1..=capacity {
             put_banner(&mut cache, &format!("b{index}"), index as u64);
         }
         cache.entries.insert(
