@@ -11,8 +11,11 @@
 //!                                  curl and unzip)
 //! cargo xtask retry                re-run the failed jobs of a CI or release run that failed
 //!                                  for want of a runner (reads GH_REPO, RUN_ID, RUN_ATTEMPT)
+//! cargo xtask prune-caches         delete the Rust caches of a branch that newer ones
+//!                                  superseded (reads GH_REPO, GIT_REF)
 //! ```
 
+mod caches;
 mod files;
 mod gate;
 mod notices;
@@ -35,6 +38,7 @@ fn main() -> Result<()> {
     ) {
         (Some("plan"), None, None, None) => plan::run(),
         (Some("retry"), None, None, None) => retry::run(),
+        (Some("prune-caches"), None, None, None) => caches::run(),
         (Some("set-version"), Some(raw), flag @ (None | Some("--if-newer")), None) => {
             let version = version::parse(&raw)?.to_string();
             let changed = files::set_version(Path::new("."), &version, flag.is_some())?;
@@ -46,7 +50,7 @@ fn main() -> Result<()> {
         ),
         _ => bail!(
             "Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer] | \
-             cargo xtask notices [<file>] | cargo xtask retry"
+             cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches"
         ),
     }
 }
