@@ -39,6 +39,7 @@ struct Tile {
     image: Option<Arc<RenderImage>>,
     /// Label under a person's name, e.g. while ringing.
     waiting: bool,
+    dictating: bool,
     /// The text of a screen share we do not watch yet.
     offer: Option<String>,
 }
@@ -203,11 +204,29 @@ impl CallView {
                 share: false,
                 user_id: participant.user_id.clone(),
                 name: person.name,
+                dictating: crate::agent_voice::shown(room_id, participant, cx),
                 avatar_url: person.avatar_url,
                 speaking: participant.speaking,
                 muted: participant.mic_muted,
                 hand_raised: participant.hand_raised,
                 image,
+                waiting: false,
+                offer: None,
+            });
+        }
+        if let Some(stream) = call_state::local_preview(session, self.preview_hidden) {
+            // A separate key keeps remote watch, volume and zoom controls off our preview.
+            tiles.push(Tile {
+                key: "local-preview".into(),
+                share: true,
+                user_id: stream.user_id.clone(),
+                name: "Your screen".into(),
+                dictating: false,
+                avatar_url: None,
+                speaking: false,
+                muted: false,
+                hand_raised: false,
+                image: self.frame(&stream.member_id, stream.source, &stream.slot, window),
                 waiting: false,
                 offer: None,
             });
@@ -223,6 +242,7 @@ impl CallView {
             tiles.push(Tile {
                 key: format!("s:{}", share.member_id),
                 share: true,
+                dictating: false,
                 user_id: share.user_id,
                 name: call_state::share_label(&person.name),
                 avatar_url: None,
@@ -258,6 +278,7 @@ impl CallView {
                 hand_raised: false,
                 image: None,
                 waiting: true,
+                dictating: false,
                 offer: None,
             });
         }
@@ -560,7 +581,7 @@ impl CallView {
         } else {
             Default::default()
         };
-        let share = tile.share;
+        let remote_share = share_of.is_some();
         div()
             .id(gpui::SharedString::from(key.clone()))
             .relative()
@@ -643,7 +664,11 @@ impl CallView {
                         .text_color(gpui::white())
                         .text_size(px(font_size::CAPTION2))
                         .font_weight(FontWeight::BOLD)
-                        .child("LIVE"),
+                        .child(if key == "local-preview" {
+                            "PREVIEW"
+                        } else {
+                            "LIVE"
+                        }),
                 )
             })
             .when(!controls_hidden, |el| {
@@ -690,6 +715,8 @@ impl CallView {
                         })
                         .child(div().min_w_0().truncate().child(if tile.waiting {
                             format!("{} \u{b7} Calling\u{2026}", tile.name)
+                        } else if tile.dictating {
+                            format!("{} · Talking to an agent", tile.name)
                         } else {
                             tile.name.clone()
                         })),
@@ -713,7 +740,7 @@ impl CallView {
                     Some(key.clone())
                 };
                 // A stream put in front takes the zoom keys right away.
-                if share && this.focus.is_some() {
+                if remote_share && this.focus.is_some() {
                     window.focus(&this.stream.focus, cx);
                 }
                 cx.notify();
@@ -777,17 +804,36 @@ impl CallView {
             .into_any_element()
     }
 
-    /// Who is on the call, as chips above the stage.
-    fn roster(&self, session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
+    /// Who is on the call, as chips above the stage. Clicking one opens that
+    /// person's profile card, as in the previous client.
+    fn roster(
+        &self,
+        session: &CallSessionView,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let mut seen = std::collections::HashSet::new();
         let people = session
             .participants
             .iter()
             .filter(|p| seen.insert(p.user_id.clone()))
-            .map(|p| (p.user_id.clone(), self.person(&p.user_id)))
+            .map(|p| {
+                let person = self.person(&p.user_id);
+                let user = UserRef {
+                    id: p.user_id.clone(),
+                    name: person.name.clone(),
+                    avatar_url: person.avatar_url.clone(),
+                };
+                let open = cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(CallViewEvent::OpenProfile(user.clone()));
+                });
+                (p.user_id.clone(), person, open)
+            })
             .collect::<Vec<_>>();
         let (material, border, label) =
             (theme.material, theme.border, theme.foreground.opacity(0.6));
+        let hover = material.blend(theme.list_hover);
         let shadow1 = shadow(theme, 1);
         h_flex()
             .flex_wrap()
@@ -804,8 +850,9 @@ impl CallView {
                     .text_color(label)
                     .child("In the call"),
             )
-            .children(people.into_iter().map(move |(user_id, person)| {
+            .children(people.into_iter().map(move |(user_id, person, open)| {
                 h_flex()
+                    .id(gpui::SharedString::from(format!("roster-{user_id}")))
                     .h(px(34.))
                     .max_w(px(240.))
                     .min_w_0()
@@ -817,6 +864,9 @@ impl CallView {
                     .border_color(border)
                     .bg(material)
                     .shadow(shadow1.clone())
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(hover))
+                    .on_click(open)
                     .child(
                         Avatar::new(person.name.clone())
                             .seed(user_id)
@@ -855,7 +905,7 @@ impl CallView {
         let watched_stream = |key: &str| {
             tiles
                 .iter()
-                .any(|tile| tile.key == key && tile.share && tile.offer.is_none())
+                .any(|tile| tile.key == key && key.starts_with("s:") && tile.offer.is_none())
         };
         self.sync_stream_full_screen(watched_stream, window);
         let large = self
@@ -958,7 +1008,9 @@ impl CallView {
         v_flex()
             .flex_1()
             .min_h_0()
-            .when(!ringing_alone, |el| el.child(self.roster(&session, &theme)))
+            .when(!ringing_alone, |el| {
+                el.child(self.roster(&session, &theme, cx))
+            })
             .child(
                 div()
                     .flex_1()

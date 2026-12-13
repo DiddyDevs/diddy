@@ -47,11 +47,19 @@ pub fn status_icon(presence: Presence, size: Pixels) -> impl IntoElement {
 /// Size of the presence shape on an avatar, the width of the ring around it
 /// and how far the ring reaches past the avatar's bottom right corner: 12 px
 /// with a 2 px ring 3 px out on the 36 px avatar of the user panel, as in the
-/// previous client, smaller on small avatars.
+/// previous client, smaller on small avatars. Large avatars (profile card)
+/// get a fifth of their width so the dot does not swallow the picture, with
+/// the ring sitting on the avatar's edge instead of past it.
 fn badge_metrics(avatar: f32) -> (f32, f32, f32) {
-    let shape = (avatar / 3.).round().max(8.);
-    let outset = if avatar >= 32. { 3. } else { 2. };
-    (shape, 2., outset)
+    if avatar <= 36. {
+        let shape = (avatar / 3.).round().max(8.);
+        let outset = if avatar >= 32. { 3. } else { 2. };
+        return (shape, 2., outset);
+    }
+    let shape = (avatar / 5.).round().max(12.);
+    let ring = (shape / 6.).round().max(2.);
+    let outset = if avatar >= 64. { 0. } else { 2. };
+    (shape, ring, outset)
 }
 
 /// The avatar image if there is one and it has loaded, otherwise initials on
@@ -265,6 +273,13 @@ mod tests {
         assert_eq!(badge_metrics(36.), (12., 2., 3.));
         assert_eq!(badge_metrics(24.), (8., 2., 2.));
         assert_eq!(badge_metrics(16.), (8., 2., 2.));
+    }
+
+    #[test]
+    fn presence_badge_stays_small_on_large_avatars() {
+        assert_eq!(badge_metrics(48.), (12., 2., 2.));
+        assert_eq!(badge_metrics(80.), (16., 3., 0.));
+        assert_eq!(badge_metrics(120.), (24., 4., 0.));
     }
 
     #[test]

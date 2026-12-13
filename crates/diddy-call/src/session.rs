@@ -18,9 +18,7 @@ use matrix_rtc_call_sdk::{
 };
 use matrix_rtc_core::compat::MembershipFormat;
 use matrix_rtc_core::{RoomOptions, SlotEncryption, SlotState};
-use matrix_rtc_transport::{
-    I420Buffer, LocalTrackHandle, MediaStreamKind, PublishOptions, VideoSourceConfig,
-};
+use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, MediaStreamKind, PublishOptions};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -33,9 +31,10 @@ use crate::model::{self, LocalFlags, SessionInputs};
 use crate::pcm;
 use crate::ping;
 use crate::screen::{self, ScreenCapture};
+use crate::share_quality;
 use crate::share_watch::{self, ShareWatch};
 use crate::soundboard;
-use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
+use crate::video::{self, FRAME_INTERVAL_MS, I420};
 use crate::view::{
     AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
     MicProblem, ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
@@ -89,6 +88,7 @@ pub struct JoinOptions {
 }
 
 enum Command {
+    AgentAudio(CallAudio),
     SetMuted(bool),
     SetDeafened(bool),
     SetVoice(VoiceSettings),
@@ -153,6 +153,10 @@ impl CallHandle {
     /// False once the call has ended for any reason.
     pub fn is_running(&self) -> bool {
         !self.commands.is_closed()
+    }
+
+    pub fn agent_audio(&self, mask: CallAudio) -> Result<()> {
+        self.send(Command::AgentAudio(mask))
     }
 
     pub fn set_muted(&self, muted: bool) -> Result<()> {
@@ -385,6 +389,7 @@ pub async fn join(
         call: Some(call),
         events,
         local_member,
+        agent: CallAudio::default(),
         local: LocalFlags {
             muted: options.audio.muted,
             deafened: options.audio.deafened,
@@ -513,12 +518,35 @@ struct Screen {
     track: Arc<dyn LocalTrackHandle>,
 }
 
+// Keep requested audio separate so an intervening push-to-talk release or
+// manual mute survives the end of dictation.
+fn effective_audio(requested: &LocalFlags, mask: CallAudio) -> LocalFlags {
+    LocalFlags {
+        muted: requested.muted || mask.muted,
+        deafened: requested.deafened || mask.deafened,
+    }
+}
+
+#[test]
+fn dictation_masks_audio_without_overwriting_user_choices() {
+    let mut requested = LocalFlags::default();
+    let mask = CallAudio {
+        muted: true,
+        deafened: true,
+    };
+    assert!(effective_audio(&requested, mask).muted);
+    requested.muted = true;
+    let restored = effective_audio(&requested, CallAudio::default());
+    assert!(restored.muted && !restored.deafened);
+}
+
 struct Actor {
     room_id: String,
     /// Taken when leaving, since leaving consumes the call.
     call: Option<LiveKitCall>,
     events: EventSink,
     local_member: String,
+    agent: CallAudio,
     local: LocalFlags,
     notice: Option<String>,
     speaking: HashSet<String>,
@@ -772,17 +800,33 @@ impl Actor {
 
     async fn command(&mut self, command: Command) {
         match command {
+            Command::AgentAudio(mask) => {
+                self.agent = mask;
+                let flags = effective_audio(&self.local, mask);
+                let _ = self.mic_commands.try_send(MicCommand::Mute(flags.muted));
+                let _ = self
+                    .mic_commands
+                    .try_send(MicCommand::Deafen(flags.deafened));
+                if let Some(playback) = &self.playback {
+                    playback.set_deafened(flags.deafened);
+                }
+                self.publish();
+            }
             Command::SetMuted(muted) => {
                 self.local.muted = muted;
-                let _ = self.mic_commands.try_send(MicCommand::Mute(muted));
+                let _ = self
+                    .mic_commands
+                    .try_send(MicCommand::Mute(muted || self.agent.muted));
                 self.publish();
             }
             Command::SetVoice(voice) => self.processing.configure(voice),
             Command::SetDeafened(deafened) => {
                 self.local.deafened = deafened;
-                let _ = self.mic_commands.try_send(MicCommand::Deafen(deafened));
+                let _ = self
+                    .mic_commands
+                    .try_send(MicCommand::Deafen(deafened || self.agent.deafened));
                 if let Some(playback) = &self.playback {
-                    playback.set_deafened(deafened);
+                    playback.set_deafened(deafened || self.agent.deafened);
                 }
                 self.publish();
             }
@@ -949,7 +993,7 @@ impl Actor {
             }
         };
         if let Some(playback) = &self.playback {
-            playback.set_deafened(self.local.deafened);
+            playback.set_deafened(self.local.deafened || self.agent.deafened);
         }
         self.apply_volumes();
         // Soundboard clips follow the call to whichever device is open now.
@@ -1016,10 +1060,10 @@ impl Actor {
             bail!("the call has ended");
         };
         let track = call
-            .publish(PublishOptions::screen_share(VideoSourceConfig {
-                width: 1920,
-                height: 1080,
-            }))
+            .publish(
+                PublishOptions::screen_share(share_quality::share_source())
+                    .with_video_encoding(share_quality::share_encoding()),
+            )
             .await
             .context("could not publish the screen share")?;
         match ScreenCapture::start(track.clone(), source).await {
@@ -1224,6 +1268,7 @@ impl Actor {
                 }
                 let slot = FrameSlot::new();
                 let task_slot = slot.clone();
+                let max_width = share_quality::max_frame_width(source);
                 let task = tokio::spawn(async move {
                     // Converting is the expensive part; skip it for frames
                     // the UI would not paint anyway.
@@ -1233,7 +1278,7 @@ impl Actor {
                             continue;
                         }
                         last = Instant::now();
-                        if let Some(bgra) = convert(&frame.buffer) {
+                        if let Some(bgra) = convert(&frame.buffer, max_width) {
                             task_slot.publish(bgra);
                         }
                     }
@@ -1277,7 +1322,17 @@ impl Actor {
                 is_local: false,
             })
             .collect();
-        if let Some(camera) = &self.camera {
+        for (source, slot) in [
+            (
+                VideoSource::Camera,
+                self.camera.as_ref().map(|camera| &camera.slot),
+            ),
+            (
+                VideoSource::ScreenShare,
+                self.screen.as_ref().map(|screen| &screen.capture.preview),
+            ),
+        ] {
+            let Some(slot) = slot else { continue };
             video.insert(
                 0,
                 VideoStream {
@@ -1287,8 +1342,8 @@ impl Actor {
                         .find(|p| p.is_local)
                         .map(|p| p.user_id.clone())
                         .unwrap_or_default(),
-                    source: VideoSource::Camera,
-                    slot: camera.slot.clone(),
+                    source,
+                    slot: slot.clone(),
                     is_local: true,
                 },
             );
@@ -1296,7 +1351,7 @@ impl Actor {
         let mut view = model::session_view(SessionInputs {
             room_id: &self.room_id,
             status: &status,
-            local: &self.local,
+            local: &effective_audio(&self.local, self.agent),
             participants: &participants,
             speaking: &self.speaking,
             video,
@@ -1381,7 +1436,7 @@ impl Actor {
     }
 }
 
-fn convert(buffer: &I420Buffer) -> Option<crate::view::VideoFrame> {
+fn convert(buffer: &I420Buffer, max_width: u32) -> Option<crate::view::VideoFrame> {
     video::i420_to_bgra(
         &I420 {
             width: buffer.width,
@@ -1393,7 +1448,7 @@ fn convert(buffer: &I420Buffer) -> Option<crate::view::VideoFrame> {
             stride_u: buffer.stride_u,
             stride_v: buffer.stride_v,
         },
-        MAX_FRAME_WIDTH,
+        max_width,
     )
 }
 

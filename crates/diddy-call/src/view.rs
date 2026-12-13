@@ -26,6 +26,7 @@ pub struct FrameSlot {
 
 #[derive(Default)]
 struct SlotState {
+    requested: bool,
     generation: u64,
     frame: Option<Arc<VideoFrame>>,
 }
@@ -38,18 +39,29 @@ impl FrameSlot {
     /// Replaces the stored frame.
     pub fn publish(&self, frame: VideoFrame) {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state.requested = false;
         state.generation += 1;
         state.frame = Some(Arc::new(frame));
     }
 
     /// The newest frame and its generation, if one arrived since `seen`.
     pub fn newer_than(&self, seen: u64) -> Option<(u64, Arc<VideoFrame>)> {
-        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state.requested = true;
         if state.generation > seen {
             state.frame.clone().map(|frame| (state.generation, frame))
         } else {
             None
         }
+    }
+
+    /// Skip preparing local previews until a viewer polls for another frame.
+    #[cfg(any(feature = "livekit", test))]
+    pub(crate) fn requested(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .requested
     }
 
     /// Whether two handles refer to the same track.
@@ -309,6 +321,18 @@ mod tests {
             height: 1,
             bgra: vec![0; width as usize * 4],
         }
+    }
+
+    #[test]
+    fn preview_work_stops_when_the_viewer_stops_polling() {
+        let slot = FrameSlot::new();
+        assert!(!slot.requested());
+        assert!(slot.clone().newer_than(0).is_none());
+        assert!(slot.requested());
+        slot.publish(frame(1));
+        assert!(!slot.requested());
+        assert!(slot.newer_than(0).is_some());
+        assert!(slot.requested());
     }
 
     #[test]

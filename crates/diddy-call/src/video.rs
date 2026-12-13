@@ -2,14 +2,11 @@
 //!
 //! LiveKit hands out planar YUV (I420); GPUI wants BGRA. The conversion is
 //! plain Rust so it is testable without the media stack, and it subsamples
-//! large frames while converting so a 4K screen share costs no more than a
-//! webcam.
+//! frames wider than the caller's limit while converting (see
+//! [`crate::share_quality::max_frame_width`]: a camera tile needs far less than
+//! a screen share, whose text is read zoomed in).
 
 use crate::view::VideoFrame;
-
-/// Frames wider than this are subsampled. Enough for a call tile or a
-/// full-width screen share on most displays.
-pub const MAX_FRAME_WIDTH: u32 = 1280;
 
 /// How often the UI should repaint video, in milliseconds.
 pub const FRAME_INTERVAL_MS: u64 = 66;
@@ -105,7 +102,8 @@ pub fn bgra_subsample(
         let row = &data[(oy * step * stride) as usize..];
         for ox in 0..out_w {
             let at = (ox * step) as usize * 4;
-            bgra.extend_from_slice(&row[at..at + 4]);
+            // Desktop capturers can leave the fourth byte undefined.
+            bgra.extend_from_slice(&[row[at], row[at + 1], row[at + 2], 255]);
         }
     }
     Some(VideoFrame {
@@ -211,12 +209,13 @@ mod tests {
         // 4x2 with stride padding; keep every second pixel.
         let mut data = vec![0u8; 20 * 2];
         for (i, px) in data.chunks_mut(4).enumerate() {
-            px.copy_from_slice(&[i as u8, 0, 0, 255]);
+            px.copy_from_slice(&[i as u8, 0, 0, 0]);
         }
         let frame = bgra_subsample(&data, 4, 2, 20, 2).expect("converts");
         assert_eq!((frame.width, frame.height), (2, 1));
         assert_eq!(frame.bgra[0], 0);
         assert_eq!(frame.bgra[4], 2);
+        assert_eq!(frame.bgra[3], 255);
         assert!(bgra_subsample(&data, 4, 2, 8, 2).is_none());
         assert!(bgra_subsample(&data[..10], 4, 2, 20, 2).is_none());
     }

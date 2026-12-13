@@ -5,6 +5,7 @@
 
 pub mod account_data;
 pub mod accounts;
+pub mod agent_voice;
 pub mod bot_card;
 pub mod bot_commands;
 mod call;

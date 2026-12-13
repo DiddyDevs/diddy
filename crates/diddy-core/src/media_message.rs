@@ -509,6 +509,52 @@ pub fn check_upload_size(size: u64, max: Option<u64>) -> Result<()> {
     }
 }
 
+/// Why a message could not be sent, in words: the SDK's own text, unless the
+/// homeserver (or a proxy in front of it) refused the upload as too large.
+/// `error` is the SDK error as text; failures read back from the store after a
+/// restart only exist as text, so this works on that alone. `file` is the name
+/// and size of the file, for a media message.
+pub(crate) fn send_failure_text(error: &str, file: Option<(&str, Option<u64>)>) -> String {
+    // The SDK's own check against the advertised limit.
+    let sdk_check = error.contains("too large to upload");
+    // `[413 / M_TOO_LARGE] …` from the homeserver, `[413] <non-json bytes>`
+    // from a proxy with a lower limit.
+    let refused = error.contains("M_TOO_LARGE") || error.contains("[413");
+    if !sdk_check && !refused {
+        return error.to_owned();
+    }
+    let Some((name, size)) = file else {
+        return "The message is larger than your homeserver accepts.".to_owned();
+    };
+    let max = number_after(error, "Maximum upload length is ");
+    let size = number_after(error, "tried to upload ").or(size);
+    match (size, max) {
+        (Some(size), Some(max)) => format!(
+            "{name} is {}, your homeserver accepts at most {}.",
+            format_size(size),
+            format_size(max)
+        ),
+        (None, Some(max)) => format!(
+            "{name} is larger than your homeserver accepts (at most {}).",
+            format_size(max)
+        ),
+        (Some(size), None) => format!(
+            "{name} ({}) is larger than your homeserver accepts.",
+            format_size(size)
+        ),
+        (None, None) => format!("{name} is larger than your homeserver accepts."),
+    }
+}
+
+/// The number right after `prefix` in `text`.
+fn number_after(text: &str, prefix: &str) -> Option<u64> {
+    let rest = &text[text.find(prefix)? + prefix.len()..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
 /// The MIME type of a file: the content for pictures (the extension of a
 /// pasted or renamed file is unreliable), the extension for everything else.
 pub fn guess_mime(filename: &str, bytes: &[u8]) -> String {
@@ -910,6 +956,48 @@ mod tests {
         assert_eq!(format_size(999_999), "1.0 MB");
         assert_eq!(format_size(52_428_800), "52 MB");
         assert_eq!(format_size(3_200_000_000), "3.2 GB");
+    }
+
+    #[test]
+    fn a_too_large_upload_says_so() {
+        let video = ("trip.mp4", Some(60_000_000));
+        // The SDK's own check, live and as read back after a restart.
+        let sdk = "The provided media is too large to upload. Maximum upload length is \
+                   52428800 bytes, tried to upload 60000000 bytes";
+        assert_eq!(
+            send_failure_text(sdk, Some(video)),
+            "trip.mp4 is 60 MB, your homeserver accepts at most 52 MB."
+        );
+        let wedged = format!("Other unrecoverable error: {sdk}");
+        assert_eq!(
+            send_failure_text(&wedged, Some(video)),
+            "trip.mp4 is 60 MB, your homeserver accepts at most 52 MB."
+        );
+        // The homeserver refused it.
+        let server = "the server returned an error: [413 / M_TOO_LARGE] Cannot upload files larger than 50MB";
+        assert_eq!(
+            send_failure_text(server, Some(video)),
+            "trip.mp4 (60 MB) is larger than your homeserver accepts."
+        );
+        // A proxy in front of it refused it, size unknown.
+        let proxy = "the server returned an error: [413] <non-json bytes>";
+        assert_eq!(
+            send_failure_text(proxy, Some(("a.bin", None))),
+            "a.bin is larger than your homeserver accepts."
+        );
+        assert_eq!(
+            send_failure_text(server, None),
+            "The message is larger than your homeserver accepts."
+        );
+    }
+
+    #[test]
+    fn other_send_failures_keep_their_text() {
+        let video = ("trip.mp4", Some(60_000_000));
+        assert_eq!(
+            send_failure_text("Own verification is required", Some(video)),
+            "Own verification is required"
+        );
     }
 
     #[test]

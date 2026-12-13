@@ -27,7 +27,6 @@ pub mod issue {
     pub const DEVICES: u32 = 75;
     pub const CONTACT_INFO: u32 = 77;
     pub const TRANSLATIONS: u32 = 82;
-    pub const AGENT_WATCH: u32 = 83;
     pub const PUSH_TO_TALK: u32 = 84;
     pub const SETTINGS_SYNC: u32 = 85;
     pub const CALL_REACTIONS: u32 = 87;

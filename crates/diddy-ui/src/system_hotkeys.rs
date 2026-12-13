@@ -15,6 +15,7 @@ use gpui::{App, BorrowAppContext as _, Global};
 /// Who asks for keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Owner {
+    AgentVoice,
     PushToTalk,
     Soundboard,
 }

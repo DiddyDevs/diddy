@@ -21,14 +21,16 @@ use livekit::webrtc::desktop_capturer::{
     CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
 };
 use livekit::webrtc::native::yuv_helper;
+use livekit::webrtc::video_frame::I420Buffer as NativeI420Buffer;
 use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, VideoFrame, VideoRotation};
 use tracing::{info, warn};
 
-use crate::view::ShareSource;
+use crate::share_quality::{SHARE_FPS, share_frame_size};
+use crate::view::{FrameSlot, ShareSource};
 
-/// Frames per second of a screen share: text stays readable and the encoder
-/// load stays low.
-const CAPTURE_INTERVAL: Duration = Duration::from_millis(66);
+/// The time between two captures: [`SHARE_FPS`] frames per second keep text
+/// readable and the encoder load low.
+const CAPTURE_INTERVAL: Duration = Duration::from_millis(1000 / SHARE_FPS as u64);
 
 fn screen_source_type() -> DesktopCaptureSourceType {
     #[cfg(target_os = "linux")]
@@ -72,7 +74,8 @@ pub fn list_sources() -> Vec<ShareSource> {
 }
 
 /// Converts a captured BGRA frame (what libyuv calls ARGB on little-endian
-/// machines) to the I420 the SDK publishes.
+/// machines) to the I420 the SDK publishes, scaled down when the screen is
+/// larger than a share publishes (see [`share_frame_size`]).
 fn to_i420(data: &[u8], width: u32, height: u32, stride: u32) -> Option<VideoFrame> {
     if width == 0 || height == 0 || stride < width * 4 {
         return None;
@@ -80,6 +83,12 @@ fn to_i420(data: &[u8], width: u32, height: u32, stride: u32) -> Option<VideoFra
     let needed = stride as usize * (height as usize - 1) + width as usize * 4;
     if data.len() < needed {
         return None;
+    }
+    let (out_width, out_height) = share_frame_size(width, height)?;
+    if (out_width, out_height) != (width, height) {
+        return Some(to_scaled_i420(
+            data, width, height, stride, out_width, out_height,
+        ));
     }
     let chroma_w = width.div_ceil(2);
     let chroma_h = height.div_ceil(2);
@@ -114,8 +123,55 @@ fn to_i420(data: &[u8], width: u32, height: u32, stride: u32) -> Option<VideoFra
     })
 }
 
+/// [`to_i420`] for a frame that has to shrink: libwebrtc's filtered scaler
+/// keeps small text legible, which dropping pixels would not.
+fn to_scaled_i420(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    out_width: u32,
+    out_height: u32,
+) -> VideoFrame {
+    let mut full = NativeI420Buffer::new(width, height);
+    let (stride_y, stride_u, stride_v) = full.strides();
+    {
+        let (y, u, v) = full.data_mut();
+        yuv_helper::argb_to_i420(
+            data,
+            stride,
+            y,
+            stride_y,
+            u,
+            stride_u,
+            v,
+            stride_v,
+            width as i32,
+            height as i32,
+        );
+    }
+    let scaled = full.scale(out_width as i32, out_height as i32);
+    let (stride_y, stride_u, stride_v) = scaled.strides();
+    let (y, u, v) = scaled.data();
+    VideoFrame {
+        buffer: I420Buffer {
+            width: out_width,
+            height: out_height,
+            data_y: y.to_vec(),
+            stride_y,
+            data_u: u.to_vec(),
+            stride_u,
+            data_v: v.to_vec(),
+            stride_v,
+        },
+        rotation: VideoRotation::Deg0,
+        timestamp_us: 0,
+    }
+}
+
 /// A running capture. Dropping it stops the thread.
 pub struct ScreenCapture {
+    pub preview: FrameSlot,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     /// Fires when capturing failed for good: the portal's picker was
@@ -134,12 +190,15 @@ impl ScreenCapture {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let (failed_tx, failed) = tokio::sync::oneshot::channel();
+        let preview = FrameSlot::new();
+        let slot = preview.clone();
         let thread_stop = stop.clone();
         let thread = std::thread::Builder::new()
             .name("diddy-screen-capture".into())
-            .spawn(move || capture_loop(track, source, thread_stop, ready_tx, failed_tx))
+            .spawn(move || capture_loop(track, source, slot, thread_stop, ready_tx, failed_tx))
             .context("could not start the capture thread")?;
         let capture = Self {
+            preview,
             stop,
             thread: Some(thread),
             failed,
@@ -175,6 +234,7 @@ impl Drop for ScreenCapture {
 fn capture_loop(
     track: Arc<dyn LocalTrackHandle>,
     requested: Option<ShareSource>,
+    preview: FrameSlot,
     stop: Arc<AtomicBool>,
     ready: tokio::sync::oneshot::Sender<Result<(), String>>,
     failed_tx: tokio::sync::oneshot::Sender<()>,
@@ -209,6 +269,16 @@ fn capture_loop(
                 if let Err(err) = track.capture_video(video) {
                     // The track is gone (we left); the loop ends with `stop`.
                     tracing::debug!("screen frame rejected: {err}");
+                } else if preview.requested()
+                    && let Some(image) = crate::video::bgra_subsample(
+                        frame.data(),
+                        width,
+                        height,
+                        frame.stride(),
+                        640,
+                    )
+                {
+                    preview.publish(image);
                 }
             }
         }

@@ -34,6 +34,7 @@ use crate::message_model::{
     Available, ComposerMode, index_of_event, is_for_me, last_editable, message_text, newest_reply,
     outgoing_text, thread_panel_reply_count, thread_reply_count_label,
 };
+use crate::pending_echo_model::{EchoLook, event_look, next_look_change, now_ms};
 use crate::rich_text::{Mention, RichText};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -59,6 +60,8 @@ pub struct ThreadPanel {
     room_id: String,
     root_event_id: String,
     items: Vec<TimelineItem>,
+    /// Invalidates the timer that redraws when a local echo turns pending.
+    echo_seq: u64,
     list: ListState,
     loaded: bool,
     paginating: bool,
@@ -183,6 +186,7 @@ impl ThreadPanel {
             room_id,
             root_event_id,
             items: Vec::new(),
+            echo_seq: 0,
             list,
             loaded: false,
             paginating: false,
@@ -304,7 +308,29 @@ impl ThreadPanel {
             self.reached_start = true;
         }
         self.fill(cx);
+        self.schedule_echo_refresh(cx);
         cx.notify();
+    }
+
+    /// Draws the panel again when the first message the server has not
+    /// confirmed yet turns pending, see [`crate::pending_echo_model`].
+    fn schedule_echo_refresh(&mut self, cx: &mut Context<Self>) {
+        self.echo_seq += 1;
+        let Some(delay) = next_look_change(&self.items, now_ms()) else {
+            return;
+        };
+        let seq = self.echo_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| {
+                if this.echo_seq == seq {
+                    cx.notify();
+                    this.schedule_echo_refresh(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn event_count(&self) -> usize {
@@ -870,7 +896,7 @@ impl ThreadPanel {
             .when(for_me, |row| {
                 row.rounded(radius::ROW).bg(theme.primary.opacity(0.08))
             })
-            .when(event.send_state == SendState::Sending, |row| {
+            .when(event_look(event) == EchoLook::Pending, |row| {
                 row.opacity(0.6)
             })
             .when(available.any(), |row| {

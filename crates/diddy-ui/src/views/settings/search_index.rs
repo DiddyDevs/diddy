@@ -68,7 +68,7 @@ pub const INDEX: [Entry; 11] = [
             "Connection lost",
             "Talking to an agent",
             "Mute in the call meanwhile",
-            "Show the others in the call",
+            "Share my status with others in the call",
             "Hotkey",
             "Hotkey works like",
             "Also in the background",

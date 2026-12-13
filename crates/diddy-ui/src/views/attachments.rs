@@ -147,6 +147,24 @@ impl Attachments {
             let limit = request.await.ok().flatten();
             this.update(cx, |this, cx| {
                 this.max_upload = Some(limit);
+                // Files staged while the limit was still on its way were not
+                // checked against it.
+                let staged = this.staged.len();
+                let mut refused = None;
+                this.staged
+                    .retain(|s| match check_upload_size(s.size, limit) {
+                        Ok(()) => true,
+                        Err(err) => {
+                            refused = Some(format!("{}: {err}", s.name));
+                            false
+                        }
+                    });
+                if refused.is_some() {
+                    this.notice = refused;
+                }
+                if this.staged.len() != staged {
+                    cx.emit(AttachmentsEvent::Changed);
+                }
                 cx.notify();
             })
             .ok();

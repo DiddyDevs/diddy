@@ -9,8 +9,10 @@ use tokio::task::JoinHandle;
 
 use super::convert;
 use crate::camera::CameraInput;
+use crate::share_quality::max_frame_width;
 use crate::video::FRAME_INTERVAL_MS;
 use crate::view::FrameSlot;
+use crate::view::VideoSource;
 
 pub(super) struct CameraTrack {
     track: Arc<dyn LocalTrackHandle>,
@@ -86,7 +88,7 @@ async fn pump(
     loop {
         if last_preview.elapsed() >= interval {
             last_preview = Instant::now();
-            if let Some(bgra) = convert(&frame.buffer) {
+            if let Some(bgra) = convert(&frame.buffer, max_frame_width(VideoSource::Camera)) {
                 preview.publish(bgra);
             }
         }

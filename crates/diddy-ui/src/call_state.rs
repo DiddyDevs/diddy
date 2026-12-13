@@ -298,8 +298,10 @@ impl CallUiState {
         }
     }
 
-    pub fn has_video(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| !s.video.is_empty())
+    pub fn has_video(&self, preview_hidden: bool) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.video.iter().any(|v| !preview_hidden || !is_preview(v)))
     }
 
     pub fn incoming(&self) -> &[IncomingCall] {
@@ -501,6 +503,18 @@ pub fn system_sound_line(sound: &SystemSoundState) -> Option<(String, bool)> {
         )),
         SystemSoundState::Failed(why) => Some((format!("Sharing without sound: {why}"), true)),
     }
+}
+
+pub fn is_preview(stream: &diddy_core::VideoStream) -> bool {
+    stream.is_local && stream.source == diddy_core::VideoSource::ScreenShare
+}
+
+/// The local capture is independent of subscriptions to remote shares.
+pub fn local_preview(session: &CallSessionView, hidden: bool) -> Option<&diddy_core::VideoStream> {
+    if hidden {
+        return None;
+    }
+    session.video.iter().find(|stream| is_preview(stream))
 }
 
 /// Somebody else's screen share, as the stage shows it.
@@ -1227,6 +1241,45 @@ mod tests {
         let (text, warning) = system_sound_line(&failed).expect("a line");
         assert_eq!(text, "Sharing without sound: No sound server.");
         assert!(warning);
+    }
+
+    #[test]
+    fn hiding_the_preview_leaves_remote_subscriptions_alone() {
+        use diddy_core::{FrameSlot, VideoSource, VideoStream};
+        let mut call = session("!r:x", CallStatus::Connected);
+        call.watching.insert("amy".into());
+        for (member, source) in [
+            ("amy", VideoSource::ScreenShare),
+            ("me", VideoSource::Camera),
+            ("me", VideoSource::ScreenShare),
+        ] {
+            call.video.push(VideoStream {
+                member_id: member.into(),
+                user_id: member.into(),
+                is_local: member == "me",
+                source,
+                slot: FrameSlot::new(),
+            });
+        }
+        assert!(
+            local_preview(&call, false)
+                .unwrap()
+                .slot
+                .same_as(&call.video[2].slot)
+        );
+        assert!(local_preview(&call, true).is_none());
+        assert!(call.watching.contains("amy"));
+        let preview = call.video.pop().unwrap();
+        assert!(local_preview(&call, false).is_none());
+        let mut state = CallUiState {
+            session: Some(call.clone()),
+            ..Default::default()
+        };
+        assert!(state.has_video(true));
+        call.video = vec![preview];
+        state.session = Some(call);
+        assert!(state.has_video(false));
+        assert!(!state.has_video(true));
     }
 
     #[test]
