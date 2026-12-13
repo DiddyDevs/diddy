@@ -1,21 +1,23 @@
 use std::time::Duration;
 
 use diddy_core::{
-    LoginOptions, OAuthLoginRequest, RegistrationAction, RegistrationCommand, RegistrationForm,
-    RegistrationRequest, RegistrationStep, RegistrationVerification, UsernameAvailability,
-    normalize_registration_username,
+    EmailField, LoginOptions, OAuthLoginRequest, RegistrationAction, RegistrationCommand,
+    RegistrationForm, RegistrationRequest, RegistrationStep, RegistrationVerification,
+    UsernameAvailability, email_problem, normalize_registration_username,
 };
 use gpui::prelude::*;
 use gpui::{
-    Div, ElementId, Entity, EventEmitter, Focusable as _, Pixels, Point, Role, SharedString,
-    Stateful, Task, Window, div, px,
+    Div, ElementId, Entity, EventEmitter, Focusable as _, FontWeight, Pixels, Point, Role,
+    SharedString, Stateful, Task, Window, div, px,
 };
 
 use super::login::ServerPicker;
 use super::{auth, oauth};
 use crate::components::{Button, InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::register_form_model::{FormInput, browser_notice, form_problem};
+use crate::register_form_model::{
+    FormInput, browser_notice, email_sent_message, email_to_send, form_problem,
+};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
@@ -40,6 +42,8 @@ pub(super) struct RegisterView {
     password: Entity<TextInput>,
     confirmation: Entity<TextInput>,
     token: Entity<TextInput>,
+    /// "Email (Optional)" on the form, and the address of the email step.
+    email: Entity<TextInput>,
     /// The terms checkbox.
     accepted_terms: bool,
     step: Option<RegistrationStep>,
@@ -102,6 +106,13 @@ impl RegisterView {
                 .text_size(15.)
         });
 
+        let email = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Email")
+                .bare(true)
+                .text_size(15.)
+        });
+
         window.focus(&username.focus_handle(cx), cx);
 
         for input in [&homeserver, &username, &password, &confirmation] {
@@ -118,6 +129,16 @@ impl RegisterView {
                     this.start(window, cx);
                 } else {
                     this.submit_token(window, cx);
+                }
+            }
+        })
+        .detach();
+        cx.subscribe_in(&email, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                if this.step.is_none() {
+                    this.start(window, cx);
+                } else {
+                    this.submit_email(window, cx);
                 }
             }
         })
@@ -149,6 +170,7 @@ impl RegisterView {
             password,
             confirmation,
             token,
+            email,
             accepted_terms: false,
             step: None,
             busy: false,
@@ -286,6 +308,7 @@ impl RegisterView {
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
         let password = self.password.read(cx).value();
         let token = self.token.read(cx).value();
+        let email = self.email.read(cx).value();
         let form = self.form.clone().unwrap_or_default();
         let username = match normalize_registration_username(self.username.read(cx).value()) {
             Ok(username) => username,
@@ -296,6 +319,7 @@ impl RegisterView {
             password,
             confirmation: self.confirmation.read(cx).value(),
             token,
+            email,
             accepted_terms: self.accepted_terms,
         };
         if let Some(problem) = form_problem(&form, &input) {
@@ -307,6 +331,7 @@ impl RegisterView {
             password: password.to_string(),
             token: form.token.then(|| token.trim().to_owned()),
             accept_terms: !form.terms.is_empty() && self.accepted_terms,
+            email: email_to_send(&form, email),
         };
         self.send(RegistrationCommand::Start(request), window, cx);
     }
@@ -321,6 +346,22 @@ impl RegisterView {
         }
         self.send(
             RegistrationCommand::Submit(RegistrationAction::Token(token)),
+            window,
+            cx,
+        );
+    }
+
+    /// "Send Verification Email" of the email step.
+    fn submit_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !matches!(self.step, Some(RegistrationStep::EmailAddress { .. })) {
+            return;
+        }
+        let address = self.email.read(cx).value().trim().to_owned();
+        if let Some(problem) = email_problem(&address) {
+            return self.show_error(problem, cx);
+        }
+        self.send(
+            RegistrationCommand::Submit(RegistrationAction::Email(address)),
             window,
             cx,
         );
@@ -341,6 +382,13 @@ impl RegisterView {
                 this.busy = false;
                 match result {
                     Ok(progress) => {
+                        if let RegistrationStep::EmailAddress { address } = &progress.step {
+                            if let Some(address) = address.clone() {
+                                this.email
+                                    .update(cx, |input, cx| input.set_value(address, window, cx));
+                            }
+                            window.focus(&this.email.focus_handle(cx), cx);
+                        }
                         if matches!(progress.step, RegistrationStep::Token) {
                             window.focus(&this.token.focus_handle(cx), cx);
                         } else {
@@ -448,6 +496,25 @@ impl RegisterView {
                     self.busy,
                 ));
             }
+            Some(RegistrationStep::EmailAddress { .. }) => {
+                // Without an error, the previous client's "Provide Email".
+                if self.error.is_none() {
+                    content = content.child("Please provide email to send verification request.");
+                }
+                content = content.child(auth::field(
+                    "Email",
+                    auth::input_row(cx, self.email.clone(), None),
+                ));
+            }
+            Some(RegistrationStep::EmailSent { address }) => {
+                content = content
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Verification Request Sent"),
+                    )
+                    .child(email_sent_message(address));
+            }
             Some(RegistrationStep::BrowserSignup { url, can_create }) => {
                 content =
                     content.child(self.render_browser_signup(url.as_deref(), *can_create, cx));
@@ -462,7 +529,29 @@ impl RegisterView {
                     .map(|error| div().text_sm().text_color(cx.theme().danger).child(error)),
             )
             .children(self.render_continue(cx))
+            .children(self.render_resend(cx))
             .children(self.render_back(cx))
+    }
+
+    /// Sends the verification mail again, for a mail that did not arrive.
+    fn render_resend(&self, cx: &Context<Self>) -> Option<Button> {
+        let Some(RegistrationStep::EmailSent { address }) = &self.step else {
+            return None;
+        };
+        let address = address.clone();
+        Some(
+            Button::new("register-email-resend", "Resend Verification Email")
+                .ghost()
+                .large()
+                .disabled(self.busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.send(
+                        RegistrationCommand::Submit(RegistrationAction::Email(address.clone())),
+                        window,
+                        cx,
+                    );
+                })),
+        )
     }
 
     /// From a later step back to the form, which starts over with the
@@ -474,6 +563,8 @@ impl RegisterView {
                 RegistrationStep::Token
                     | RegistrationStep::Terms { .. }
                     | RegistrationStep::Fallback { .. }
+                    | RegistrationStep::EmailAddress { .. }
+                    | RegistrationStep::EmailSent { .. }
             )
         )
         .then(|| {
@@ -517,6 +608,13 @@ impl RegisterView {
             content = content.child(auth::field(
                 "Registration Token",
                 auth::input_row(cx, self.token.clone(), None),
+            ));
+        }
+        // After the token, before the terms, as in the previous client.
+        if form.email != EmailField::None {
+            content = content.child(auth::field(
+                form.email.label(),
+                auth::input_row(cx, self.email.clone(), None),
             ));
         }
         if !form.terms.is_empty() {
@@ -642,6 +740,21 @@ impl RegisterView {
                         cx,
                     );
                 })),
+            Some(RegistrationStep::EmailAddress { .. }) => {
+                Button::new("register-email-send", "Send Verification Email")
+                    .on_click(cx.listener(|this, _, window, cx| this.submit_email(window, cx)))
+            }
+            Some(RegistrationStep::EmailSent { .. }) => {
+                Button::new("register-email-continue", "Continue").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.send(
+                            RegistrationCommand::Submit(RegistrationAction::Continue),
+                            window,
+                            cx,
+                        );
+                    },
+                ))
+            }
             Some(RegistrationStep::BrowserSignup { .. } | RegistrationStep::Done) => return None,
         };
         Some(button.primary().large().loading(self.busy))
