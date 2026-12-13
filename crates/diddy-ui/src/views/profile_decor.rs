@@ -97,9 +97,13 @@ pub fn nameplate_backdrop(
     let media = layers
         .image
         .as_deref()
-        .and_then(|mxc| picture(mxc, decor_prefs(cx).animate_nameplates, cx))
-        .map(|source| {
+        .and_then(|mxc| {
+            picture(mxc, decor_prefs(cx).animate_nameplates, cx).map(|source| (mxc, source))
+        })
+        .map(|(mxc, source)| {
+            // GPUI only steps through the frames of a picture that has an id.
             img(source)
+                .id(ElementId::Name(format!("nameplate-{mxc}").into()))
                 .absolute()
                 .inset_0()
                 .size_full()
@@ -281,7 +285,10 @@ fn frame_layer(ix: usize, layer: &FrameLayer, cx: &mut App) -> Option<AnyElement
         None,
         cx,
     )?;
-    let picture = img(source).w_full();
+    // The id lets an animated layer step through its frames.
+    let picture = img(source)
+        .id(ElementId::named_usize("frame-picture", ix))
+        .w_full();
     let lane = div()
         .id(ElementId::named_usize("frame-layer", ix))
         .absolute()
