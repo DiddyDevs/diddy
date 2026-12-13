@@ -27,8 +27,7 @@ pub struct FrameSlot {
 #[derive(Default)]
 struct SlotState {
     requested: bool,
-    generation: u64,
-    frame: Option<Arc<VideoFrame>>,
+    frame: Option<VideoFrame>,
 }
 
 impl FrameSlot {
@@ -40,19 +39,15 @@ impl FrameSlot {
     pub fn publish(&self, frame: VideoFrame) {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         state.requested = false;
-        state.generation += 1;
-        state.frame = Some(Arc::new(frame));
+        state.frame = Some(frame);
     }
 
-    /// The newest frame and its generation, if one arrived since `seen`.
-    pub fn newer_than(&self, seen: u64) -> Option<(u64, Arc<VideoFrame>)> {
+    /// Transfer the pixel buffer to the single call stage. It caches the
+    /// painted image for redraws, so the slot needs no second copy.
+    pub fn take_latest(&self) -> Option<VideoFrame> {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         state.requested = true;
-        if state.generation > seen {
-            state.frame.clone().map(|frame| (state.generation, frame))
-        } else {
-            None
-        }
+        state.frame.take()
     }
 
     /// Skip preparing local previews until a viewer polls for another frame.
@@ -327,27 +322,30 @@ mod tests {
     fn preview_work_stops_when_the_viewer_stops_polling() {
         let slot = FrameSlot::new();
         assert!(!slot.requested());
-        assert!(slot.clone().newer_than(0).is_none());
+        assert!(slot.clone().take_latest().is_none());
         assert!(slot.requested());
         slot.publish(frame(1));
         assert!(!slot.requested());
-        assert!(slot.newer_than(0).is_some());
+        assert!(slot.take_latest().is_some());
         assert!(slot.requested());
     }
 
     #[test]
     fn slot_only_yields_new_frames() {
         let slot = FrameSlot::new();
-        assert!(slot.newer_than(0).is_none());
-        slot.publish(frame(2));
-        let (generation, first) = slot.newer_than(0).expect("a frame");
+        assert!(slot.take_latest().is_none());
+        let original = frame(2);
+        let pixels = original.bgra.as_ptr();
+        slot.publish(original);
+        let first = slot.take_latest().expect("a frame");
         assert_eq!(first.width, 2);
-        assert!(slot.newer_than(generation).is_none());
+        assert_eq!(first.bgra.as_ptr(), pixels);
+        assert!(slot.take_latest().is_none());
         slot.publish(frame(3));
         slot.publish(frame(4));
-        let (newest, latest) = slot.newer_than(generation).expect("a newer frame");
+        let latest = slot.take_latest().expect("a newer frame");
         assert_eq!(latest.width, 4, "older frames are dropped");
-        assert!(newest > generation);
+        assert!(slot.clone().take_latest().is_none());
     }
 
     #[test]
@@ -357,7 +355,7 @@ mod tests {
         assert!(slot.same_as(&other));
         assert!(!slot.same_as(&FrameSlot::new()));
         other.publish(frame(1));
-        assert!(slot.newer_than(0).is_some());
+        assert!(slot.take_latest().is_some());
     }
 
     #[test]
