@@ -102,6 +102,8 @@ pub const HOME_ROOMS: &str = "home|room";
 pub const HOME_FAVOURITES: &str = "home|favourite";
 /// Home's "Direct Messages" category.
 pub const HOME_DIRECT: &str = "home|direct";
+/// Home's "Favourites" above "Direct Messages": the favourite direct chats.
+pub const HOME_DIRECT_FAVOURITES: &str = "home|direct-favourite";
 /// The rooms the user left, at the end of Home. Folded until opened.
 pub const HOME_LEFT_ROOMS: &str = "home|left";
 
@@ -238,18 +240,57 @@ pub fn shows_home_favourites(rooms: &[RoomSummary]) -> bool {
     rooms.iter().any(is_home_favourite)
 }
 
-/// Home's "Direct Messages": every direct chat, also one inside a space and
-/// a favourite one, most recent first (`rooms`' order), as in the previous
-/// client. Folded, only the chats `kept` keeps.
+/// A direct chat in Home's "Favourites" above "Direct Messages".
+fn is_favourite_dm(room: &RoomSummary) -> bool {
+    is_listed_dm(room) && room.is_favourite
+}
+
+/// A direct chat in Home's "Direct Messages": the favourite ones have their
+/// own category above it.
+fn is_home_dm(room: &RoomSummary) -> bool {
+    is_listed_dm(room) && !room.is_favourite
+}
+
+/// The direct chats `keep` picks, most recent first (`rooms`' order). Folded,
+/// only those `kept` keeps; as in Home's "Rooms", no call room stays in the
+/// fold.
+fn direct_chats<'a>(
+    rooms: &'a [RoomSummary],
+    keep: fn(&RoomSummary) -> bool,
+    folded: bool,
+    kept: Kept<'_>,
+) -> Vec<&'a RoomSummary> {
+    let direct = rooms.iter().filter(|room| keep(room)).collect();
+    let kept = Kept { call: None, ..kept };
+    category_rooms(direct, folded, kept, |_| {})
+}
+
+/// Home's "Direct Messages": every direct chat that is not a favourite, also
+/// one inside a space, most recent first (`rooms`' order), as in the
+/// previous client. Folded, only the chats `kept` keeps.
 pub fn home_direct_messages<'a>(
     rooms: &'a [RoomSummary],
     folded: bool,
     kept: Kept<'_>,
 ) -> Vec<&'a RoomSummary> {
-    let direct = rooms.iter().filter(|room| is_listed_dm(room)).collect();
-    // As in Home's "Rooms", no call room stays in the fold.
-    let kept = Kept { call: None, ..kept };
-    category_rooms(direct, folded, kept, |_| {})
+    direct_chats(rooms, is_home_dm, folded, kept)
+}
+
+/// Home's "Favourites" right above "Direct Messages": the favourite direct
+/// chats, most recent first like the others. The previous client kept them
+/// among the direct messages, where "Add to Favourites" changed nothing.
+pub fn home_direct_favourites<'a>(
+    rooms: &'a [RoomSummary],
+    folded: bool,
+    kept: Kept<'_>,
+) -> Vec<&'a RoomSummary> {
+    direct_chats(rooms, is_favourite_dm, folded, kept)
+}
+
+/// Whether Home shows the favourite direct chats' "Favourites": when it has
+/// any.
+pub fn shows_home_direct_favourites(rooms: &[RoomSummary]) -> bool {
+    rooms.iter().any(is_favourite_dm)
 }
 
 /// A space's "Direct Messages" category ("Direct Messages in Spaces"),
@@ -260,8 +301,8 @@ pub fn space_direct_category(space: &str) -> String {
 }
 
 /// "Direct Messages in Spaces": below a space's rooms, every direct chat,
-/// most recent first, folded like Home's (see [`home_direct_messages`]), as in
-/// the previous client. `None` outside a space, with the setting off, or
+/// favourites too, most recent first, folded like Home's (see
+/// [`home_direct_messages`]), as in the previous client. `None` outside a space, with the setting off, or
 /// without direct chats.
 pub fn space_direct_messages<'a>(
     selection: &RailSelection,
@@ -271,24 +312,26 @@ pub fn space_direct_messages<'a>(
     kept: Kept<'_>,
 ) -> Option<Vec<&'a RoomSummary>> {
     let in_space = matches!(selection, RailSelection::Space(_));
-    (enabled && in_space && shows_home_direct(rooms))
-        .then(|| home_direct_messages(rooms, folded, kept))
+    (enabled && in_space && rooms.iter().any(is_listed_dm))
+        .then(|| direct_chats(rooms, is_listed_dm, folded, kept))
 }
 
-/// Whether Home shows its "Direct Messages" category: when it has any.
+/// Whether Home shows its "Direct Messages" category: when it has any that
+/// are not favourites.
 pub fn shows_home_direct(rooms: &[RoomSummary]) -> bool {
-    rooms.iter().any(is_listed_dm)
+    rooms.iter().any(is_home_dm)
 }
 
 /// Whether Home shows its "Rooms" category: when it has rooms that are not
-/// favourites, or neither favourites nor direct chats to show instead.
+/// favourites, or neither favourites nor direct chats (favourite or not) to
+/// show instead.
 /// Folding changes nothing.
 pub fn shows_home_rooms(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> bool {
     let known = known_spaces(spaces);
     rooms
         .iter()
         .any(|room| is_home_room(room, &known) && !room.is_favourite)
-        || !(shows_home_favourites(rooms) || shows_home_direct(rooms))
+        || !(shows_home_favourites(rooms) || rooms.iter().any(is_listed_dm))
 }
 
 /// The rows to show for `selection`. Home's "Rooms" lists its rooms A to Z
@@ -1229,8 +1272,6 @@ mod tests {
     #[test]
     fn home_lists_every_direct_chat_most_recent_first() {
         let (mut rooms, _) = fixture();
-        // A favourite direct chat stays with the direct messages.
-        rooms[1].is_favourite = true;
         let direct = |rooms: &[RoomSummary], folded, kept| {
             home_direct_messages(rooms, folded, kept)
                 .iter()
@@ -1256,6 +1297,56 @@ mod tests {
         assert_eq!(direct(&rooms, true, open), ["!dm", "!dm-in-space"]);
         assert_eq!(direct(&rooms, true, call), ["!dm-in-space"]);
         assert!(!shows_home_direct(&rooms[2..4]));
+    }
+
+    #[test]
+    fn favourite_direct_chats_get_their_own_category() {
+        let (mut rooms, spaces) = fixture();
+        rooms[1].is_favourite = true;
+        rooms.push(room("!fav-quiet", &[], true, (0, 0)));
+        rooms.last_mut().unwrap().is_favourite = true;
+        let ids =
+            |list: Vec<&RoomSummary>| list.iter().map(|room| room.id.clone()).collect::<Vec<_>>();
+        // Most recent first, out of "Direct Messages" and Home's room
+        // favourites.
+        assert_eq!(
+            ids(home_direct_favourites(&rooms, false, Kept::default())),
+            ["!dm", "!fav-quiet"]
+        );
+        assert_eq!(
+            ids(home_direct_messages(&rooms, false, Kept::default())),
+            ["!dm-in-space"]
+        );
+        assert!(!ids(home_favourites(&rooms, false, Kept::default())).contains(&"!dm".into()));
+        assert!(shows_home_direct_favourites(&rooms));
+        // Folded like the others: unread and open chats stay.
+        assert_eq!(
+            ids(home_direct_favourites(&rooms, true, Kept::default())),
+            ["!dm"]
+        );
+        // With only favourite direct chats, "Direct Messages" goes.
+        assert!(!shows_home_direct(&rooms[1..2]));
+        assert!(!shows_home_direct_favourites(&rooms[5..6]));
+        // A closed one is not listed.
+        rooms[1].is_closed = true;
+        assert_eq!(
+            ids(home_direct_favourites(&rooms, false, Kept::default())),
+            ["!fav-quiet"]
+        );
+        // "Direct Messages in Spaces" keeps every direct chat.
+        assert_eq!(
+            ids(space_direct_messages(
+                &RailSelection::Space("!top".into()),
+                &rooms,
+                true,
+                false,
+                Kept::default()
+            )
+            .unwrap()),
+            ["!dm-in-space", "!fav-quiet"]
+        );
+        // The favourite direct chats keep Home from looking empty.
+        assert_eq!(empty_list(&RailSelection::Home, &rooms[6..], &spaces), None);
     }
 
     #[test]
