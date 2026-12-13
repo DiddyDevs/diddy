@@ -37,7 +37,6 @@ use crate::message_model::{
     Available, ComposerMode, index_of_event, is_for_me, last_editable, message_text, outgoing_text,
     thread_root_quote,
 };
-use crate::pending_echo_model::{EchoLook, event_look, next_look_change, now_ms};
 
 use super::message_body::{Bodies, mention_context, message_body};
 use crate::components::{
@@ -107,8 +106,6 @@ pub struct TimelineView {
     highlight: Option<String>,
     /// Tells the timer of an older highlight apart from the current one.
     highlight_seq: u64,
-    /// Invalidates the timer that redraws when a local echo turns pending.
-    echo_seq: u64,
     /// The newest [`crate::state::EventTarget`] already handled.
     handled_target: u64,
     /// Set after a failed pagination so we do not retry in a tight loop; the
@@ -235,7 +232,6 @@ impl TimelineView {
             jump_target: None,
             highlight: None,
             highlight_seq: 0,
-            echo_seq: 0,
             handled_target,
             pagination_failed: false,
             at_bottom: true,
@@ -1070,29 +1066,7 @@ impl TimelineView {
             self.paginate(cx);
         }
         self.continue_jump_to_unread(cx);
-        self.schedule_echo_refresh(cx);
         cx.notify();
-    }
-
-    /// Draws the timeline again when the first message the server has not
-    /// confirmed yet turns pending, see [`crate::pending_echo_model`].
-    fn schedule_echo_refresh(&mut self, cx: &mut Context<Self>) {
-        self.echo_seq += 1;
-        let Some(delay) = next_look_change(&self.items, now_ms()) else {
-            return;
-        };
-        let seq = self.echo_seq;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            this.update(cx, |this, cx| {
-                if this.echo_seq == seq {
-                    cx.notify();
-                    this.schedule_echo_refresh(cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Tells the list which rows must be measured again. Neighbours too, since
@@ -1362,7 +1336,7 @@ impl TimelineView {
             return self.render_state_event(ix, event, content, cx);
         }
 
-        let sending = event_look(event) == EchoLook::Pending;
+        let sending = event.send_state == SendState::Sending;
         let hovered = self.hovered_row == Some(ix);
         let time = || model::local_message_time_label(event.timestamp_ms);
         let shape = model::row_layout(self.layout, group_start);
