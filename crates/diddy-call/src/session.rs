@@ -1322,7 +1322,17 @@ impl Actor {
                 is_local: false,
             })
             .collect();
-        if let Some(camera) = &self.camera {
+        for (source, slot) in [
+            (
+                VideoSource::Camera,
+                self.camera.as_ref().map(|camera| &camera.slot),
+            ),
+            (
+                VideoSource::ScreenShare,
+                self.screen.as_ref().map(|screen| &screen.capture.preview),
+            ),
+        ] {
+            let Some(slot) = slot else { continue };
             video.insert(
                 0,
                 VideoStream {
@@ -1332,8 +1342,8 @@ impl Actor {
                         .find(|p| p.is_local)
                         .map(|p| p.user_id.clone())
                         .unwrap_or_default(),
-                    source: VideoSource::Camera,
-                    slot: camera.slot.clone(),
+                    source,
+                    slot: slot.clone(),
                     is_local: true,
                 },
             );

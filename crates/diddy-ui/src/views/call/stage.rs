@@ -135,6 +135,22 @@ impl CallView {
                 offer: None,
             });
         }
+        if let Some(stream) = call_state::local_preview(session, self.preview_hidden) {
+            // A separate key keeps remote watch, volume and zoom controls off our preview.
+            tiles.push(Tile {
+                key: "local-preview".into(),
+                share: true,
+                user_id: stream.user_id.clone(),
+                name: "Your screen".into(),
+                avatar_url: None,
+                speaking: false,
+                muted: false,
+                hand_raised: false,
+                image: self.frame(&stream.member_id, stream.source, &stream.slot, window),
+                waiting: false,
+                offer: None,
+            });
+        }
         for share in call_state::stage_shares(session) {
             let person = self.person(&share.user_id);
             let video = session.video.iter().find(|stream| {
@@ -485,7 +501,7 @@ impl CallView {
         } else {
             Default::default()
         };
-        let share = tile.share;
+        let remote_share = share_of.is_some();
         div()
             .id(gpui::SharedString::from(key.clone()))
             .relative()
@@ -568,7 +584,11 @@ impl CallView {
                         .text_color(gpui::white())
                         .text_size(px(font_size::CAPTION2))
                         .font_weight(FontWeight::BOLD)
-                        .child("LIVE"),
+                        .child(if key == "local-preview" {
+                            "PREVIEW"
+                        } else {
+                            "LIVE"
+                        }),
                 )
             })
             .when(!controls_hidden, |el| {
@@ -640,7 +660,7 @@ impl CallView {
                     Some(key.clone())
                 };
                 // A stream put in front takes the zoom keys right away.
-                if share && this.focus.is_some() {
+                if remote_share && this.focus.is_some() {
                     window.focus(&this.stream.focus, cx);
                 }
                 cx.notify();
@@ -782,7 +802,7 @@ impl CallView {
         let watched_stream = |key: &str| {
             tiles
                 .iter()
-                .any(|tile| tile.key == key && tile.share && tile.offer.is_none())
+                .any(|tile| tile.key == key && key.starts_with("s:") && tile.offer.is_none())
         };
         self.sync_stream_full_screen(watched_stream, window);
         let large = self
