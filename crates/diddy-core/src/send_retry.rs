@@ -1,0 +1,129 @@
+//! Brings a room's send queue back after a send failed for a reason that may
+//! pass, such as a lost connection or a hiccup of the server.
+//!
+//! The SDK switches a room's queue off after such a failure and leaves
+//! switching it on again to the app. Without that the queue stays off for the
+//! rest of the session: every new message waits as a grey local echo and is
+//! never sent (#604).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use matrix_sdk::Client;
+use matrix_sdk::ruma::OwnedRoomId;
+use matrix_sdk::send_queue::{RoomSendQueueUpdate, SendQueueUpdate};
+use tokio::sync::broadcast::error::RecvError;
+use tracing::{debug, warn};
+
+/// How long to wait after the first failure in a row.
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+/// The longest wait between two tries: the message should go out soon after
+/// the connection is back.
+const LONGEST_RETRY: Duration = Duration::from_secs(30);
+
+/// How long to wait before the next try, after `failures` failed sends in a
+/// row: doubles each time, up to [`LONGEST_RETRY`].
+fn retry_delay(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    FIRST_RETRY
+        .saturating_mul(1 << doublings)
+        .min(LONGEST_RETRY)
+}
+
+/// Failed sends in a row, per room.
+#[derive(Default)]
+struct Failures(HashMap<OwnedRoomId, u32>);
+
+impl Failures {
+    /// Counts a failed send and returns how many failed in a row.
+    fn failed(&mut self, room: &OwnedRoomId) -> u32 {
+        let count = self.0.entry(room.clone()).or_default();
+        *count = count.saturating_add(1);
+        *count
+    }
+
+    /// A send went through: the next failure starts over with a short wait.
+    fn sent(&mut self, room: &OwnedRoomId) {
+        self.0.remove(room);
+    }
+}
+
+/// Runs until the client is dropped.
+pub(crate) async fn watch(client: Client) {
+    let queue = client.send_queue();
+    // Subscribe to both before the first message can fail.
+    let mut errors = queue.subscribe_errors();
+    let mut updates = queue.subscribe();
+    let mut failures = Failures::default();
+    loop {
+        tokio::select! {
+            error = errors.recv() => match error {
+                Ok(error) if error.is_recoverable => {
+                    let delay = retry_delay(failures.failed(&error.room_id));
+                    debug!(room = %error.room_id, ?delay, "sending failed, trying again");
+                    let client = client.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        if let Some(room) = client.get_room(&error.room_id) {
+                            room.send_queue().set_enabled(true);
+                        }
+                    });
+                }
+                // Not worth a retry: the event is held back and the user can
+                // send it again or discard it.
+                Ok(_) => {}
+                Err(RecvError::Lagged(missed)) => {
+                    // Some room may be off without our knowing which.
+                    warn!(missed, "missed send errors, switching the send queues on");
+                    client.send_queue().set_enabled(true).await;
+                }
+                Err(RecvError::Closed) => break,
+            },
+            update = updates.recv() => match update {
+                Ok(SendQueueUpdate { room_id, update: RoomSendQueueUpdate::SentEvent { .. } }) => {
+                    failures.sent(&room_id);
+                }
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(id: &str) -> OwnedRoomId {
+        OwnedRoomId::try_from(id).unwrap()
+    }
+
+    #[test]
+    fn the_wait_doubles_up_to_the_limit() {
+        let secs = |failures| retry_delay(failures).as_secs();
+        assert_eq!(secs(1), 2);
+        assert_eq!(secs(2), 4);
+        assert_eq!(secs(3), 8);
+        assert_eq!(secs(4), 16);
+        assert_eq!(secs(5), 30);
+        assert_eq!(secs(50), 30);
+        assert_eq!(secs(u32::MAX), 30);
+    }
+
+    #[test]
+    fn no_failure_yet_waits_the_shortest_time() {
+        assert_eq!(retry_delay(0), FIRST_RETRY);
+    }
+
+    #[test]
+    fn failures_count_per_room_and_reset_after_a_send() {
+        let (a, b) = (room("!a:example.org"), room("!b:example.org"));
+        let mut failures = Failures::default();
+        assert_eq!(failures.failed(&a), 1);
+        assert_eq!(failures.failed(&a), 2);
+        assert_eq!(failures.failed(&b), 1);
+        failures.sent(&a);
+        assert_eq!(failures.failed(&a), 1);
+        assert_eq!(failures.failed(&b), 2);
+    }
+}

@@ -66,6 +66,7 @@ pub mod room_upgrade;
 pub mod saved_messages;
 pub mod scheduled;
 pub mod search;
+mod send_retry;
 pub mod senders;
 pub mod server_acl;
 mod service;
