@@ -1,0 +1,28 @@
+# Weekly updates for what the workflows pin: the actions (commit SHAs, in the workflows and in the
+# composite actions of .github/actions) and the Rust version of rust-toolchain.toml. The actions
+# come as one grouped pull request a week. Cargo dependencies stay out: git pins and vendored
+# patches (Cargo.toml) need a person to move them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: ci
+
+  # A new version drops every CI cache once (they are keyed by the rustc version), in the pull
+  # request that moves it.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci

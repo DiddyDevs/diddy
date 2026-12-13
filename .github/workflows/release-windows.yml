@@ -55,9 +55,7 @@ jobs:
             CARGO_TARGET_DIR,{{ DEV_DRIVE }}/target
 
       # No Rust cache here, see release-linux.yml.
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
+      - uses: ./.github/actions/rust-toolchain
 
       - name: Read the version
         id: version

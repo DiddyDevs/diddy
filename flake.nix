@@ -21,7 +21,8 @@
 # lib.fakeHash and copy the hash from the error).
 #
 # Rust: Cargo.toml requires a newer rustc than nixpkgs ships, so the toolchain
-# comes from oxalica/rust-overlay (stable, as in rust-toolchain.toml).
+# comes from oxalica/rust-overlay: the latest stable it knows (flake.lock), not
+# necessarily the exact version rust-toolchain.toml pins for CI.
 #
 # Only Linux is covered; macOS would need the Apple SDK, a different libwebrtc
 # archive and the app bundle step, none of which is done here.

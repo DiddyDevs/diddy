@@ -31,9 +31,8 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           components: rustfmt
       - run: cargo fmt --all --check
 
@@ -50,24 +49,41 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: stable
           components: clippy
       - name: System packages (Linux)
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-deps
+      # Windows builds on a trusted Dev Drive (ReFS, no Defender scan of every object file), as
+      # release-windows.yml does: on NTFS this was the slowest job. The workspace itself is copied
+      # there (DEV_DRIVE_WORKSPACE) rather than only CARGO_TARGET_DIR: rust-cache joins its target
+      # path onto the workspace root, so a target directory on another drive would not be cached.
+      # Elsewhere DEV_DRIVE_WORKSPACE is empty and the steps below run in the checkout.
+      - name: Dev Drive (Windows)
+        if: runner.os == 'Windows'
+        uses: samypr100/setup-dev-drive@562171fe8df7401fdf582d766cd3b6ab80d5b1a0 # v4.1.0
+        with:
+          drive-size: 40GB
+          drive-path: C:/dev_drive.vhdx
+          trusted-dev-drive: true
+          workspace-copy: true
+      # After the Dev Drive, so that its post step (the save) runs before the drive is dismounted.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
           # Only main saves (PRs restore main's cache): the repository has 10 GB of cache, and
           # one set of these three caches already takes about half of it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # --locked: a pull request that changes the dependencies must commit the Cargo.lock that goes
       # with them, or the release builds (which are --locked) fail later.
       - run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # Builds the tests and the app itself: test binaries never reach every native library the
       # app links (libwebrtc's screen capture needs GIO on Linux, for one). With --all-targets the
       # features match `cargo test`, so the test run below compiles nothing again; a separate
       # `cargo build -p diddy` resolved other features and took 2 to 3 minutes more.
       - run: cargo build --workspace --all-targets --locked --profile ci
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       - run: cargo test --workspace --locked --profile ci
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
