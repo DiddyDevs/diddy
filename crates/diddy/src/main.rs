@@ -29,7 +29,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let instance = match single_instance::claim(root.root_dir(), &args) {
         Ok(single_instance::Start::Handed) => {
-            tracing::info!("Diddy already runs on this profile, showing its window");
+            tracing::info!("Forwarded launch to the running Diddy instance");
             return Ok(());
         }
         Ok(single_instance::Start::First(listener, token)) => Some((listener, token)),
@@ -70,16 +70,19 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Shows the window when Diddy is started again. The arguments of that
-/// start are not used yet (#83 will).
+/// Forward dictation commands silently. Other launches raise the window.
 fn show_on_second_start(listener: std::net::TcpListener, token: String, cx: &mut App) {
     let (starts, received) = async_channel::unbounded();
     single_instance::serve(listener, token, move |args| {
         let _ = starts.send_blocking(args);
     });
     cx.spawn(async move |cx| {
-        while let Ok(_args) = received.recv().await {
-            cx.update(diddy_ui::show_main_window);
+        while let Ok(args) = received.recv().await {
+            cx.update(|cx| {
+                if !diddy_ui::agent_voice_launch(&args, cx) {
+                    diddy_ui::show_main_window(cx);
+                }
+            });
         }
     })
     .detach();

@@ -163,6 +163,7 @@ impl Workspace {
         // A key let go of while another window has focus never arrives.
         cx.observe_window_activation(window, |_, window, cx| {
             if !window.is_window_active() {
+                crate::agent_voice::release_window(cx);
                 crate::push_to_talk::window_deactivated(cx);
             }
         })
@@ -1156,10 +1157,17 @@ impl Render for Workspace {
                     .context_stack()
                     .iter()
                     .any(|context| context.contains("TextInput"));
+                crate::agent_voice::key_down(event, typing, cx);
                 crate::push_to_talk::key_down(event, typing, cx);
             })
-            .capture_key_up(|event, _, cx| crate::push_to_talk::key_up(event, cx))
-            .on_modifiers_changed(|event, _, cx| crate::push_to_talk::modifiers_changed(event, cx))
+            .capture_key_up(|event, _, cx| {
+                crate::agent_voice::key_up(event, cx);
+                crate::push_to_talk::key_up(event, cx)
+            })
+            .on_modifiers_changed(|event, _, cx| {
+                crate::agent_voice::modifiers_changed(event, cx);
+                crate::push_to_talk::modifiers_changed(event, cx)
+            })
             .children(titlebar)
             .children(notices)
             .child(
