@@ -18,6 +18,7 @@
 pub mod event_types;
 pub mod model;
 pub mod pcm;
+pub mod share_quality;
 #[cfg(any(feature = "livekit", test))]
 mod share_watch;
 #[cfg(any(feature = "livekit", test))]

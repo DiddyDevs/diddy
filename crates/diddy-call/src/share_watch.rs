@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use matrix_rtc_transport::{MediaConstraints, MediaStreamKind, VideoDetail};
+use matrix_rtc_transport::{MediaConstraints, MediaStreamKind, QualityLimit, VideoDetail};
 
 /// A share missing this long has ended; a shorter gap is a reconnect.
 const GONE_AFTER: Duration = Duration::from_secs(5);
@@ -64,12 +64,18 @@ pub fn receives(kind: MediaStreamKind, watched: bool) -> bool {
 }
 
 /// What we ask the server about a screen share's picture and sound. Released,
-/// it sends nothing.
+/// it sends nothing. Watched, the picture is asked for at its full size: with
+/// no explicit request the SFU is free to settle on a lower simulcast layer,
+/// and the text of a share is unreadable there.
 pub fn share_constraints(watched: bool) -> MediaConstraints {
     MediaConstraints {
         enabled: watched,
         visible: watched,
-        detail: VideoDetail::Auto,
+        detail: if watched {
+            VideoDetail::Quality(QualityLimit::High)
+        } else {
+            VideoDetail::Auto
+        },
     }
 }
 
@@ -81,6 +87,16 @@ mod tests {
 
     fn sharing(members: &[&str]) -> HashSet<String> {
         members.iter().map(|m| (*m).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_watched_share_is_asked_for_in_full_quality() {
+        assert_eq!(
+            share_constraints(true)
+                .resolve(MediaStreamKind::ScreenShare)
+                .detail,
+            VideoDetail::Quality(QualityLimit::High)
+        );
     }
 
     #[test]
