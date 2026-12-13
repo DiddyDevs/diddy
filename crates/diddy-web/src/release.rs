@@ -100,7 +100,7 @@ impl Release {
     }
 }
 
-/// `v1.2.3` or `v1.2.3-nightly.YYYYMMDD.N`: other channels (previews, test tags) are skipped.
+/// `v1.2.3` or `v1.2.3-nightlyN` (release.yml): other channels (previews, test tags) are skipped.
 fn is_release_tag(tag: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let Some(rest) = tag.strip_prefix('v') else {
@@ -116,10 +116,7 @@ fn is_release_tag(tag: &str) -> bool {
     }
     match nightly {
         None => true,
-        Some(suffix) => match suffix.split('.').collect::<Vec<_>>().as_slice() {
-            ["nightly", date, build] => date.len() == 8 && digits(date) && digits(build),
-            _ => false,
-        },
+        Some(suffix) => suffix.strip_prefix("nightly").is_some_and(digits),
     }
 }
 
@@ -139,7 +136,7 @@ pub fn select_release(data: &Value) -> Option<Release> {
         if entry["draft"] != Value::Bool(false) || !is_release_tag(tag) {
             return None;
         }
-        let nightly = tag.contains("-nightly.");
+        let nightly = tag.contains("-nightly");
         if entry["prerelease"] != Value::Bool(nightly) {
             return None;
         }
@@ -292,21 +289,21 @@ pub(crate) mod tests {
 
     #[test]
     fn picks_the_first_complete_build() {
-        let mut incomplete = release("v0.1.1-nightly.20261212.190", true);
+        let mut incomplete = release("v0.1.0-nightly4", true);
         incomplete["assets"].as_array_mut().map(Vec::pop);
         let data = json!([
             incomplete,
-            { "tag_name": "v0.1.1-nightly.20261212.189", "draft": true, "prerelease": true, "assets": assets("d") },
-            release("v0.1.1-preview.1", true),
-            release("v0.1.1-nightly.20261211.188", true),
+            { "tag_name": "v0.1.0-nightly3", "draft": true, "prerelease": true, "assets": assets("d") },
+            release("v0.1.0-preview.1", true),
+            release("v0.1.0-nightly2", true),
             release("v0.1.0", false),
         ]);
         let picked = select_release(&data).expect("a complete nightly");
-        assert_eq!(picked.tag, "v0.1.1-nightly.20261211.188");
+        assert_eq!(picked.tag, "v0.1.0-nightly2");
         assert!(picked.nightly);
         assert_eq!(
             picked.package(Format::Mac).url,
-            "https://github.com/DiddyDevs/diddy/releases/download/v0.1.1-nightly.20261211.188/diddy-0.1.0-macos-arm64.dmg"
+            "https://github.com/DiddyDevs/diddy/releases/download/v0.1.0-nightly2/diddy-0.1.0-macos-arm64.dmg"
         );
         assert_eq!(picked.package(Format::Checksums).bytes, 7_000_000);
     }
@@ -315,7 +312,7 @@ pub(crate) mod tests {
     fn stable_builds_must_not_be_prereleases_and_nightlies_must() {
         assert_eq!(select_release(&json!([release("v0.1.0", true)])), None);
         assert_eq!(
-            select_release(&json!([release("v0.1.0-nightly.20261211.1", false)])),
+            select_release(&json!([release("v0.1.0-nightly1", false)])),
             None
         );
         let stable = select_release(&json!([release("v0.1.0", false)])).expect("stable");
@@ -348,7 +345,7 @@ pub(crate) mod tests {
 
     #[test]
     fn release_tags() {
-        for tag in ["v0.1.0", "v10.20.30", "v0.1.1-nightly.20261211.184"] {
+        for tag in ["v0.1.0", "v10.20.30", "v0.1.0-nightly1", "v0.2.0-nightly27"] {
             assert!(is_release_tag(tag), "{tag}");
         }
         for tag in [
@@ -357,10 +354,13 @@ pub(crate) mod tests {
             "v0.1.0.1",
             "v0.1.x",
             "v0.1.0-rc.1",
-            "v0.1.0-nightly.2026121.1",
-            "v0.1.0-nightly.20261211",
-            "v0.1.0-nightly.20261211.1a",
-            "v0.1.0-nightly.20261211.",
+            "v0.1.0-nightly",
+            "v0.1.0-nightly1a",
+            "v0.1.0-nightly.1",
+            "v0.1.0-nightly-1",
+            "v0.1.0-preview3",
+            // The date-based scheme before #575.
+            "v0.1.1-nightly.20261211.184",
         ] {
             assert!(!is_release_tag(tag), "{tag}");
         }
