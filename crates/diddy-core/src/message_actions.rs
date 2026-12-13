@@ -93,6 +93,8 @@ pub enum ReplyState {
         sender: String,
         /// Matrix ID of the sender, for their colour.
         sender_id: String,
+        /// `mxc://` URI of the sender's avatar, if they have one.
+        sender_avatar: Option<String>,
         /// Short plain text, see [`quote_snippet`].
         snippet: String,
     },
@@ -428,7 +430,7 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
             }
             MsgLikeKind::Redacted => "Message deleted".to_owned(),
             MsgLikeKind::UnableToDecrypt(_) => "Unable to decrypt this message".to_owned(),
-            MsgLikeKind::Sticker(_) => "[Sticker]".to_owned(),
+            MsgLikeKind::Sticker(_) => "Sticker".to_owned(),
             // The previous client's `pollPreview`.
             MsgLikeKind::Poll(poll) => {
                 quote_snippet(&format!("📊 {}", poll.results().question), SNIPPET_CHARS)
@@ -450,11 +452,22 @@ fn embedded_sender(event: &EmbeddedEvent, name_of: &dyn Fn(&UserId) -> String) -
     }
 }
 
-fn map_reply(details: &InReplyToDetails, name_of: &dyn Fn(&UserId) -> String) -> ReplyPreview {
+fn map_reply(
+    details: &InReplyToDetails,
+    name_of: &dyn Fn(&UserId) -> String,
+    avatar_of: &dyn Fn(&UserId) -> Option<String>,
+) -> ReplyPreview {
     let state = match &details.event {
         TimelineDetails::Ready(event) => ReplyState::Ready {
             sender: embedded_sender(event, name_of),
             sender_id: event.sender.to_string(),
+            sender_avatar: match &event.sender_profile {
+                TimelineDetails::Ready(profile) => {
+                    profile.avatar_url.as_ref().map(ToString::to_string)
+                }
+                _ => None,
+            }
+            .or_else(|| avatar_of(&event.sender)),
             snippet: embedded_snippet(event),
         },
         TimelineDetails::Unavailable | TimelineDetails::Pending => ReplyState::Loading,
@@ -537,7 +550,10 @@ pub(crate) fn map_relations(
     };
 
     if let TimelineItemContent::MsgLike(msg) = event.content() {
-        relations.in_reply_to = msg.in_reply_to.as_ref().map(|r| map_reply(r, name_of));
+        relations.in_reply_to = msg
+            .in_reply_to
+            .as_ref()
+            .map(|r| map_reply(r, name_of, avatar_of));
         relations.thread_root = msg.thread_root.as_ref().map(ToString::to_string);
         relations.thread_summary = msg.thread_summary.as_ref().map(|summary| ThreadSummary {
             reply_count: summary.num_replies,
