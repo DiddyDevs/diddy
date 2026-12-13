@@ -772,6 +772,7 @@ impl Core {
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
             self.spawn(self.clone().watch_scheduled(client.clone())),
+            self.spawn(crate::send_retry::watch(client.clone())),
         ];
         // Before the first sync, so no incoming verification request or call
         // is missed.
