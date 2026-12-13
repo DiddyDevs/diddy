@@ -8,9 +8,9 @@ use crate::theme::img;
 use diddy_core::{CallSessionView, CallStatus, UserRef, VideoSource};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, BoxShadow, ClickEvent, CursorStyle, DispatchPhase, FontWeight, ImageSource,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, RenderImage, Window, canvas,
-    div, point, px, relative, rgb, rgba,
+    Animation, AnimationExt as _, AnyElement, BoxShadow, ClickEvent, CursorStyle, DispatchPhase,
+    FontWeight, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels,
+    RenderImage, Window, canvas, div, point, px, relative, rgb, rgba,
 };
 
 use super::stream_view::over_the_window;
@@ -89,6 +89,85 @@ fn share_card(text: String, small: bool, theme: &Theme) -> impl IntoElement + us
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Watch"),
         )
+}
+
+/// How long one pulse of the ring around the person we call takes.
+const CALLING_PULSE: std::time::Duration = std::time::Duration::from_millis(2200);
+const CALLING_AVATAR: f32 = 144.;
+const CALLING_HALO: f32 = 240.;
+
+/// The outgoing-call screen: the person we ring, large and centred, with a
+/// pulsing ring around their picture and "Calling…" above their name.
+fn calling_screen(tile: &Tile, theme: &Theme) -> AnyElement {
+    let (primary, foreground) = (theme.primary, theme.foreground);
+    let pulse = |index: usize| {
+        div()
+            .absolute()
+            .rounded_full()
+            .border_2()
+            .border_color(primary)
+            .with_animation(
+                ("calling-pulse", index),
+                Animation::new(CALLING_PULSE).repeat().with_max_fps(30.),
+                move |ring, phase| {
+                    // The second ring runs half a cycle behind the first.
+                    let phase = (phase + index as f32 * 0.5).fract();
+                    let size = CALLING_AVATAR + (CALLING_HALO - CALLING_AVATAR) * phase;
+                    let inset = (CALLING_HALO - size) / 2.;
+                    ring.size(px(size))
+                        .left(px(inset))
+                        .top(px(inset))
+                        .opacity(0.55 * (1. - phase))
+                },
+            )
+    };
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(px(20.))
+        .child(
+            div()
+                .relative()
+                .size(px(CALLING_HALO))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(pulse(0))
+                .child(pulse(1))
+                .child(
+                    Avatar::new(tile.name.clone())
+                        .seed(tile.user_id.clone())
+                        .place(crate::avatar_motion_model::AvatarPlace::Calls)
+                        .image(tile.avatar_url.clone())
+                        .size(px(CALLING_AVATAR)),
+                ),
+        )
+        .child(
+            v_flex()
+                .items_center()
+                .gap(px(6.))
+                .max_w(px(480.))
+                .px(px(16.))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .text_color(foreground.opacity(0.7))
+                        .text_size(px(font_size::BODY))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(icon(Icon::Phone, px(16.)).filled(true))
+                        .child("Calling\u{2026}"),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(font_size::TITLE1))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tile.name.clone()),
+                ),
+        )
+        .into_any_element()
 }
 
 impl CallView {
@@ -842,8 +921,44 @@ impl CallView {
             .and_then(|key| tiles.iter().position(|tile| tile.key == key))
             .map(|index| tiles.remove(index))
             .map(|tile| over_the_window(self.tile(tile, false, true, cx), window));
+        let ringing_alone = call_state::rings_out_alone(&session);
+        let calling = ringing_alone
+            .then(|| {
+                tiles
+                    .iter()
+                    .position(|tile| tile.waiting)
+                    .map(|index| tiles.remove(index))
+            })
+            .flatten();
         let count = tiles.len();
-        let stage = if let Some(focus) = self.focus.clone() {
+        let stage = if let Some(calling) = calling {
+            // Our own camera, if it is on, stays small below the person we call.
+            let own = tiles
+                .into_iter()
+                .filter(|tile| tile.image.is_some())
+                .map(|tile| self.tile(tile, true, false, cx))
+                .collect::<Vec<_>>();
+            v_flex()
+                .size_full()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(calling_screen(&calling, &theme)),
+                )
+                .when(!own.is_empty(), |el| {
+                    el.child(
+                        h_flex()
+                            .flex_none()
+                            .h(px(118.))
+                            .justify_center()
+                            .gap(px(10.))
+                            .children(own),
+                    )
+                })
+                .into_any_element()
+        } else if let Some(focus) = self.focus.clone() {
             let (focused, others): (Vec<_>, Vec<_>) =
                 tiles.into_iter().partition(|tile| tile.key == focus);
             v_flex()
@@ -893,7 +1008,9 @@ impl CallView {
         v_flex()
             .flex_1()
             .min_h_0()
-            .child(self.roster(&session, &theme, cx))
+            .when(!ringing_alone, |el| {
+                el.child(self.roster(&session, &theme, cx))
+            })
             .child(
                 div()
                     .flex_1()

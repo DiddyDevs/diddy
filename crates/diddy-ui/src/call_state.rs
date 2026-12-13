@@ -423,6 +423,12 @@ fn session_sounds(old: Option<&CallSessionView>, new: Option<&CallSessionView>) 
     sounds
 }
 
+/// Whether we only ring somebody and nobody else is on the call yet: the
+/// screen is then the outgoing-call screen, not a stage of tiles.
+pub fn rings_out_alone(session: &CallSessionView) -> bool {
+    session.status == CallStatus::Ringing && other_users(session).is_empty()
+}
+
 /// Everybody else in the call; our own other devices do not count.
 fn other_users(session: &CallSessionView) -> HashSet<&str> {
     let own = session
@@ -1512,5 +1518,19 @@ mod tests {
             state.apply(CallEvent::Session(Some(session("!a:x", status))));
             assert_eq!(state.rings_out(), rings);
         }
+    }
+
+    #[test]
+    fn a_ring_nobody_answered_is_the_outgoing_call_screen() {
+        let mut ringing = session("!a:x", CallStatus::Ringing);
+        assert!(rings_out_alone(&ringing));
+        ringing.participants = vec![person("@me:x", true), person("@me:x", false)];
+        // Our own other device does not pick up for us.
+        assert!(rings_out_alone(&ringing));
+        ringing.participants.push(person("@you:x", false));
+        assert!(!rings_out_alone(&ringing));
+        let mut connected = session("!a:x", CallStatus::Connected);
+        connected.participants = vec![person("@me:x", true)];
+        assert!(!rings_out_alone(&connected));
     }
 }
