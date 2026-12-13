@@ -24,6 +24,7 @@ use crate::components::h_flex;
 use crate::images;
 use crate::media_cache;
 use crate::profile_model::parse_color;
+use crate::views::positioned_image::positioned_image;
 
 /// The viewer's switches (Settings → Appearance).
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +61,24 @@ fn picture(mxc: &str, animate: bool, cx: &mut App) -> Option<ImageSource> {
     }
 }
 
+/// Width of the flowing gradient layer, relative to the row.
+const FLOW_WIDTH: f32 = 2.2;
+/// One way of the flowing gradient (`9s ease-in-out infinite alternate`).
+const FLOW_PERIOD: Duration = Duration::from_secs(9);
+
+/// How far the flowing layer is moved left, relative to the row, at `delta`
+/// of a there-and-back cycle: eased out to 54.5 % of its own width (the same
+/// travel as the old client's `background-position` 0 % to 100 %) and back.
+fn flow_offset(delta: f32) -> f32 {
+    let delta = delta.clamp(0., 1.);
+    let way = if delta < 0.5 {
+        delta * 2.
+    } else {
+        2. - delta * 2.
+    };
+    ease_in_out(way) * 0.545 * FLOW_WIDTH
+}
+
 /// The nameplate behind a row, filling it. Put it first in a `.relative()`
 /// row with `.overflow_hidden()`; `surface` is the colour the row sits on,
 /// which keeps the name on the left readable.
@@ -69,29 +88,48 @@ pub fn nameplate_backdrop(
     rounding: Pixels,
     cx: &mut App,
 ) -> AnyElement {
-    let colours = match &layers.background {
+    let colours: Option<AnyElement> = match &layers.background {
         Some(NameplateBackground::Gradient(stops)) => {
             let [a, b, c] = stops.map(|stop| parse_color(stop).unwrap_or(surface));
             // GPUI gradients have two stops: two halves make the three.
-            Some(
-                h_flex()
-                    .absolute()
-                    .inset_0()
-                    .child(div().flex_1().h_full().bg(linear_gradient(
-                        90.,
-                        linear_color_stop(a, 0.),
-                        linear_color_stop(b, 1.),
-                    )))
-                    .child(div().flex_1().h_full().bg(linear_gradient(
-                        90.,
-                        linear_color_stop(b, 0.),
-                        linear_color_stop(c, 1.),
-                    ))),
-            )
+            let gradient = h_flex()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .child(div().flex_1().h_full().bg(linear_gradient(
+                    90.,
+                    linear_color_stop(a, 0.),
+                    linear_color_stop(b, 1.),
+                )))
+                .child(div().flex_1().h_full().bg(linear_gradient(
+                    90.,
+                    linear_color_stop(b, 0.),
+                    linear_color_stop(c, 1.),
+                )));
+            Some(if layers.flow {
+                // The previous client's flowing gradient: a layer 220 % wide
+                // that slides back and forth over the row.
+                let id = ElementId::Name(format!("nameplate-flow-{}", stops.join("")).into());
+                gradient
+                    .w(relative(FLOW_WIDTH))
+                    .with_animation(
+                        id,
+                        Animation::new(FLOW_PERIOD * 2).repeat(),
+                        |layer, delta| layer.left(relative(-flow_offset(delta))),
+                    )
+                    .into_any_element()
+            } else {
+                gradient.right_0().into_any_element()
+            })
         }
-        Some(NameplateBackground::Wash(color)) => {
-            parse_color(color).map(|color| h_flex().absolute().inset_0().bg(color.opacity(0.45)))
-        }
+        Some(NameplateBackground::Wash(color)) => parse_color(color).map(|color| {
+            h_flex()
+                .absolute()
+                .inset_0()
+                .bg(color.opacity(0.45))
+                .into_any_element()
+        }),
         None => None,
     };
     let media = layers
@@ -101,13 +139,12 @@ pub fn nameplate_backdrop(
             picture(mxc, decor_prefs(cx).animate_nameplates, cx).map(|source| (mxc, source))
         })
         .map(|(mxc, source)| {
-            // GPUI only steps through the frames of a picture that has an id.
-            img(source)
-                .id(ElementId::Name(format!("nameplate-{mxc}").into()))
-                .absolute()
-                .inset_0()
-                .size_full()
-                .object_fit(ObjectFit::Cover)
+            positioned_image(
+                ElementId::Name(format!("nameplate-{mxc}").into()),
+                source,
+                layers.image_pos,
+                cx,
+            )
         });
     let (fade, veil) = match layers.fit {
         // In from the right: the name keeps the plain row colour.
@@ -617,4 +654,25 @@ fn effect_layer(
             .child(img(source).size_full().object_fit(ObjectFit::Contain))
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flowing_gradient_goes_there_and_back() {
+        assert_eq!(flow_offset(0.), 0.);
+        assert_eq!(flow_offset(1.), 0.);
+        // Halfway through the cycle it is at the far end: 54.5 % of the
+        // 220 % layer, 1.2 rows.
+        assert!((flow_offset(0.5) - 1.199).abs() < 0.001);
+        // Both ways take the same path.
+        assert!((flow_offset(0.2) - flow_offset(0.8)).abs() < 0.0001);
+        assert!(flow_offset(0.2) < flow_offset(0.4));
+        // The layer never shows its end: 1.2 + 1 row ≤ 2.2.
+        for step in 0..=100 {
+            assert!(flow_offset(step as f32 / 100.) + 1. <= FLOW_WIDTH + 0.001);
+        }
+    }
 }

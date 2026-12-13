@@ -133,6 +133,11 @@ pub struct ProfileState {
     decor: Decorations,
     /// The decoration whose import is being uploaded.
     importing: Option<diddy_core::profile_decor::Slot>,
+    /// The nameplate's colour wash, as hex (#599).
+    plate_color: Entity<TextInput>,
+    /// A drag on the "Visible part" editor: where it started, and the
+    /// position then.
+    plate_drag: Option<(gpui::Point<gpui::Pixels>, diddy_core::profile::ImagePos)>,
     /// When the preview opened, for the timing of an uploaded effect, and the
     /// redraw its next change needs.
     preview_opened: std::time::Instant,
@@ -213,6 +218,8 @@ impl ProfileState {
             banner: Picture::Keep,
             decor: Decorations::default(),
             importing: None,
+            plate_color: decor::plate_color_input(window, cx),
+            plate_drag: None,
             preview_opened: std::time::Instant::now(),
             effect_tick: None,
             room_name,
@@ -547,6 +554,16 @@ impl SettingsView {
         self.profile.style = form.style;
         self.profile.layout = form.layout;
         self.profile.decor = form.decor;
+        self.profile.plate_drag = None;
+        let plate_color = self
+            .profile
+            .decor
+            .nameplate()
+            .and_then(|plate| plate.color)
+            .unwrap_or_default();
+        self.profile
+            .plate_color
+            .update(cx, |input, cx| input.set_value(plate_color, window, cx));
     }
 
     /// Drops a link row; an empty one follows if another link fits.

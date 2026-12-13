@@ -57,6 +57,21 @@ pub fn can_clear(decor: &Decorations, slot: Slot) -> bool {
     decor.selected(slot).is_some()
 }
 
+/// What typing into the nameplate's colour field does: an empty field
+/// clears the colour (`Some(None)`), a colour sets it, anything else (half
+/// typed) leaves it as it is (`None`).
+pub fn plate_color_change(typed: &str) -> Option<Option<String>> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Some(None);
+    }
+    diddy_core::profile::safe_color(typed).map(Some)
+}
+
+/// The colour the nameplate's colour swatch shows while none is set, the
+/// previous client's default.
+pub const PLATE_COLOR_FALLBACK: &str = "#7aa2f7";
+
 /// The error line for an import that failed.
 pub fn import_failure(slot: Slot, reason: &str) -> String {
     format!(
@@ -108,9 +123,28 @@ mod tests {
             choice_line(&decor, Slot::Nameplate),
             "Using your own nameplate."
         );
-        // An unknown preset id never gets that far (`select` drops it).
+        // An unknown preset id is no preset; the picture stays, as with
+        // "None" in the previous client.
         decor.select(Slot::Nameplate, Some("nonsense"));
+        assert_eq!(
+            choice_line(&decor, Slot::Nameplate),
+            "Using your own nameplate."
+        );
+        decor.clear(Slot::Nameplate);
         assert!(!can_clear(&decor, Slot::Nameplate));
+    }
+
+    #[test]
+    fn the_colour_field_sets_clears_or_waits() {
+        assert_eq!(plate_color_change("  "), Some(None));
+        assert_eq!(plate_color_change("#ABC"), Some(Some("#aabbcc".into())));
+        assert_eq!(
+            plate_color_change(" #7aa2f7 "),
+            Some(Some("#7aa2f7".into()))
+        );
+        assert_eq!(plate_color_change("#7aa"), Some(Some("#77aaaa".into())));
+        assert_eq!(plate_color_change("#7a"), None);
+        assert_eq!(plate_color_change("blue"), None);
     }
 
     #[test]

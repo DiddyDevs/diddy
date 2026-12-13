@@ -35,6 +35,7 @@ mod page_kit;
 mod pdf_viewer;
 mod poll_card;
 mod poll_dialog;
+pub mod positioned_image;
 mod profile_card;
 pub mod profile_decor;
 mod quick_search;
