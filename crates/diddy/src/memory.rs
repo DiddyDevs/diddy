@@ -7,11 +7,37 @@
 //! stays at its peak. Measured with the SDK's own SQLite stores and a
 //! sync-like load on 24 runtime threads, about 15 to 40 MiB were in use while
 //! glibc held 115 to 140 MiB of free memory: 188 MiB resident, 75 MiB after
-//! one `malloc_trim(0)`, which took under 10 ms. So a thread trims once a
-//! minute.
+//! one `malloc_trim(0)`, which took under 10 ms. Trim after startup and
+//! periodically thereafter.
 //!
 //! Linux with glibc only. macOS (libmalloc) and Windows (the segment heap)
 //! give freed memory back by themselves, and musl has no `malloc_trim`.
+
+/// Set glibc policy before logging, GPUI or the account runtimes start
+/// threads. Each arena can strand free pages after sync. Keep large
+/// allocations eligible for individual mappings even after freeing big
+/// buffers (glibc otherwise raises its threshold up to 32 MiB).
+pub fn configure_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if std::env::var_os("GLIBC_TUNABLES").is_some() {
+            return;
+        }
+        for (variable, parameter, value) in [
+            ("MALLOC_ARENA_MAX", libc::M_ARENA_MAX, 4),
+            ("MALLOC_MMAP_THRESHOLD_", libc::M_MMAP_THRESHOLD, 128 * 1024),
+        ] {
+            if std::env::var_os(variable).is_none() {
+                // SAFETY: documented glibc parameters, called once during
+                // single-threaded startup before creating any workers.
+                #[allow(unsafe_code)]
+                unsafe {
+                    libc::mallopt(parameter, value);
+                }
+            }
+        }
+    }
+}
 
 /// How often the heap is trimmed. A trim costs a few milliseconds.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -30,8 +56,8 @@ pub fn start_trimming() {
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim_forever() {
+    std::thread::sleep(std::time::Duration::from_secs(5));
     loop {
-        std::thread::sleep(TRIM_INTERVAL);
         let before = resident_kib();
         // SAFETY: `malloc_trim` only gives free pages of glibc's heaps back to
         // the system; it is safe to call from any thread at any time.
@@ -46,6 +72,7 @@ fn trim_forever() {
                 "gave freed memory back"
             );
         }
+        std::thread::sleep(TRIM_INTERVAL);
     }
 }
 
