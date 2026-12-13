@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "vendor/*"]
+# Upstream code with its own lints and test fonts; see its README.
+exclude = ["vendor/gpui_renderer_wgpu"]
 default-members = ["crates/diddy"]
 
 [workspace.package]
@@ -110,6 +112,9 @@ matrix-rtc-matrix-sdk = { path = "vendor/matrix-rtc-matrix-sdk" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 # Returns an error instead of panicking on EGL drivers that misreport failures.
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+# GPUI 0.3.0's Linux text system with one fix: fallback fonts may lack Latin
+# glyphs, so Noto Color Emoji can draw emoji (#644). Drop once upstream has it.
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 
 # MatrixRTC still names the previous SDK revision. Cargo cannot patch a Git
 # source with another revision of itself, so forward its two SDK imports.
