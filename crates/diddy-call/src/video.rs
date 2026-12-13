@@ -2,14 +2,11 @@
 //!
 //! LiveKit hands out planar YUV (I420); GPUI wants BGRA. The conversion is
 //! plain Rust so it is testable without the media stack, and it subsamples
-//! large frames while converting so a 4K screen share costs no more than a
-//! webcam.
+//! frames wider than the caller's limit while converting (see
+//! [`crate::share_quality::max_frame_width`]: a camera tile needs far less than
+//! a screen share, whose text is read zoomed in).
 
 use crate::view::VideoFrame;
-
-/// Frames wider than this are subsampled. Enough for a call tile or a
-/// full-width screen share on most displays.
-pub const MAX_FRAME_WIDTH: u32 = 1280;
 
 /// How often the UI should repaint video, in milliseconds.
 pub const FRAME_INTERVAL_MS: u64 = 66;

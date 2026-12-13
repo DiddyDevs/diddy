@@ -18,9 +18,7 @@ use matrix_rtc_call_sdk::{
 };
 use matrix_rtc_core::compat::MembershipFormat;
 use matrix_rtc_core::{RoomOptions, SlotEncryption, SlotState};
-use matrix_rtc_transport::{
-    I420Buffer, LocalTrackHandle, MediaStreamKind, PublishOptions, VideoSourceConfig,
-};
+use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, MediaStreamKind, PublishOptions};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -33,9 +31,10 @@ use crate::model::{self, LocalFlags, SessionInputs};
 use crate::pcm;
 use crate::ping;
 use crate::screen::{self, ScreenCapture};
+use crate::share_quality;
 use crate::share_watch::{self, ShareWatch};
 use crate::soundboard;
-use crate::video::{self, FRAME_INTERVAL_MS, I420, MAX_FRAME_WIDTH};
+use crate::video::{self, FRAME_INTERVAL_MS, I420};
 use crate::view::{
     AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
     MicProblem, ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
@@ -1061,10 +1060,10 @@ impl Actor {
             bail!("the call has ended");
         };
         let track = call
-            .publish(PublishOptions::screen_share(VideoSourceConfig {
-                width: 1920,
-                height: 1080,
-            }))
+            .publish(
+                PublishOptions::screen_share(share_quality::share_source())
+                    .with_video_encoding(share_quality::share_encoding()),
+            )
             .await
             .context("could not publish the screen share")?;
         match ScreenCapture::start(track.clone(), source).await {
@@ -1269,6 +1268,7 @@ impl Actor {
                 }
                 let slot = FrameSlot::new();
                 let task_slot = slot.clone();
+                let max_width = share_quality::max_frame_width(source);
                 let task = tokio::spawn(async move {
                     // Converting is the expensive part; skip it for frames
                     // the UI would not paint anyway.
@@ -1278,7 +1278,7 @@ impl Actor {
                             continue;
                         }
                         last = Instant::now();
-                        if let Some(bgra) = convert(&frame.buffer) {
+                        if let Some(bgra) = convert(&frame.buffer, max_width) {
                             task_slot.publish(bgra);
                         }
                     }
@@ -1436,7 +1436,7 @@ impl Actor {
     }
 }
 
-fn convert(buffer: &I420Buffer) -> Option<crate::view::VideoFrame> {
+fn convert(buffer: &I420Buffer, max_width: u32) -> Option<crate::view::VideoFrame> {
     video::i420_to_bgra(
         &I420 {
             width: buffer.width,
@@ -1448,7 +1448,7 @@ fn convert(buffer: &I420Buffer) -> Option<crate::view::VideoFrame> {
             stride_u: buffer.stride_u,
             stride_v: buffer.stride_v,
         },
-        MAX_FRAME_WIDTH,
+        max_width,
     )
 }
 
