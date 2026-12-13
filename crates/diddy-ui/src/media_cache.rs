@@ -384,16 +384,8 @@ pub fn save(media: &MediaContent, cx: &mut App) {
                 return;
             }
         };
-        let result = async {
-            let bytes = core
-                .fetch_media_source(source.clone(), FetchFormat::File)
-                .await?;
-            let target = path.clone();
-            cx.background_spawn(async move { std::fs::write(&target, bytes.as_slice()) })
-                .await?;
-            anyhow::Ok(())
-        }
-        .await;
+        // Streamed to disk (#640): a big video is never held in memory.
+        let result = core.save_media(&source, path.clone()).await;
         let state = match result {
             Ok(()) => SaveState::Saved(path),
             Err(err) => {
@@ -432,21 +424,9 @@ pub fn play_externally(media: &MediaContent, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = async {
             if !path.is_file() {
-                let bytes = core
-                    .fetch_media_source(source.clone(), FetchFormat::File)
-                    .await?;
-                let target = path.clone();
-                cx.background_spawn(async move {
-                    if let Some(dir) = target.parent() {
-                        std::fs::create_dir_all(dir)?;
-                    }
-                    // Written under another name first, so a half-written
-                    // file is never taken for a finished one.
-                    let partial = target.with_extension("part");
-                    std::fs::write(&partial, bytes.as_slice())?;
-                    std::fs::rename(&partial, &target)
-                })
-                .await?;
+                // Streamed to disk (#640), and from the media cache when
+                // the video played inside Diddy before.
+                core.save_media(&source, path.clone()).await?;
             }
             anyhow::Ok(())
         }

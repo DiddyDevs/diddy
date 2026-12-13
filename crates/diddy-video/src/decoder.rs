@@ -70,10 +70,13 @@ impl VideoFile {
     }
 
     /// Opens a video that may still be downloading: `reader` waits for the
-    /// bytes it is asked for, and `size` is the length of the whole file.
-    /// Returns once the header has arrived, with the end of what playing
-    /// needs (see [`Self::media_end`]).
-    pub fn open_stream(reader: impl Read + Seek + Send + 'static, size: u64) -> Result<Self> {
+    /// bytes it is asked for, and `size` is the length of the whole file if
+    /// the server said it. Returns once the header has arrived, without
+    /// waiting for what comes after the samples (see [`Self::media_end`]).
+    pub fn open_stream(
+        reader: impl Read + Seek + Send + 'static,
+        size: Option<u64>,
+    ) -> Result<Self> {
         // The header is read in small pieces; a buffer saves a wait for
         // each of them.
         let mut reader = BufReader::with_capacity(64 * 1024, reader);
@@ -82,9 +85,9 @@ impl VideoFile {
         Self::open_source(Box::new(reader), end)
     }
 
-    /// The end of what playing reads of an MP4 file of `size` bytes: its
-    /// header and samples, without what comes after both.
-    pub fn media_end(reader: &mut (impl Read + Seek), size: u64) -> Result<u64> {
+    /// The end of what playing reads of an MP4 file (of `size` bytes, if
+    /// known): its header and samples, without what comes after both.
+    pub fn media_end(reader: &mut (impl Read + Seek), size: Option<u64>) -> Result<u64> {
         Ok(media_end(reader, size)?)
     }
 
@@ -639,7 +642,7 @@ pub(crate) mod tests {
             arrived: 1554,
             pos: 0,
         };
-        let file = VideoFile::open_stream(partial, size).expect("opens");
+        let file = VideoFile::open_stream(partial, Some(size)).expect("opens");
         assert_eq!((file.info().width, file.info().height), (64, 48));
         let ready = file.readiness();
         assert_eq!(ready.until(1554), Some(Duration::ZERO));

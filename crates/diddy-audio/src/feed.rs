@@ -48,28 +48,41 @@ struct Inner {
 #[derive(Clone, Default)]
 pub struct PcmFeed(Arc<Inner>);
 
-/// A reader that tells symphonia how long the file is, which may be less
-/// than the download: what comes after the samples is not waited for.
+/// The file as symphonia reads it: shared, so a second attempt can read it
+/// again, and with the length up to the end of the samples (what comes
+/// after them is not waited for).
+///
+/// Symphonia reads a seekable MP4 by skipping to the end of its samples
+/// first, which waits for the whole download. Read as a stream, it goes
+/// from front to back as the bytes arrive; only a file with its header at
+/// the end needs to be read as seekable (and download completely first).
 struct Source<R> {
-    inner: R,
+    inner: Arc<Mutex<R>>,
     len: Option<u64>,
+    seekable: bool,
 }
 
 impl<R: Read> Read for Source<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
+        self.inner
+            .lock()
+            .map_err(|_| std::io::Error::other("the reader is gone"))?
+            .read(buf)
     }
 }
 
 impl<R: Seek> Seek for Source<R> {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(pos)
+        self.inner
+            .lock()
+            .map_err(|_| std::io::Error::other("the reader is gone"))?
+            .seek(pos)
     }
 }
 
 impl<R: Read + Seek + Send + Sync> symphonia::core::io::MediaSource for Source<R> {
     fn is_seekable(&self) -> bool {
-        true
+        self.seekable
     }
 
     fn byte_len(&self) -> Option<u64> {
@@ -217,7 +230,41 @@ where
         }
         reader.seek(SeekFrom::Start(0))?;
     }
-    decode_symphonia(Box::new(Source { inner: reader, len }), extension, &mut out)
+    // As a stream first, as it arrives; then, if that found nothing to play
+    // (an MP4 with its header at the end), as a seekable file.
+    let reader = Arc::new(Mutex::new(reader));
+    let started = std::cell::Cell::new(false);
+    let mut counted = |rate: u32, channels: u16, piece: Vec<i16>| {
+        started.set(true);
+        out(rate, channels, piece)
+    };
+    let streamed = decode_symphonia(
+        Box::new(Source {
+            inner: reader.clone(),
+            len,
+            seekable: false,
+        }),
+        extension,
+        &mut counted,
+    );
+    match streamed {
+        Ok(()) => return Ok(()),
+        Err(error) if started.get() => return Err(error),
+        Err(error) => tracing::debug!("reading the sound as a stream failed: {error:#}"),
+    }
+    reader
+        .lock()
+        .map_err(|_| anyhow::anyhow!("the reader is gone"))?
+        .seek(SeekFrom::Start(0))?;
+    decode_symphonia(
+        Box::new(Source {
+            inner: reader,
+            len,
+            seekable: true,
+        }),
+        extension,
+        &mut out,
+    )
 }
 
 /// Plays a [`PcmFeed`] from some point.
@@ -361,6 +408,44 @@ mod tests {
         let mut source = feed.source(Duration::ZERO).unwrap();
         let played: Vec<f32> = std::iter::from_fn(|| source.next()).collect();
         assert_eq!(played.len(), whole.samples.len());
+    }
+
+    /// A file of which only the first `arrived` bytes have downloaded.
+    struct Partial {
+        bytes: Cursor<Vec<u8>>,
+        arrived: u64,
+    }
+
+    impl Read for Partial {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let left = self.arrived.saturating_sub(self.bytes.position());
+            if left == 0 {
+                return Err(std::io::Error::other("not downloaded yet"));
+            }
+            let n = buf.len().min(left as usize);
+            self.bytes.read(&mut buf[..n])
+        }
+    }
+
+    impl Seek for Partial {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.bytes.seek(pos)
+        }
+    }
+
+    #[test]
+    fn sound_plays_before_the_end_of_the_file_has_arrived() {
+        // The clip keeps its sound after its pictures, up to byte 5220.
+        let video = include_bytes!("../../diddy-video/src/fixtures/clip.mp4").to_vec();
+        let len = video.len() as u64;
+        let partial = Partial {
+            bytes: Cursor::new(video),
+            arrived: 4800,
+        };
+        let feed = PcmFeed::decode(partial, Some(len), "mp4");
+        wait_until(|| feed.finished());
+        assert!(feed.duration() > Duration::ZERO, "nothing decoded");
+        assert!(feed.error().is_some(), "the rest has not arrived");
     }
 
     #[test]

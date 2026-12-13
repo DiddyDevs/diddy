@@ -238,6 +238,8 @@ impl MediaStream {
             cipher: self.cipher.clone(),
             file: None,
             pos: 0,
+            window: Vec::new(),
+            window_start: 0,
         }
     }
 
@@ -255,19 +257,35 @@ impl MediaStream {
         }
     }
 
-    /// Blocks until the length of the file is known.
+    /// Blocks until the length of the file is known: the server may not
+    /// say it, and then it is known once the download is complete.
     pub fn wait_length(&self) -> io::Result<u64> {
         self.download.shared.wait_length()
     }
+
+    /// The length of the file if it is known now.
+    pub fn length(&self) -> Option<u64> {
+        self.download.shared.lock().length().and_then(Result::ok)
+    }
 }
+
+/// Bytes a [`MediaReader`] reads (and decrypts) at once.
+const WINDOW: usize = 64 * 1024;
 
 /// Reads a [`MediaStream`], decrypting if needed, and waits for bytes that
 /// have not arrived yet. Use it on a thread of its own.
+///
+/// It keeps the last bytes it read: parsers jump back and forth within a
+/// small part of the file, and each of those jumps would otherwise read and
+/// decrypt it again.
 pub struct MediaReader {
     shared: Arc<Shared>,
     cipher: Option<Cipher>,
     file: Option<File>,
     pos: u64,
+    /// The bytes last read (decrypted), from `window_start` on.
+    window: Vec<u8>,
+    window_start: u64,
 }
 
 impl MediaReader {
@@ -277,14 +295,15 @@ impl MediaReader {
     }
 }
 
-impl Read for MediaReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let (n, path) = self.shared.wait_for(self.pos, buf.len())?;
+impl MediaReader {
+    /// Reads what has arrived at `pos`, up to a window, waiting if nothing
+    /// has. Leaves the window empty at the end of the file.
+    fn fill(&mut self) -> io::Result<()> {
+        self.window.clear();
+        self.window_start = self.pos;
+        let (n, path) = self.shared.wait_for(self.pos, WINDOW)?;
         if n == 0 {
-            return Ok(0);
+            return Ok(());
         }
         // Opened only now: before the first byte the file may still move
         // into the cache. An open file keeps reading after the move.
@@ -293,10 +312,34 @@ impl Read for MediaReader {
             None => self.file.insert(File::open(path)?),
         };
         file.seek(SeekFrom::Start(self.pos))?;
-        let n = file.read(&mut buf[..n])?;
+        self.window.resize(n, 0);
+        let n = file.read(&mut self.window)?;
+        self.window.truncate(n);
         if let Some(cipher) = &self.cipher {
-            cipher.apply(self.pos, &mut buf[..n]);
+            cipher.apply(self.pos, &mut self.window);
         }
+        Ok(())
+    }
+}
+
+impl Read for MediaReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let inside = |reader: &Self| {
+            reader.pos >= reader.window_start
+                && reader.pos < reader.window_start + reader.window.len() as u64
+        };
+        if !inside(self) {
+            self.fill()?;
+            if !inside(self) {
+                return Ok(0);
+            }
+        }
+        let offset = (self.pos - self.window_start) as usize;
+        let n = buf.len().min(self.window.len() - offset);
+        buf[..n].copy_from_slice(&self.window[offset..offset + n]);
         self.pos += n as u64;
         Ok(n)
     }
@@ -497,6 +540,52 @@ impl Core {
     }
 }
 
+impl Core {
+    /// Writes the file of `source` (decrypted) to `path`, through the disk
+    /// cache: no copy of it is held in memory, and a file played before is
+    /// not downloaded again. Written under another name first, so a
+    /// half-written file is never taken for a finished one.
+    pub fn save_media(&self, source: &MediaSourceRef, path: PathBuf) -> crate::CoreFuture<()> {
+        let stream = self.stream_media(source);
+        self.run(async move {
+            let stream = stream?;
+            tokio::task::spawn_blocking(move || copy_to(&stream, &path))
+                .await
+                .context("saving the file was interrupted")?
+        })
+    }
+}
+
+fn copy_to(stream: &MediaStream, path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".part");
+    let partial = PathBuf::from(partial);
+    let result = (|| {
+        let mut out = File::create(&partial)
+            .with_context(|| format!("could not create {}", partial.display()))?;
+        io::copy(
+            &mut io::BufReader::with_capacity(256 * 1024, stream.reader()),
+            &mut out,
+        )?;
+        // The hash is checked at the very end of the download.
+        stream.wait_length()?;
+        if let Some(error) = stream.progress().error {
+            bail!("{error}");
+        }
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&partial, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
 /// Writes the file to `file` as it arrives and checks its hash at the end.
 async fn download_into(
     core: &Core,
@@ -693,6 +782,8 @@ mod tests {
             cipher,
             file: Some(file),
             pos: 0,
+            window: Vec::new(),
+            window_start: 0,
         }
     }
 
@@ -713,6 +804,21 @@ mod tests {
         let mut rest = Vec::new();
         reader.read_to_end(&mut rest).unwrap();
         assert_eq!(rest, &plain[plain.len() - 3..]);
+    }
+
+    #[test]
+    fn jumping_around_within_what_was_read_reads_the_right_bytes() {
+        let plain: Vec<u8> = (0..200_000u32).map(|i| (i * 13 % 241) as u8).collect();
+        let (cipher_bytes, file) = encrypted(&plain);
+        let (cipher, _) = Cipher::of(&file).unwrap();
+        let mut reader = reader_over(&cipher_bytes, Some(cipher), plain.len() as u64, true);
+        for start in [100usize, 50, 70_000, 69_999, 65_535, 65_536, 0, 199_990] {
+            reader.seek(SeekFrom::Start(start as u64)).unwrap();
+            let mut out = vec![0; 40];
+            let n = reader.read(&mut out).unwrap();
+            assert!(n > 0);
+            assert_eq!(&out[..n], &plain[start..start + n], "at {start}");
+        }
     }
 
     #[test]
@@ -742,5 +848,35 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         shared.fail("network".into());
         assert!(waiting.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn saving_copies_the_decrypted_file_and_leaves_nothing_half_written() {
+        let plain: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+        let (cipher_bytes, file) = encrypted(&plain);
+        let (cipher, _) = Cipher::of(&file).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cached");
+        fs::write(&source, &cipher_bytes).unwrap();
+        let stream = |error: Option<String>| MediaStream {
+            download: Arc::new(Download {
+                shared: Shared::new(State {
+                    written: cipher_bytes.len() as u64,
+                    total: Some(cipher_bytes.len() as u64),
+                    done: error.is_none(),
+                    error,
+                    path: source.clone(),
+                }),
+                task: Mutex::new(None),
+            }),
+            cipher: Some(cipher.clone()),
+        };
+        let target = dir.path().join("saved").join("video.mp4");
+        copy_to(&stream(None), &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), plain);
+        let failed = dir.path().join("failed.mp4");
+        assert!(copy_to(&stream(Some("hash".into())), &failed).is_err());
+        assert!(!failed.exists());
+        assert!(!dir.path().join("failed.mp4.part").exists());
     }
 }

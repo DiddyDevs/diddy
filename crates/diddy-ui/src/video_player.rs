@@ -65,6 +65,8 @@ struct Current {
     paused: bool,
     /// Waiting for the download, see [`waits`].
     waiting: bool,
+    /// When play was clicked, to log how long the first frame took.
+    requested: Instant,
     queue: FrameQueue,
     image: Option<Arc<RenderImage>>,
     /// Whether `image` has been painted, so it has to leave the window's atlas.
@@ -305,15 +307,15 @@ fn open(
     size: (u32, u32),
     hint: &str,
 ) -> anyhow::Result<Opened> {
+    // Servers may send a file without its length; the header says how
+    // far playing reads.
+    let length = download.length();
     let mut probe = std::io::BufReader::new(download.reader());
-    let length = probe.get_ref().length()?;
     let end = VideoFile::media_end(&mut probe, length)?;
     let file = VideoFile::open_stream(download.reader(), length)?;
     let readiness = file.readiness();
     let stream = VideoStream::start(file, start, size)?;
-    // Read through a buffer: symphonia asks for small pieces.
-    let sound = std::io::BufReader::with_capacity(64 * 1024, download.reader());
-    let feed = PcmFeed::decode(sound, Some(end), hint);
+    let feed = PcmFeed::decode(download.reader(), Some(end), hint);
     Ok(Opened {
         stream,
         feed,
@@ -325,6 +327,7 @@ fn open(
 fn start(media: &MediaContent, start: Duration, cx: &mut App) {
     let source = media.source.clone();
     let download = AppState::global(cx).read(cx).core().stream_media(&source);
+    let requested = Instant::now();
     let ui = cx.default_global::<VideoUi>();
     ui.failed.remove(&source);
     let size = ui
@@ -364,7 +367,7 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
             let ui = cx.default_global::<VideoUi>();
             ui.loading.retain(|loading| *loading != source);
             match opened {
-                Ok(opened) => play(source, download, opened, start, size, cx),
+                Ok(opened) => play(source, download, opened, start, size, requested, cx),
                 Err(error) => {
                     tracing::warn!("playing a video failed: {error:#}");
                     ui.failed.insert(source, format!("{error:#}"));
@@ -382,8 +385,10 @@ fn play(
     opened: Opened,
     start: Duration,
     size: (u32, u32),
+    requested: Instant,
     cx: &mut App,
 ) {
+    tracing::debug!(ms = requested.elapsed().as_millis(), "video opened");
     let ui = cx.default_global::<VideoUi>();
     ui.stop_current();
     let Opened {
@@ -404,6 +409,7 @@ fn play(
         clock: PlaybackClock::paused_at(start),
         paused: false,
         waiting: true,
+        requested,
         queue: FrameQueue::default(),
         image: None,
         painted: false,
@@ -495,6 +501,12 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
         && let Some(image) = to_image(frame)
     {
         let old = current.image.replace(image);
+        if old.is_none() {
+            tracing::debug!(
+                ms = current.requested.elapsed().as_millis(),
+                "first frame of a video"
+            );
+        }
         retired = Some((old, std::mem::replace(&mut current.painted, false)));
         changed = true;
     }

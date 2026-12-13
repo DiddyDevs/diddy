@@ -7,23 +7,41 @@ use std::time::Duration;
 
 use crate::table::SampleTable;
 
-/// The end of what a player reads of an MP4 file of `size` bytes: the
-/// header (`moov`) and the samples (`mdat`), whichever comes last. Boxes
-/// after both (metadata, padding) are left out, so opening the file does not
-/// wait for them to download. Falls back to `size` for anything unusual.
-pub(crate) fn media_end(reader: &mut (impl Read + Seek), size: u64) -> io::Result<u64> {
+/// The end of what a player reads of an MP4 file: the header (`moov`) and
+/// the samples (`mdat`), whichever comes last. Boxes after both (metadata,
+/// padding) are left out, so opening the file does not wait for them to
+/// download. `size` is the length of the file if known: servers may send
+/// a file without saying how long it is. Anything unusual falls back to
+/// the whole file, which a reader that is still downloading gives by
+/// seeking to its end once the download is complete.
+pub(crate) fn media_end(reader: &mut (impl Read + Seek), size: Option<u64>) -> io::Result<u64> {
+    // The length of the whole file, waiting for the end of a download.
+    let whole = |reader: &mut _| match size {
+        Some(size) => Ok(size),
+        None => Seek::seek(reader, SeekFrom::End(0)),
+    };
     let mut pos = 0u64;
     let (mut moov, mut mdat) = (None, None);
-    while pos < size {
+    loop {
+        if size.is_some_and(|size| pos >= size) {
+            return whole(reader);
+        }
         reader.seek(SeekFrom::Start(pos))?;
         let mut header = [0u8; 8];
-        reader.read_exact(&mut header)?;
+        match reader.read_exact(&mut header) {
+            Ok(()) => {}
+            // The end of a file whose length was not known.
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof && size.is_none() => {
+                return Ok(pos);
+            }
+            Err(error) => return Err(error),
+        }
         let short = u64::from(u32::from_be_bytes([
             header[0], header[1], header[2], header[3],
         ]));
         let kind = [header[4], header[5], header[6], header[7]];
         let length = match short {
-            0 => size - pos,
+            0 => whole(reader)?.saturating_sub(pos),
             1 => {
                 let mut long = [0u8; 8];
                 reader.read_exact(&mut long)?;
@@ -31,14 +49,14 @@ pub(crate) fn media_end(reader: &mut (impl Read + Seek), size: u64) -> io::Resul
             }
             length => length,
         };
-        if length < 8 || pos.saturating_add(length) > size {
-            return Ok(size);
+        let end = pos.saturating_add(length);
+        if length < 8 || size.is_some_and(|size| end > size) {
+            return whole(reader);
         }
-        let end = pos + length;
         match &kind {
             b"moov" => moov = Some(end),
             // A fragmented file has more `moof`/`mdat` pairs after the first.
-            b"moof" => return Ok(size),
+            b"moof" => return whole(reader),
             b"mdat" => mdat = Some(mdat.map_or(end, |seen: u64| seen.max(end))),
             _ => {}
         }
@@ -47,7 +65,6 @@ pub(crate) fn media_end(reader: &mut (impl Read + Seek), size: u64) -> io::Resul
         }
         pos = end;
     }
-    Ok(size)
 }
 
 /// Where each sample of a track ends in the file, in decode order, from its
@@ -163,10 +180,14 @@ mod tests {
         bytes
     }
 
+    /// The end, with the length of the file known and without.
     fn end_of(parts: &[Vec<u8>]) -> u64 {
         let file: Vec<u8> = parts.concat();
         let size = file.len() as u64;
-        media_end(&mut Cursor::new(file), size).unwrap()
+        let known = media_end(&mut Cursor::new(file.clone()), Some(size)).unwrap();
+        let unknown = media_end(&mut Cursor::new(file), None).unwrap();
+        assert_eq!(known, unknown);
+        known
     }
 
     #[test]
@@ -200,7 +221,10 @@ mod tests {
         let mut broken = boxed(b"ftyp", 16);
         broken.extend_from_slice(&[0, 0, 1, 0, b'm', b'd', b'a', b't']);
         let size = broken.len() as u64;
-        assert_eq!(media_end(&mut Cursor::new(broken), size).unwrap(), size);
+        assert_eq!(
+            media_end(&mut Cursor::new(broken), Some(size)).unwrap(),
+            size
+        );
     }
 
     #[test]
@@ -214,7 +238,7 @@ mod tests {
         file.extend_from_slice(&boxed(b"free", 4));
         let size = file.len() as u64;
         assert_eq!(
-            media_end(&mut Cursor::new(file), size).unwrap(),
+            media_end(&mut Cursor::new(file), Some(size)).unwrap(),
             24 + 16 + 20
         );
         // Size 0: up to the end of the file.
@@ -222,7 +246,7 @@ mod tests {
         open.extend_from_slice(&boxed(b"moov", 8));
         open.extend_from_slice(&[0, 0, 0, 0, b'm', b'd', b'a', b't', 1, 2, 3]);
         let size = open.len() as u64;
-        assert_eq!(media_end(&mut Cursor::new(open), size).unwrap(), size);
+        assert_eq!(media_end(&mut Cursor::new(open), None).unwrap(), size);
     }
 
     #[test]
