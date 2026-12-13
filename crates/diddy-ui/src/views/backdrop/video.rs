@@ -1,12 +1,11 @@
 //! Window-local background playback. Decoding runs off the UI thread, and
 //! only the backdrop is invalidated when a new frame is due.
 
-use std::io::Read as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use diddy_audio::{TrackHandle, TrackPcm, decode_track};
+use diddy_audio::{TrackHandle, TrackPcm, decode_mp4_audio};
 use diddy_video::{FrameQueue, PlaybackClock, VideoFile, VideoStream};
 use gpui::prelude::*;
 use gpui::{App, Context, RenderImage, Task, Window};
@@ -20,7 +19,7 @@ use crate::video_player::to_image;
 /// 4K source. A background does not need the message player's full rate.
 const MAX_SIZE: (u32, u32) = (854, 480);
 const INTERVAL: Duration = Duration::from_millis(80);
-/// VideoFile holds the file in memory and the audio decoder may copy it.
+/// Keep the same size limit for local backgrounds.
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 
 struct VideoError {
@@ -40,6 +39,7 @@ pub(super) struct Video {
     frame: Option<Arc<RenderImage>>,
     player: Option<Player>,
     _load: Task<()>,
+    audio_load: Option<Task<()>>,
     ticker: Option<Task<()>>,
 }
 
@@ -51,26 +51,23 @@ struct Player {
     sound: Option<TrackHandle>,
 }
 
+fn open_background(path: &str) -> Result<std::fs::File> {
+    let metadata = std::fs::metadata(path)?;
+    ensure!(metadata.is_file(), "Choose a regular file.");
+    ensure!(metadata.len() <= MAX_BYTES, "The video exceeds 128 MiB.");
+    Ok(std::fs::File::open(path)?)
+}
+
 impl Player {
     fn open(path: &str) -> Result<Self> {
-        ensure!(std::fs::metadata(path)?.is_file(), "Choose a regular file.");
-        let file = std::fs::File::open(path)?;
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= MAX_BYTES,
-            "The video exceeds 128 MiB."
-        );
-        let bytes = Arc::new(bytes);
-        let file = VideoFile::open(bytes.clone())?;
+        let file = VideoFile::from_file(open_background(path)?)?;
         ensure!(!file.info().duration.is_zero(), "The video is empty.");
         let stream = VideoStream::start_sampled(file, Duration::ZERO, MAX_SIZE, INTERVAL)?;
-        let pcm = decode_track(&bytes, "mp4").ok();
         Ok(Self {
             stream,
             queue: FrameQueue::default(),
             clock: PlaybackClock::paused_at(Duration::ZERO),
-            pcm,
+            pcm: None,
             sound: None,
         })
     }
@@ -100,7 +97,7 @@ impl Player {
 
     fn advance(&mut self, now: Instant, volume: f32, cx: &App) -> Option<Arc<RenderImage>> {
         let mut position = self.clock.position(now);
-        while self.queue.len() < 4 {
+        while self.queue.len() < 2 {
             let Some(frame) = self.stream.try_frame() else {
                 break;
             };
@@ -163,12 +160,34 @@ impl BackdropView {
                 frame: None,
                 player: None,
                 _load: load,
+                audio_load: None,
                 ticker: None,
             });
         }
         let video = self.video.as_mut()?;
         let player = video.player.as_mut()?;
         let active = window.is_window_active();
+        // Most backgrounds are muted. Only decode PCM on demand and let
+        // it go on mute. A completed task also remembers a silent file.
+        if chosen.volume == 0. {
+            video.audio_load = None;
+            player.pcm = None;
+        } else if active && video.audio_load.is_none() {
+            let path = video.path.clone();
+            video.audio_load = Some(cx.spawn(async move |this, cx| {
+                let pcm = cx
+                    .background_spawn(async move {
+                        open_background(&path).and_then(decode_mp4_audio).ok()
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(player) = this.video.as_mut().and_then(|v| v.player.as_mut()) {
+                        player.pcm = pcm;
+                        cx.notify();
+                    }
+                });
+            }));
+        }
         player.set_playing(active, chosen.volume, cx);
         if !active {
             video.ticker = None;

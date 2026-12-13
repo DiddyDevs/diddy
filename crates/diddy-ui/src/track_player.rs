@@ -15,8 +15,6 @@ use crate::audio::Audio;
 use crate::audio_model::{at_fraction, decode_hint, next_rate};
 use crate::state::AppState;
 
-/// Decoded tracks kept so playing one again does not decode it again.
-const KEPT_TRACKS: usize = 3;
 /// How often the position on screen is refreshed while playing.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -63,8 +61,6 @@ struct TrackUi {
     current: Option<Current>,
     loading: Vec<TrackKey>,
     failed: HashMap<TrackKey, String>,
-    /// Most recently used last.
-    decoded: Vec<(TrackKey, TrackPcm)>,
     /// One speed for all voice messages.
     rate: f32,
     volume: f32,
@@ -80,7 +76,6 @@ impl Default for TrackUi {
             current: None,
             loading: Vec::new(),
             failed: HashMap::new(),
-            decoded: Vec::new(),
             rate: 1.0,
             volume: 1.0,
             muted: false,
@@ -257,19 +252,13 @@ fn apply_volume(ui: &TrackUi) {
     }
 }
 
-/// Starts the track, at `fraction` of its length if given. Downloads and
-/// decodes first if that has not happened yet.
+/// Starts the track, at `fraction` of its length if given. Only the player
+/// owns decoded samples. Replay decodes from the compressed media cache,
+/// so finished tracks cannot pin up to 128 MiB of PCM each.
 fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
     let source = track.key.clone();
     let ui = cx.default_global::<TrackUi>();
     ui.failed.remove(&source);
-    if let Some(index) = ui.decoded.iter().position(|(kept, _)| *kept == source) {
-        let entry = ui.decoded.remove(index);
-        let pcm = entry.1.clone();
-        ui.decoded.push(entry);
-        play(source, pcm, fraction, cx);
-        return;
-    }
     ui.loading.push(source.clone());
     let core = AppState::global(cx).read(cx).core();
     let request = match &source {
@@ -280,7 +269,7 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let decoded = async {
             let bytes = request.await?;
-            cx.background_spawn(async move { decode_track(&bytes, &hint) })
+            cx.background_spawn(async move { decode_track(bytes, &hint) })
                 .await
         }
         .await;
@@ -288,14 +277,7 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
             let ui = cx.default_global::<TrackUi>();
             ui.loading.retain(|loading| *loading != source);
             match decoded {
-                Ok(pcm) => {
-                    ui.decoded.retain(|(kept, _)| *kept != source);
-                    ui.decoded.push((source.clone(), pcm.clone()));
-                    if ui.decoded.len() > KEPT_TRACKS {
-                        ui.decoded.remove(0);
-                    }
-                    play(source, pcm, fraction, cx);
-                }
+                Ok(pcm) => play(source, pcm, fraction, cx),
                 Err(error) => {
                     tracing::warn!("playing audio failed: {error:#}");
                     ui.failed.insert(source, format!("{error:#}"));

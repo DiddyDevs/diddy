@@ -52,7 +52,13 @@ impl DownloadedClip {
         TrackPcm {
             sample_rate: self.pcm.sample_rate,
             channels: self.pcm.channels,
-            samples: self.pcm.samples.iter().map(|s| to_i16(*s)).collect(),
+            samples: self
+                .pcm
+                .samples
+                .iter()
+                .map(|s| to_i16(*s))
+                .collect::<Vec<_>>()
+                .into(),
         }
     }
 }
