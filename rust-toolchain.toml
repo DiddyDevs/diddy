@@ -1,3 +1,6 @@
+# An exact version, not `stable`: CI's Rust caches are keyed by the rustc version, so a moving
+# channel dropped all of them at every Rust release. Dependabot proposes the next version
+# (.github/dependabot.yml); the workflows install this one (.github/actions/rust-toolchain).
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
