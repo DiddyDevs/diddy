@@ -546,6 +546,7 @@ pub fn x_post_id(link: &str) -> Option<String> {
             id
         }
         ["i", "web", "status", id] => id,
+        ["status", id] if matches!(host, "fxtwitter.com" | "fixupx.com") => id,
         _ => return None,
     };
     // `/status/<id>/photo/1` and `/status/<id>/video/1` are fine, nothing else.
@@ -573,8 +574,13 @@ fn trimmed(value: Option<&Value>, limit: usize) -> String {
 /// Pictures and videos must come from X's own hosts, over https.
 fn media_url(value: Option<&Value>, host: &str) -> Option<String> {
     let text = value?.as_str().filter(|v| v.len() <= 4096)?;
+    trusted_media_url(text, host)
+}
+
+fn trusted_media_url(text: &str, host: &str) -> Option<String> {
     let url = Url::parse(text).ok()?;
     (url.scheme() == "https"
+        && url.port().is_none()
         && url.host_str() == Some(host)
         && url.username().is_empty()
         && url.password().is_none())
@@ -767,6 +773,32 @@ async fn fetch_x_post(id: &str) -> Result<Option<XPost>> {
     }
     let body = read_limited(response, MAX_POST_BYTES, |_, _| false).await?;
     Ok(parse_x_post(&String::from_utf8_lossy(&body), id))
+}
+
+/// Only reached on Play. The decoder needs the whole file, so reject
+/// oversized responses rather than handing it a truncated MP4.
+pub(crate) async fn fetch_post_video(url: &str) -> Result<Vec<u8>> {
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let Some(url) = trusted_media_url(url, "video.twimg.com") else {
+        bail!("invalid X video URL");
+    };
+    let response = post_client()?
+        .get(url)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)?;
+    if !response.status().is_success() || !content_type(&response).starts_with("video/") {
+        bail!("no video available");
+    }
+    if response.content_length().is_some_and(|n| n > LIMIT as u64) {
+        bail!("video too large");
+    }
+    let bytes = read_limited(response, LIMIT + 1, |_, _| false).await?;
+    if bytes.len() > LIMIT {
+        bail!("video too large");
+    }
+    Ok(bytes)
 }
 
 /// A picture on the web, for a card. Only public hosts, only pictures.
@@ -1081,6 +1113,8 @@ mod tests {
                 "1234567890123456789",
             ),
             ("http://fxtwitter.com/a_b/status/5/", "5"),
+            ("https://fxtwitter.com/status/20?ref=share", "20"),
+            ("https://fixupx.com/status/21", "21"),
         ] {
             assert_eq!(x_post_id(link).as_deref(), Some(id), "{link}");
         }
@@ -1095,6 +1129,21 @@ mod tests {
             "https://x.com/jack/status/123456789012345678901",
         ] {
             assert_eq!(x_post_id(link), None, "{link}");
+        }
+    }
+
+    #[test]
+    fn only_x_video_hosts_can_supply_post_videos() {
+        let host = "video.twimg.com";
+        let valid = "https://video.twimg.com/a.mp4?tag=1";
+        assert_eq!(trusted_media_url(valid, host).as_deref(), Some(valid));
+        for url in [
+            "http://video.twimg.com/a",
+            "https://video.twimg.com:8443/a",
+            "https://video.twimg.com.example/a",
+            "https://user@video.twimg.com/a",
+        ] {
+            assert_eq!(trusted_media_url(url, host), None);
         }
     }
 

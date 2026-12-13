@@ -277,9 +277,24 @@ fn controls<V: EventEmitter<OpenViewer> + 'static>(
     state: &Shown,
     cx: &mut Context<V>,
 ) -> AnyElement {
+    let open = media.clone();
+    let fullscreen = control_button(format!("video-full-{key}"), Icon::Fullscreen, "Full size")
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.stop_propagation();
+            cx.emit(OpenViewer(open.clone()));
+        }));
+    playback_controls(key, media, state, Some(fullscreen.into_any_element()), cx)
+}
+
+pub(super) fn playback_controls(
+    key: &str,
+    media: &MediaContent,
+    state: &Shown,
+    fullscreen: Option<AnyElement>,
+    cx: &mut App,
+) -> AnyElement {
     let muted = video_player::muted(cx);
     let toggle = media.clone();
-    let open = media.clone();
     h_flex()
         .id(ElementId::Name(SharedString::from(format!(
             "video-controls-{key}"
@@ -342,14 +357,7 @@ fn controls<V: EventEmitter<OpenViewer> + 'static>(
                 video_player::toggle_mute(cx)
             }),
         )
-        .child(
-            control_button(format!("video-full-{key}"), Icon::Fullscreen, "Full size").on_click(
-                cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(OpenViewer(open.clone()));
-                }),
-            ),
-        )
+        .children(fullscreen)
         .into_any_element()
 }
 

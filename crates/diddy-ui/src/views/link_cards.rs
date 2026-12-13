@@ -5,10 +5,10 @@
 //! The previous client's `UrlPreviewCard` and `XPostPreview`; the rules live
 //! in `diddy_core::link_preview` and [`crate::link_card_model`].
 
+use super::video_message;
 use crate::theme::img;
-use diddy_core::{
-    EventItem, LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia, link_preview,
-};
+use crate::video_player;
+use diddy_core::{EventItem, LinkCard, LinkPreview, XPost, XPostContent, XPostMedia, link_preview};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, ElementId, FontWeight, ImageSource, MouseButton, ObjectFit,
@@ -344,7 +344,7 @@ fn post_body(
         .media
         .iter()
         .enumerate()
-        .map(|(ix, media)| post_media(&format!("{key}-{ix}"), media, &link, width, theme, cx))
+        .map(|(ix, media)| post_media(&format!("{key}-{ix}"), media, width, theme, cx))
         .collect();
     v_flex()
         .gap(px(4.))
@@ -357,6 +357,7 @@ fn post_body(
                 .flex_wrap()
                 .items_baseline()
                 .cursor_pointer()
+                .hover(|style| style.underline())
                 .child(
                     div()
                         .text_size(px(14.))
@@ -388,26 +389,12 @@ fn post_body(
 fn post_media(
     key: &str,
     media: &XPostMedia,
-    post_link: &str,
     width: f32,
     theme: &Theme,
     cx: &mut App,
 ) -> AnyElement {
-    let (shown, target, play) = match media {
-        XPostMedia::Photo { url, .. } => {
-            (Some(PreviewImage::Http(url.clone())), url.clone(), false)
-        }
-        // The video itself opens in the browser: Diddy has no inline player yet.
-        XPostMedia::Video { url, poster } => (
-            poster.clone().map(PreviewImage::Http),
-            if url.is_empty() {
-                post_link.to_owned()
-            } else {
-                url.clone()
-            },
-            true,
-        ),
-    };
+    let (shown, target, video) = crate::link_card_model::post_media_sources(media);
+    let state = video.as_ref().map(|m| video_message::shown(m, cx));
     let picture = shown
         .as_ref()
         .and_then(|image| link_cache::picture(image, cx));
@@ -416,6 +403,7 @@ fn post_media(
         // The usual shape of a video until its poster arrives.
         None => (width, (width * 9. / 16.).round()),
     };
+    let picture = picture.filter(|_| !state.as_ref().is_some_and(|s| s.frame.is_some()));
     div()
         .id(ElementId::Name(SharedString::from(format!(
             "post-media-{key}"
@@ -427,7 +415,7 @@ fn post_media(
         .flex_none()
         .rounded(px(8.))
         .overflow_hidden()
-        .bg(if play {
+        .bg(if video.is_some() {
             gpui::black()
         } else {
             theme.list_hover
@@ -441,8 +429,42 @@ fn post_media(
                     .object_fit(ObjectFit::Contain),
             )
         })
-        .when(play, |el| el.child(play_badge()))
         .on_mouse_down(MouseButton::Left, |_, _, _| {})
-        .on_click(move |_, _, cx| cx.open_url(&target))
+        .map(|el| match video.zip(state) {
+            Some((media, state)) if state.error.is_none() => el
+                .when_some(state.frame.clone(), |el, frame| {
+                    el.child(
+                        img(ImageSource::Render(frame))
+                            .absolute()
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                })
+                .when(!state.active || state.paused, |el| {
+                    el.child(video_message::big_play_button(state.loading))
+                })
+                .when(state.active, |el| {
+                    el.child(video_message::playback_controls(
+                        key, &media, &state, None, cx,
+                    ))
+                    .child(video_message::paint_hook(&media))
+                })
+                .on_click(move |_, _, cx| video_player::toggle(&media, cx)),
+            fallback => el
+                .when(fallback.is_some(), |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(gpui::hsla(0., 0., 0., 0.72))
+                            .text_color(gpui::white())
+                            .child("Can’t play video · Open in browser"),
+                    )
+                })
+                .on_click(move |_, _, cx| cx.open_url(&target)),
+        })
         .into_any_element()
 }
