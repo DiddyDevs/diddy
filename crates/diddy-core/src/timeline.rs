@@ -735,7 +735,9 @@ impl NameCache {
             },
             timestamp_ms: u64::from(event.timestamp().0),
             is_own: event.is_own(),
-            send_state: event.send_state().map_or(SendState::Sent, map_send_state),
+            send_state: event
+                .send_state()
+                .map_or(SendState::Sent, |state| map_send_state(state, &content)),
             read_receipts: receipts.into_iter().map(|(_, user)| user).collect(),
             content,
             category: if call_membership.is_some() {
@@ -863,12 +865,18 @@ fn order_receipts(receipts: &mut [(Option<u64>, UserRef)]) {
     receipts.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
 }
 
-fn map_send_state(state: &EventSendState) -> SendState {
+fn map_send_state(state: &EventSendState, content: &EventContent) -> SendState {
     match state {
         EventSendState::NotSentYet { .. } => SendState::Sending,
-        EventSendState::SendingFailed { error, .. } => SendState::Failed {
-            error: error.to_string(),
-        },
+        EventSendState::SendingFailed { error, .. } => {
+            let file = match content {
+                EventContent::Media(media) => Some((media.filename.as_str(), media.size)),
+                _ => None,
+            };
+            SendState::Failed {
+                error: crate::media_message::send_failure_text(&error.to_string(), file),
+            }
+        }
         EventSendState::Sent { .. } => SendState::Sent,
     }
 }
