@@ -142,6 +142,7 @@ impl CallView {
                 share: true,
                 user_id: stream.user_id.clone(),
                 name: "Your screen".into(),
+                dictating: false,
                 avatar_url: None,
                 speaking: false,
                 muted: false,
