@@ -698,17 +698,36 @@ impl CallView {
             .into_any_element()
     }
 
-    /// Who is on the call, as chips above the stage.
-    fn roster(&self, session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
+    /// Who is on the call, as chips above the stage. Clicking one opens that
+    /// person's profile card, as in the previous client.
+    fn roster(
+        &self,
+        session: &CallSessionView,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let mut seen = std::collections::HashSet::new();
         let people = session
             .participants
             .iter()
             .filter(|p| seen.insert(p.user_id.clone()))
-            .map(|p| (p.user_id.clone(), self.person(&p.user_id)))
+            .map(|p| {
+                let person = self.person(&p.user_id);
+                let user = UserRef {
+                    id: p.user_id.clone(),
+                    name: person.name.clone(),
+                    avatar_url: person.avatar_url.clone(),
+                };
+                let open = cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(CallViewEvent::OpenProfile(user.clone()));
+                });
+                (p.user_id.clone(), person, open)
+            })
             .collect::<Vec<_>>();
         let (material, border, label) =
             (theme.material, theme.border, theme.foreground.opacity(0.6));
+        let hover = material.blend(theme.list_hover);
         let shadow1 = shadow(theme, 1);
         h_flex()
             .flex_wrap()
@@ -725,8 +744,9 @@ impl CallView {
                     .text_color(label)
                     .child("In the call"),
             )
-            .children(people.into_iter().map(move |(user_id, person)| {
+            .children(people.into_iter().map(move |(user_id, person, open)| {
                 h_flex()
+                    .id(gpui::SharedString::from(format!("roster-{user_id}")))
                     .h(px(34.))
                     .max_w(px(240.))
                     .min_w_0()
@@ -738,6 +758,9 @@ impl CallView {
                     .border_color(border)
                     .bg(material)
                     .shadow(shadow1.clone())
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(hover))
+                    .on_click(open)
                     .child(
                         Avatar::new(person.name.clone())
                             .seed(user_id)
@@ -843,7 +866,7 @@ impl CallView {
         v_flex()
             .flex_1()
             .min_h_0()
-            .child(self.roster(&session, &theme))
+            .child(self.roster(&session, &theme, cx))
             .child(
                 div()
                     .flex_1()
