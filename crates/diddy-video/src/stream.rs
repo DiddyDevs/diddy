@@ -13,7 +13,7 @@ use crate::present::VideoFrame;
 
 /// Frames decoded ahead: enough to ride out a slow frame, few enough that a
 /// paused 1080p video does not hold much memory.
-const AHEAD: usize = 4;
+const AHEAD: usize = 2;
 
 enum Command {
     /// Wake a decoder with a full queue only when a slot is freed. No

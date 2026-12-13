@@ -78,7 +78,7 @@ impl Global for VideoUi {}
 /// for a long time) the oldest are let go.
 const MAX_STALE: usize = 8;
 /// Frames pulled from the decoder thread ahead of the clock.
-const QUEUED: usize = 3;
+const QUEUED: usize = 2;
 
 impl VideoUi {
     fn active(&self, source: &MediaSourceRef) -> Option<&Current> {
@@ -287,7 +287,7 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
                 let stream = VideoStream::start(file, start, size)?;
                 // A video without sound (or with one Diddy cannot decode)
                 // still plays.
-                let pcm = match decode_track(&bytes, &hint) {
+                let pcm = match decode_track(bytes, &hint) {
                     Ok(pcm) => Some(pcm),
                     Err(error) => {
                         tracing::debug!("a video plays without sound: {error:#}");
@@ -445,6 +445,11 @@ fn ensure_ticker(cx: &mut App) {
                 // A new frame, or now and then the position of a video
                 // whose picture stands still.
                 let running = ui.current.as_ref().is_some_and(|c| !c.paused);
+                // The last frame may never be painted again (end of video,
+                // or the user switched rooms). Release it on this tick.
+                for image in std::mem::take(&mut ui.stale) {
+                    cx.drop_image(image, None);
+                }
                 if changed || (running && now - last_refresh >= POSITION_REFRESH) {
                     last_refresh = now;
                     cx.refresh_windows();

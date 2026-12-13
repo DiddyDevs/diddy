@@ -238,7 +238,6 @@ impl EventEmitter<CallViewEvent> for CallView {}
 
 struct PaintedFrame {
     slot: FrameSlot,
-    generation: u64,
     image: Option<Arc<RenderImage>>,
 }
 
@@ -246,12 +245,22 @@ impl CallView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |this, state, cx| {
-            let session = state.read(cx).calls.session.as_ref();
+            let state = state.read(cx);
+            let session = state.calls.session.as_ref();
             if !session.is_some_and(|s| s.screen_sharing) {
                 this.preview_hidden = false;
             }
             if session.is_none() {
                 this.volumes.clear();
+            }
+            // The workspace keeps this entity even while another room is
+            // open. In that case render() never gets to retire old images.
+            if !session.is_some_and(|s| Some(&s.room_id) == state.selected_room.as_ref()) {
+                for (_, painted) in this.images.drain() {
+                    if let Some(image) = painted.image {
+                        cx.drop_image(image, None);
+                    }
+                }
             }
             cx.notify();
         })
@@ -317,21 +326,17 @@ impl CallView {
             .entry((member_id.to_owned(), source))
             .or_insert_with(|| PaintedFrame {
                 slot: slot.clone(),
-                generation: 0,
                 image: None,
             });
         if !entry.slot.same_as(slot) {
             entry.slot = slot.clone();
-            entry.generation = 0;
             if let Some(old) = entry.image.take() {
                 let _ = window.drop_image(old);
             }
         }
-        if let Some((generation, frame)) = entry.slot.newer_than(entry.generation) {
-            entry.generation = generation;
+        if let Some(frame) = entry.slot.take_latest() {
             // `video` hands over BGRA, which is what GPUI paints.
-            if let Some(buffer) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra.clone())
-            {
+            if let Some(buffer) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
                 let image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
                 if let Some(old) = entry.image.replace(image) {
                     let _ = window.drop_image(old);

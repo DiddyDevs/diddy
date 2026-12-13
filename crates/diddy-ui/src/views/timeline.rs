@@ -938,6 +938,7 @@ impl TimelineView {
         }
         let core = self.state.read(cx).core().clone();
         if let Some(old) = self.room_id.take() {
+            crate::media_budget::leave_room(cx);
             detach_logged(cx, core.close_room(old), "closing the room");
         }
         self.items.clear();

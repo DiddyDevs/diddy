@@ -3,7 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
-use std::io::Cursor;
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,9 +36,12 @@ impl AsRef<[u8]> for Bytes {
     }
 }
 
+trait VideoSource: Read + Seek + Send {}
+impl<T: Read + Seek + Send> VideoSource for T {}
+
 /// An opened video: its H.264 track, ready to decode.
 pub struct VideoFile {
-    reader: Mp4Reader<Cursor<Bytes>>,
+    reader: Mp4Reader<Box<dyn VideoSource>>,
     track_id: u32,
     table: SampleTable,
     length_size: usize,
@@ -54,16 +57,25 @@ impl VideoFile {
     /// Reads the file's header and sample tables. Fails with a short reason
     /// for files Diddy cannot play itself (another codec or container).
     pub fn open(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        let size = bytes.len() as u64;
+        Self::open_source(Box::new(Cursor::new(Bytes(bytes))), size)
+    }
+
+    /// Keep a local video on disk, reading samples as playback needs them.
+    pub fn from_file(file: std::fs::File) -> Result<Self> {
+        let size = file.metadata()?.len();
+        Self::open_source(Box::new(BufReader::new(file)), size)
+    }
+
+    fn open_source(source: Box<dyn VideoSource>, size: u64) -> Result<Self> {
         // The MP4 reader parses whatever a sender put in the file; a panic in
         // it must not take the app down.
-        catch_unwind(AssertUnwindSafe(|| Self::read(bytes)))
+        catch_unwind(AssertUnwindSafe(|| Self::read(source, size)))
             .map_err(|_| anyhow!("this video file is damaged"))?
     }
 
-    fn read(bytes: Arc<Vec<u8>>) -> Result<Self> {
-        let size = bytes.len() as u64;
-        let reader = Mp4Reader::read_header(Cursor::new(Bytes(bytes)), size)
-            .map_err(|_| anyhow!(UNSUPPORTED))?;
+    fn read(source: Box<dyn VideoSource>, size: u64) -> Result<Self> {
+        let reader = Mp4Reader::read_header(source, size).map_err(|_| anyhow!(UNSUPPORTED))?;
         let mut videos = reader
             .tracks()
             .values()
@@ -488,6 +500,17 @@ pub(crate) mod tests {
             times.push(frame.pts.as_millis());
         }
         assert_eq!(times, vec![0, 100, 200, 300, 400]);
+    }
+
+    #[test]
+    fn local_video_reads_from_disk_and_can_loop() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/fixtures/clip.mp4");
+        let file = VideoFile::from_file(std::fs::File::open(path).unwrap()).unwrap();
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (64, 48)).unwrap();
+        let first = decoder.next_frame().unwrap().unwrap();
+        while decoder.next_frame().unwrap().is_some() {}
+        decoder.seek(Duration::ZERO).unwrap();
+        assert_eq!(decoder.next_frame().unwrap(), Some(first));
     }
 
     #[test]

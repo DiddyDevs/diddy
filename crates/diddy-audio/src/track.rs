@@ -33,7 +33,7 @@ const OPUS_RATE: u32 = 48_000;
 pub struct TrackPcm {
     pub sample_rate: u32,
     pub channels: u16,
-    pub samples: Arc<[i16]>,
+    pub samples: Arc<Vec<i16>>,
 }
 
 impl TrackPcm {
@@ -55,15 +55,20 @@ pub(crate) fn to_i16(sample: f32) -> i16 {
 /// Decodes a whole file. `extension` (`ogg`, `m4a`, `mp3`, …) only helps to
 /// find the format; the content decides. Ogg Opus, the format of voice
 /// messages, is tried first, then everything symphonia reads.
-pub fn decode_track(bytes: &[u8], extension: &str) -> Result<TrackPcm> {
+pub fn decode_track(bytes: Arc<Vec<u8>>, extension: &str) -> Result<TrackPcm> {
     if bytes.starts_with(b"OggS") {
-        match decode_opus(bytes) {
+        match decode_opus(&bytes) {
             Ok(track) => return Ok(track),
             // An Ogg file of another codec (Vorbis, FLAC) goes on below.
             Err(error) => tracing::debug!(%error, "not an Ogg Opus file"),
         }
     }
-    decode_symphonia(bytes, extension)
+    decode_symphonia(Box::new(Cursor::new(SharedBytes(bytes))), extension)
+}
+
+/// Read the sound of a local background video without buffering the file.
+pub fn decode_mp4_audio(file: std::fs::File) -> Result<TrackPcm> {
+    decode_symphonia(Box::new(file), "mp4")
 }
 
 fn decode_opus(bytes: &[u8]) -> Result<TrackPcm> {
@@ -95,8 +100,21 @@ fn decode_opus(bytes: &[u8]) -> Result<TrackPcm> {
     })
 }
 
-fn decode_symphonia(bytes: &[u8], extension: &str) -> Result<TrackPcm> {
-    let input = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
+// Symphonia needs an owned, seekable source. Read the same buffer as the
+// video decoder instead of copying the entire file just to get its audio.
+struct SharedBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+fn decode_symphonia(
+    source: Box<dyn symphonia::core::io::MediaSource>,
+    extension: &str,
+) -> Result<TrackPcm> {
+    let input = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if !extension.is_empty() {
         hint.with_extension(extension);
@@ -373,7 +391,7 @@ mod tests {
             .collect();
         stream.push(&tone).expect("encodes");
         let file = stream.finish().expect("file");
-        let track = decode_track(&file, "ogg").expect("decodes");
+        let track = decode_track(Arc::new(file), "ogg").expect("decodes");
         assert_eq!((track.sample_rate, track.channels), (48_000, 1));
         assert_eq!(track.samples.len(), 48_000 * 2);
         assert!(track.samples.iter().any(|s| s.abs() > 1000));
@@ -384,8 +402,14 @@ mod tests {
     fn the_sound_of_a_video_decodes() {
         // H.264 and AAC; the picture track comes first and is skipped.
         let video = include_bytes!("../../diddy-video/src/fixtures/clip.mp4");
-        let track = decode_track(video, "mp4").expect("decodes");
+        let track = decode_track(Arc::new(video.to_vec()), "mp4").expect("decodes");
         assert_eq!((track.sample_rate, track.channels), (16_000, 1));
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../diddy-video/src/fixtures/clip.mp4"
+        );
+        let local = decode_mp4_audio(std::fs::File::open(path).unwrap()).unwrap();
+        assert_eq!(local.samples, track.samples);
         let length = track.duration();
         assert!(
             length >= Duration::from_millis(450) && length <= Duration::from_millis(600),
@@ -394,9 +418,18 @@ mod tests {
     }
 
     #[test]
+    fn audio_reader_and_pcm_clones_share_their_buffers() {
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let reader = SharedBytes(bytes.clone());
+        assert_eq!(reader.as_ref().as_ptr(), bytes.as_ptr());
+        let track = pcm(100, 2);
+        assert!(Arc::ptr_eq(&track.samples, &track.clone().samples));
+    }
+
+    #[test]
     fn garbage_is_not_audio() {
-        assert!(decode_track(b"definitely not audio", "mp3").is_err());
-        assert!(decode_track(b"OggS garbage", "ogg").is_err());
+        assert!(decode_track(Arc::new(b"definitely not audio".to_vec()), "mp3").is_err());
+        assert!(decode_track(Arc::new(b"OggS garbage".to_vec()), "ogg").is_err());
     }
 
     #[test]

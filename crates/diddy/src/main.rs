@@ -17,6 +17,7 @@ actions!(diddy, [Quit]);
 fn main() -> Result<()> {
     // The "Started in" time of the corner indicator counts from here.
     diddy_ui::startup_stats::record_process_start();
+    memory::configure_allocator();
     logging::init();
     memory::start_trimming();
 

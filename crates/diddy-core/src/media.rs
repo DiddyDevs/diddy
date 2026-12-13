@@ -14,7 +14,10 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-const CACHE_LIMIT: usize = 64 * 1024 * 1024;
+// The SDK already caches downloads on disk. Keep small, frequently reused
+// files in RAM and let a large attachment go with its last reader.
+const CACHE_LIMIT: usize = 4 * 1024 * 1024;
+const CACHE_ENTRIES: usize = 512;
 static CACHE: OnceLock<Mutex<Lru>> = OnceLock::new();
 #[derive(Default)]
 struct Lru {
@@ -32,19 +35,19 @@ impl Lru {
     fn insert(&mut self, key: String, value: Arc<Vec<u8>>) {
         if let Some(i) = self.entries.iter().position(|(k, _)| k == &key) {
             let (_, old) = self.entries.remove(i).expect("index exists");
-            self.bytes -= old.len();
+            self.bytes -= old.capacity();
         }
-        if value.len() > CACHE_LIMIT {
+        if value.capacity() > CACHE_LIMIT {
             return;
         }
-        while self.bytes + value.len() > CACHE_LIMIT {
+        while self.entries.len() >= CACHE_ENTRIES || self.bytes + value.capacity() > CACHE_LIMIT {
             if let Some((_, old)) = self.entries.pop_front() {
-                self.bytes -= old.len();
+                self.bytes -= old.capacity();
             } else {
                 break;
             }
         }
-        self.bytes += value.len();
+        self.bytes += value.capacity();
         self.entries.push_back((key, value));
     }
 }
@@ -187,6 +190,21 @@ mod tests {
         assert!(lru.get("b").is_none());
         assert!(lru.bytes <= CACHE_LIMIT);
     }
+    #[test]
+    fn large_buffers_and_tiny_files_cannot_fill_the_cache_unboundedly() {
+        let mut lru = Lru::default();
+        lru.insert(
+            "large".into(),
+            Arc::new(Vec::with_capacity(CACHE_LIMIT + 1)),
+        );
+        assert!(lru.get("large").is_none());
+        for i in 0..=CACHE_ENTRIES {
+            lru.insert(i.to_string(), Arc::new(Vec::new()));
+        }
+        assert_eq!(lru.entries.len(), CACHE_ENTRIES);
+        assert!(lru.get("0").is_none());
+    }
+
     #[test]
     fn mxc_validation_rejects_non_mxc() {
         assert!(validate_mxc("https://example.org/a").is_err());

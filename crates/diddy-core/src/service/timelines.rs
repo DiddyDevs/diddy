@@ -165,23 +165,24 @@ impl Timelines {
         stored
     }
 
-    /// Replaces the forwarding tasks of a room, aborting the old ones. Aborts
-    /// the new ones if the room was evicted in the meantime.
-    fn set_tasks(&self, room_id: &RoomId, tasks: Vec<JoinHandle<()>>) {
+    /// Recheck ownership and spawn under the same lock as close_view.
+    /// A late open must not resurrect tasks and make a room unevictable.
+    fn start_tasks(&self, room_id: &RoomId, seq: u64, start: impl FnOnce() -> Vec<JoinHandle<()>>) {
         let mut cache = self.lock();
-        match cache.entries.get_mut(room_id) {
-            Some(entry) => {
-                entry.close();
-                entry.tasks = tasks;
-            }
-            None => tasks.iter().for_each(JoinHandle::abort),
+        if cache.latest_view.get(room_id) == Some(&seq)
+            && let Some(entry) = cache.entries.get_mut(room_id)
+        {
+            entry.close();
+            entry.tasks = start();
         }
     }
 
     /// Stops forwarding the room and drops a timeline opened at an event; the
     /// live timeline stays cached.
     fn close_view(&self, room_id: &RoomId) {
-        if let Some(entry) = self.lock().entries.get_mut(room_id) {
+        let mut cache = self.lock();
+        cache.latest_view.remove(room_id);
+        if let Some(entry) = cache.entries.get_mut(room_id) {
             entry.close();
             entry.focused = None;
         }
@@ -240,6 +241,7 @@ impl Timelines {
             entry.close();
         }
         cache.entries.clear();
+        cache.latest_view.clear();
     }
 }
 
@@ -280,10 +282,22 @@ impl Core {
     /// Stops the streams of [`Core::open_room`]. The timeline stays cached.
     pub fn close_room(&self, room_id: String) -> CoreFuture<()> {
         let core = self.clone();
+        // Order close with begin_view at the call site. The async work
+        // below may run after the user has already reopened this room.
+        let parsed = RoomId::parse(&room_id);
+        if let Ok(id) = &parsed {
+            self.inner.timelines.close_view(id);
+        }
         self.run(async move {
-            let room_id = RoomId::parse(&room_id)?;
-            core.inner.timelines.close_view(&room_id);
-            if let Some(active) = core.inner.active.lock().await.as_ref() {
+            let room_id = parsed?;
+            if let Some(active) = core.inner.active.lock().await.as_ref()
+                && !core
+                    .inner
+                    .timelines
+                    .lock()
+                    .latest_view
+                    .contains_key(&room_id)
+            {
                 active
                     .sync
                     .room_list_service()
@@ -523,7 +537,9 @@ impl Core {
             debug!(%room_id, "a newer request to show the room came first");
             return Ok(());
         }
-        if let Some(active) = self.inner.active.lock().await.as_ref() {
+        if let Some(active) = self.inner.active.lock().await.as_ref()
+            && self.inner.timelines.is_latest_view(&room_id, seq)
+        {
             // Makes sliding sync deliver this room's events even if it is far
             // down the room list.
             active
@@ -532,20 +548,18 @@ impl Core {
                 .set_room_subscriptions(&[&room_id])
                 .await;
         }
-        if !self.inner.timelines.is_latest_view(&room_id, seq) {
-            return Ok(());
-        }
         let shown = focused.unwrap_or_else(|| timeline.clone());
-        let tasks = vec![
-            self.watch_threads(room.clone(), timeline),
-            self.spawn(
-                self.clone()
-                    .forward_timeline(room_id.clone(), shown, room.clone()),
-            ),
-            self.spawn(self.clone().forward_senders(room.clone())),
-            self.spawn(self.clone().forward_typing(room_id.clone(), room)),
-        ];
-        self.inner.timelines.set_tasks(&room_id, tasks);
+        self.inner.timelines.start_tasks(&room_id, seq, || {
+            vec![
+                self.watch_threads(room.clone(), timeline),
+                self.spawn(
+                    self.clone()
+                        .forward_timeline(room_id.clone(), shown, room.clone()),
+                ),
+                self.spawn(self.clone().forward_senders(room.clone())),
+                self.spawn(self.clone().forward_typing(room_id.clone(), room)),
+            ]
+        });
         Ok(())
     }
 
@@ -686,6 +700,21 @@ mod tests {
                 (!public).then_some(&target)
             );
         }
+    }
+
+    #[test]
+    fn closing_a_room_invalidates_an_open_still_waiting_for_sync() {
+        let cache = Timelines::default();
+        let room = RoomId::parse("!slow:example.org").unwrap();
+        let first = cache.begin_view(&room);
+        cache.close_view(&room);
+        assert!(!cache.is_latest_view(&room, first));
+        assert!(cache.lock().latest_view.is_empty());
+        let reopened = cache.begin_view(&room);
+        assert!(!cache.is_latest_view(&room, first));
+        assert!(cache.is_latest_view(&room, reopened));
+        cache.clear();
+        assert!(!cache.is_latest_view(&room, reopened));
     }
 
     #[test]

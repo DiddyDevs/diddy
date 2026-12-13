@@ -113,7 +113,7 @@ pub fn image(
     // GPUI keeps the decoded pixels until told otherwise.
     for (_, entry) in evicted {
         if let Entry::Ready(image) = entry {
-            image.remove_asset(cx);
+            image.release_asset(cx);
         }
     }
 
@@ -133,6 +133,9 @@ pub fn image(
             }
         };
         cx.update(|cx| {
+            if let Entry::Ready(image) = &entry {
+                image.claim_asset(cx);
+            }
             let ui = cx.default_global::<MediaUi>();
             let redraw = ui.images_waiting.arrived(&key);
             ui.images.insert(key, entry);
