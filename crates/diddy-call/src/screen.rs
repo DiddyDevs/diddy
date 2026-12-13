@@ -24,7 +24,7 @@ use livekit::webrtc::native::yuv_helper;
 use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, VideoFrame, VideoRotation};
 use tracing::{info, warn};
 
-use crate::view::ShareSource;
+use crate::view::{FrameSlot, ShareSource};
 
 /// Frames per second of a screen share: text stays readable and the encoder
 /// load stays low.
@@ -116,6 +116,7 @@ fn to_i420(data: &[u8], width: u32, height: u32, stride: u32) -> Option<VideoFra
 
 /// A running capture. Dropping it stops the thread.
 pub struct ScreenCapture {
+    pub preview: FrameSlot,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     /// Fires when capturing failed for good: the portal's picker was
@@ -134,12 +135,15 @@ impl ScreenCapture {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let (failed_tx, failed) = tokio::sync::oneshot::channel();
+        let preview = FrameSlot::new();
+        let slot = preview.clone();
         let thread_stop = stop.clone();
         let thread = std::thread::Builder::new()
             .name("diddy-screen-capture".into())
-            .spawn(move || capture_loop(track, source, thread_stop, ready_tx, failed_tx))
+            .spawn(move || capture_loop(track, source, slot, thread_stop, ready_tx, failed_tx))
             .context("could not start the capture thread")?;
         let capture = Self {
+            preview,
             stop,
             thread: Some(thread),
             failed,
@@ -175,6 +179,7 @@ impl Drop for ScreenCapture {
 fn capture_loop(
     track: Arc<dyn LocalTrackHandle>,
     requested: Option<ShareSource>,
+    preview: FrameSlot,
     stop: Arc<AtomicBool>,
     ready: tokio::sync::oneshot::Sender<Result<(), String>>,
     failed_tx: tokio::sync::oneshot::Sender<()>,
@@ -209,6 +214,16 @@ fn capture_loop(
                 if let Err(err) = track.capture_video(video) {
                     // The track is gone (we left); the loop ends with `stop`.
                     tracing::debug!("screen frame rejected: {err}");
+                } else if preview.requested()
+                    && let Some(image) = crate::video::bgra_subsample(
+                        frame.data(),
+                        width,
+                        height,
+                        frame.stride(),
+                        640,
+                    )
+                {
+                    preview.publish(image);
                 }
             }
         }
