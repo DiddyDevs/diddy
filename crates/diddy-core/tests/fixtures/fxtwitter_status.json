@@ -1,0 +1,61 @@
+{
+ "code": 200,
+ "message": "OK",
+ "tweet": {
+  "url": "https://x.com/clavicular/status/2132533241047310417",
+  "id": "2132533241047310417",
+  "text": "Got an unexpected message after yesterday's podcast and my recent Satoshi posts. It was from a family member of one half of Satoshi (the one who contributed to pre-release code)\n\nThey asked me not to name Satoshi, and they elaborated on privacy reasons. Their family has been subject to harassment in the past and they fear this would tenfold if I confirm Satoshi's identity.\n\nTherefore I am deciding that I will not be confirming Satoshi's identity.\n\nIn hindsight, it makes sense to let Satoshi rest. It is a new time, we have new thought leaders, and we can carry Satoshi's mantle forward by borrowing from his ideas rather than bothering the man (or men) himself and his family. It's what he would, evidently, want.\n\nMaybe one day the evidence will be declassified, but not today.\nLong live Satoshi Nakamoto.",
+  "raw_text": {
+   "text": "Got an unexpected message after yesterday's podcast and my recent Satoshi posts. It was from a family member of one half of Satoshi (the one who contributed to pre-release code)\n\nThey asked me not to name Satoshi, and they elaborated on privacy reasons. Their family has been subject to harassment in the past and they fear this would tenfold if I confirm Satoshi's identity.\n\nTherefore I am deciding that I will not be confirming Satoshi's identity.\n\nIn hindsight, it makes sense to let Satoshi rest. It is a new time, we have new thought leaders, and we can carry Satoshi's mantle forward by borrowing from his ideas rather than bothering the man (or men) himself and his family. It's what he would, evidently, want.\n\nMaybe one day the evidence will be declassified, but not today.\nLong live Satoshi Nakamoto.",
+   "display_text_range": [
+    0,
+    811
+   ],
+   "facets": []
+  },
+  "author": {
+   "screen_name": "clavicular",
+   "url": "https://x.com/clavicular",
+   "id": "1917648334254170112",
+   "followers": 253256,
+   "following": 157,
+   "likes": 7461,
+   "media_count": 189,
+   "name": "Clavicular",
+   "description": "Philosopher",
+   "raw_description": {
+    "text": "Philosopher",
+    "facets": []
+   },
+   "location": "",
+   "banner_url": "https://pbs.twimg.com/profile_banners/1917648334254170112/1796940502",
+   "avatar_url": "https://pbs.twimg.com/profile_images/2123463159197425664/bq82pfOP_200x200.jpg",
+   "joined": "Wed Apr 30 18:32:56 +0000 2025",
+   "protected": false,
+   "website": null,
+   "verification": {
+    "verified": true,
+    "verified_at": null,
+    "type": "individual"
+   },
+   "avatar_color": null
+  },
+  "replies": 1307,
+  "retweets": 106,
+  "likes": 3236,
+  "bookmarks": 345,
+  "quotes": 227,
+  "created_at": "Mon Dec 14 17:48:39 +0000 2026",
+  "created_timestamp": 1797270519,
+  "views": 399953,
+  "is_note_tweet": true,
+  "community_note": null,
+  "lang": "en",
+  "replying_to": null,
+  "replying_to_status": null,
+  "twitter_card": "tweet",
+  "color": null,
+  "provider": "twitter",
+  "reposted_by": null
+ }
+}

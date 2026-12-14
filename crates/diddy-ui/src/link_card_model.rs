@@ -1,9 +1,10 @@
 //! Rules for link cards under messages: which links get one, how big the
 //! picture is, how the accent colour is read.
 
+use crate::membership_model::compact_count;
 use diddy_core::link_preview::extract_urls;
 use diddy_core::{
-    EventContent, MediaContent, MediaKind, MediaSourceRef, PreviewImage, XPostMedia,
+    EventContent, MediaContent, MediaKind, MediaSourceRef, PreviewImage, XPostContent, XPostMedia,
     strip_reply_fallback,
 };
 
@@ -59,6 +60,35 @@ pub fn post_media_sources(
     }
 }
 
+/// "3:48 PM · Dec 14, 2026" for a post's Unix time, in the zone `tz`.
+pub fn post_date_label<Tz: chrono::TimeZone>(tz: &Tz, seconds: i64) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let time = tz.timestamp_opt(seconds, 0).single()?;
+    Some(time.format("%-I:%M %p · %b %-d, %Y").to_string())
+}
+
+/// The counts under a post ("1.3K replies", "1 repost"), in the order of X's
+/// own action bar; counts the API did not send are left out.
+pub fn post_stats(post: &XPostContent) -> Vec<String> {
+    let line = |count: Option<u64>, one: &str, many: &str| {
+        count.map(|n| {
+            let noun = if n == 1 { one } else { many };
+            format!("{} {noun}", compact_count(n))
+        })
+    };
+    [
+        line(post.replies, "reply", "replies"),
+        line(post.reposts, "repost", "reposts"),
+        line(post.likes, "like", "likes"),
+        line(post.views, "view", "views"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// Size of a picture that fills `width` px of a card: as wide as the card
 /// allows, as tall as its shape needs, but not taller than `max_height`.
 pub fn picture_box(natural: (u32, u32), width: f32, max_height: f32) -> (f32, f32) {
@@ -89,6 +119,56 @@ pub fn parse_hex_color(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn post_with(
+        replies: Option<u64>,
+        reposts: Option<u64>,
+        likes: Option<u64>,
+        views: Option<u64>,
+    ) -> XPostContent {
+        XPostContent {
+            id: "1".into(),
+            author: "A".into(),
+            handle: "a".into(),
+            text: "t".into(),
+            media: Vec::new(),
+            avatar: None,
+            verified: false,
+            created: None,
+            replies,
+            reposts,
+            likes,
+            views,
+        }
+    }
+
+    #[test]
+    fn post_counts_are_compact_and_skip_missing_ones() {
+        let post = post_with(Some(1307), Some(1), None, Some(399_953));
+        assert_eq!(
+            post_stats(&post),
+            ["1.3K replies", "1 repost", "400K views"]
+        );
+        assert!(post_stats(&post_with(None, None, None, None)).is_empty());
+        assert_eq!(
+            post_stats(&post_with(Some(0), None, None, None)),
+            ["0 replies"]
+        );
+    }
+
+    #[test]
+    fn post_time_is_written_like_on_x() {
+        assert_eq!(
+            post_date_label(&chrono::Utc, 1_797_270_519).as_deref(),
+            Some("5:48 PM · Dec 14, 2026")
+        );
+        let plus_two = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        assert_eq!(
+            post_date_label(&plus_two, 1_797_270_519).as_deref(),
+            Some("7:48 PM · Dec 14, 2026")
+        );
+        assert_eq!(post_date_label(&chrono::Utc, i64::MAX), None);
+    }
 
     fn text(body: &str) -> EventContent {
         EventContent::Message {
