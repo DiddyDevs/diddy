@@ -121,7 +121,7 @@ fn render_card(
             .into_any_element(),
         CardState::Ready(card) => match &*card {
             LinkCard::Page(preview) => page_card(id, key, url, preview, width, theme, cx),
-            LinkCard::XPost(post) => post_card(id, key, &**post, width, theme, cx),
+            LinkCard::XPost(post) => post_card(id, key, post, width, theme, cx),
         },
     }
 }
