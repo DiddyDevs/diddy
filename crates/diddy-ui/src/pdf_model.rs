@@ -61,9 +61,35 @@ pub fn zoom_label(zoom: f32) -> String {
     format!("{}%", (zoom * 100.).round())
 }
 
-/// "Page 3 of 12" (`page` counts from 0).
+/// The page counter, "3/12" as in the previous client (`page` counts from
+/// 0). A click on it opens "Jump To Page".
 pub fn page_label(page: usize, count: usize) -> String {
-    format!("Page {} of {}", page + 1, count.max(1))
+    format!("{}/{}", page + 1, count.max(1))
+}
+
+/// The page "Jump To Page" goes to for what was typed (counting from 1),
+/// kept inside the document like the previous client: below 1 is the first
+/// page, beyond the end the last. Read like JavaScript's `parseInt`: leading
+/// spaces, a sign and the digits up to the first other character ("7.5" is
+/// page 7). `None` when no number was typed. The result counts from 0.
+pub fn jump_target(input: &str, count: usize) -> Option<usize> {
+    let input = input.trim_start();
+    let (negative, rest) = match input.as_bytes().first() {
+        Some(b'-') => (true, &input[1..]),
+        Some(b'+') => (false, &input[1..]),
+        _ => (false, input),
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let last = count.saturating_sub(1);
+    if negative {
+        return Some(0);
+    }
+    // Too many digits for a `usize` is still beyond the end.
+    let number = rest[..digits].parse::<usize>().unwrap_or(usize::MAX);
+    Some(number.saturating_sub(1).min(last))
 }
 
 /// The page `delta` pages from `page`, kept inside the document.
@@ -160,9 +186,35 @@ mod tests {
     fn the_labels_count_from_one() {
         assert_eq!(zoom_label(1.25), "125%");
         assert_eq!(zoom_label(0.5), "50%");
-        assert_eq!(page_label(0, 12), "Page 1 of 12");
-        assert_eq!(page_label(11, 12), "Page 12 of 12");
-        assert_eq!(page_label(0, 0), "Page 1 of 1");
+        assert_eq!(page_label(0, 12), "1/12");
+        assert_eq!(page_label(11, 12), "12/12");
+        assert_eq!(page_label(0, 0), "1/1");
+    }
+
+    #[test]
+    fn jumping_is_kept_inside_the_document() {
+        assert_eq!(jump_target("3", 12), Some(2));
+        assert_eq!(jump_target("1", 12), Some(0));
+        assert_eq!(jump_target("12", 12), Some(11));
+        // Out of range is clamped like the previous client.
+        assert_eq!(jump_target("0", 12), Some(0));
+        assert_eq!(jump_target("-4", 12), Some(0));
+        assert_eq!(jump_target("40", 12), Some(11));
+        assert_eq!(jump_target("99999999999999999999999", 12), Some(11));
+        assert_eq!(jump_target("5", 0), Some(0));
+    }
+
+    #[test]
+    fn jumping_reads_the_number_like_parse_int() {
+        assert_eq!(jump_target("  7", 12), Some(6));
+        assert_eq!(jump_target("+7", 12), Some(6));
+        assert_eq!(jump_target("7.5", 12), Some(6));
+        assert_eq!(jump_target("7 pages", 12), Some(6));
+        assert_eq!(jump_target("", 12), None);
+        assert_eq!(jump_target("   ", 12), None);
+        assert_eq!(jump_target("seven", 12), None);
+        assert_eq!(jump_target("-", 12), None);
+        assert_eq!(jump_target("x7", 12), None);
     }
 
     #[test]

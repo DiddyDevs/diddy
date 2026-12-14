@@ -1,5 +1,6 @@
 //! PDF overlay of "Open File" (#271): one page at a time on a panel over the
-//! whole window, with zoom, previous and next page, and "Download". The page
+//! whole window, with zoom, previous and next page, "Jump To Page" behind the
+//! page counter (#600), and "Download". The page
 //! is rendered by `pdf_render` on a background thread at the size the zoom and
 //! the display ask for; the rules are in `pdf_model`. Closes on Escape or a
 //! click next to the panel.
@@ -9,21 +10,22 @@ use std::sync::Arc;
 use diddy_core::{FetchFormat, MediaContent};
 use gpui::prelude::*;
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, FontWeight, ImageSource, KeyDownEvent,
-    MouseButton, Point, RenderImage, ScrollHandle, SharedString, Window, div, hsla, px,
+    Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, ImageSource, KeyDownEvent,
+    MouseButton, Point, RenderImage, ScrollHandle, SharedString, Subscription, Window, div, hsla,
+    px, relative,
 };
 use image::{Frame, RgbaImage};
 
-use crate::components::{Button, Spinner, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Button, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, SaveState};
 use crate::pdf_model::{
-    MAX_PDF_BYTES, ZOOM_DEFAULT, drawn_size, page_label, page_scale, pdf_too_big, step_page,
-    zoom_in, zoom_label, zoom_out,
+    MAX_PDF_BYTES, ZOOM_DEFAULT, drawn_size, jump_target, page_label, page_scale, pdf_too_big,
+    step_page, zoom_in, zoom_label, zoom_out,
 };
 use crate::pdf_render::{self, PdfInfo};
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, img};
+use crate::theme::{ActiveTheme as _, img, radius};
 
 pub enum PdfViewerEvent {
     Closed,
@@ -67,6 +69,8 @@ pub struct PdfViewer {
     requested: Option<PageKey>,
     /// The error of rendering a page.
     page_error: Option<SharedString>,
+    /// The page number field of "Jump To Page", while it is open.
+    jump: Option<(Entity<TextInput>, Subscription)>,
 }
 
 impl EventEmitter<PdfViewerEvent> for PdfViewer {}
@@ -96,6 +100,7 @@ impl PdfViewer {
             shown: None,
             requested: None,
             page_error: None,
+            jump: None,
         };
         if matches!(this.load, Load::Loading) {
             this.fetch(cx);
@@ -166,7 +171,60 @@ impl PdfViewer {
         }
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Opens "Jump To Page" with the current page in the field, selected so
+    /// typing replaces it.
+    fn open_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.jump.is_some() {
+            return;
+        }
+        let current = (self.page + 1).to_string();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx).default_value(current.clone());
+            input.select_range(0..current.len(), window, cx);
+            input
+        });
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.submit_jump(window, cx);
+                }
+            });
+        input.focus_handle(cx).focus(window, cx);
+        self.jump = Some((input, subscription));
+        cx.notify();
+    }
+
+    fn close_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.jump.take().is_some() {
+            // Back to the arrow keys of the viewer.
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// "Jump To Page": goes to the typed page, kept inside the document. A
+    /// field without a number stays open.
+    fn submit_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((input, _)) = &self.jump else {
+            return;
+        };
+        let Some(page) = jump_target(input.read(cx).value(), self.page_count()) else {
+            return;
+        };
+        self.set_page(page, cx);
+        self.close_jump(window, cx);
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // While the page number field is open, keys edit it; Escape closes
+        // only the field.
+        if self.jump.is_some() {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                self.close_jump(window, cx);
+            }
+            return;
+        }
         match event.keystroke.key.as_str() {
             "escape" => self.close(cx),
             "left" | "pageup" => self.go_to(-1, cx),
@@ -274,6 +332,7 @@ impl Render for PdfViewer {
         let media = self.media.clone();
         let ready = matches!(self.load, Load::Ready { .. });
         let count = self.page_count();
+        let jump = self.jump.as_ref().map(|(input, _)| input.clone());
 
         let body = match &self.load {
             Load::Loading => h_flex()
@@ -449,6 +508,7 @@ impl Render for PdfViewer {
                     .child(body)
                     .children(ready.then(|| {
                         h_flex()
+                            .relative()
                             .h(px(48.))
                             .flex_none()
                             .px(px(8.))
@@ -464,12 +524,13 @@ impl Render for PdfViewer {
                                     .on_click(cx.listener(|this, _, _, cx| this.go_to(-1, cx))),
                             )
                             .child(
-                                div()
-                                    .min_w(px(110.))
-                                    .flex()
-                                    .justify_center()
-                                    .text_size(px(13.))
-                                    .child(page_label(self.page, count)),
+                                h_flex().flex_1().justify_center().child(
+                                    Button::new("pdf-page-counter", page_label(self.page, count))
+                                        .soft()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_jump(window, cx)
+                                        })),
+                                ),
                             )
                             .child(
                                 Button::new("pdf-next", "Next")
@@ -477,6 +538,48 @@ impl Render for PdfViewer {
                                     .disabled(self.page + 1 >= count)
                                     .on_click(cx.listener(|this, _, _, cx| this.go_to(1, cx))),
                             )
+                            .children(jump.map(|input| {
+                                // Above the counter, like the previous client's popout.
+                                h_flex()
+                                    .absolute()
+                                    .bottom(relative(1.))
+                                    .left_0()
+                                    .right_0()
+                                    .mb(px(4.))
+                                    .justify_center()
+                                    .child(
+                                        v_flex()
+                                            .id("pdf-jump")
+                                            .occlude()
+                                            .on_mouse_down_out(cx.listener(
+                                                |this, _, window, cx| this.close_jump(window, cx),
+                                            ))
+                                            .w(px(180.))
+                                            .p(px(8.))
+                                            .gap(px(8.))
+                                            .rounded(radius::PANEL)
+                                            .bg(theme.background)
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .shadow(vec![gpui::BoxShadow {
+                                                color: theme.shadow,
+                                                offset: gpui::point(px(0.), px(4.)),
+                                                blur_radius: px(16.),
+                                                spread_radius: px(0.),
+                                                inset: false,
+                                            }])
+                                            .child(input)
+                                            .child(
+                                                Button::new("pdf-jump-submit", "Jump To Page")
+                                                    .primary()
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.submit_jump(window, cx)
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                            }))
                     })),
             )
     }
