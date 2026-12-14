@@ -55,7 +55,7 @@ use crate::threads::{
     ThreadReadState, ThreadUnread, catch_up_target, count_replies_after, sort_threads,
     thread_unread,
 };
-use crate::timeline::NameCache;
+use crate::timeline::{NameCache, distinct_users};
 
 /// Changes are collected this long before the state is computed again; one
 /// sync touches several of the sources at once.
@@ -669,6 +669,12 @@ impl Watch {
             }
         }
 
+        let unnamed = items
+            .iter()
+            .flat_map(|item| std::iter::once(&item.root_event).chain(&item.latest_event))
+            .filter(|event| sdk_name(event).is_none())
+            .map(|event| &*event.sender);
+        self.names.prefetch(&distinct_users(unnamed)).await;
         let mut entries = Vec::with_capacity(items.len());
         for item in &items {
             let mut entry = self.entry(item).await;
@@ -702,12 +708,10 @@ impl Watch {
     }
 
     async fn name_of(&mut self, event: &ThreadListItemEvent) -> String {
-        if let TimelineDetails::Ready(profile) = &event.sender_profile
-            && let Some(name) = &profile.display_name
-        {
-            return name.clone();
+        match sdk_name(event) {
+            Some(name) => name.to_owned(),
+            None => self.names.resolve(&event.sender).await,
         }
-        self.names.resolve(&event.sender).await
     }
 
     async fn entry(&mut self, item: &ThreadListItem) -> ThreadListEntry {
@@ -734,5 +738,13 @@ impl Watch {
             last_activity_ms: last.timestamp.0.into(),
             unread: None,
         }
+    }
+}
+
+/// The sender's name as the SDK loaded it with the event, if it did.
+fn sdk_name(event: &ThreadListItemEvent) -> Option<&str> {
+    match &event.sender_profile {
+        TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
+        _ => None,
     }
 }

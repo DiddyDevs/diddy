@@ -10,13 +10,16 @@
 //! decrypted locally when the keys are there, and say "Encrypted message"
 //! otherwise.
 
+use std::collections::HashMap;
+
 use matrix_sdk::ruma::api::client::push::get_notifications;
-use matrix_sdk::ruma::{UserId, push::Action, serde::Raw};
+use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, push::Action, serde::Raw};
 use matrix_sdk::{Room, RoomState};
 use serde_json::Value;
 
 use crate::message_actions::strip_reply_fallback;
 use crate::service::{Core, CoreFuture};
+use crate::timeline::{MemberProfile, member_profiles};
 
 /// Page size of the previous client's Notifications tab.
 const PAGE_SIZE: u32 = 24;
@@ -67,7 +70,7 @@ impl Core {
             request.only = only_highlight.then(|| "highlight".to_owned());
             let response = client.send(request).await?;
 
-            let mut notifications = Vec::with_capacity(response.notifications.len());
+            let mut events = Vec::with_capacity(response.notifications.len());
             for notification in response.notifications {
                 let Some(room) = client.get_room(&notification.room_id) else {
                     continue;
@@ -75,10 +78,36 @@ impl Core {
                 if room.state() != RoomState::Joined {
                     continue;
                 }
-                if let Some(item) = convert(&room, notification).await {
-                    notifications.push(item);
+                if let Some(event) = event_json(&room, &notification).await {
+                    events.push((room, notification, event));
                 }
             }
+            // A page often holds several notifications of one room: its name
+            // and its senders' names are looked up once for all of them.
+            let mut rooms: HashMap<OwnedRoomId, RoomNames> = HashMap::new();
+            let by_room = senders_by_room(
+                events
+                    .iter()
+                    .map(|(room, _, event)| (room.room_id(), event)),
+            );
+            for (room_id, senders) in by_room {
+                let Some(room) = client.get_room(&room_id) else {
+                    continue;
+                };
+                let room_name = room
+                    .display_name()
+                    .await
+                    .map_or_else(|_| room.room_id().to_string(), |name| name.to_string());
+                let senders = member_profiles(&room, &senders).await.unwrap_or_default();
+                rooms.insert(room_id, RoomNames { room_name, senders });
+            }
+            let notifications = events
+                .iter()
+                .filter_map(|(room, notification, event)| {
+                    let names = rooms.get(room.room_id())?;
+                    convert(room, names, notification, event)
+                })
+                .collect();
             Ok(NotificationFeed {
                 notifications,
                 next_token: response.next_token.filter(|token| !token.is_empty()),
@@ -87,34 +116,67 @@ impl Core {
     }
 }
 
-async fn convert(
+/// A room's name and the profiles of its notifications' senders.
+struct RoomNames {
+    room_name: String,
+    senders: HashMap<OwnedUserId, MemberProfile>,
+}
+
+/// Each room of `events` once, in order, with the valid senders of its events,
+/// each once.
+fn senders_by_room<'a>(
+    events: impl IntoIterator<Item = (&'a RoomId, &'a Value)>,
+) -> Vec<(OwnedRoomId, Vec<OwnedUserId>)> {
+    let mut rooms: Vec<(OwnedRoomId, Vec<OwnedUserId>)> = Vec::new();
+    for (room_id, event) in events {
+        let index = match rooms.iter().position(|(id, _)| id == room_id) {
+            Some(index) => index,
+            None => {
+                rooms.push((room_id.to_owned(), Vec::new()));
+                rooms.len() - 1
+            }
+        };
+        if let Some(sender) = event_sender(event)
+            && !rooms[index].1.contains(&sender)
+        {
+            rooms[index].1.push(sender);
+        }
+    }
+    rooms
+}
+
+fn event_sender(event: &Value) -> Option<OwnedUserId> {
+    UserId::parse(event.get("sender").and_then(Value::as_str)?).ok()
+}
+
+/// The notification's event as JSON, decrypted where it is encrypted and the
+/// keys are there.
+async fn event_json(
     room: &Room,
-    notification: get_notifications::v3::Notification,
-) -> Option<InboxNotification> {
-    let mut event: Value = notification.event.deserialize_as_unchecked().ok()?;
+    notification: &get_notifications::v3::Notification,
+) -> Option<Value> {
+    let event: Value = notification.event.deserialize_as_unchecked().ok()?;
     if event_type(&event) == "m.room.encrypted"
         && let Some(decrypted) = decrypt(room, &notification.event).await
     {
-        event = decrypted;
+        return Some(decrypted);
     }
-    let sender_id = event.get("sender").and_then(Value::as_str)?.to_owned();
-    let sender_name = match UserId::parse(sender_id.as_str()) {
-        Ok(user_id) => room
-            .get_member_no_sync(&user_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|member| member.display_name().map(str::to_owned)),
-        Err(_) => None,
-    };
-    let room_name = room
-        .display_name()
-        .await
-        .map_or_else(|_| room.room_id().to_string(), |name| name.to_string());
+    Some(event)
+}
+
+fn convert(
+    room: &Room,
+    names: &RoomNames,
+    notification: &get_notifications::v3::Notification,
+    event: &Value,
+) -> Option<InboxNotification> {
+    let sender_name = event_sender(event)
+        .and_then(|sender| names.senders.get(&sender))
+        .and_then(|profile| profile.name.clone());
     build_notification(NotificationParts {
         room_id: notification.room_id.to_string(),
-        room_name,
-        event: &event,
+        room_name: names.room_name.clone(),
+        event,
         sender_name,
         own_user_id: Some(room.own_user_id().to_string()),
         is_read: notification.read,
@@ -448,6 +510,45 @@ mod tests {
             is_read: false,
             is_highlight: true,
         }
+    }
+
+    #[test]
+    fn senders_are_grouped_by_room_once_each() {
+        let room_a = RoomId::parse("!a:example.org").unwrap();
+        let room_b = RoomId::parse("!b:example.org").unwrap();
+        let from = |sender: &str| json!({ "sender": sender });
+        let events = [
+            (&*room_a, from("@alice:example.org")),
+            (&*room_b, from("@bob:example.org")),
+            (&*room_a, from("@carol:example.org")),
+            (&*room_a, from("@alice:example.org")),
+            (&*room_b, from("not a user")),
+            (&*room_b, json!({})),
+        ];
+        let groups: Vec<(String, Vec<String>)> =
+            senders_by_room(events.iter().map(|(room, event)| (*room, event)))
+                .into_iter()
+                .map(|(room, senders)| {
+                    let senders = senders.iter().map(ToString::to_string).collect();
+                    (room.to_string(), senders)
+                })
+                .collect();
+        assert_eq!(
+            groups,
+            vec![
+                (
+                    "!a:example.org".to_owned(),
+                    vec![
+                        "@alice:example.org".to_owned(),
+                        "@carol:example.org".to_owned()
+                    ]
+                ),
+                (
+                    "!b:example.org".to_owned(),
+                    vec!["@bob:example.org".to_owned()]
+                ),
+            ]
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //! ([`resolve_hits`], [`snippet`], [`SearchFailure`]) so the rules are
 //! testable without a server; [`Core::search_messages`] is the glue.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::anyhow;
 use matrix_sdk::ruma::api::client::filter::RoomEventFilter;
@@ -18,11 +18,12 @@ use matrix_sdk::ruma::api::client::search::search_events::v3::{
     Categories, Criteria, EventContext, OrderBy, Request, SearchKeys,
 };
 use matrix_sdk::ruma::api::error::ErrorKind;
-use matrix_sdk::ruma::{RoomId, UInt, UserId};
+use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UInt, UserId};
 use serde::Deserialize;
 
 use crate::message_actions::strip_reply_fallback;
 use crate::service::{Core, CoreFuture};
+use crate::timeline::{distinct_users, member_profiles};
 
 /// One message found by [`Core::search_messages`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,27 +178,20 @@ impl Core {
             }
 
             // Fall back to the locally known member name when the server did
-            // not send a profile (it is optional).
-            for hit in raw_hits.iter_mut().filter(|hit| hit.profile_name.is_none()) {
-                let room_id = hit
-                    .event
-                    .room_id
-                    .as_deref()
-                    .or(room_id.as_deref())
-                    .and_then(|id| RoomId::parse(id).ok());
-                let (Some(room_id), Ok(sender)) = (room_id, UserId::parse(&hit.event.sender))
-                else {
+            // not send a profile (it is optional): one batch lookup per room.
+            for (hit_room, senders) in unnamed_senders(&raw_hits, room_id.as_deref()) {
+                let Some(room) = client.get_room(&hit_room) else {
                     continue;
                 };
-                let Some(room) = client.get_room(&room_id) else {
+                let users = distinct_users(senders.iter().map(|(_, sender)| &**sender));
+                let Some(profiles) = member_profiles(&room, &users).await else {
                     continue;
                 };
-                hit.profile_name = room
-                    .get_member_no_sync(&sender)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|member| member.display_name().map(str::to_owned));
+                for (index, sender) in senders {
+                    raw_hits[index].profile_name = profiles
+                        .get(&sender)
+                        .and_then(|profile| profile.name.clone());
+                }
             }
 
             Ok(SearchResults {
@@ -340,6 +334,29 @@ impl HitEvent {
 pub(crate) struct RawHit {
     pub(crate) event: HitEvent,
     pub(crate) profile_name: Option<String>,
+}
+
+/// The hits that need a locally known sender name, by room: their index and
+/// sender. Those are the hits the server sent no profile for, whose room (the
+/// hit's own, else `default_room`) and sender are valid IDs.
+fn unnamed_senders(
+    hits: &[RawHit],
+    default_room: Option<&str>,
+) -> BTreeMap<OwnedRoomId, Vec<(usize, OwnedUserId)>> {
+    let mut by_room: BTreeMap<OwnedRoomId, Vec<(usize, OwnedUserId)>> = BTreeMap::new();
+    for (index, hit) in hits.iter().enumerate() {
+        if hit.profile_name.is_some() {
+            continue;
+        }
+        let room = hit.event.room_id.as_deref().or(default_room);
+        let (Some(Ok(room)), Ok(sender)) =
+            (room.map(RoomId::parse), UserId::parse(&hit.event.sender))
+        else {
+            continue;
+        };
+        by_room.entry(room).or_default().push((index, sender));
+    }
+    by_room
 }
 
 /// Turns one page of server results into [`SearchHit`]s.
@@ -495,6 +512,54 @@ mod tests {
                 "m.relates_to": { "rel_type": "m.replace", "event_id": of },
             },
         })
+    }
+
+    #[test]
+    fn unnamed_senders_are_grouped_by_room() {
+        let mut elsewhere = message("$c", "@alice:example.org", 3, "x");
+        elsewhere["room_id"] = json!("!other:example.org");
+        let mut no_room = message("$d", "@carol:example.org", 4, "x");
+        no_room.as_object_mut().unwrap().remove("room_id");
+        let hits = vec![
+            raw(message("$a", "@alice:example.org", 1, "x"), None),
+            raw(message("$b", "@bob:example.org", 2, "x"), Some("Bob")),
+            raw(elsewhere, None),
+            raw(no_room.clone(), None),
+            raw(message("$e", "not a user", 5, "x"), None),
+            raw(message("$f", "@alice:example.org", 6, "x"), None),
+        ];
+        let ids = |groups: &BTreeMap<OwnedRoomId, Vec<(usize, OwnedUserId)>>| {
+            groups
+                .iter()
+                .map(|(room, senders)| {
+                    let senders: Vec<_> = senders
+                        .iter()
+                        .map(|(index, user)| (*index, user.to_string()))
+                        .collect();
+                    (room.to_string(), senders)
+                })
+                .collect::<Vec<_>>()
+        };
+        let alice = "@alice:example.org".to_owned();
+        assert_eq!(
+            ids(&unnamed_senders(&hits, Some("!room:example.org"))),
+            vec![
+                ("!other:example.org".to_owned(), vec![(2, alice.clone())]),
+                (
+                    "!room:example.org".to_owned(),
+                    vec![
+                        (0, alice.clone()),
+                        (3, "@carol:example.org".to_owned()),
+                        (5, alice.clone()),
+                    ]
+                ),
+            ]
+        );
+        // A hit without a room of its own and no searched room is skipped.
+        let groups = unnamed_senders(&hits[3..4], None);
+        assert!(groups.is_empty());
+        let groups = unnamed_senders(&[raw(no_room, None)], Some("bad room"));
+        assert!(groups.is_empty());
     }
 
     #[test]
