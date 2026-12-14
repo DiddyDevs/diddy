@@ -10,11 +10,11 @@ use matrix_rtc_transport::{
 };
 use tokio::task::JoinHandle;
 
+use super::retract;
 use crate::pcm::SAMPLE_RATE;
 use crate::system_audio::{self, BLOCK_FRAMES, CHANNELS, SystemAudioCapture};
 
 pub(super) struct SystemSound {
-    track: Arc<dyn LocalTrackHandle>,
     /// Runs as long as the capture does, and ends with why it stopped.
     pub task: JoinHandle<String>,
 }
@@ -36,20 +36,20 @@ impl SystemSound {
             })
             .await
             .context("could not publish the system sound")?;
-        let task = tokio::spawn(pump(capture, track.clone()));
-        Ok(Self { track, task })
+        let task = tokio::spawn(pump(capture, track));
+        Ok(Self { task })
     }
 
-    pub async fn stop(self) {
+    pub async fn stop(self, call: Option<&LiveKitCall>) {
         self.task.abort();
         // The capture ends with the task, before the track goes.
         let _ = self.task.await;
-        unpublish(&self.track).await;
+        retract(call, MediaStreamKind::ScreenShareAudio, "the system sound").await;
     }
 
     /// For a task the actor has already joined.
-    pub async fn finish(self) {
-        unpublish(&self.track).await;
+    pub async fn finish(self, call: Option<&LiveKitCall>) {
+        retract(call, MediaStreamKind::ScreenShareAudio, "the system sound").await;
     }
 }
 
@@ -69,10 +69,4 @@ async fn pump(capture: Box<dyn SystemAudioCapture>, track: Arc<dyn LocalTrackHan
     capture
         .failure()
         .unwrap_or_else(|| "The sound capture stopped.".to_owned())
-}
-
-async fn unpublish(track: &Arc<dyn LocalTrackHandle>) {
-    if let Err(error) = track.unpublish().await {
-        tracing::debug!("unpublishing the system sound failed: {error}");
-    }
 }

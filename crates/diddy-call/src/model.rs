@@ -27,6 +27,21 @@ pub struct LocalFlags {
     pub deafened: bool,
 }
 
+/// Which of our own video pipelines are running right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capturing {
+    pub camera: bool,
+    pub screen: bool,
+}
+
+/// Whether our camera or screen counts as on: the roster must list the stream
+/// and the capture behind it must be running. The roster alone can be stale (it
+/// kept a stopped screen share lit for the rest of a call), and the capture
+/// alone is ahead of the roster while a stream is still being published.
+pub fn own_media_on(in_roster: bool, capturing: bool) -> bool {
+    in_roster && capturing
+}
+
 /// What we ask of every remote video stream. The SDK starts each one paused
 /// and only the host's constraints start it, so without this a screen share or
 /// camera stays at its first, blank frame.
@@ -195,6 +210,7 @@ pub struct SessionInputs<'a> {
     pub room_id: &'a str,
     pub status: &'a RtcStatus,
     pub local: &'a LocalFlags,
+    pub capturing: Capturing,
     pub participants: &'a [Participant],
     pub speaking: &'a HashSet<String>,
     pub video: Vec<VideoStream>,
@@ -202,7 +218,11 @@ pub struct SessionInputs<'a> {
 }
 
 pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
-    let participants = roster(inputs.participants, inputs.speaking);
+    let mut participants = roster(inputs.participants, inputs.speaking);
+    if let Some(ours) = participants.iter_mut().find(|p| p.is_local) {
+        ours.camera_on = own_media_on(ours.camera_on, inputs.capturing.camera);
+        ours.screen_sharing = own_media_on(ours.screen_sharing, inputs.capturing.screen);
+    }
     let ours = participants.iter().find(|p| p.is_local);
     CallSessionView {
         room_id: inputs.room_id.to_owned(),
@@ -498,6 +518,10 @@ mod tests {
                 muted: true,
                 deafened: false,
             },
+            capturing: Capturing {
+                camera: false,
+                screen: true,
+            },
             participants: &[ours],
             speaking: &HashSet::new(),
             video: Vec::new(),
@@ -505,6 +529,61 @@ mod tests {
         });
         assert!(view.muted && view.screen_sharing && !view.camera_on && view.encrypted);
         assert_eq!(view.participants.len(), 1);
+    }
+
+    #[test]
+    fn a_stale_roster_cannot_keep_our_stopped_share_lit() {
+        let ours = member(
+            "me",
+            "@me:x",
+            true,
+            &[
+                (MediaStreamKind::Camera, false),
+                (MediaStreamKind::ScreenShare, false),
+            ],
+        );
+        let view = session_view(SessionInputs {
+            room_id: "!r:x",
+            status: &RtcStatus::Connecting,
+            local: &LocalFlags::default(),
+            capturing: Capturing::default(),
+            participants: &[ours],
+            speaking: &HashSet::new(),
+            video: Vec::new(),
+            encrypted: true,
+        });
+        assert!(!view.screen_sharing && !view.camera_on);
+        let row = view.participants.first().expect("our row");
+        assert!(!row.screen_sharing && !row.camera_on);
+    }
+
+    #[test]
+    fn our_media_is_on_only_when_roster_and_capture_agree() {
+        assert!(own_media_on(true, true));
+        assert!(!own_media_on(true, false), "stale roster entry");
+        assert!(!own_media_on(false, true), "still being published");
+        assert!(!own_media_on(false, false));
+    }
+
+    #[test]
+    fn other_members_rows_follow_the_roster_alone() {
+        let theirs = member(
+            "them",
+            "@them:x",
+            false,
+            &[(MediaStreamKind::ScreenShare, false)],
+        );
+        let view = session_view(SessionInputs {
+            room_id: "!r:x",
+            status: &RtcStatus::Connecting,
+            local: &LocalFlags::default(),
+            capturing: Capturing::default(),
+            participants: &[theirs],
+            speaking: &HashSet::new(),
+            video: Vec::new(),
+            encrypted: true,
+        });
+        assert!(view.participants.first().expect("a row").screen_sharing);
     }
 
     #[test]
