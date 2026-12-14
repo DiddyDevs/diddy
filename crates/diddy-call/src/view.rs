@@ -50,7 +50,17 @@ impl FrameSlot {
         state.frame.take()
     }
 
-    /// Skip preparing local previews until a viewer polls for another frame.
+    /// Drops the stored frame and stops further ones from being prepared until
+    /// a viewer polls again. For a viewer that goes away without closing the
+    /// stream: the buffer is megapixels of BGRA.
+    pub fn release(&self) {
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state.requested = false;
+        state.frame = None;
+    }
+
+    /// Skip preparing frames until a viewer polls for another one: nobody is
+    /// painting this stream when it does not.
     #[cfg(any(feature = "livekit", test))]
     pub(crate) fn requested(&self) -> bool {
         self.inner
@@ -328,6 +338,17 @@ mod tests {
         assert!(!slot.requested());
         assert!(slot.take_latest().is_some());
         assert!(slot.requested());
+    }
+
+    #[test]
+    fn a_released_slot_holds_no_frame_and_waits_for_the_next_poll() {
+        let slot = FrameSlot::new();
+        assert!(slot.clone().take_latest().is_none());
+        slot.publish(frame(2));
+        slot.release();
+        assert!(!slot.requested(), "nobody is looking");
+        assert!(slot.take_latest().is_none(), "the old frame is gone");
+        assert!(slot.requested(), "polling again asks for frames");
     }
 
     #[test]
