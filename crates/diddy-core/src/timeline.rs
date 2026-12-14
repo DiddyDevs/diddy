@@ -321,6 +321,69 @@ fn missing_users(
         .collect()
 }
 
+/// A room member's name and avatar as `RoomMember` gives them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MemberProfile {
+    /// `None` for a member without a display name.
+    pub(crate) name: Option<String>,
+    pub(crate) avatar_url: Option<String>,
+}
+
+/// The profiles of the `users` the store has a member event for in `room`,
+/// with two store reads for all of them; users without one are left out.
+/// `Room::get_member_no_sync` takes five reads per user. `None` on a store
+/// error.
+pub(crate) async fn member_profiles(
+    room: &Room,
+    users: &[OwnedUserId],
+) -> Option<HashMap<OwnedUserId, MemberProfile>> {
+    if users.is_empty() {
+        return Some(HashMap::new());
+    }
+    let client = room.client();
+    let store = client.state_store();
+    let room_id = room.room_id();
+    let (events, profiles) = futures_util::future::join(
+        store.get_state_events_for_keys_static::<RoomMemberEventContent, _, _>(room_id, users),
+        store.get_profiles(room_id, users),
+    )
+    .await;
+    let (Ok(events), Ok(profiles)) = (events, profiles) else {
+        return None;
+    };
+    let mut out = HashMap::with_capacity(events.len());
+    for raw in events {
+        let Ok(event) = raw.deserialize() else {
+            continue;
+        };
+        let user_id = event.user_id();
+        // As `RoomMember`: the member's own latest profile where the store
+        // has one (a cleared name stays cleared), else the member event.
+        let profile = match profiles.get(user_id) {
+            Some(profile) => MemberProfile {
+                name: profile.content.displayname.clone(),
+                avatar_url: profile.content.avatar_url.as_ref().map(ToString::to_string),
+            },
+            None => MemberProfile {
+                name: event.displayname_value().map(str::to_owned),
+                avatar_url: event.avatar_url().map(ToString::to_string),
+            },
+        };
+        out.insert(user_id.to_owned(), profile);
+    }
+    Some(out)
+}
+
+/// Each user of `users` once, in the order they first appear.
+pub(crate) fn distinct_users<'a>(users: impl IntoIterator<Item = &'a UserId>) -> Vec<OwnedUserId> {
+    let mut seen = HashSet::new();
+    users
+        .into_iter()
+        .filter(|user_id| seen.insert(*user_id))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
 impl NameCache {
     pub(crate) fn new(room: Room) -> Self {
         Self {
@@ -363,56 +426,30 @@ impl NameCache {
     }
 
     /// Looks up the names and avatars of `wanted` that are not cached yet with
-    /// two store reads for all of them. [`Self::resolve`] takes five per user
-    /// (member event, profile, power levels, display-name ambiguity, ignored
-    /// users), one user after the other, and a room's first snapshot waited
-    /// for all of them. Users the store has no member event for get the
-    /// fallback name, as from [`Self::resolve`]; on a store error nothing is
-    /// cached and [`Self::resolve`] looks each up as before.
-    async fn prefetch(&mut self, wanted: &[OwnedUserId]) {
+    /// [`member_profiles`]: two store reads for all of them, where
+    /// [`Self::resolve`] takes five per user (member event, profile, power
+    /// levels, display-name ambiguity, ignored users), one user after the
+    /// other. Users the store has no member event for get the fallback name,
+    /// as from [`Self::resolve`]; on a store error nothing is cached and
+    /// [`Self::resolve`] looks each up as before.
+    pub(crate) async fn prefetch(&mut self, wanted: &[OwnedUserId]) {
         let missing = missing_users(&self.names, wanted);
-        if missing.len() < 2 {
+        if missing.is_empty() {
             return;
         }
-        let client = self.room.client();
-        let store = client.state_store();
-        let room_id = self.room.room_id();
-        let (events, profiles) = futures_util::future::join(
-            store.get_state_events_for_keys_static::<RoomMemberEventContent, _, _>(
-                room_id, &missing,
-            ),
-            store.get_profiles(room_id, &missing),
-        )
-        .await;
-        let (Ok(events), Ok(profiles)) = (events, profiles) else {
+        let Some(profiles) = member_profiles(&self.room, &missing).await else {
             return;
         };
-        for raw in events {
-            let Ok(event) = raw.deserialize() else {
-                continue;
-            };
-            let user_id = event.user_id();
-            // As `RoomMember`: the member's own latest profile where the
-            // store has one, else the member event.
-            let (name, avatar) = match profiles.get(user_id) {
-                Some(profile) => (
-                    profile.content.displayname.clone(),
-                    profile.content.avatar_url.as_ref().map(ToString::to_string),
-                ),
-                None => (
-                    event.displayname_value().map(str::to_owned),
-                    event.avatar_url().map(ToString::to_string),
-                ),
+        for user_id in missing {
+            let (name, avatar) = match profiles.get(&user_id) {
+                Some(profile) => (profile.name.clone(), profile.avatar_url.clone()),
+                None => (None, None),
             };
             if let Some(avatar) = avatar {
-                self.avatars.insert(user_id.to_owned(), avatar);
+                self.avatars.insert(user_id.clone(), avatar);
             }
             let name = name.unwrap_or_else(|| fallback_name(user_id.as_str()));
-            self.names.insert(user_id.to_owned(), name);
-        }
-        for user_id in missing {
-            let name = fallback_name(user_id.as_str());
-            self.names.entry(user_id).or_insert(name);
+            self.names.insert(user_id, name);
         }
     }
 
@@ -1144,6 +1181,18 @@ mod tests {
         ImageMessageEventContent, RoomMessageEventContent,
     };
     use matrix_sdk::ruma::owned_mxc_uri;
+
+    #[test]
+    fn distinct_users_keep_the_first_of_each() {
+        let ids: Vec<OwnedUserId> = ["@b:x.org", "@a:x.org", "@b:x.org", "@c:x.org", "@a:x.org"]
+            .into_iter()
+            .map(|id| UserId::parse(id).unwrap())
+            .collect();
+        let distinct = distinct_users(ids.iter().map(|id| &**id));
+        let distinct: Vec<&str> = distinct.iter().map(|id| id.as_str()).collect();
+        assert_eq!(distinct, ["@b:x.org", "@a:x.org", "@c:x.org"]);
+        assert!(distinct_users([]).is_empty());
+    }
 
     #[test]
     fn only_uncached_users_are_looked_up_once_each() {

@@ -597,6 +597,7 @@ impl Core {
         loop {
             match typing.recv().await {
                 Ok(user_ids) => {
+                    names.prefetch(&user_ids).await;
                     let mut users = Vec::with_capacity(user_ids.len());
                     for user_id in &user_ids {
                         users.push(names.resolve(user_id).await);
