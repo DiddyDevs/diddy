@@ -3,12 +3,13 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::anyhow;
-use matrix_sdk::Client;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::room::{JoinRuleSummary, RoomType};
 use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+use matrix_sdk::{Client, HttpError};
 use matrix_sdk_ui::spaces::room_list::SpaceRoomListPaginationState;
 use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList};
 use tracing::warn;
@@ -104,14 +105,70 @@ fn space_child(room: &SpaceRoom) -> SpaceChild {
     }
 }
 
-fn hierarchy_error(kind: Option<&ErrorKind>, description: &str) -> String {
-    match kind {
-        Some(ErrorKind::Forbidden) => "You are not allowed to see what is in this space.".into(),
-        Some(ErrorKind::LimitExceeded(_)) => {
-            "The server asks you to slow down. Try again in a moment.".into()
+/// Why a page of a space could not be loaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Failure {
+    Forbidden,
+    RateLimited,
+    /// No answer within the SDK's 30 seconds. A homeserver lists a space it is
+    /// not in over federation, which for a large one can take longer than that
+    /// the first time.
+    TimedOut,
+    /// No connection to the homeserver.
+    Unreachable,
+    Other(String),
+}
+
+impl Failure {
+    fn of(err: &matrix_sdk::Error) -> Self {
+        match err.client_api_error_kind() {
+            Some(ErrorKind::Forbidden) => return Self::Forbidden,
+            Some(ErrorKind::LimitExceeded(_)) => return Self::RateLimited,
+            _ => {}
         }
-        _ => format!("Could not list the space: {description}"),
+        let network = match err {
+            matrix_sdk::Error::Http(http) => match http.as_ref() {
+                HttpError::Reqwest(network) => Some(network),
+                _ => None,
+            },
+            _ => None,
+        };
+        match network {
+            Some(network) if network.is_timeout() => Self::TimedOut,
+            Some(network) if network.is_connect() => Self::Unreachable,
+            _ => Self::Other(err.to_string()),
+        }
     }
+
+    /// What the lobby shows. The SDK's own text for a network failure is the
+    /// full request URL and nothing about the cause.
+    fn message(&self) -> String {
+        match self {
+            Self::Forbidden => "You are not allowed to see what is in this space.".into(),
+            Self::RateLimited => "The server asks you to slow down. Try again in a moment.".into(),
+            Self::TimedOut => {
+                "Your server is taking too long to list this space. Large spaces can take a \
+                 while the first time; try again in a moment."
+                    .into()
+            }
+            Self::Unreachable => {
+                "Could not reach your server. Check your connection and try again.".into()
+            }
+            Self::Other(description) => format!("Could not list the space: {description}"),
+        }
+    }
+}
+
+/// Attempts at one page before the lobby shows the error. The SDK does not
+/// repeat a request that failed on the network.
+const ATTEMPTS: u32 = 3;
+
+/// How long to wait before attempt `attempt + 1` after `failure`, or `None`
+/// to give up. A server that timed out may still be fetching the space over
+/// federation, so a later attempt often gets the answer sooner.
+fn retry_delay(attempt: u32, failure: &Failure) -> Option<Duration> {
+    let transient = matches!(failure, Failure::TimedOut | Failure::Unreachable);
+    (transient && attempt < ATTEMPTS).then(|| Duration::from_secs(u64::from(attempt)))
 }
 
 impl Core {
@@ -128,13 +185,16 @@ impl Core {
             let space_id = RoomId::parse(&space_id)?;
             let listing = core.space_listings().get(client, space_id, restart).await;
             let mut delivered = listing.delivered.lock().await;
-            listing.list.paginate().await.map_err(|err| {
-                warn!("listing a space failed: {err:#}");
-                anyhow!(hierarchy_error(
-                    err.client_api_error_kind(),
-                    &err.to_string()
-                ))
-            })?;
+            let mut attempt = 1;
+            while let Err(err) = listing.list.paginate().await {
+                let failure = Failure::of(&err);
+                warn!("listing a space failed (attempt {attempt}): {err:#} ({failure:?})");
+                let Some(delay) = retry_delay(attempt, &failure) else {
+                    return Err(anyhow!(failure.message()));
+                };
+                tokio::time::sleep(delay).await;
+                attempt += 1;
+            }
             let rooms = listing.list.rooms().await;
             let children = rooms.iter().skip(*delivered).map(space_child).collect();
             *delivered = rooms.len();
@@ -207,6 +267,39 @@ mod tests {
         let child = space_child(&sdk);
         assert_eq!(child.name, "#general:origin.org");
         assert_eq!(child.address.target, "#general:origin.org");
+    }
+
+    #[test]
+    fn network_failures_are_tried_again() {
+        for failure in [Failure::TimedOut, Failure::Unreachable] {
+            assert_eq!(retry_delay(1, &failure), Some(Duration::from_secs(1)));
+            assert_eq!(retry_delay(2, &failure), Some(Duration::from_secs(2)));
+            assert_eq!(retry_delay(ATTEMPTS, &failure), None);
+        }
+    }
+
+    #[test]
+    fn answers_from_the_server_are_final() {
+        for failure in [
+            Failure::Forbidden,
+            Failure::RateLimited,
+            Failure::Other("M_UNKNOWN".into()),
+        ] {
+            assert_eq!(retry_delay(1, &failure), None);
+        }
+    }
+
+    #[test]
+    fn network_failures_do_not_show_the_url() {
+        for failure in [Failure::TimedOut, Failure::Unreachable] {
+            let message = failure.message();
+            assert!(!message.contains("http"), "{message}");
+            assert!(message.contains("try again"), "{message}");
+        }
+        assert_eq!(
+            Failure::Other("boom".into()).message(),
+            "Could not list the space: boom"
+        );
     }
 
     #[test]
