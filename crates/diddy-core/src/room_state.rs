@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
+use matrix_sdk::store::StateStoreExt as _;
 use matrix_sdk::{Client, Room, RoomState as Membership};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use tracing::trace;
@@ -466,9 +467,8 @@ impl RoomReads {
         let display_name = match self.partner_name(room.room_id(), user) {
             Some(name) => name,
             // A store error is not kept: the next rebuild tries again.
-            None => match room.get_member_no_sync(user).await {
-                Ok(member) => {
-                    let name = member.and_then(|member| member.display_name().map(str::to_owned));
+            None => match read_member_display_name(room, user).await {
+                Ok(name) => {
                     self.dm_partners
                         .insert(room.room_id().to_owned(), (user.to_owned(), name.clone()));
                     name
@@ -491,6 +491,33 @@ impl RoomReads {
             .insert(space.room_id().to_owned(), children.clone());
         children
     }
+}
+
+/// Read just the two records behind RoomMember::display_name. In particular,
+/// rebuilding the room list need not read power levels, ambiguity maps and
+/// ignored users for every DM. Require the membership event as the SDK does.
+pub(crate) async fn member_display_name(room: &Room, user: &UserId) -> Option<String> {
+    read_member_display_name(room, user).await.ok().flatten()
+}
+
+// A missing name is cacheable. A failed read or malformed event is not.
+async fn read_member_display_name(room: &Room, user: &UserId) -> anyhow::Result<Option<String>> {
+    let client = room.client();
+    let store = client.state_store();
+    let (event, profile) = futures_util::future::try_join(
+        store.get_member_event(room.room_id(), user),
+        store.get_profile(room.room_id(), user),
+    )
+    .await?;
+    let Some(event) = event else {
+        return Ok(None);
+    };
+    let event = event.deserialize()?;
+    // A profile with a cleared name must not revive the old event name.
+    Ok(match profile {
+        Some(profile) => profile.content.displayname,
+        None => event.displayname_value().map(str::to_owned),
+    })
 }
 
 /// The room type of rooms made for calls (MSC3417), from `m.room.create`.

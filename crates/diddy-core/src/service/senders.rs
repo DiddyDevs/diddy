@@ -112,10 +112,13 @@ async fn senders_with_tags(room: &Room, tags: &Value) -> RoomSenders {
         &announcements(&state_values(room, BOT_EVENT).await),
         &announcements(&state_values(room, BOT_COMMANDS_EVENT).await),
     );
-    let members: Vec<String> = room
-        .members_no_sync(RoomMemberships::JOIN)
+    // Routing only needs the ID index. Loading full members also decrypts
+    // every member event and profile each time the room is opened.
+    let members = room
+        .client()
+        .state_store()
+        .get_user_ids(room.room_id(), RoomMemberships::JOIN)
         .await
-        .map(|members| members.iter().map(|m| m.user_id().to_string()).collect())
         .unwrap_or_default();
     let via = via_servers(&levels, &creators, create["sender"].as_str(), &members);
     let mut senders = RoomSenders::new(&levels, tags, creators, bots, via);
