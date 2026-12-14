@@ -85,7 +85,7 @@ pub struct Sidebar {
     /// The rail entry the rows were built for.
     list_selection: Option<RailSelection>,
     /// The rows of the room list as of the last draw.
-    list_rows: Rc<Vec<Row>>,
+    list_rows: Vec<Row>,
 }
 
 /// How far past the edges of the room list rows are built ahead.
@@ -121,7 +121,7 @@ impl Sidebar {
             list: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
             list_keys: Vec::new(),
             list_selection: None,
-            list_rows: Rc::default(),
+            list_rows: Vec::new(),
         }
     }
 
@@ -370,30 +370,30 @@ impl Sidebar {
         let selected = rail::highlighted_room(state.selected_room.as_deref(), state.page.as_ref())
             .map(str::to_owned);
         let selection = state.rail.clone();
-        let rooms = state.rooms.clone();
-        let spaces = state.spaces.clone();
+        let rooms = state.rooms.as_slice();
+        let spaces = state.spaces.as_slice();
         let toggled = state.toggled_categories(cx);
         let call_room = state.calls.active_room().map(str::to_owned);
-        let title = rail::title(&selection, &spaces).to_owned();
+        let title = rail::title(&selection, spaces).to_owned();
         let has_left_rooms = !state.left_rooms.is_empty();
 
         let kept = rail::Kept {
             selected: selected.as_deref(),
             call: call_room.as_deref(),
         };
-        let entries = rail::room_list(&selection, &rooms, &spaces, &toggled, kept);
+        let entries = rail::room_list(&selection, rooms, spaces, &toggled, kept);
         let in_inbox = selection == RailSelection::Inbox;
-        let empty_state = rail::empty_list(&selection, &rooms, &spaces);
+        let empty_state = rail::empty_list(&selection, rooms, spaces);
         let in_home = selection == RailSelection::Home && empty_state.is_none();
         let rooms_folded = rail::is_folded(&toggled, rail::HOME_ROOMS);
         let favourites_folded = rail::is_folded(&toggled, rail::HOME_FAVOURITES);
-        let shows_favourites = in_home && rail::shows_home_favourites(&rooms);
+        let shows_favourites = in_home && rail::shows_home_favourites(rooms);
         let favourites = if shows_favourites {
-            rail::home_favourites(&rooms, favourites_folded, kept)
+            rail::home_favourites(rooms, favourites_folded, kept)
         } else {
             Vec::new()
         };
-        let shows_rooms = rail::shows_home_rooms(&rooms, &spaces);
+        let shows_rooms = in_home && rail::shows_home_rooms(rooms, spaces);
         let direct_folded = rail::is_folded(&toggled, rail::HOME_DIRECT);
         // "Direct Messages in Spaces": the direct chats below a space's rooms.
         let space_direct_category = match &selection {
@@ -403,17 +403,17 @@ impl Sidebar {
         let space_direct_folded = rail::is_folded(&toggled, &space_direct_category);
         let space_direct = rail::space_direct_messages(
             &selection,
-            &rooms,
+            rooms,
             crate::settings::current(cx).direct_messages_in_spaces,
             space_direct_folded,
             kept,
         );
         let direct_favourites_folded = rail::is_folded(&toggled, rail::HOME_DIRECT_FAVOURITES);
-        let shows_direct_favourites = in_home && rail::shows_home_direct_favourites(&rooms);
+        let shows_direct_favourites = in_home && rail::shows_home_direct_favourites(rooms);
         let direct_favourites = shows_direct_favourites
-            .then(|| rail::home_direct_favourites(&rooms, direct_favourites_folded, kept));
-        let direct = if in_home && rail::shows_home_direct(&rooms) {
-            Some(rail::home_direct_messages(&rooms, direct_folded, kept))
+            .then(|| rail::home_direct_favourites(rooms, direct_favourites_folded, kept));
+        let direct = if in_home && rail::shows_home_direct(rooms) {
+            Some(rail::home_direct_messages(rooms, direct_folded, kept))
         } else {
             None
         };
@@ -624,7 +624,7 @@ impl Sidebar {
             });
             self.list_keys = keys;
         }
-        self.list_rows = Rc::new(rows);
+        self.list_rows = rows;
     }
 
     /// The row at `index`, built only while it is in view.
@@ -634,7 +634,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(row) = self.list_rows.get(index).cloned() else {
+        let Some(row) = self.list_rows.get(index) else {
             return div().into_any_element();
         };
         let theme = cx.theme().clone();
@@ -660,13 +660,13 @@ impl Sidebar {
                 .child("No rooms here.")
                 .into_any_element(),
             Row::Header(header) => {
-                let category = header.category;
+                let category = header.category.clone();
                 v_flex()
                     .flex_none()
                     .when(header.gap, |el| el.pt(px(16.)))
                     .child(self.category_header(
-                        header.id.into(),
-                        header.label.into(),
+                        header.id.clone().into(),
+                        header.label.clone().into(),
                         header.folded,
                         0.,
                         &theme,
@@ -674,7 +674,7 @@ impl Sidebar {
                     ))
                     .into_any_element()
             }
-            Row::Room { room, active } => self.render_room_item(&room, active, cx),
+            Row::Room { room, active } => self.render_room_item(room, *active, cx),
             Row::LeftRooms => v_flex()
                 .flex_none()
                 .children(self.render_left_rooms(cx))

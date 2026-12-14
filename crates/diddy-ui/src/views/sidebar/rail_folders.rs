@@ -3,9 +3,9 @@
 //! reorder them or to group them into folders (`SpaceTabs.tsx`). The rules
 //! are in [`crate::space_order`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::rc::Rc;
 
-use diddy_core::SpaceSummary;
 use diddy_core::space_order::{RailItem, SpaceFolder, new_folder_id};
 use gpui::prelude::*;
 use gpui::{
@@ -17,15 +17,13 @@ use super::membership::Menu;
 use super::space_rail::{TILE, Tile, rail_badge};
 use crate::components::{Avatar, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::rail::{RailSelection, Unread};
+use crate::rail::RailSelection;
 use crate::rail_tiles::{self, SpaceTile};
 use crate::space_order::{self, Dragged, DropTarget, Zone};
 use crate::theme::{ActiveTheme as _, Theme};
 
 /// A space's tile inside an open folder (folds `SidebarAvatar size="300"`).
 const FOLDER_TILE: f32 = 34.;
-/// At most this many spaces show on a closed folder, two by two.
-const FOLDER_PREVIEW: usize = 4;
 /// Thickness of the drop line and of the outline around a drop target.
 const DROP_LINE: f32 = 2.;
 
@@ -38,23 +36,22 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let state = self.state.read(cx);
-        let spaces = state.spaces.clone();
-        let items = space_order::rail_items(&state.space_order, &spaces);
+        let items = space_order::rail_items(&state.space_order, &state.spaces);
         let toggled = state.toggled_categories(cx);
         let tiles = rail_tiles::space_tiles(&state.rooms, &state.spaces);
         items
             .iter()
             .filter_map(|item| match item {
                 RailItem::Space(id) => {
-                    let space = spaces.iter().find(|space| &space.id == id)?;
-                    Some(self.render_space_tile(space, None, &tiles, selection, theme, cx))
+                    let space = tiles.get(id)?;
+                    Some(self.render_space_tile(space, None, selection, theme, cx))
                 }
                 RailItem::Folder(folder) => {
                     let open = toggled.contains(&space_order::folder_category(&folder.id));
                     Some(if open {
-                        self.render_open_folder(folder, &spaces, &tiles, selection, theme, cx)
+                        self.render_open_folder(folder, &tiles, selection, theme, cx)
                     } else {
-                        self.render_closed_folder(folder, &spaces, &tiles, selection, theme, cx)
+                        self.render_closed_folder(folder, &tiles, selection, theme, cx)
                     })
                 }
             })
@@ -64,24 +61,22 @@ impl Sidebar {
     /// A space's tile, `folder` the open folder it is shown in.
     fn render_space_tile(
         &self,
-        space: &SpaceSummary,
+        space: &Rc<SpaceTile>,
         folder: Option<&SpaceFolder>,
-        tiles: &HashMap<String, SpaceTile>,
         selection: Option<&RailSelection>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let target = RailSelection::Space(space.id.clone());
-        let SpaceTile { unread, tooltip } = tiles.get(&space.id).cloned().unwrap_or_default();
         let size = if folder.is_some() { FOLDER_TILE } else { TILE };
         let folder_id = folder.map(|folder| folder.id.clone());
         let for_click = target.clone();
         self.rail_tile(
             Tile {
                 id: ElementId::Name(format!("rail-{}", space.id).into()),
-                tooltip: tooltip.into(),
+                tooltip: space.tooltip.clone().into(),
                 selected: selection == Some(&target),
-                badge: rail_badge(unread, theme),
+                badge: rail_badge(space.unread, theme),
                 body: Avatar::new(space.name.clone())
                     .seed(space.id.clone())
                     .image(space.avatar_url.clone())
@@ -101,6 +96,7 @@ impl Sidebar {
                         id: space.id.clone(),
                         folder: folder_id,
                     },
+                    vec![space.clone()],
                 )),
             },
             theme,
@@ -118,25 +114,21 @@ impl Sidebar {
     fn render_closed_folder(
         &self,
         folder: &SpaceFolder,
-        spaces: &[SpaceSummary],
-        tiles: &HashMap<String, SpaceTile>,
+        tiles: &HashMap<String, Rc<SpaceTile>>,
         selection: Option<&RailSelection>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut unread = Unread::default();
-        for of_space in folder.content.iter().filter_map(|id| tiles.get(id)) {
-            let of_space = of_space.unread;
-            unread.notifications = unread.notifications.saturating_add(of_space.notifications);
-            unread.highlights = unread.highlights.saturating_add(of_space.highlights);
-        }
-        let members = folder_spaces(folder, spaces);
-        let body = folder_preview(members, theme);
+        let (unread, preview) = rail_tiles::folder_preview(&folder.content, tiles);
+        let body = folder_preview(&preview, theme);
         let category = space_order::folder_category(&folder.id);
         self.rail_tile(
             Tile {
                 id: ElementId::Name(format!("rail-folder-{}", folder.id).into()),
-                tooltip: space_order::folder_tooltip(folder, spaces).into(),
+                tooltip: space_order::folder_tooltip(folder, |id| {
+                    tiles.get(id).map(|tile| tile.name.as_str())
+                })
+                .into(),
                 selected: space_order::folder_selected(folder, selection),
                 badge: rail_badge(unread, theme),
                 body,
@@ -145,6 +137,7 @@ impl Sidebar {
                 drag: Some((
                     Dragged::Folder(folder.id.clone()),
                     DropTarget::Folder(folder.id.clone()),
+                    preview,
                 )),
             },
             theme,
@@ -159,17 +152,18 @@ impl Sidebar {
     fn render_open_folder(
         &self,
         folder: &SpaceFolder,
-        spaces: &[SpaceSummary],
-        tiles: &HashMap<String, SpaceTile>,
+        tiles: &HashMap<String, Rc<SpaceTile>>,
         selection: Option<&RailSelection>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let category = space_order::folder_category(&folder.id);
         let hover = theme.list_hover;
-        let elements: Vec<_> = folder_spaces(folder, spaces)
-            .into_iter()
-            .map(|space| self.render_space_tile(space, Some(folder), tiles, selection, theme, cx))
+        let elements: Vec<_> = folder
+            .content
+            .iter()
+            .filter_map(|id| tiles.get(id))
+            .map(|space| self.render_space_tile(space, Some(folder), selection, theme, cx))
             .collect();
         let close = div()
             .id(ElementId::Name(
@@ -234,30 +228,10 @@ impl Sidebar {
         tile: Stateful<gpui::Div>,
         dragged: Dragged,
         target: DropTarget,
+        ghost: Vec<Rc<SpaceTile>>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
-        let state = self.state.read(cx);
-        let ghost: Vec<GhostSpace> = match &dragged {
-            Dragged::Space { id, .. } => state
-                .spaces
-                .iter()
-                .filter(|space| &space.id == id)
-                .map(GhostSpace::of)
-                .collect(),
-            Dragged::Folder(id) => space_order::rail_items(&state.space_order, &state.spaces)
-                .iter()
-                .find_map(|item| match item {
-                    RailItem::Folder(folder) if &folder.id == id => Some(
-                        folder_spaces(folder, &state.spaces)
-                            .into_iter()
-                            .map(GhostSpace::of)
-                            .collect(),
-                    ),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-        };
         let tile = tile.on_drag(
             dragged,
             move |_, _: Point<Pixels>, _: &mut Window, cx: &mut gpui::App| {
@@ -356,17 +330,6 @@ impl Sidebar {
     }
 }
 
-/// The spaces of `folder` that are joined, in its order.
-fn folder_spaces<'a>(folder: &SpaceFolder, spaces: &'a [SpaceSummary]) -> Vec<&'a SpaceSummary> {
-    let mut seen = HashSet::new();
-    folder
-        .content
-        .iter()
-        .filter(|id| seen.insert(id.as_str()))
-        .filter_map(|id| spaces.iter().find(|space| &space.id == id))
-        .collect()
-}
-
 /// A folder's fill: folds `SurfaceVariant.Container` at 72 %.
 fn folder_fill(theme: &Theme) -> Hsla {
     theme.surface_variant.opacity(0.72)
@@ -380,10 +343,7 @@ fn folder_line(theme: &Theme) -> Hsla {
 
 /// A closed folder's face: small avatars of its first spaces, two by two
 /// (folds `SidebarAvatar size="200"`, 16 px with 6 px corners).
-fn folder_preview<'a>(
-    spaces: impl IntoIterator<Item = &'a SpaceSummary>,
-    theme: &Theme,
-) -> AnyElement {
+fn folder_preview(spaces: &[Rc<SpaceTile>], theme: &Theme) -> AnyElement {
     h_flex()
         .size(px(TILE))
         .p(px(4.))
@@ -395,7 +355,7 @@ fn folder_preview<'a>(
         .bg(folder_fill(theme))
         .border_1()
         .border_color(folder_line(theme))
-        .children(spaces.into_iter().take(FOLDER_PREVIEW).map(|space| {
+        .children(spaces.iter().map(|space| {
             Avatar::new(space.name.clone())
                 .seed(space.id.clone())
                 .image(space.avatar_url.clone())
@@ -433,28 +393,10 @@ fn drop_marker(zone: Zone, offset: Pixels, color: Hsla) -> AnyElement {
     .into_any_element()
 }
 
-/// A space as the drag ghost shows it.
-#[derive(Clone)]
-struct GhostSpace {
-    id: String,
-    name: String,
-    avatar_url: Option<String>,
-}
-
-impl GhostSpace {
-    fn of(space: &SpaceSummary) -> Self {
-        Self {
-            id: space.id.clone(),
-            name: space.name.clone(),
-            avatar_url: space.avatar_url.clone(),
-        }
-    }
-}
-
 /// What follows the pointer while a tile is dragged: the space's avatar, or
 /// a closed folder's face.
 struct DragGhost {
-    spaces: Vec<GhostSpace>,
+    spaces: Vec<Rc<SpaceTile>>,
 }
 
 impl Render for DragGhost {
@@ -469,20 +411,7 @@ impl Render for DragGhost {
                 .radius(px(12.))
                 .size(px(TILE))
                 .into_any_element(),
-            spaces => {
-                let summaries: Vec<SpaceSummary> = spaces
-                    .iter()
-                    .map(|space| SpaceSummary {
-                        id: space.id.clone(),
-                        name: space.name.clone(),
-                        avatar_url: space.avatar_url.clone(),
-                        topic: None,
-                        parent_ids: Vec::new(),
-                        children: Vec::new(),
-                    })
-                    .collect();
-                folder_preview(&summaries, &theme)
-            }
+            spaces => folder_preview(spaces, &theme),
         };
         // GPUI keeps it where the tile was grabbed.
         div().opacity(0.85).child(face)

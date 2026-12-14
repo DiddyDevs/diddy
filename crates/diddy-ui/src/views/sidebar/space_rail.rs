@@ -18,7 +18,7 @@ use super::membership::Menu;
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
-use crate::rail_tiles::{self, AddEntry};
+use crate::rail_tiles::{self, AddEntry, SpaceTile};
 use crate::space_order::{Dragged, DropTarget, Zone};
 use crate::state::Page;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
@@ -58,7 +58,7 @@ pub(super) struct Tile {
     /// Its side: 42 px, 34 px inside an open folder.
     pub(super) size: f32,
     /// What dragging it moves, and what dropping onto it means.
-    pub(super) drag: Option<(Dragged, DropTarget)>,
+    pub(super) drag: Option<(Dragged, DropTarget, Vec<Rc<SpaceTile>>)>,
 }
 
 impl Sidebar {
@@ -68,8 +68,7 @@ impl Sidebar {
         let exploring = state.page == Some(Page::Explore);
         // Explore takes the highlight from whatever the list next to it shows.
         let selection = (!exploring).then(|| state.rail.clone());
-        let rooms = state.rooms.clone();
-        let spaces = state.spaces.clone();
+        let home_unread = rail::unread_for(&RailSelection::Home, &state.rooms, &state.spaces);
         // Other sessions are counted once the device list (#75) is in.
         let shield = rail::unverified_shield(&state.encryption, 0);
 
@@ -79,10 +78,7 @@ impl Sidebar {
                 id: "rail-home".into(),
                 tooltip: rail_tiles::HOME_TOOLTIP.into(),
                 selected: at_home,
-                badge: rail_badge(
-                    rail::unread_for(&RailSelection::Home, &rooms, &spaces),
-                    &theme,
-                ),
+                badge: rail_badge(home_unread, &theme),
                 body: icon(Icon::Home, px(24.)).filled(at_home).into_any_element(),
                 menu: Some(Menu::RailHome),
                 size: TILE,
@@ -412,7 +408,9 @@ impl Sidebar {
                 )
             });
         let inner = match drag {
-            Some((dragged, target)) => self.drag_and_drop(inner, dragged, target, theme, cx),
+            Some((dragged, target, preview)) => {
+                self.drag_and_drop(inner, dragged, target, preview, theme, cx)
+            }
             None => inner,
         };
         rail_tile_frame(inner, bounds, tooltip, selected, size, theme)
