@@ -67,6 +67,15 @@ pub struct XPostContent {
     pub handle: String,
     pub text: String,
     pub media: Vec<XPostMedia>,
+    /// The author's picture (on X's own picture host).
+    pub avatar: Option<String>,
+    pub verified: bool,
+    /// Seconds since the Unix epoch.
+    pub created: Option<i64>,
+    pub replies: Option<u64>,
+    pub reposts: Option<u64>,
+    pub likes: Option<u64>,
+    pub views: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +88,7 @@ pub struct XPost {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkCard {
     Page(LinkPreview),
-    XPost(XPost),
+    XPost(Box<XPost>),
 }
 
 /// Whether a room's settings allow cards: encrypted rooms have their own
@@ -518,7 +527,17 @@ pub fn preview_from_server(json: &str, page_url: &str) -> Option<LinkPreview> {
     preview.has_content().then_some(preview)
 }
 
-const POST_HOSTS: [&str; 4] = ["x.com", "twitter.com", "fxtwitter.com", "fixupx.com"];
+const POST_HOSTS: [&str; 5] = [
+    "x.com",
+    "twitter.com",
+    "fxtwitter.com",
+    "fixupx.com",
+    "vxtwitter.com",
+];
+
+/// FxTwitter turns away requests that do not say who they are (401), so the
+/// post client must always send this.
+const POST_USER_AGENT: &str = "Diddy/1.0 (Matrix client; +https://github.com/DiddyDevs/diddy)";
 
 /// The ID of the post a link to X points at.
 pub fn x_post_id(link: &str) -> Option<String> {
@@ -546,7 +565,7 @@ pub fn x_post_id(link: &str) -> Option<String> {
             id
         }
         ["i", "web", "status", id] => id,
-        ["status", id] if matches!(host, "fxtwitter.com" | "fixupx.com") => id,
+        ["status", id] if matches!(host, "fxtwitter.com" | "fixupx.com" | "vxtwitter.com") => id,
         _ => return None,
     };
     // `/status/<id>/photo/1` and `/status/<id>/video/1` are fine, nothing else.
@@ -630,6 +649,7 @@ fn parse_post_content(tweet: &Value) -> Option<XPostContent> {
         return None;
     }
     let name = trimmed(author.get("name"), 100);
+    let count = |key: &str| tweet.get(key).and_then(Value::as_u64);
     Some(XPostContent {
         id: id.to_owned(),
         handle: handle.to_owned(),
@@ -640,6 +660,16 @@ fn parse_post_content(tweet: &Value) -> Option<XPostContent> {
         },
         text: trimmed(tweet.get("text"), 25_000),
         media: parse_post_media(tweet.get("media")),
+        avatar: media_url(author.get("avatar_url"), "pbs.twimg.com"),
+        verified: author
+            .pointer("/verification/verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        created: tweet.get("created_timestamp").and_then(Value::as_i64),
+        replies: count("replies"),
+        reposts: count("retweets"),
+        likes: count("likes"),
+        views: count("views"),
     })
 }
 
@@ -702,6 +732,7 @@ fn post_client() -> Result<&'static reqwest::Client> {
         return Ok(client);
     }
     let client = reqwest::Client::builder()
+        .user_agent(POST_USER_AGENT)
         .timeout(POST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -886,7 +917,7 @@ impl Core {
     ) -> Result<Option<LinkCard>> {
         if let Some(id) = x_post_id(url) {
             match fetch_x_post(&id).await {
-                Ok(Some(post)) => return Ok(Some(LinkCard::XPost(post))),
+                Ok(Some(post)) => return Ok(Some(LinkCard::XPost(Box::new(post)))),
                 Ok(None) => {}
                 Err(err) => tracing::debug!("reading a post on X failed: {err:#}"),
             }
@@ -1115,6 +1146,8 @@ mod tests {
             ("http://fxtwitter.com/a_b/status/5/", "5"),
             ("https://fxtwitter.com/status/20?ref=share", "20"),
             ("https://fixupx.com/status/21", "21"),
+            ("https://vxtwitter.com/jack/status/22?s=20", "22"),
+            ("https://www.fixupx.com/jack/status/23", "23"),
         ] {
             assert_eq!(x_post_id(link).as_deref(), Some(id), "{link}");
         }
@@ -1175,6 +1208,35 @@ mod tests {
         assert_eq!(parse_x_post(bad, "20"), None);
         let empty = r#"{"code":200,"tweet":{"id":"20","text":"","author":{"screen_name":"a"}}}"#;
         assert_eq!(parse_x_post(empty, "20"), None);
+    }
+
+    #[test]
+    fn the_post_client_identifies_itself() {
+        // api.fxtwitter.com answers 401 to requests without a User-Agent.
+        assert!(POST_USER_AGENT.starts_with("Diddy/"));
+        assert!(POST_USER_AGENT.contains("github.com/DiddyDevs/diddy"));
+    }
+
+    #[test]
+    fn a_recorded_fxtwitter_answer_is_mapped() {
+        let json = include_str!("../tests/fixtures/fxtwitter_status.json");
+        let post = parse_x_post(json, "2132533241047310417").expect("a post");
+        let post = post.post;
+        assert_eq!(post.author, "Clavicular");
+        assert_eq!(post.handle, "clavicular");
+        assert!(post.text.starts_with("Got an unexpected message"));
+        assert!(post.text.ends_with("Long live Satoshi Nakamoto."));
+        assert!(post.verified);
+        assert_eq!(post.created, Some(1_797_270_519));
+        assert_eq!(post.likes, Some(3236));
+        assert_eq!(post.reposts, Some(106));
+        assert_eq!(post.replies, Some(1307));
+        assert_eq!(post.views, Some(399_953));
+        assert_eq!(
+            post.avatar.as_deref(),
+            Some("https://pbs.twimg.com/profile_images/2123463159197425664/bq82pfOP_200x200.jpg")
+        );
+        assert!(post.media.is_empty());
     }
 
     #[test]

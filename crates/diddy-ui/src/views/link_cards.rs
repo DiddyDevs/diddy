@@ -8,7 +8,9 @@
 use super::video_message;
 use crate::theme::img;
 use crate::video_player;
-use diddy_core::{EventItem, LinkCard, LinkPreview, XPost, XPostContent, XPostMedia, link_preview};
+use diddy_core::{
+    EventItem, LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia, link_preview,
+};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, ElementId, FontWeight, ImageSource, MouseButton, ObjectFit,
@@ -19,7 +21,7 @@ use crate::components::{Spinner, h_flex, v_flex};
 use crate::link_cache::{self, CardState};
 use crate::link_card_model::{
     CARD_WIDTH, PICTURE_INSET, PICTURE_MAX_HEIGHT, POST_PICTURE_MAX_HEIGHT, card_urls,
-    parse_hex_color, picture_box,
+    parse_hex_color, picture_box, post_date_label, post_stats,
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
@@ -284,6 +286,9 @@ fn play_badge() -> AnyElement {
         .into_any_element()
 }
 
+/// Width of the author's picture in a post.
+const AVATAR_SIZE: f32 = 40.;
+
 fn post_card(
     id: ElementId,
     key: &str,
@@ -346,6 +351,20 @@ fn post_body(
         .enumerate()
         .map(|(ix, media)| post_media(&format!("{key}-{ix}"), media, width, theme, cx))
         .collect();
+    let avatar = post
+        .avatar
+        .as_ref()
+        .and_then(|url| link_cache::picture(&PreviewImage::Http(url.clone()), cx));
+    let initial = post
+        .author
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    let stats = post_stats(post);
+    let date = post
+        .created
+        .and_then(|seconds| post_date_label(&chrono::Local, seconds));
     v_flex()
         .gap(px(4.))
         .child(
@@ -353,22 +372,57 @@ fn post_body(
                 .id(ElementId::Name(SharedString::from(format!(
                     "post-author-{key}"
                 ))))
-                .gap(px(6.))
-                .flex_wrap()
-                .items_baseline()
+                .gap(px(8.))
+                .items_center()
                 .cursor_pointer()
-                .hover(|style| style.underline())
                 .child(
                     div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(SharedString::from(post.author.clone())),
+                        .size(px(AVATAR_SIZE))
+                        .flex_none()
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(theme.list_hover)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.muted_foreground)
+                        .map(|el| match avatar {
+                            Some(picture) => el.child(
+                                img(ImageSource::from(picture.image))
+                                    .size(px(AVATAR_SIZE))
+                                    .object_fit(ObjectFit::Cover),
+                            ),
+                            None => el.child(SharedString::from(initial)),
+                        }),
                 )
                 .child(
-                    div()
-                        .text_size(px(font_size::CAPTION))
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!("@{}", post.handle))),
+                    v_flex()
+                        .child(
+                            h_flex()
+                                .gap(px(4.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .hover(|style| style.underline())
+                                        .child(SharedString::from(post.author.clone())),
+                                )
+                                .when(post.verified, |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(font_size::CAPTION))
+                                            .text_color(theme.primary)
+                                            .child("✓"),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(font_size::CAPTION))
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(format!("@{}", post.handle))),
+                        ),
                 )
                 .on_click({
                     let link = link.clone();
@@ -383,6 +437,23 @@ fn post_body(
             )
         })
         .children(media)
+        .when_some(date, |el, date| {
+            el.child(
+                div()
+                    .mt(px(4.))
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(date)),
+            )
+        })
+        .when(!stats.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(stats.join(" · "))),
+            )
+        })
         .into_any_element()
 }
 
