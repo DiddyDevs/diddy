@@ -16,6 +16,7 @@ use openh264::decoder::{Decoder, DecoderConfig, Flush};
 use crate::convert::{Matrix, YuvPlanes, fit_size, yuv_to_bgra};
 use crate::nal::{avcc_to_annexb, parameter_sets};
 use crate::present::VideoFrame;
+use crate::ready::{Readiness, media_end, sample_ends};
 use crate::table::SampleTable;
 
 /// What the player needs to know before the first frame.
@@ -48,6 +49,7 @@ pub struct VideoFile {
     /// SPS and PPS as Annex B, fed before the first sample after a reset.
     headers: Vec<u8>,
     info: VideoInfo,
+    readiness: Readiness,
 }
 
 /// The message for anything that is not H.264 in MP4 or QuickTime.
@@ -67,6 +69,33 @@ impl VideoFile {
         Self::open_source(Box::new(BufReader::new(file)), size)
     }
 
+    /// Opens a video that may still be downloading: `reader` waits for the
+    /// bytes it is asked for, and `size` is the length of the whole file if
+    /// the server said it. Returns once the header has arrived, without
+    /// waiting for what comes after the samples (see [`Self::media_end`]).
+    pub fn open_stream(
+        reader: impl Read + Seek + Send + 'static,
+        size: Option<u64>,
+    ) -> Result<Self> {
+        // The header is read in small pieces; a buffer saves a wait for
+        // each of them.
+        let mut reader = BufReader::with_capacity(64 * 1024, reader);
+        let end = media_end(&mut reader, size).context("could not read the video")?;
+        reader.seek(std::io::SeekFrom::Start(0))?;
+        Self::open_source(Box::new(reader), end)
+    }
+
+    /// The end of what playing reads of an MP4 file (of `size` bytes, if
+    /// known): its header and samples, without what comes after both.
+    pub fn media_end(reader: &mut (impl Read + Seek), size: Option<u64>) -> Result<u64> {
+        Ok(media_end(reader, size)?)
+    }
+
+    /// Up to which moment the file can be played with its first bytes.
+    pub fn readiness(&self) -> Readiness {
+        self.readiness.clone()
+    }
+
     fn open_source(source: Box<dyn VideoSource>, size: u64) -> Result<Self> {
         // The MP4 reader parses whatever a sender put in the file; a panic in
         // it must not take the app down.
@@ -75,7 +104,11 @@ impl VideoFile {
     }
 
     fn read(source: Box<dyn VideoSource>, size: u64) -> Result<Self> {
-        let reader = Mp4Reader::read_header(source, size).map_err(|_| anyhow!(UNSUPPORTED))?;
+        let reader = Mp4Reader::read_header(source, size).map_err(|error| match error {
+            // The download failed or stopped, which says nothing about the file.
+            mp4::Error::IoError(error) => anyhow!(error).context("could not read the video"),
+            _ => anyhow!(UNSUPPORTED),
+        })?;
         let mut videos = reader
             .tracks()
             .values()
@@ -133,7 +166,9 @@ impl VideoFile {
             height: u32::from(track.height()),
             duration: table.duration(track.duration()),
         };
+        let readiness = readiness(&reader);
         Ok(Self {
+            readiness,
             track_id: track.track_id(),
             length_size: usize::from(avcc.length_size_minus_one & 3) + 1,
             headers,
@@ -146,6 +181,58 @@ impl VideoFile {
     pub fn info(&self) -> VideoInfo {
         self.info
     }
+}
+
+/// Where the samples of the picture and sound tracks end and when they are
+/// shown, for playing while the file downloads.
+fn readiness<R: Read + Seek>(reader: &Mp4Reader<R>) -> Readiness {
+    let mut readiness = Readiness::default();
+    for track in reader.tracks().values() {
+        if !matches!(track.track_type(), Ok(TrackType::Video | TrackType::Audio)) {
+            continue;
+        }
+        let stbl = &track.trak.mdia.minf.stbl;
+        let stsc: Vec<_> = stbl
+            .stsc
+            .entries
+            .iter()
+            .map(|e| (e.first_chunk, e.samples_per_chunk))
+            .collect();
+        let chunks: Vec<u64> = match (&stbl.stco, &stbl.co64) {
+            (Some(stco), _) => stco.entries.iter().map(|&o| u64::from(o)).collect(),
+            (None, Some(co64)) => co64.entries.clone(),
+            (None, None) => continue,
+        };
+        let count = stbl.stsz.sample_count as usize;
+        let ends = sample_ends(
+            &stsc,
+            &chunks,
+            stbl.stsz.sample_size,
+            &stbl.stsz.sample_sizes,
+            count,
+        );
+        let stts: Vec<_> = stbl
+            .stts
+            .entries
+            .iter()
+            .map(|e| (e.sample_count, e.sample_delta))
+            .collect();
+        let ctts: Vec<_> = stbl
+            .ctts
+            .iter()
+            .flat_map(|ctts| ctts.entries.iter())
+            .map(|e| (e.sample_count, e.sample_offset))
+            .collect();
+        let table = SampleTable::new(
+            track.timescale(),
+            stbl.stsz.sample_count,
+            &stts,
+            &ctts,
+            None,
+        );
+        readiness.add(&ends, &table);
+    }
+    readiness
 }
 
 /// Most pictures the decoder holds back to reorder B-frames; beyond this the
@@ -511,6 +598,67 @@ pub(crate) mod tests {
         while decoder.next_frame().unwrap().is_some() {}
         decoder.seek(Duration::ZERO).unwrap();
         assert_eq!(decoder.next_frame().unwrap(), Some(first));
+    }
+
+    /// A file of which only the first `arrived` bytes have downloaded.
+    struct Partial {
+        bytes: Vec<u8>,
+        arrived: usize,
+        pos: u64,
+    }
+
+    impl Read for Partial {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let pos = self.pos as usize;
+            if pos >= self.arrived {
+                return Err(std::io::Error::other("not downloaded yet"));
+            }
+            let n = buf.len().min(self.arrived - pos);
+            buf[..n].copy_from_slice(&self.bytes[pos..pos + n]);
+            self.pos += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl Seek for Partial {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.pos = match pos {
+                std::io::SeekFrom::Start(to) => to,
+                std::io::SeekFrom::Current(by) => self.pos.saturating_add_signed(by),
+                std::io::SeekFrom::End(by) => (self.bytes.len() as u64).saturating_add_signed(by),
+            };
+            Ok(self.pos)
+        }
+    }
+
+    #[test]
+    fn a_video_with_its_header_first_opens_before_its_samples_arrive() {
+        // ftyp, moov, free, then mdat at 1546: its 8-byte header is the
+        // last thing opening needs.
+        let bytes = include_bytes!("fixtures/clip.mp4").to_vec();
+        let size = bytes.len() as u64;
+        let partial = Partial {
+            bytes: bytes.clone(),
+            arrived: 1554,
+            pos: 0,
+        };
+        let file = VideoFile::open_stream(partial, Some(size)).expect("opens");
+        assert_eq!((file.info().width, file.info().height), (64, 48));
+        let ready = file.readiness();
+        assert_eq!(ready.until(1554), Some(Duration::ZERO));
+        assert_eq!(ready.until(size), None);
+        // x264 put the pictures first, then the sound: with the pictures
+        // and part of the sound there, part of the clip can play.
+        let half = ready.until(4400).expect("not all there");
+        assert!(
+            half > Duration::ZERO && half < file.info().duration,
+            "{half:?}"
+        );
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (64, 48)).unwrap();
+        assert!(
+            decoder.next_frame().is_err(),
+            "the samples have not arrived"
+        );
     }
 
     #[test]

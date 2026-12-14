@@ -78,7 +78,7 @@ impl MediaSourceRef {
         }
     }
 
-    fn to_sdk(&self) -> Result<MediaSource> {
+    pub(crate) fn to_sdk(&self) -> Result<MediaSource> {
         match self {
             Self::Plain(url) => crate::media::validate_mxc(url).map(MediaSource::Plain),
             Self::Encrypted { json, .. } => {
@@ -726,6 +726,11 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
     check_upload_size(bytes.len() as u64, max_size)?;
     let mime_text = guess_mime(&filename, &bytes);
     let mime: mime::Mime = mime_text.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
+    // Header first, so the video starts while it downloads (#640).
+    let bytes = match kind_for_mime(&mime_text) {
+        MediaKind::Video => crate::faststart::faststart(&bytes).unwrap_or(bytes),
+        _ => bytes,
+    };
     let size = UInt::new(bytes.len() as u64);
     let (info, thumbnail) = match kind_for_mime(&mime_text) {
         MediaKind::Image => match plan_image(&bytes) {

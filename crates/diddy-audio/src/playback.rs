@@ -9,7 +9,9 @@ use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
 
 use crate::synthesis::{self, SOUNDS};
 use crate::track::TrackSource;
-use crate::{AppSound, AudioConfig, ClipId, CustomSounds, Soundboard, TrackHandle, TrackPcm};
+use crate::{
+    AppSound, AudioConfig, ClipId, CustomSounds, PcmFeed, Soundboard, TrackHandle, TrackPcm,
+};
 
 /// A cloneable handle. Sending commands does not wait on the device or filesystem.
 #[derive(Clone)]
@@ -68,6 +70,16 @@ impl AudioPlayer {
         handle
     }
 
+    /// Plays sound that is still being decoded as the one message track,
+    /// like [`Self::play_track`]. The feed must know its format.
+    pub fn play_feed(&self, feed: PcmFeed, start: Duration, speed: f32) -> TrackHandle {
+        let handle = TrackHandle::default();
+        let _ = self
+            .0
+            .send(Command::PlayFeed(handle.clone(), feed, start, speed));
+        handle
+    }
+
     /// Plays a video background independently of message playback and
     /// previews. The view owns the handle, so closing it stops the sound.
     pub fn play_background(&self, pcm: TrackPcm, start: Duration, volume: f32) -> TrackHandle {
@@ -101,6 +113,7 @@ enum Command {
     CustomSounds(CustomSounds),
     Reload(AppSound),
     PlayTrack(TrackHandle, TrackPcm, Duration, f32),
+    PlayFeed(TrackHandle, PcmFeed, Duration, f32),
     PlayPreview(TrackHandle, TrackPcm),
     PlayBackground(TrackHandle, TrackPcm, Duration, f32),
 }
@@ -232,6 +245,22 @@ fn run(commands: Receiver<Command>) {
                 let sink = output.sink(1.0);
                 sink.set_speed(speed.clamp(0.25, 4.0));
                 sink.append(TrackSource::new(pcm, start));
+                handle.attach(sink);
+                _track = Some(handle);
+            }
+            Command::PlayFeed(handle, feed, start, speed) => {
+                if let Some(old) = _track.take() {
+                    old.stop();
+                }
+                let (Some(output), Some(source)) =
+                    (output.get_or_init(Output::open), feed.source(start))
+                else {
+                    handle.fail();
+                    continue;
+                };
+                let sink = output.sink(1.0);
+                sink.set_speed(speed.clamp(0.25, 4.0));
+                sink.append(source);
                 handle.attach(sink);
                 _track = Some(handle);
             }

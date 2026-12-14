@@ -139,6 +139,37 @@ pub fn ring_points(progress: f32, steps: usize) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// Sound decoded ahead of the start before an audio message plays (#640).
+pub const START_AHEAD: Duration = Duration::from_millis(500);
+
+/// The length of a track whose sound is still being decoded: what the
+/// message says it is, else what is decoded so far, and the real length
+/// once all of it is.
+pub fn track_length(known: Option<Duration>, decoded: Duration, finished: bool) -> Duration {
+    match known {
+        _ if finished => decoded,
+        Some(known) => known.max(decoded),
+        None => decoded,
+    }
+}
+
+/// Where a track starts playing at `fraction` of its length (from the
+/// start without one), or `None` while that is not known or too little is
+/// decoded there yet.
+pub fn start_position(
+    fraction: Option<f32>,
+    known: Option<Duration>,
+    decoded: Duration,
+    finished: bool,
+) -> Option<Duration> {
+    let start = match fraction {
+        None => Duration::ZERO,
+        Some(fraction) if finished => at_fraction(fraction, decoded),
+        Some(fraction) => at_fraction(fraction, known?),
+    };
+    (finished || decoded >= start + START_AHEAD).then_some(start)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,5 +250,37 @@ mod tests {
         assert_eq!(full.len(), 49);
         let (x, y) = *full.last().unwrap();
         assert!(x.abs() < 1e-4 && (y + 1.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_track_being_decoded_shows_the_length_it_will_have() {
+        let s = Duration::from_secs;
+        assert_eq!(track_length(Some(s(30)), s(2), false), s(30));
+        assert_eq!(track_length(None, s(2), false), s(2));
+        // The message can be wrong; the sound decides once decoded.
+        assert_eq!(track_length(Some(s(30)), s(29), true), s(29));
+        assert_eq!(track_length(Some(s(30)), s(31), false), s(31));
+    }
+
+    #[test]
+    fn a_track_starts_once_some_sound_is_there() {
+        let ms = Duration::from_millis;
+        assert_eq!(start_position(None, None, ms(100), false), None);
+        assert_eq!(start_position(None, None, ms(500), false), Some(ms(0)));
+        assert_eq!(start_position(None, None, ms(100), true), Some(ms(0)));
+        // Starting halfway needs the length and sound up to there.
+        assert_eq!(start_position(Some(0.5), None, ms(9000), false), None);
+        assert_eq!(
+            start_position(Some(0.5), Some(ms(10_000)), ms(5200), false),
+            None
+        );
+        assert_eq!(
+            start_position(Some(0.5), Some(ms(10_000)), ms(5500), false),
+            Some(ms(5000))
+        );
+        assert_eq!(
+            start_position(Some(0.5), None, ms(8000), true),
+            Some(ms(4000))
+        );
     }
 }

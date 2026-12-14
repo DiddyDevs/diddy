@@ -1,5 +1,6 @@
 //! Rules of the inline video player that need no GPUI: the frame size to
-//! decode, when the sound was taken over, and the player's labels.
+//! decode, when the sound was taken over, when to wait for the download, and
+//! the player's labels.
 
 use std::time::Duration;
 
@@ -42,6 +43,40 @@ pub fn merged_size(seen: Option<(u32, u32)>, size: (u32, u32)) -> (u32, u32) {
 /// another track (a voice message) rather than played to its `length`.
 pub fn sound_lost(position: Duration, length: Duration) -> bool {
     position + END_SLACK < length
+}
+
+/// How much has to be downloaded ahead of the position before a video
+/// starts, or goes on after it had to wait.
+pub const RESUME_AHEAD: Duration = Duration::from_millis(1000);
+/// With less than this downloaded ahead of the position, playing waits
+/// rather than stutter.
+pub const STALL_AHEAD: Duration = Duration::from_millis(250);
+
+/// Up to where a video can play: the least of what its file (`None`: all of
+/// it is there) and its decoded sound (`None`: all decoded, or none) reach.
+pub fn ready_until(file: Option<Duration>, sound: Option<Duration>) -> Option<Duration> {
+    match (file, sound) {
+        (Some(file), Some(sound)) => Some(file.min(sound)),
+        (file, sound) => file.or(sound),
+    }
+}
+
+/// Whether a video at `position` waits for its download, given whether it
+/// `waiting` already, up to where it can play and its `length`. Starts and
+/// goes on with [`RESUME_AHEAD`] there, waits below [`STALL_AHEAD`].
+pub fn waits(waiting: bool, position: Duration, ready: Option<Duration>, length: Duration) -> bool {
+    let Some(ready) = ready else {
+        return false;
+    };
+    if ready >= length {
+        return false;
+    }
+    let ahead = ready.saturating_sub(position);
+    if waiting {
+        ahead < RESUME_AHEAD
+    } else {
+        ahead < STALL_AHEAD
+    }
 }
 
 /// "Play" or "Pause" for the play button's tooltip.
@@ -93,6 +128,32 @@ mod tests {
         assert!(sound_lost(secs(3), secs(10)));
         assert!(!sound_lost(Duration::from_millis(9800), secs(10)));
         assert!(!sound_lost(secs(12), secs(10)));
+    }
+
+    #[test]
+    fn the_part_behind_decides_how_far_playing_can_go() {
+        let s = Duration::from_secs;
+        assert_eq!(ready_until(None, None), None);
+        assert_eq!(ready_until(Some(s(5)), None), Some(s(5)));
+        assert_eq!(ready_until(None, Some(s(3))), Some(s(3)));
+        assert_eq!(ready_until(Some(s(5)), Some(s(3))), Some(s(3)));
+    }
+
+    #[test]
+    fn playing_waits_for_the_download_with_some_slack() {
+        let ms = Duration::from_millis;
+        let length = ms(60_000);
+        // Starts once a second is there.
+        assert!(waits(true, ms(0), Some(ms(400)), length));
+        assert!(!waits(true, ms(0), Some(ms(1000)), length));
+        // Plays on until it is about to run out…
+        assert!(!waits(false, ms(5000), Some(ms(5300)), length));
+        assert!(waits(false, ms(5000), Some(ms(5200)), length));
+        // …and waits for a full second again before going on.
+        assert!(waits(true, ms(5000), Some(ms(5900)), length));
+        // Everything there, or the end within reach: no waiting.
+        assert!(!waits(true, ms(0), None, length));
+        assert!(!waits(true, ms(59_800), Some(length), length));
     }
 
     #[test]
