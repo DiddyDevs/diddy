@@ -3,6 +3,8 @@
 //! the chosen one. `#`, `@` and `*` restrict it to rooms, chats or spaces.
 //! The rules are in [`crate::search_model`].
 
+use std::cell::OnceCell;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ElementId, Entity, EventEmitter, Focusable, FontWeight, HighlightStyle,
@@ -12,7 +14,7 @@ use gpui::{
 use crate::components::{Avatar, InputEvent, TextInput, h_flex, icon, unread_badge, v_flex};
 use crate::icons::Icon;
 use crate::search_model::{
-    SwitchItem, SwitchKind, match_ranges, parse_switch_query, step_selection, switch_items,
+    SwitchItem, SwitchKind, SwitchQuery, match_ranges, parse_switch_query, step_selection,
     switch_results,
 };
 use crate::state::AppState;
@@ -34,6 +36,7 @@ pub struct QuickSearch {
     input: Entity<TextInput>,
     /// The entry Enter opens, an index into the current results.
     selected: usize,
+    results: OnceCell<(Vec<SwitchItem>, SwitchQuery)>,
     scroll: ScrollHandle,
 }
 
@@ -42,7 +45,11 @@ impl EventEmitter<QuickSearchClosed> for QuickSearch {}
 impl QuickSearch {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this, _, cx| {
+            this.results.take();
+            cx.notify();
+        })
+        .detach();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
                 .placeholder("Search")
@@ -57,6 +64,7 @@ impl QuickSearch {
             window,
             |this, _, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => {
+                    this.results.take();
                     this.selected = 0;
                     this.scroll.scroll_to_item(0);
                     cx.notify();
@@ -74,20 +82,17 @@ impl QuickSearch {
             state,
             input,
             selected: 0,
+            results: OnceCell::new(),
             scroll: ScrollHandle::new(),
         }
     }
 
-    fn results(&self, cx: &Context<Self>) -> (Vec<SwitchItem>, bool) {
-        let state = self.state.read(cx);
-        let items = switch_items(&state.rooms, &state.spaces);
-        let query = parse_switch_query(self.input.read(cx).value());
-        let searching = !query.text.is_empty();
-        let results = switch_results(&items, &query)
-            .into_iter()
-            .cloned()
-            .collect();
-        (results, searching)
+    fn results(&self, cx: &Context<Self>) -> &(Vec<SwitchItem>, SwitchQuery) {
+        self.results.get_or_init(|| {
+            let state = self.state.read(cx);
+            let query = parse_switch_query(self.input.read(cx).value());
+            (switch_results(&state.rooms, &state.spaces, &query), query)
+        })
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -235,8 +240,8 @@ impl QuickSearch {
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let (results, searching) = self.results(cx);
-        let query = parse_switch_query(self.input.read(cx).value());
+        let (results, query) = self.results(cx);
+        let searching = !query.text.is_empty();
         let marks: Vec<&str> = if query.text.is_empty() {
             Vec::new()
         } else {
