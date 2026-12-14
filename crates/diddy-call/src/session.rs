@@ -1072,10 +1072,7 @@ impl Actor {
             bail!("the call has ended");
         };
         let track = call
-            .publish(
-                PublishOptions::screen_share(share_quality::share_source())
-                    .with_video_encoding(share_quality::share_encoding()),
-            )
+            .publish(share_quality::share_publish_options())
             .await
             .context("could not publish the screen share")?;
         match ScreenCapture::start(track.clone(), source).await {
