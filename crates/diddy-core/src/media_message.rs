@@ -488,11 +488,22 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 /// One line standing for a media message where it is quoted: its caption, or
-/// else what it is and its name ("[Photo] cat.png").
+/// else what it is. Pictures, videos and stickers are named by their kind
+/// ("Photo"), since their file name is mostly made up by the sending client
+/// ("pasted-image.png", "IMG_2041.jpg"); files and audio by their name
+/// ("report.pdf"), which is what tells them apart.
 pub fn media_summary(media: &MediaContent) -> String {
-    match &media.caption {
-        Some(caption) => caption.body.clone(),
-        None => format!("[{}] {}", kind_label(media.kind), media.filename),
+    if let Some(caption) = &media.caption {
+        return caption.body.clone();
+    }
+    if media.voice.is_some() {
+        return "Voice message".to_owned();
+    }
+    match media.kind {
+        MediaKind::File | MediaKind::Audio if !media.filename.trim().is_empty() => {
+            media.filename.clone()
+        }
+        kind => kind_label(kind).to_owned(),
     }
 }
 
@@ -890,7 +901,7 @@ pub fn default_download_dir() -> PathBuf {
 mod tests {
     use super::*;
     use matrix_sdk::ruma::events::room::message::{
-        FileMessageEventContent, ImageMessageEventContent,
+        FileMessageEventContent, ImageMessageEventContent, VideoMessageEventContent,
     };
     use matrix_sdk::ruma::owned_mxc_uri;
 
@@ -923,20 +934,26 @@ mod tests {
     }
 
     #[test]
-    fn quoted_media_shows_its_caption_or_name() {
+    fn quoted_media_shows_its_caption_or_what_it_is() {
         let mut content =
-            ImageMessageEventContent::plain("cat.png".into(), owned_mxc_uri!("mxc://a/b"));
-        let summary = |content: ImageMessageEventContent| {
-            let Some(EventContent::Media(media)) = map_media_message(&MessageType::Image(content))
-            else {
+            ImageMessageEventContent::plain("pasted-image.png".into(), owned_mxc_uri!("mxc://a/b"));
+        let summary = |msgtype: MessageType| {
+            let Some(EventContent::Media(media)) = map_media_message(&msgtype) else {
                 panic!("expected media");
             };
             media_summary(&media)
         };
-        assert_eq!(summary(content.clone()), "[Photo] cat.png");
+        assert_eq!(summary(MessageType::Image(content.clone())), "Photo");
         content.filename = Some("cat.png".into());
         content.body = "My cat".into();
-        assert_eq!(summary(content), "My cat");
+        assert_eq!(summary(MessageType::Image(content)), "My cat");
+        let file = FileMessageEventContent::plain("report.pdf".into(), owned_mxc_uri!("mxc://a/b"));
+        assert_eq!(summary(MessageType::File(file)), "report.pdf");
+        let file = FileMessageEventContent::plain(" ".into(), owned_mxc_uri!("mxc://a/b"));
+        assert_eq!(summary(MessageType::File(file)), "File");
+        let video =
+            VideoMessageEventContent::plain("VID_1.mp4".into(), owned_mxc_uri!("mxc://a/b"));
+        assert_eq!(summary(MessageType::Video(video)), "Video");
     }
 
     #[test]
