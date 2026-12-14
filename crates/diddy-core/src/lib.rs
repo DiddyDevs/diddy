@@ -76,6 +76,7 @@ mod service;
 mod session;
 pub mod settings;
 pub mod settings_sync;
+mod shared_rooms;
 pub mod slash_commands;
 pub mod soundboard_sync;
 pub mod space_hierarchy;
