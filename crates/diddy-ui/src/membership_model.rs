@@ -86,18 +86,32 @@ pub fn member_rows(
     present: impl Fn(&str) -> Option<bool>,
 ) -> MemberList {
     let needle = query.search.trim().to_lowercase();
-    let names: Vec<String> = members
-        .iter()
-        .map(|member| member.name().to_lowercase())
-        .collect();
-    let mut shown: Vec<usize> = (0..members.len())
-        .filter(|&ix| members[ix].membership == query.filter)
-        .filter(|&ix| {
-            needle.is_empty()
-                || names[ix].contains(&needle)
-                || members[ix].user_id.to_lowercase().contains(&needle)
-        })
-        .collect();
+    // Keep sort keys only for alphabetical ordering. Date sorts need a
+    // name only while testing a non-empty search.
+    let alphabetical = matches!(query.sort, MemberSort::AToZ | MemberSort::ZToA);
+    let mut names = Vec::new();
+    if alphabetical {
+        names.resize_with(members.len(), String::new);
+    }
+    let mut shown = Vec::new();
+    for (ix, member) in members.iter().enumerate() {
+        if member.membership != query.filter {
+            continue;
+        }
+        if alphabetical || !needle.is_empty() {
+            let name = member.name().to_lowercase();
+            if !needle.is_empty()
+                && !name.contains(&needle)
+                && !member.user_id.to_lowercase().contains(&needle)
+            {
+                continue;
+            }
+            if alphabetical {
+                names[ix] = name;
+            }
+        }
+        shown.push(ix);
+    }
     shown.sort_by(|&a, &b| {
         let (left, right) = (&members[a], &members[b]);
         right
@@ -381,6 +395,20 @@ mod tests {
         assert_eq!(list(Membership::Invited, ""), ["Admin — 1", "Ivy"]);
         assert!(list(Membership::Invited, "bob").is_empty());
         assert!(list(Membership::Banned, "").is_empty());
+    }
+
+    #[test]
+    fn date_sort_still_searches_names_and_ids() {
+        let mut members = members();
+        members[0].display_name = Some("Änne".into());
+        for search in ["ÄNN", "@ZOE"] {
+            let query = MemberQuery {
+                sort: MemberSort::Newest,
+                ..query(search)
+            };
+            let list = member_rows(&members, &no_tags(), &query, UNKNOWN);
+            assert_eq!(names(&members, &list), ["Member — 1", "Änne"]);
+        }
     }
 
     #[test]
