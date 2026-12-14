@@ -238,6 +238,7 @@ pub fn thread_root_quote(
         (Some(root), _) => ReplyState::Ready {
             sender: root.sender.name.clone(),
             sender_id: root.sender.id.clone(),
+            sender_avatar: root.sender.avatar_url.clone(),
             snippet: preview_text(root)
                 .map(|text| {
                     diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS)
@@ -513,6 +514,7 @@ mod tests {
             state: ReplyState::Ready {
                 sender: "Me".into(),
                 sender_id: "@me:example.org".into(),
+                sender_avatar: None,
                 snippet: "hi".into(),
             },
         });
@@ -604,7 +606,7 @@ mod tests {
         let Some(ComposerMode::Reply { snippet, .. }) = ComposerMode::reply_to(&file) else {
             panic!("expected a reply");
         };
-        assert_eq!(snippet, "[File] report.pdf");
+        assert_eq!(snippet, "report.pdf");
         // There is no text to copy or to edit.
         assert_eq!(message_text(&file), None);
     }
@@ -891,6 +893,7 @@ mod tests {
             ReplyState::Ready {
                 sender: "Alice".into(),
                 sender_id: "@a:example.org".into(),
+                sender_avatar: None,
                 snippet: "root".into(),
             }
         );
@@ -904,6 +907,7 @@ mod tests {
             state: ReplyState::Ready {
                 sender: "Bob".into(),
                 sender_id: "@b:example.org".into(),
+                sender_avatar: None,
                 snippet: "hi".into(),
             },
         };

@@ -192,22 +192,22 @@ pub(super) struct Menu {
 /// Prefix matches first, then other matches, in the original order within each.
 /// `query` is lowercase already: it is the same for every haystack.
 fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
+    // Every string starts with the empty query, so a bare trigger can stop
+    // as soon as the menu is full.
     if query.is_empty() {
-        return Some(1);
+        return Some(0);
     }
-    haystacks
-        .iter()
-        .filter_map(|text| {
-            let text = text.to_lowercase();
-            if text.starts_with(query) {
-                Some(0)
-            } else if text.contains(query) {
-                Some(1)
-            } else {
-                None
-            }
-        })
-        .min()
+    let mut substring = None;
+    for text in haystacks {
+        let text = text.to_lowercase();
+        if text.starts_with(query) {
+            return Some(0);
+        }
+        if substring.is_none() && text.contains(query) {
+            substring = Some(1);
+        }
+    }
+    substring
 }
 
 fn ranked<T>(mut items: Vec<(u8, T)>) -> Vec<T> {
@@ -220,10 +220,25 @@ fn ranked<T>(mut items: Vec<(u8, T)>) -> Vec<T> {
 /// built for any of them. A big room has thousands of members that match a
 /// bare `@`, and the menu shows 30.
 fn best<T>(matches: impl Iterator<Item = (u8, T)>, max: usize) -> Vec<(u8, T)> {
-    let mut matches: Vec<_> = matches.collect();
-    matches.sort_by_key(|(rank, _)| *rank);
-    matches.truncate(max);
-    matches
+    if max == 0 {
+        return Vec::new();
+    }
+    // rank() only produces prefixes and substrings. Later prefixes can
+    // displace substrings, but never an earlier prefix.
+    let mut prefixes = Vec::new();
+    let mut substrings = Vec::new();
+    for hit in matches {
+        if hit.0 == 0 {
+            prefixes.push(hit);
+            if prefixes.len() == max {
+                return prefixes;
+            }
+        } else if prefixes.len() + substrings.len() < max {
+            substrings.push(hit);
+        }
+    }
+    prefixes.extend(substrings.into_iter().take(max - prefixes.len()));
+    prefixes
 }
 
 impl Workspace {
@@ -795,7 +810,20 @@ mod tests {
         assert_eq!(rank(&["Alice", "@a:x"], "al"), Some(0));
         assert_eq!(rank(&["Malice"], "al"), Some(1));
         assert_eq!(rank(&["Bob"], "al"), None);
-        assert_eq!(rank(&["Bob"], ""), Some(1));
+        assert_eq!(rank(&["Bob"], ""), Some(0));
+    }
+
+    #[test]
+    fn best_stops_at_a_full_menu_of_prefixes() {
+        for query in ["", "al"] {
+            let mut scanned = 0;
+            let matches = (0..1000).filter_map(|ix| {
+                scanned += 1;
+                rank(&["Malice", "Alice"], query).map(|rank| (rank, ix))
+            });
+            assert_eq!(best(matches, 2), [(0, 0), (0, 1)]);
+            assert_eq!(scanned, 2);
+        }
     }
 
     #[test]

@@ -809,16 +809,27 @@ impl Core {
         // once the event cache has processed a sync response, which is after
         // the response went out as a room update.
         let mut infos = client.room_info_notable_update_receiver();
-        self.emit_room_state(&client).await;
+        // What was read of rooms that did not change since; every room an
+        // update names is read again.
+        let mut reads = room_state::RoomReads::default();
+        self.emit_room_state_with(&client, &mut reads).await;
         loop {
             tokio::select! {
                 update = updates.recv() => match update {
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(update) => forget_rooms(&mut reads, update.iter_all_room_ids()),
+                    Err(RecvError::Lagged(_)) => reads.clear(),
                     Err(RecvError::Closed) => break,
                 },
                 info = infos.recv() => match info {
-                    Ok(info) if !room_state::counts_may_have_changed(info.reasons) => continue,
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(info) => {
+                        // Loading the member list sends no room update, only
+                        // this; the room's members may have changed.
+                        reads.forget(&info.room_id);
+                        if !room_state::counts_may_have_changed(info.reasons) {
+                            continue;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => reads.clear(),
                     Err(RecvError::Closed) => break,
                 },
             }
@@ -826,23 +837,36 @@ impl Core {
             // and the first sync brings hundreds of responses: the room list
             // is rebuilt once for all of them, not once per room.
             tokio::time::sleep(COUNT_UPDATE_DELAY).await;
-            while !matches!(
-                updates.try_recv(),
-                Err(TryRecvError::Empty | TryRecvError::Closed)
-            ) {}
-            while !matches!(
-                infos.try_recv(),
-                Err(TryRecvError::Empty | TryRecvError::Closed)
-            ) {}
-            self.emit_room_state(&client).await;
+            loop {
+                match updates.try_recv() {
+                    Ok(update) => forget_rooms(&mut reads, update.iter_all_room_ids()),
+                    Err(TryRecvError::Lagged(_)) => reads.clear(),
+                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                }
+            }
+            loop {
+                match infos.try_recv() {
+                    Ok(info) => reads.forget(&info.room_id),
+                    Err(TryRecvError::Lagged(_)) => reads.clear(),
+                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                }
+            }
+            self.emit_room_state_with(&client, &mut reads).await;
         }
     }
 
     /// Spaces first, so the UI never sees rooms that point to unknown spaces.
     pub(crate) async fn emit_room_state(&self, client: &Client) {
+        self.emit_room_state_with(client, &mut room_state::RoomReads::default())
+            .await;
+    }
+
+    /// [`Self::emit_room_state`], reading again only what `reads` does not
+    /// hold.
+    async fn emit_room_state_with(&self, client: &Client, reads: &mut room_state::RoomReads) {
         let show_options_rooms = self.inner.show_options_rooms.load(Ordering::Relaxed);
         let mut state =
-            room_state::load(client, show_options_rooms, &self.inner.stale_counts).await;
+            room_state::load(client, show_options_rooms, &self.inner.stale_counts, reads).await;
         let closed = self.closed_dms(client).await;
         crate::closed_dms::apply_closed(&mut state.rooms, &closed);
         self.apply_notification_levels(&mut state.rooms).await;
@@ -1055,6 +1079,16 @@ pub(crate) fn sort_rooms(rooms: &mut [RoomSummary]) {
 /// Whether anyone but `own` is among the users typing in a room.
 fn others_typing(user_ids: &[OwnedUserId], own: Option<&UserId>) -> bool {
     user_ids.iter().any(|user| Some(user.as_ref()) != own)
+}
+
+/// Makes `reads` read the `rooms` of a sync room update again.
+fn forget_rooms<'a>(
+    reads: &mut room_state::RoomReads,
+    rooms: impl IntoIterator<Item = &'a matrix_sdk::ruma::OwnedRoomId>,
+) {
+    for room_id in rooms {
+        reads.forget(room_id);
+    }
 }
 
 #[cfg(test)]

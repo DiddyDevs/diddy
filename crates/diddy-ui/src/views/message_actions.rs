@@ -397,16 +397,23 @@ pub fn reply_quote(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (who, who_id, text) = match &reply.state {
+    let (who, who_id, who_avatar, text) = match &reply.state {
         ReplyState::Ready {
             sender,
             sender_id,
+            sender_avatar,
             snippet,
-        } => (sender.clone(), sender_id.clone(), snippet.clone()),
-        ReplyState::Loading => (String::new(), String::new(), "Loading…".to_owned()),
+        } => (
+            sender.clone(),
+            sender_id.clone(),
+            sender_avatar.clone(),
+            snippet.clone(),
+        ),
+        ReplyState::Loading => (String::new(), String::new(), None, "Loading…".to_owned()),
         ReplyState::Unavailable => (
             String::new(),
             String::new(),
+            None,
             "Original message not available".to_owned(),
         ),
     };
@@ -464,7 +471,12 @@ pub fn reply_quote(
                     .max_w(px(200.))
                     .gap(px(4.))
                     .text_color(color)
-                    .child(Avatar::new(who.clone()).seed(who_id).size(px(16.)))
+                    .child(
+                        Avatar::new(who.clone())
+                            .seed(who_id)
+                            .image(who_avatar)
+                            .size(px(16.)),
+                    )
                     .child(div().min_w_0().font_weight(FontWeight::BOLD).child(
                         crate::views::styled_name::styled_name(who, &name_style, None),
                     )),

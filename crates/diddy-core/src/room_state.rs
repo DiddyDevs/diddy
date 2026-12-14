@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
-use matrix_sdk::ruma::{OwnedRoomId, RoomId, UserId};
+use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
 use matrix_sdk::store::StateStoreExt as _;
 use matrix_sdk::{Client, Room, RoomState as Membership};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
@@ -75,14 +75,19 @@ fn changed<T: Clone + PartialEq>(last: &mut Option<T>, next: T) -> Option<T> {
 }
 
 /// `show_options_rooms` keeps the rooms that only carry profile data.
+/// `reads` holds what earlier calls read of rooms that have not changed
+/// since; pass an empty one to read everything.
 pub(crate) async fn load(
     client: &Client,
     show_options_rooms: bool,
     stale: &StaleServerCounts,
+    reads: &mut RoomReads,
 ) -> RoomState {
     let mut raw_spaces = Vec::new();
     let mut rooms = Vec::new();
-    for room in client.joined_rooms() {
+    let joined = client.joined_rooms();
+    reads.retain(|room_id| joined.iter().any(|room| room.room_id() == room_id));
+    for room in joined {
         let name = room_name(&room).await;
         if room.is_space() {
             raw_spaces.push(RawSpace {
@@ -90,7 +95,7 @@ pub(crate) async fn load(
                 name,
                 avatar_url: room.avatar_url().map(|url| url.to_string()),
                 topic: room.topic().filter(|topic| !topic.trim().is_empty()),
-                children: space_children(&room).await,
+                children: reads.space_children(&room).await,
             });
             continue;
         }
@@ -110,7 +115,7 @@ pub(crate) async fn load(
         );
         // A group room left in `m.direct` keeps its own name and avatar.
         let (dm_user_id, dm_display_name) = if is_direct {
-            dm_partner(&room).await
+            reads.dm_partner(&room).await
         } else {
             (None, None)
         };
@@ -376,13 +381,16 @@ pub(crate) async fn room_name(room: &Room) -> String {
 }
 
 pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
-    let Ok(events) = space
+    read_space_children(space).await.unwrap_or_default()
+}
+
+/// `None` on a store error.
+async fn read_space_children(space: &Room) -> Option<Vec<RawChild>> {
+    let events = space
         .get_state_events_static::<SpaceChildEventContent>()
         .await
-    else {
-        return Vec::new();
-    };
-    events
+        .ok()?;
+    let children = events
         .into_iter()
         .filter_map(|event| match event.deserialize() {
             // An empty `via` is how a child gets removed.
@@ -401,38 +409,115 @@ pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
                 None
             }
         })
-        .collect()
+        .collect();
+    Some(children)
 }
 
-/// The single other person of a direct chat, if there is exactly one.
-async fn dm_partner(room: &Room) -> (Option<String>, Option<String>) {
-    let targets = room.direct_targets();
-    let mut users = targets.iter().filter_map(|target| target.as_user_id());
-    let (Some(user), None) = (users.next(), users.next()) else {
-        return (None, None);
-    };
-    let display_name = member_display_name(room, user).await;
-    (Some(user.to_string()), display_name)
+/// What [`load`] reads from the store per room and what only changes with the
+/// room's own state: the partner of a direct chat and the children of a
+/// space. The room list is rebuilt after every sync response, typing notices
+/// and read receipts included, and reading these for every room took nearly
+/// all of that time.
+///
+/// Every store write of a room's member or state events (sync, loading the
+/// member list) sends a sync room update or a room info update for that room;
+/// the room is [forgotten](Self::forget) then and read again.
+#[derive(Default)]
+pub(crate) struct RoomReads {
+    /// The other person of a direct chat and their display name in it.
+    dm_partners: HashMap<OwnedRoomId, (OwnedUserId, Option<String>)>,
+    space_children: HashMap<OwnedRoomId, Vec<RawChild>>,
+}
+
+impl RoomReads {
+    /// The room changed: it is read again next time.
+    pub(crate) fn forget(&mut self, room_id: &RoomId) {
+        self.dm_partners.remove(room_id);
+        self.space_children.remove(room_id);
+    }
+
+    /// Anything may have changed (updates were missed): everything is read
+    /// again next time.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Keeps the rooms `keep` says yes to, dropping rooms left since.
+    fn retain(&mut self, mut keep: impl FnMut(&RoomId) -> bool) {
+        self.dm_partners.retain(|room_id, _| keep(room_id));
+        self.space_children.retain(|room_id, _| keep(room_id));
+    }
+
+    /// The display name of `user` in `room`, if it was read since the room
+    /// last changed. The outer `None` means it has to be read.
+    fn partner_name(&self, room_id: &RoomId, user: &UserId) -> Option<Option<String>> {
+        let (known, name) = self.dm_partners.get(room_id)?;
+        (known == user).then(|| name.clone())
+    }
+
+    /// The single other person of a direct chat, if there is exactly one.
+    async fn dm_partner(&mut self, room: &Room) -> (Option<String>, Option<String>) {
+        let targets = room.direct_targets();
+        let mut users = targets.iter().filter_map(|target| target.as_user_id());
+        let (Some(user), None) = (users.next(), users.next()) else {
+            return (None, None);
+        };
+        // `m.direct` is account data, not room state: a new partner is read
+        // even if the room did not change.
+        let display_name = match self.partner_name(room.room_id(), user) {
+            Some(name) => name,
+            // A store error is not kept: the next rebuild tries again.
+            None => match read_member_display_name(room, user).await {
+                Ok(name) => {
+                    self.dm_partners
+                        .insert(room.room_id().to_owned(), (user.to_owned(), name.clone()));
+                    name
+                }
+                Err(_) => None,
+            },
+        };
+        (Some(user.to_string()), display_name)
+    }
+
+    async fn space_children(&mut self, space: &Room) -> Vec<RawChild> {
+        if let Some(children) = self.space_children.get(space.room_id()) {
+            return children.clone();
+        }
+        // A store error is not kept: the next rebuild tries again.
+        let Some(children) = read_space_children(space).await else {
+            return Vec::new();
+        };
+        self.space_children
+            .insert(space.room_id().to_owned(), children.clone());
+        children
+    }
 }
 
 /// Read just the two records behind RoomMember::display_name. In particular,
 /// rebuilding the room list need not read power levels, ambiguity maps and
 /// ignored users for every DM. Require the membership event as the SDK does.
 pub(crate) async fn member_display_name(room: &Room, user: &UserId) -> Option<String> {
+    read_member_display_name(room, user).await.ok().flatten()
+}
+
+// A missing name is cacheable. A failed read or malformed event is not.
+async fn read_member_display_name(room: &Room, user: &UserId) -> anyhow::Result<Option<String>> {
     let client = room.client();
     let store = client.state_store();
     let (event, profile) = futures_util::future::try_join(
         store.get_member_event(room.room_id(), user),
         store.get_profile(room.room_id(), user),
     )
-    .await
-    .ok()?;
-    let event = event?.deserialize().ok()?;
+    .await?;
+    let Some(event) = event else {
+        return Ok(None);
+    };
+    let event = event.deserialize()?;
     // A profile with a cleared name must not revive the old event name.
-    match profile {
+    Ok(match profile {
         Some(profile) => profile.content.displayname,
         None => event.displayname_value().map(str::to_owned),
-    }
+    })
 }
 
 /// The room type of rooms made for calls (MSC3417), from `m.room.create`.
@@ -453,6 +538,73 @@ mod tests {
     }
 
     use super::*;
+
+    fn reads_of(rooms: &[(&str, &str, Option<&str>)]) -> RoomReads {
+        let mut reads = RoomReads::default();
+        for (room, user, name) in rooms {
+            let room = RoomId::parse(*room).unwrap();
+            reads.dm_partners.insert(
+                room.clone(),
+                (UserId::parse(*user).unwrap(), name.map(str::to_owned)),
+            );
+            reads.space_children.insert(room, Vec::new());
+        }
+        reads
+    }
+
+    #[test]
+    fn a_dm_partner_is_kept_until_the_room_changes() {
+        let room = RoomId::parse("!dm:x.org").unwrap();
+        let alice = UserId::parse("@alice:x.org").unwrap();
+        let bob = UserId::parse("@bob:x.org").unwrap();
+        let mut reads = reads_of(&[("!dm:x.org", "@alice:x.org", Some("Alice"))]);
+        assert_eq!(
+            reads.partner_name(&room, &alice),
+            Some(Some("Alice".into()))
+        );
+        // `m.direct` names someone else now.
+        assert_eq!(reads.partner_name(&room, &bob), None);
+        reads.forget(&room);
+        assert_eq!(reads.partner_name(&room, &alice), None);
+        assert!(!reads.space_children.contains_key(&room));
+    }
+
+    #[test]
+    fn a_partner_without_a_name_is_kept_as_such() {
+        let room = RoomId::parse("!dm:x.org").unwrap();
+        let alice = UserId::parse("@alice:x.org").unwrap();
+        let reads = reads_of(&[("!dm:x.org", "@alice:x.org", None)]);
+        assert_eq!(reads.partner_name(&room, &alice), Some(None));
+    }
+
+    #[test]
+    fn forgetting_one_room_keeps_the_others() {
+        let mut reads = reads_of(&[
+            ("!a:x.org", "@alice:x.org", Some("Alice")),
+            ("!b:x.org", "@bob:x.org", Some("Bob")),
+        ]);
+        reads.forget(&RoomId::parse("!a:x.org").unwrap());
+        let b = RoomId::parse("!b:x.org").unwrap();
+        let bob = UserId::parse("@bob:x.org").unwrap();
+        assert_eq!(reads.partner_name(&b, &bob), Some(Some("Bob".into())));
+        assert!(reads.space_children.contains_key(&b));
+        assert_eq!(reads.dm_partners.len(), 1);
+        reads.clear();
+        assert!(reads.dm_partners.is_empty() && reads.space_children.is_empty());
+    }
+
+    #[test]
+    fn rooms_left_since_are_dropped() {
+        let mut reads = reads_of(&[
+            ("!a:x.org", "@alice:x.org", None),
+            ("!b:x.org", "@bob:x.org", None),
+        ]);
+        reads.retain(|room_id| room_id.as_str() == "!b:x.org");
+        let left: Vec<_> = reads.dm_partners.keys().map(|id| id.as_str()).collect();
+        assert_eq!(left, ["!b:x.org"]);
+        let left: Vec<_> = reads.space_children.keys().map(|id| id.as_str()).collect();
+        assert_eq!(left, ["!b:x.org"]);
+    }
 
     fn state(rooms: &[(&str, u64)]) -> RoomState {
         RoomState {

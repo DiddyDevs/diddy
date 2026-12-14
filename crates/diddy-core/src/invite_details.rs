@@ -1,17 +1,20 @@
 //! What the Invites page of the inbox shows beyond [`InviteSummary`]: the
 //! topic, the encryption badge, the reason and time of the invite, and the
 //! facts its Primary / Public / Spam grouping is made of. Read on demand
-//! (it walks the joined rooms for every sender), not with every room list
-//! update.
+//! (it reads the member events of the senders in every joined room), not
+//! with every room list update.
 //!
 //! [`InviteSummary`]: crate::InviteSummary
 
+use std::collections::HashMap;
+
 use anyhow::Context as _;
 use matrix_sdk::ruma::events::room::member::MembershipState;
-use matrix_sdk::ruma::{OwnedUserId, RoomId};
+use matrix_sdk::ruma::{OwnedUserId, RoomId, UserId};
 use matrix_sdk::{Client, Room};
 
 use crate::service::{Core, CoreFuture};
+use crate::shared_rooms::{JoinedMembership, distinct_users, joined_memberships};
 
 /// The details of one invite.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,26 +50,31 @@ impl SenderFacts {
     }
 }
 
-async fn sender_facts(client: &Client, sender: &OwnedUserId) -> SenderFacts {
-    let mut facts = SenderFacts::default();
-    for room in client.joined_rooms() {
-        if let Ok(Some(member)) = room.get_member_no_sync(sender).await {
-            facts.add(member.membership());
-        }
-        if facts.shares_room && facts.banned {
-            break;
-        }
+/// What the joined rooms say about each sender in `memberships`.
+fn sender_facts(memberships: &[JoinedMembership]) -> HashMap<&UserId, SenderFacts> {
+    let mut facts: HashMap<&UserId, SenderFacts> = HashMap::new();
+    for entry in memberships {
+        facts
+            .entry(entry.user_id.as_ref())
+            .or_default()
+            .add(&entry.membership);
     }
     facts
 }
 
-async fn details(client: &Client, room: &Room) -> InviteDetails {
-    let invite = room.invite_details().await.ok();
-    let own_event = invite.as_ref().map(|invite| invite.invitee.event().clone());
-    let facts = match &invite {
-        Some(invite) => sender_facts(client, &invite.inviter_id).await,
-        None => SenderFacts::default(),
-    };
+/// An invite as the SDK describes it, before the joined rooms are asked
+/// about its sender.
+struct Invite {
+    room: Room,
+    details: Option<matrix_sdk::room::Invite>,
+}
+
+fn details(invite: &Invite, facts: SenderFacts) -> InviteDetails {
+    let room = &invite.room;
+    let own_event = invite
+        .details
+        .as_ref()
+        .map(|invite| invite.invitee.event().clone());
     InviteDetails {
         room_id: room.room_id().to_string(),
         topic: crate::directory::one_line(room.topic().as_deref()),
@@ -86,17 +94,42 @@ async fn details(client: &Client, room: &Room) -> InviteDetails {
     }
 }
 
+/// The details of every pending invite. The joined rooms are read once for
+/// all senders.
+async fn invite_details(client: &Client) -> Vec<InviteDetails> {
+    let mut invites = Vec::new();
+    for room in client.invited_rooms() {
+        let details = room.invite_details().await.ok();
+        invites.push(Invite { room, details });
+    }
+    let senders: Vec<OwnedUserId> = distinct_users(
+        invites
+            .iter()
+            .filter_map(|invite| Some(&*invite.details.as_ref()?.inviter_id)),
+    );
+    let memberships = joined_memberships(client, &senders).await;
+    let facts = sender_facts(&memberships);
+    invites
+        .iter()
+        .map(|invite| {
+            let facts = invite
+                .details
+                .as_ref()
+                .and_then(|details| facts.get(&*details.inviter_id))
+                .copied()
+                .unwrap_or_default();
+            details(invite, facts)
+        })
+        .collect()
+}
+
 impl Core {
     /// The details of every pending invite, in no particular order.
     pub fn invite_details(&self) -> CoreFuture<Vec<InviteDetails>> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let mut out = Vec::new();
-            for room in client.invited_rooms() {
-                out.push(details(&client, &room).await);
-            }
-            Ok(out)
+            Ok(invite_details(&client).await)
         })
     }
 
@@ -129,5 +162,36 @@ mod tests {
         assert!(facts.shares_room && !facts.banned);
         facts.add(&MembershipState::Ban);
         assert!(facts.banned);
+    }
+
+    #[test]
+    fn sender_facts_are_kept_per_sender() {
+        let entry = |room: &str, user: &str, membership| JoinedMembership {
+            room_id: RoomId::parse(room).unwrap(),
+            user_id: UserId::parse(user).unwrap(),
+            membership,
+        };
+        let memberships = [
+            entry("!one:x", "@friend:x", MembershipState::Join),
+            entry("!one:x", "@spammer:x", MembershipState::Leave),
+            entry("!two:x", "@spammer:x", MembershipState::Ban),
+            entry("!two:x", "@friend:x", MembershipState::Leave),
+        ];
+        let facts = sender_facts(&memberships);
+        assert_eq!(
+            facts[matrix_sdk::ruma::user_id!("@friend:x")],
+            SenderFacts {
+                shares_room: true,
+                banned: false
+            }
+        );
+        assert_eq!(
+            facts[matrix_sdk::ruma::user_id!("@spammer:x")],
+            SenderFacts {
+                shares_room: false,
+                banned: true
+            }
+        );
+        assert!(!facts.contains_key(matrix_sdk::ruma::user_id!("@stranger:x")));
     }
 }

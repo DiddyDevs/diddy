@@ -368,16 +368,14 @@ pub fn offers_unpin(space_id: &str, spaces: &[SpaceSummary]) -> bool {
 }
 
 /// A closed folder's tooltip: its name, or the names of its spaces.
-pub fn folder_tooltip(folder: &SpaceFolder, spaces: &[SpaceSummary]) -> String {
+pub fn folder_tooltip<'a>(
+    folder: &SpaceFolder,
+    name_of: impl Fn(&str) -> Option<&'a str>,
+) -> String {
     if let Some(name) = folder.name.as_deref().filter(|name| !name.is_empty()) {
         return name.to_owned();
     }
-    let names: Vec<&str> = folder
-        .content
-        .iter()
-        .filter_map(|id| spaces.iter().find(|space| &space.id == id))
-        .map(|space| space.name.as_str())
-        .collect();
+    let names: Vec<&str> = folder.content.iter().filter_map(|id| name_of(id)).collect();
     if names.is_empty() {
         "Unnamed".to_owned()
     } else {
@@ -636,12 +634,18 @@ mod tests {
         let RailItem::Folder(mut f) = folder("f", &["!a", "!b", "!gone"]) else {
             unreachable!()
         };
-        assert_eq!(folder_tooltip(&f, &spaces), "A, B");
+        let name_of = |id: &str| {
+            spaces
+                .iter()
+                .find(|space| space.id == id)
+                .map(|space| space.name.as_str())
+        };
+        assert_eq!(folder_tooltip(&f, name_of), "A, B");
         f.name = Some("Games".into());
-        assert_eq!(folder_tooltip(&f, &spaces), "Games");
+        assert_eq!(folder_tooltip(&f, name_of), "Games");
         f.name = None;
         f.content.clear();
-        assert_eq!(folder_tooltip(&f, &spaces), "Unnamed");
+        assert_eq!(folder_tooltip(&f, name_of), "Unnamed");
     }
 
     #[test]

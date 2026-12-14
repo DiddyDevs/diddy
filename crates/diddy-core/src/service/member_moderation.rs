@@ -4,17 +4,18 @@
 //! shared with somebody. The rules are in `crate::member_moderation`.
 
 use anyhow::{Context, Result, anyhow};
+use matrix_sdk::Client;
 use matrix_sdk::ruma::api::client::membership::get_mutual_rooms;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::{Int, OwnedUserId, UserId};
-use matrix_sdk::{Client, RoomMemberships};
 use tracing::debug;
 
 use super::membership::{find_room, power_level};
 use super::senders::load_senders;
 use super::{Core, CoreFuture};
 use crate::member_moderation::{ActionLevels, MemberModeration, MemberStanding, MembershipChange};
+use crate::shared_rooms::{joined_memberships, rooms_joined_by};
 
 /// Pages of the mutual rooms endpoint read at most.
 const MUTUAL_ROOM_PAGES: usize = 10;
@@ -169,17 +170,8 @@ async fn mutual_rooms_unstable(client: &Client, user_id: &UserId) -> Result<Vec<
 /// The joined rooms whose stored member lists have `user_id` as joined. Lazy
 /// loading leaves gaps, so this can miss rooms.
 async fn mutual_rooms_locally(client: &Client, user_id: &UserId) -> Vec<String> {
-    let mut rooms = Vec::new();
-    for room in client.joined_rooms() {
-        let joined = room
-            .get_member_no_sync(user_id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|member| RoomMemberships::JOIN.matches(member.membership()));
-        if joined {
-            rooms.push(room.room_id().to_string());
-        }
-    }
-    rooms
+    let memberships = joined_memberships(client, &[user_id.to_owned()]).await;
+    rooms_joined_by(&memberships, user_id)
+        .map(ToString::to_string)
+        .collect()
 }

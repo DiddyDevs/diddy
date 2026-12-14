@@ -7,9 +7,9 @@ use diddy_core::accounts::keep_in_background;
 use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
     ConnectionProfile, Core, CoreEvent, CoreFuture, EncryptionStatus, IncomingCall,
-    IncomingCallKind, InviteSummary, LeftRoomSummary, NotificationDefaults, PresenceSettings,
-    RoomSummary, RoomThreads, SessionState, SpaceSummary, SwitchedAccount, SyncState, UserPresence,
-    UserProfile, VerificationFlow,
+    IncomingCallKind, InviteSummary, LeftRoomSummary, NotificationDefaults, Presence,
+    PresenceSettings, RoomSummary, RoomThreads, SessionState, SpaceSummary, SwitchedAccount,
+    SyncState, UserPresence, UserProfile, VerificationFlow,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task};
@@ -63,6 +63,8 @@ pub struct AppState {
     pub rooms: Vec<RoomSummary>,
     pub presences: HashMap<String, UserPresence>,
     pub own_presence: PresenceSettings,
+    /// Changes only when the member panel may need to regroup people.
+    pub(crate) presence_generation: u64,
     /// Profiles loaded so far, by user id.
     pub profiles: HashMap<String, Arc<UserProfile>>,
     /// When each profile was last asked for, so rendering does not ask again.
@@ -237,6 +239,55 @@ fn invite_notification(count: usize) -> (String, String) {
     )
 }
 
+/// Idle and Do Not Disturb still count as online in the member list.
+pub(crate) fn member_online(presence: Presence) -> bool {
+    presence != Presence::Invisible
+}
+
+/// The first known presence can enable the offline section, even if the
+/// person is invisible.
+fn member_group_changed(previous: Option<Presence>, next: Presence) -> bool {
+    previous.map(member_online) != Some(member_online(next))
+}
+
+const MAX_STATE_BATCH: usize = 64;
+
+/// Only these events change display state without forwarding events or
+/// triggering actions. Observers can read the final state once per batch.
+fn can_batch(event: &CoreEvent) -> bool {
+    matches!(
+        event,
+        CoreEvent::Presence(_) | CoreEvent::Profile { .. } | CoreEvent::RoomTyping { .. }
+    )
+}
+
+/// Never wait for more work. Keep the first event that needs its own GPUI
+/// update for the next turn, so observers see the state before that event.
+fn route_batch(
+    first: CoreEvent,
+    events: &async_channel::Receiver<CoreEvent>,
+    pending: &mut Option<CoreEvent>,
+    mut route: impl FnMut(CoreEvent) -> bool,
+) -> bool {
+    let batch = can_batch(&first);
+    if !route(first) {
+        return false;
+    }
+    if batch {
+        for _ in 1..MAX_STATE_BATCH {
+            let Ok(event) = events.try_recv() else { break };
+            if !can_batch(&event) {
+                *pending = Some(event);
+                break;
+            }
+            if !route(event) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Whether a presence update changes nothing on screen: only the state and
 /// the status message are shown. Servers repeat a user's presence each time
 /// their last activity moves, and every redraw for it renders the whole window.
@@ -272,6 +323,7 @@ impl AppState {
             sync: SyncState::Idle,
             rooms: Vec::new(),
             presences: HashMap::new(),
+            presence_generation: 0,
             own_presence: PresenceSettings::default(),
             profiles: HashMap::new(),
             profile_requests: HashMap::new(),
@@ -323,11 +375,21 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                let alive = this.update(cx, |state, cx| state.route(serial, event, cx));
+            let mut next = events.recv().await.ok();
+            while let Some(event) = next {
+                let mut pending = None;
+                let alive = this.update(cx, |state, cx| {
+                    route_batch(event, &events, &mut pending, |event| {
+                        state.route(serial, event, cx)
+                    })
+                });
                 if !matches!(alive, Ok(true)) {
                     break;
                 }
+                next = match pending {
+                    Some(event) => Some(event),
+                    None => events.recv().await.ok(),
+                };
             }
         })
         .detach();
@@ -1350,6 +1412,8 @@ impl AppState {
                     // below like any other profile.
                     self.request_profile(user_id.clone(), false, cx);
                 }
+                // The signed-in user has their own grouping rule.
+                self.presence_generation += 1;
                 self.session = session;
                 self.report_idle(Instant::now(), cx);
             }
@@ -1560,6 +1624,9 @@ impl AppState {
                 self.updates.announce(version, notes_url, asset, &skipped);
             }
             CoreEvent::OwnPresence(settings) => {
+                if member_group_changed(Some(self.own_presence.presence), settings.presence) {
+                    self.presence_generation += 1;
+                }
                 self.own_presence = settings;
                 // Do Not Disturb silences a call that is ringing.
                 self.sync_ringing(cx);
@@ -1568,10 +1635,12 @@ impl AppState {
                 self.notification_defaults = Some(defaults);
             }
             CoreEvent::Presence(presence) => {
-                let unchanged = self
-                    .presences
-                    .get(&presence.user_id)
-                    .is_some_and(|known| presence_shows_the_same(known, &presence));
+                let known = self.presences.get(&presence.user_id);
+                if member_group_changed(known.map(|p| p.state), presence.state) {
+                    self.presence_generation += 1;
+                }
+                let unchanged =
+                    known.is_some_and(|known| presence_shows_the_same(known, &presence));
                 self.presences.insert(presence.user_id.clone(), presence);
                 if unchanged {
                     return;
@@ -1647,7 +1716,7 @@ fn play_message_sound(is_highlight: bool, cx: &App) {
 
 #[cfg(test)]
 mod tests {
-    use diddy_core::{InviteKind, Presence};
+    use diddy_core::InviteKind;
 
     use super::*;
 
@@ -1707,6 +1776,91 @@ mod tests {
             invite_notification(3).1,
             "You have 3 new invitation request."
         );
+    }
+
+    #[test]
+    fn only_knownness_and_visibility_change_member_groups() {
+        use Presence::*;
+        assert!(member_group_changed(None, Invisible));
+        assert!(member_group_changed(None, Online));
+        assert!(member_group_changed(Some(Invisible), Idle));
+        assert!(member_group_changed(Some(DoNotDisturb), Invisible));
+        assert!(!member_group_changed(Some(Invisible), Invisible));
+        assert!(!member_group_changed(Some(Online), Idle));
+        assert!(!member_group_changed(Some(Idle), DoNotDisturb));
+    }
+
+    fn typing(typing: bool) -> CoreEvent {
+        CoreEvent::RoomTyping {
+            room_id: "!room:example.org".into(),
+            typing,
+        }
+    }
+
+    #[test]
+    fn queued_display_changes_keep_order_and_stop_before_a_session_change() {
+        let (tx, rx) = async_channel::unbounded();
+        let id = "@ava:example.org".to_owned();
+        tx.try_send(CoreEvent::Profile {
+            user_id: id.clone(),
+            profile: Arc::default(),
+        })
+        .expect("profile");
+        tx.try_send(CoreEvent::Presence(UserPresence {
+            user_id: id,
+            state: Presence::Idle,
+            status_msg: None,
+            last_active_ago: None,
+        }))
+        .expect("presence");
+        tx.try_send(typing(false)).expect("stop typing");
+        tx.try_send(CoreEvent::Session(SessionState::LoggedOut))
+            .expect("session");
+        tx.try_send(typing(true)).expect("next account");
+        drop(tx);
+
+        let mut pending = None;
+        let mut seen = Vec::new();
+        let mut record = |event| {
+            seen.push(event);
+            true
+        };
+        assert!(route_batch(typing(true), &rx, &mut pending, &mut record));
+        let session = pending.take().expect("held session change");
+        assert!(route_batch(session, &rx, &mut pending, &mut record));
+        assert!(pending.is_none());
+        assert!(matches!(
+            seen.as_slice(),
+            [
+                CoreEvent::RoomTyping { typing: true, .. },
+                CoreEvent::Profile { .. },
+                CoreEvent::Presence(_),
+                CoreEvent::RoomTyping { typing: false, .. },
+                CoreEvent::Session(SessionState::LoggedOut)
+            ]
+        ));
+        assert_eq!(rx.len(), 1);
+    }
+
+    #[test]
+    fn batches_are_bounded_and_stop_when_the_account_is_gone() {
+        let (tx, rx) = async_channel::unbounded();
+        for _ in 0..MAX_STATE_BATCH {
+            tx.try_send(typing(true)).expect("typing");
+        }
+        let mut pending = None;
+        assert!(route_batch(typing(false), &rx, &mut pending, |_| true));
+        assert_eq!(rx.len(), 1);
+        assert!(pending.is_none());
+        assert!(!route_batch(typing(false), &rx, &mut pending, |_| false));
+        assert_eq!(rx.len(), 1);
+        assert!(route_batch(
+            rx.try_recv().expect("last event"),
+            &rx,
+            &mut pending,
+            |_| true
+        ));
+        assert!(pending.is_none());
     }
 
     #[test]

@@ -373,15 +373,12 @@ pub fn room_list<'a>(
             let Some(&root) = spaces_by_id.get(id.as_str()) else {
                 return Vec::new();
             };
-            let rooms_by_id: HashMap<&str, &RoomSummary> =
-                rooms.iter().map(|r| (r.id.as_str(), r)).collect();
             let lookup = Lookup {
                 root: &root.id,
-                rooms: &rooms_by_id,
-                rank: rooms
+                rooms: rooms
                     .iter()
                     .enumerate()
-                    .map(|(rank, room)| (room.id.as_str(), rank))
+                    .map(|(rank, room)| (room.id.as_str(), (rank, room)))
                     .collect(),
                 toggled,
                 kept,
@@ -399,9 +396,8 @@ pub fn room_list<'a>(
 struct Lookup<'a, 'b> {
     /// The selected top-level space, for [`space_category`].
     root: &'b str,
-    rooms: &'b HashMap<&'a str, &'a RoomSummary>,
-    /// Position of each room in `rooms`, most recent first.
-    rank: HashMap<&'a str, usize>,
+    /// Position (most recent first) and room, in a single lookup.
+    rooms: HashMap<&'a str, (usize, &'a RoomSummary)>,
     toggled: &'b HashSet<String>,
     kept: Kept<'b>,
 }
@@ -444,11 +440,11 @@ fn push_category<'a>(
     out: &mut Vec<ListEntry<'a>>,
 ) {
     let mut seen = HashSet::new();
-    let mut rooms: Vec<&RoomSummary> = space
+    let mut rooms: Vec<_> = space
         .children
         .iter()
         .filter_map(|id| lookup.rooms.get(id.as_str()).copied())
-        .filter(|room| !room.is_direct && seen.insert(room.id.as_str()))
+        .filter(|(_, room)| !room.is_direct && seen.insert(room.id.as_str()))
         .collect();
     if rooms.is_empty() {
         return;
@@ -456,15 +452,15 @@ fn push_category<'a>(
     let category = space_category(lookup.root, &space.id);
     let folded = is_folded(lookup.toggled, &category);
     if folded {
-        rooms.retain(|room| lookup.kept.keeps(room));
-        rooms.sort_by_key(|room| lookup.rank.get(room.id.as_str()).copied());
+        rooms.retain(|(_, room)| lookup.kept.keeps(room));
+        rooms.sort_unstable_by_key(|(rank, _)| *rank);
     }
     out.push(ListEntry::Header {
         space,
         category,
         collapsed: folded,
     });
-    out.extend(rooms.into_iter().map(|room| ListEntry::Room { room }));
+    out.extend(rooms.into_iter().map(|(_, room)| ListEntry::Room { room }));
 }
 
 /// The name of a space's category in its room list: "Rooms" for the space's
@@ -601,12 +597,13 @@ pub fn unread_for(
     rooms: &[RoomSummary],
     spaces: &[SpaceSummary],
 ) -> Unread {
-    let mut unread = Unread::default();
-    for room in rooms_of(selection, rooms, spaces) {
-        unread.add(room);
+    if *selection != RailSelection::Home {
+        return Unread::of_listed(&rooms_of(selection, rooms, spaces));
     }
-    if *selection == RailSelection::Home {
-        for room in rooms.iter().filter(|room| is_listed_dm(room)) {
+    let known = known_spaces(spaces);
+    let mut unread = Unread::default();
+    for room in rooms {
+        if is_listed_dm(room) || is_home_room(room, &known) {
             unread.add(room);
         }
     }
@@ -1610,6 +1607,20 @@ mod tests {
             }
         );
         assert!(unread(RailSelection::Space("!gone".into())).is_empty());
+    }
+
+    #[test]
+    fn home_badge_skips_closed_chats_and_includes_orphans() {
+        let mut closed = room("!closed", &[], true, (7, 2));
+        closed.is_closed = true;
+        let rooms = [closed, room("!orphan", &["!gone"], false, (3, 1))];
+        assert_eq!(
+            unread_for(&RailSelection::Home, &rooms, &[]),
+            Unread {
+                notifications: 3,
+                highlights: 1
+            }
+        );
     }
 
     #[test]

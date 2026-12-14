@@ -58,10 +58,6 @@ mod state_rows;
 /// Back-pagination starts when this many rows or fewer are above the viewport.
 const PAGINATE_WITHIN_ROWS: usize = 6;
 
-/// A room with fewer events than this loads more history on its own, even
-/// though nothing was scrolled, so the first screen is not empty.
-const MIN_EVENTS_ON_OPEN: usize = 25;
-
 /// How long a message that was jumped to stays highlighted, like the
 /// previous client's `HighlightVariant`.
 const HIGHLIGHT_FOR: Duration = Duration::from_secs(2);
@@ -135,7 +131,7 @@ pub struct TimelineView {
     /// The room's pinned event ids, for "Pin" or "Unpin" in the message menu.
     pinned: Vec<String>,
     /// The right-click menu: where it opened and for which message.
-    menu: Option<(Point<Pixels>, Box<EventItem>)>,
+    menu: Option<(Point<Pixels>, Rc<EventItem>)>,
     /// The most used emojis, read when the menu opened, for its quick reactions.
     menu_recents: Vec<String>,
     /// The reaction viewer, while open.
@@ -840,9 +836,8 @@ impl TimelineView {
             .into_any_element()
     }
 
-    fn action_handler(&self, event: &EventItem, cx: &mut Context<Self>) -> ActionHandler {
+    fn action_handler(&self, event: Rc<EventItem>, cx: &mut Context<Self>) -> ActionHandler {
         let view = cx.weak_entity();
-        let event = Rc::new(event.clone());
         Rc::new(move |action, window, cx| {
             view.update(cx, |this, cx| {
                 this.on_message_action(&event, action, window, cx)
@@ -851,9 +846,9 @@ impl TimelineView {
         })
     }
 
-    fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
+    fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.state.read(cx).core().data_dir());
-        self.menu = Some((position, Box::new(event.clone())));
+        self.menu = Some((position, event));
         // Read what we may do again, so the menu never offers Delete (or
         // Pin) on rights we have lost since the room opened.
         if let Some(room_id) = self.room_id.clone() {
@@ -1017,6 +1012,7 @@ impl TimelineView {
     }
 
     fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
+        let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot(_));
         match update {
             TimelineUpdate::Snapshot(items) => {
                 self.items = items.clone();
@@ -1049,20 +1045,26 @@ impl TimelineView {
                     self.load_permissions(room_id, cx);
                 }
                 for diff in diffs {
+                    if !refresh_runs {
+                        refresh_runs =
+                            crate::state_rows_model::affects_runs(&self.items, diff, &self.filter);
+                    }
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
                         self.update_rows(&change);
                     }
                 }
             }
         }
-        self.refresh_runs();
+        if refresh_runs {
+            self.refresh_runs();
+        }
         if matches!(
             self.items.first().map(|item| &item.kind),
             Some(ItemKind::TimelineStart)
         ) {
             self.reached_start = true;
         }
-        if self.loaded && self.event_count() < MIN_EVENTS_ON_OPEN {
+        if self.loaded && model::needs_more_history(&self.items) {
             self.paginate(cx);
         }
         self.continue_jump_to_unread(cx);
@@ -1080,13 +1082,6 @@ impl TimelineView {
         if around.start < around.end {
             self.list.remeasure_items(around);
         }
-    }
-
-    fn event_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|item| matches!(item.kind, ItemKind::Event(_)))
-            .count()
     }
 
     /// Keeps [`Self::hovered_row`] up to date for row `ix`.
@@ -1218,7 +1213,7 @@ impl TimelineView {
                 self.pagination_failed = true;
             }
         }
-        if self.loaded && self.event_count() < MIN_EVENTS_ON_OPEN {
+        if self.loaded && model::needs_more_history(&self.items) {
             self.paginate(cx);
         }
         self.continue_jump_to_unread(cx);
@@ -1302,11 +1297,9 @@ impl TimelineView {
         let theme = cx.theme().clone();
         match &item.kind {
             ItemKind::Event(event) => {
-                let event = event.clone();
-                let id = item.id.clone();
                 let group_start = is_group_start(&self.items, ix, &self.filter);
-                let rich = self.rich_text_for(id, &event);
-                self.render_event(ix, &event, group_start, rich, cx)
+                let rich = self.rich.get(&item.id, event);
+                self.render_event(ix, event, group_start, rich, cx)
             }
             ItemKind::DateDivider { timestamp_ms } => {
                 dividers::day_divider(model::local_day_label(*timestamp_ms), &theme)
@@ -1317,10 +1310,6 @@ impl TimelineView {
             ItemKind::ReadMarker => div().into_any_element(),
             ItemKind::TimelineStart => self.render_intro(cx),
         }
-    }
-
-    fn rich_text_for(&mut self, id: String, event: &EventItem) -> Option<Rc<RichText>> {
-        self.rich.get(&id, event)
     }
 
     fn render_event(
@@ -1493,7 +1482,8 @@ impl TimelineView {
             // The hover bar and the menu would act on what the editor replaces.
             available = Available::default();
         }
-        let handler = self.action_handler(event, cx);
+        let context_event = Rc::new(event.clone());
+        let handler = self.action_handler(context_event.clone(), cx);
         // A thread's reply quotes the thread's first message under "Thread"
         // instead of the reply fallback it carries, as in the previous client.
         let quoted = match &event.relations.thread_root {
@@ -1535,7 +1525,6 @@ impl TimelineView {
             cx,
         );
         let group = SharedString::from(format!("message-{ix}"));
-        let context_event = event.clone();
         let highlighted = event.event_id.is_some() && event.event_id == self.highlight;
         let mentions = rich
             .as_ref()
@@ -1554,9 +1543,9 @@ impl TimelineView {
         };
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
-            let event = event.clone();
+            let event = context_event.clone();
             Rc::new(move |position, _, cx| {
-                view.update(cx, |this, cx| this.open_menu(position, &event, cx))
+                view.update(cx, |this, cx| this.open_menu(position, event.clone(), cx))
                     .ok();
             })
         };
@@ -1585,7 +1574,7 @@ impl TimelineView {
                 row.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, down: &MouseDownEvent, _, cx| {
-                        this.open_menu(down.position, &context_event, cx)
+                        this.open_menu(down.position, context_event.clone(), cx)
                     }),
                 )
             })
@@ -1766,7 +1755,11 @@ impl Render for TimelineView {
                 )
             });
         let unread_chips = self.loaded
-            && unread_chips_visible(self.has_unread(cx), self.marker_index(), self.first_visible);
+            && unread_chips_visible(
+                self.has_unread(cx),
+                || self.marker_index(),
+                self.first_visible,
+            );
         let latest_chip = self.loaded && !self.at_bottom;
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = self.available(&event);
@@ -1774,7 +1767,7 @@ impl Render for TimelineView {
             if let Some(room_id) = self.room_id.as_deref() {
                 crate::saved_store::fill_in(&mut available, room_id, event.event_id.as_deref(), cx);
             }
-            let handler = self.action_handler(&event, cx);
+            let handler = self.action_handler(event.clone(), cx);
             let view = cx.weak_entity();
             message_menu(
                 position,

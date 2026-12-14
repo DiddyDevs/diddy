@@ -7,8 +7,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use diddy_core::{
-    Core, CoreEvent, MemberRole, MemberSort, MemberSummary, Membership, Presence, RoomMembers,
-    UserRef,
+    Core, CoreEvent, MemberRole, MemberSort, MemberSummary, Membership, RoomMembers, UserRef,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -29,7 +28,7 @@ use crate::membership_model::{
 use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
 use crate::settings as prefs;
-use crate::state::AppState;
+use crate::state::{AppState, member_online};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
 /// The previous client's drawer is 280 px wide (`MembersDrawer.css.ts`).
@@ -82,6 +81,7 @@ pub struct MemberPanel {
     /// Who is online, by member, as the list was last grouped; to notice
     /// when somebody comes or goes.
     presence: Vec<Option<bool>>,
+    presence_generation: u64,
     /// IDs of the members typing right now.
     typing: Rc<HashSet<String>>,
     /// The member whose profile card is open.
@@ -119,7 +119,9 @@ impl MemberPanel {
         // Presence moves members between their group and "Offline"; badges
         // and names follow presence and profiles.
         cx.observe(&state, |this, _, cx| {
-            if this.presence_changed(cx) {
+            if this.presence_generation != this.state.read(cx).presence_generation
+                && this.refresh_presence(cx)
+            {
                 this.rebuild_rows(cx);
             }
             cx.notify();
@@ -153,6 +155,7 @@ impl MemberPanel {
             filter: Membership::Joined,
             list: Rc::default(),
             presence: Vec::new(),
+            presence_generation: 0,
             typing: Rc::default(),
             selected: None,
             menu: None,
@@ -186,7 +189,7 @@ impl MemberPanel {
             Ok(members) => {
                 self.members = Some(Rc::new(members.clone()));
                 self.error = None;
-                self.presence = self.current_presence(cx);
+                self.refresh_presence(cx);
                 self.rebuild_rows(cx);
             }
             Err(error) => self.error = Some(error.clone().into()),
@@ -198,32 +201,29 @@ impl MemberPanel {
     /// user counts as offline only while invisible.
     fn present(state: &AppState, user_id: &str) -> Option<bool> {
         if state.own_user_id() == Some(user_id) {
-            return Some(state.own_presence.presence != Presence::Invisible);
+            return Some(member_online(state.own_presence.presence));
         }
         state
             .presences
             .get(user_id)
-            .map(|presence| presence.state != Presence::Invisible)
+            .map(|presence| member_online(presence.state))
     }
 
-    fn current_presence(&self, cx: &App) -> Vec<Option<bool>> {
+    /// Reuse the snapshot and report whether someone moved between groups.
+    fn refresh_presence(&mut self, cx: &App) -> bool {
         let state = self.state.read(cx);
-        self.members.as_ref().map_or_else(Vec::new, |list| {
-            list.members
-                .iter()
-                .map(|member| Self::present(state, &member.user_id))
-                .collect()
-        })
-    }
-
-    /// Updates the remembered presence; true if it changed.
-    fn presence_changed(&mut self, cx: &App) -> bool {
-        let current = self.current_presence(cx);
-        if current == self.presence {
+        self.presence_generation = state.presence_generation;
+        let Some(list) = &self.members else {
             return false;
+        };
+        self.presence.resize(list.members.len(), None);
+        let mut changed = false;
+        for (previous, member) in self.presence.iter_mut().zip(&list.members) {
+            let current = Self::present(state, &member.user_id);
+            changed |= *previous != current;
+            *previous = current;
         }
-        self.presence = current;
-        true
+        changed
     }
 
     fn sort(cx: &App) -> MemberSort {

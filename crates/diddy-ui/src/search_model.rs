@@ -1,7 +1,7 @@
 //! The rules of the quick switcher (Ctrl/⌘+K) and of the message search page,
 //! as plain data and functions so they can be tested without GPUI.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use diddy_core::{
@@ -92,10 +92,47 @@ fn split_user_id(user_id: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Everything the quick switcher can open: rooms and direct chats in the
-/// order of `rooms` (most recent first), then the spaces.
-pub fn switch_items(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> Vec<SwitchItem> {
-    let find = |id: &str| spaces.iter().find(|space| space.id == id);
+/// Rank borrowed targets before copying display data or walking space parents.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Room(&'a RoomSummary),
+    Space(&'a SpaceSummary),
+}
+
+impl Target<'_> {
+    fn kind(self) -> SwitchKind {
+        match self {
+            Self::Room(room) if room.is_direct => SwitchKind::Direct,
+            Self::Room(_) => SwitchKind::Room,
+            Self::Space(_) => SwitchKind::Space,
+        }
+    }
+
+    fn score(self, query: &str) -> Option<MatchScore> {
+        match self {
+            Self::Space(space) => match_score(&space.name, query),
+            Self::Room(room) => {
+                let name = match_score(room.title(), query);
+                if room.is_direct
+                    && let Some(id) = &room.dm_user_id
+                {
+                    return name.max(match_score(split_user_id(id).0, query));
+                }
+                name
+            }
+        }
+    }
+}
+
+fn switch_items<'a>(
+    targets: impl Iterator<Item = Target<'a>>,
+    spaces: &[SpaceSummary],
+) -> Vec<SwitchItem> {
+    let mut by_id = HashMap::with_capacity(spaces.len());
+    for space in spaces {
+        by_id.entry(space.id.as_str()).or_insert(space);
+    }
+    let find = |id: &str| by_id.get(id).copied();
     let space_name = |id: &str| find(id).map(|space| space.name.clone());
     // Up from the first known parent to a space that has no known parent.
     let top_space = |parent_ids: &[String]| {
@@ -112,56 +149,55 @@ pub fn switch_items(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> Vec<Switc
         }
         Some(current.name.clone())
     };
-    let rooms = rooms.iter().map(|room| {
-        let (username, server) = match room.dm_user_id.as_deref() {
-            Some(user_id) if room.is_direct => {
-                let (local, server) = split_user_id(user_id);
-                (Some(local.to_owned()), server.map(str::to_owned))
+    targets
+        .map(|target| match target {
+            Target::Room(room) => {
+                let (username, server) = match room.dm_user_id.as_deref() {
+                    Some(user_id) if room.is_direct => {
+                        let (local, server) = split_user_id(user_id);
+                        (Some(local.to_owned()), server.map(str::to_owned))
+                    }
+                    _ => (None, None),
+                };
+                SwitchItem {
+                    id: room.id.clone(),
+                    kind: target.kind(),
+                    name: room.title().to_owned(),
+                    username,
+                    server,
+                    parent: if room.is_direct {
+                        None
+                    } else {
+                        room.parent_space_ids.iter().find_map(|id| space_name(id))
+                    },
+                    top_space: if room.is_direct {
+                        None
+                    } else {
+                        top_space(&room.parent_space_ids)
+                    },
+                    avatar_url: room.avatar_url.clone(),
+                    avatar_seed: room.dm_user_id.clone().unwrap_or_else(|| room.id.clone()),
+                    unread: Unread::of(room),
+                    is_encrypted: room.is_encrypted,
+                    is_public: room.is_public,
+                }
             }
-            _ => (None, None),
-        };
-        SwitchItem {
-            id: room.id.clone(),
-            kind: if room.is_direct {
-                SwitchKind::Direct
-            } else {
-                SwitchKind::Room
+            Target::Space(space) => SwitchItem {
+                id: space.id.clone(),
+                kind: SwitchKind::Space,
+                name: space.name.clone(),
+                username: None,
+                server: None,
+                parent: space.parent_ids.iter().find_map(|id| space_name(id)),
+                top_space: top_space(&space.parent_ids),
+                avatar_url: space.avatar_url.clone(),
+                avatar_seed: space.id.clone(),
+                unread: Unread::default(),
+                is_encrypted: false,
+                is_public: false,
             },
-            name: room.title().to_owned(),
-            username,
-            server,
-            parent: if room.is_direct {
-                None
-            } else {
-                room.parent_space_ids.iter().find_map(|id| space_name(id))
-            },
-            top_space: if room.is_direct {
-                None
-            } else {
-                top_space(&room.parent_space_ids)
-            },
-            avatar_url: room.avatar_url.clone(),
-            avatar_seed: room.dm_user_id.clone().unwrap_or_else(|| room.id.clone()),
-            unread: Unread::of(room),
-            is_encrypted: room.is_encrypted,
-            is_public: room.is_public,
-        }
-    });
-    let spaces = spaces.iter().map(|space| SwitchItem {
-        id: space.id.clone(),
-        kind: SwitchKind::Space,
-        name: space.name.clone(),
-        username: None,
-        server: None,
-        parent: space.parent_ids.iter().find_map(|id| space_name(id)),
-        top_space: top_space(&space.parent_ids),
-        avatar_url: space.avatar_url.clone(),
-        avatar_seed: space.id.clone(),
-        unread: Unread::default(),
-        is_encrypted: false,
-        is_public: false,
-    });
-    rooms.chain(spaces).collect()
+        })
+        .collect()
 }
 
 /// Recent entries shown before anything is typed: at most this many.
@@ -171,41 +207,35 @@ const RESULT_LIMIT: usize = 50;
 
 /// What the switcher lists for `query`: with no text the most recent rooms
 /// and chats (all spaces with `*`), else the matches, best first. Entries keep
-/// their order from [`switch_items`] when they score the same.
-pub fn switch_results<'a>(items: &'a [SwitchItem], query: &SwitchQuery) -> Vec<&'a SwitchItem> {
-    let wanted = |item: &&SwitchItem| match query.kind {
-        Some(kind) => item.kind == kind,
-        None => true,
-    };
-    if query.text.is_empty() {
-        let recent = items.iter().filter(wanted);
-        return if query.kind == Some(SwitchKind::Space) {
-            recent.collect()
-        } else {
-            recent
-                .filter(|item| item.kind != SwitchKind::Space)
-                .take(RECENT_LIMIT)
-                .collect()
-        };
+/// room order followed by space order when they score the same.
+pub fn switch_results(
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+    query: &SwitchQuery,
+) -> Vec<SwitchItem> {
+    if query.text.is_empty() && query.kind == Some(SwitchKind::Space) {
+        return switch_items(spaces.iter().map(Target::Space), spaces);
     }
-    let mut scored: Vec<(MatchScore, usize, &SwitchItem)> = items
-        .iter()
-        .filter(wanted)
+    let wanted = |target: &Target<'_>| query.kind.is_none_or(|kind| target.kind() == kind);
+    let rooms = rooms.iter().map(Target::Room).filter(wanted);
+    if query.text.is_empty() {
+        return switch_items(rooms.take(RECENT_LIMIT), spaces);
+    }
+    let targets = rooms.chain(spaces.iter().map(Target::Space).filter(wanted));
+    let mut scored: Vec<_> = targets
         .enumerate()
-        .filter_map(|(order, item)| {
-            let best = std::iter::once(item.name.as_str())
-                .chain(item.username.as_deref())
-                .filter_map(|target| match_score(target, &query.text))
-                .max()?;
-            Some((best, order, item))
-        })
+        .filter_map(|(order, target)| Some((target.score(&query.text)?, order, target)))
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    scored
-        .into_iter()
-        .take(RESULT_LIMIT)
-        .map(|(_, _, item)| item)
-        .collect()
+    // The original position breaks every tie, including at the cutoff.
+    let compare = |a: &(MatchScore, usize, Target<'_>), b: &(MatchScore, usize, Target<'_>)| {
+        b.0.cmp(&a.0).then(a.1.cmp(&b.1))
+    };
+    if scored.len() > RESULT_LIMIT {
+        scored.select_nth_unstable_by(RESULT_LIMIT, compare);
+        scored.truncate(RESULT_LIMIT);
+    }
+    scored.sort_unstable_by(compare);
+    switch_items(scored.into_iter().map(|(_, _, target)| target), spaces)
 }
 
 /// How well a name matches, higher is better; compared field by field: whole
@@ -708,7 +738,7 @@ mod tests {
         }
     }
 
-    fn names(results: &[&SwitchItem]) -> Vec<String> {
+    fn names(results: &[SwitchItem]) -> Vec<String> {
         results.iter().map(|item| item.name.clone()).collect()
     }
 
@@ -754,7 +784,13 @@ mod tests {
             },
         ];
         let rooms = [in_space(room("!r", "General"), "!sub")];
-        let items = switch_items(&rooms, &spaces);
+        let items = switch_items(
+            rooms
+                .iter()
+                .map(Target::Room)
+                .chain(spaces.iter().map(Target::Space)),
+            &spaces,
+        );
         assert_eq!(items[0].parent.as_deref(), Some("Sub"));
         assert_eq!(items[0].top_space.as_deref(), Some("Top"));
         let sub = items.iter().find(|item| item.id == "!sub").unwrap();
@@ -770,7 +806,13 @@ mod tests {
             in_space(room("!r", "General"), "!s"),
             dm("!d", "Alice", "@alice:example.org"),
         ];
-        let items = switch_items(&rooms, &spaces);
+        let items = switch_items(
+            rooms
+                .iter()
+                .map(Target::Room)
+                .chain(spaces.iter().map(Target::Space)),
+            &spaces,
+        );
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].kind, SwitchKind::Room);
         assert_eq!(items[0].parent.as_deref(), Some("Rust Space"));
@@ -791,23 +833,22 @@ mod tests {
             .collect();
         rooms.insert(1, dm("!d", "Alice", "@alice:x"));
         let spaces = [space("!s", "Space", &[])];
-        let items = switch_items(&rooms, &spaces);
 
-        let recent = switch_results(&items, &parse_switch_query(""));
+        let recent = switch_results(&rooms, &spaces, &parse_switch_query(""));
         assert_eq!(recent.len(), 20);
         assert_eq!(recent[0].name, "Room 0");
         assert_eq!(recent[1].name, "Alice");
         assert!(recent.iter().all(|item| item.kind != SwitchKind::Space));
 
         assert_eq!(
-            names(&switch_results(&items, &parse_switch_query("@"))),
+            names(&switch_results(&rooms, &spaces, &parse_switch_query("@"))),
             ["Alice"]
         );
         assert_eq!(
-            names(&switch_results(&items, &parse_switch_query("*"))),
+            names(&switch_results(&rooms, &spaces, &parse_switch_query("*"))),
             ["Space"]
         );
-        let rooms_only = switch_results(&items, &parse_switch_query("#"));
+        let rooms_only = switch_results(&rooms, &spaces, &parse_switch_query("#"));
         assert!(rooms_only.iter().all(|item| item.kind == SwitchKind::Room));
     }
 
@@ -820,8 +861,8 @@ mod tests {
             room("!4", "The Rust room"),
             room("!5", "Python"),
         ];
-        let items = switch_items(&rooms, &[]);
-        let results = switch_results(&items, &parse_switch_query("RUST"));
+        let spaces = [];
+        let results = switch_results(&rooms, &spaces, &parse_switch_query("RUST"));
         // Whole words first (shorter first), then word starts, then the rest.
         assert_eq!(
             names(&results),
@@ -830,19 +871,51 @@ mod tests {
     }
 
     #[test]
+    fn ranking_keeps_the_earliest_ties_after_a_late_better_match() {
+        let mut rooms: Vec<_> = (0..100)
+            .map(|i| room(&format!("!{i}"), "Rustaceans"))
+            .collect();
+        rooms.push(room("!best", "Rust"));
+        let hits = switch_results(&rooms, &[], &parse_switch_query("rust"));
+        assert_eq!(hits.len(), RESULT_LIMIT);
+        assert_eq!(hits[0].id, "!best");
+        for (index, hit) in hits[1..].iter().enumerate() {
+            assert_eq!(hit.id, format!("!{index}"));
+        }
+    }
+
+    #[test]
+    fn space_prefix_without_text_keeps_all_spaces() {
+        let spaces: Vec<_> = (0..60)
+            .map(|i| space(&format!("!{i}"), "Space", &[]))
+            .collect();
+        let hits = switch_results(&[], &spaces, &parse_switch_query("*"));
+        assert_eq!(hits.len(), spaces.len());
+        assert_eq!(hits.last().unwrap().id, "!59");
+    }
+
+    #[test]
     fn chats_match_the_username_too() {
         let rooms = [dm("!d", "Bob", "@builder:example.org"), room("!r", "Bobs")];
-        let items = switch_items(&rooms, &[]);
+        let spaces = [];
         assert_eq!(
-            names(&switch_results(&items, &parse_switch_query("build"))),
+            names(&switch_results(
+                &rooms,
+                &spaces,
+                &parse_switch_query("build")
+            )),
             ["Bob"]
         );
         // Prefixes restrict what is searched.
         assert_eq!(
-            names(&switch_results(&items, &parse_switch_query("#bob"))),
+            names(&switch_results(
+                &rooms,
+                &spaces,
+                &parse_switch_query("#bob")
+            )),
             ["Bobs"]
         );
-        assert!(switch_results(&items, &parse_switch_query("*bob")).is_empty());
+        assert!(switch_results(&rooms, &spaces, &parse_switch_query("*bob")).is_empty());
     }
 
     #[test]

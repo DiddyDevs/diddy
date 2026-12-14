@@ -26,6 +26,7 @@ use anyhow::bail;
 use diddy_call::{
     AudioDevices, CallAudio, CallEvent, ClipAudio, MediaDevice, ShareSource, VoiceSettings,
 };
+use futures_util::{StreamExt as _, stream};
 use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
@@ -333,36 +334,43 @@ impl Core {
         // then without a room update arriving, and only an installed
         // observation notices it. Until a membership is live the observation
         // waits on the room's sticky events and does no I/O.
-        for room in client.joined_rooms() {
-            self.watch_call(&room);
-            self.refresh_call_access(&room).await;
+        let restored = client.joined_rooms();
+        for room in &restored {
+            self.watch_call(room);
         }
+        self.refresh_call_access_batch(restored).await;
         loop {
-            match updates.recv().await {
+            let rooms = match updates.recv().await {
                 Ok(update) => {
                     // A room we left cannot be calling us any more.
                     for room_id in update.left.keys() {
                         self.dismiss_incoming_call(room_id.as_str());
                         self.forget_room_call(room_id);
                     }
-                    for room_id in update.joined.keys() {
-                        if let Some(room) = client.get_room(room_id) {
-                            self.watch_call(&room);
-                            self.refresh_room_call(&room);
-                            self.refresh_call_access(&room).await;
-                        }
-                    }
+                    update
+                        .joined
+                        .keys()
+                        .filter_map(|id| client.get_room(id))
+                        .collect()
                 }
-                Err(RecvError::Lagged(_)) => {
-                    for room in client.joined_rooms() {
-                        self.watch_call(&room);
-                        self.refresh_room_call(&room);
-                        self.refresh_call_access(&room).await;
-                    }
-                }
+                Err(RecvError::Lagged(_)) => client.joined_rooms(),
                 Err(RecvError::Closed) => break,
+            };
+            for room in &rooms {
+                self.watch_call(room);
+                self.refresh_room_call(room);
             }
+            self.refresh_call_access_batch(rooms).await;
         }
+    }
+
+    // Install every watcher before waiting on the store. A batch has at most
+    // one entry per room and finishes before the next update (including leaves).
+    async fn refresh_call_access_batch(&self, rooms: Vec<Room>) {
+        let checks = rooms
+            .into_iter()
+            .map(|room| async move { self.refresh_call_access(&room).await });
+        run_access_checks(checks).await;
     }
 
     /// Publishes who is in `room`'s call when that changes, from the format
@@ -639,6 +647,24 @@ impl Core {
         self.refresh_room_call(room);
         self.refresh_call_access(room).await;
     }
+}
+
+/// Bound the pressure on the SQLite pool shared with sync.
+const CALL_ACCESS_CONCURRENCY: usize = 8;
+
+/// Skip buffering for single-room updates. No detached tasks can publish a
+/// result after the watcher is dropped on logout.
+async fn run_access_checks(checks: impl ExactSizeIterator<Item = impl Future<Output = ()>>) {
+    if checks.len() <= 1 {
+        for check in checks {
+            check.await;
+        }
+        return;
+    }
+    stream::iter(checks)
+        .buffer_unordered(CALL_ACCESS_CONCURRENCY)
+        .collect::<()>()
+        .await;
 }
 
 /// A chat marked as direct with nobody else in it. Calls there ring.
@@ -1002,6 +1028,42 @@ async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_the_batch_drops_in_flight_access_checks() {
+        let permits = tokio::sync::Semaphore::new(CALL_ACCESS_CONCURRENCY);
+        {
+            let checks = (0..CALL_ACCESS_CONCURRENCY + 1).map(|_| async {
+                let _permit = permits.acquire().await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            let batch = std::pin::pin!(run_access_checks(checks));
+            assert!(futures_util::poll!(batch).is_pending());
+            assert_eq!(permits.available_permits(), 0);
+        }
+        assert_eq!(permits.available_permits(), CALL_ACCESS_CONCURRENCY);
+    }
+
+    #[tokio::test]
+    async fn access_checks_overlap_within_the_limit_and_finish_before_returning() {
+        use std::cell::Cell;
+
+        for count in [0, 1, CALL_ACCESS_CONCURRENCY * 2 + 1] {
+            let active = Cell::new(0);
+            let peak = Cell::new(0);
+            let finished = Cell::new(0);
+            run_access_checks((0..count).map(|_| async {
+                active.set(active.get() + 1);
+                peak.set(peak.get().max(active.get()));
+                tokio::task::yield_now().await;
+                active.set(active.get() - 1);
+                finished.set(finished.get() + 1);
+            }))
+            .await;
+            assert_eq!(peak.get(), count.min(CALL_ACCESS_CONCURRENCY));
+            assert_eq!(finished.get(), count);
+        }
+    }
 
     #[test]
     fn only_a_direct_chat_of_two_is_one_to_one() {
