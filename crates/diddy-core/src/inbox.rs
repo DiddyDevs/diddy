@@ -99,12 +99,7 @@ async fn convert(
     }
     let sender_id = event.get("sender").and_then(Value::as_str)?.to_owned();
     let sender_name = match UserId::parse(sender_id.as_str()) {
-        Ok(user_id) => room
-            .get_member_no_sync(&user_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|member| member.display_name().map(str::to_owned)),
+        Ok(user_id) => crate::room_state::member_display_name(room, &user_id).await,
         Err(_) => None,
     };
     let room_name = room

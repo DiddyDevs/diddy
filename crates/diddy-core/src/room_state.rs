@@ -5,7 +5,8 @@ use std::sync::{Mutex, PoisonError};
 
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
-use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+use matrix_sdk::ruma::{OwnedRoomId, RoomId, UserId};
+use matrix_sdk::store::StateStoreExt as _;
 use matrix_sdk::{Client, Room, RoomState as Membership};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use tracing::trace;
@@ -410,11 +411,28 @@ async fn dm_partner(room: &Room) -> (Option<String>, Option<String>) {
     let (Some(user), None) = (users.next(), users.next()) else {
         return (None, None);
     };
-    let display_name = match room.get_member_no_sync(user).await {
-        Ok(Some(member)) => member.display_name().map(str::to_owned),
-        _ => None,
-    };
+    let display_name = member_display_name(room, user).await;
     (Some(user.to_string()), display_name)
+}
+
+/// Read just the two records behind RoomMember::display_name. In particular,
+/// rebuilding the room list need not read power levels, ambiguity maps and
+/// ignored users for every DM. Require the membership event as the SDK does.
+pub(crate) async fn member_display_name(room: &Room, user: &UserId) -> Option<String> {
+    let client = room.client();
+    let store = client.state_store();
+    let (event, profile) = futures_util::future::try_join(
+        store.get_member_event(room.room_id(), user),
+        store.get_profile(room.room_id(), user),
+    )
+    .await
+    .ok()?;
+    let event = event?.deserialize().ok()?;
+    // A profile with a cleared name must not revive the old event name.
+    match profile {
+        Some(profile) => profile.content.displayname,
+        None => event.displayname_value().map(str::to_owned),
+    }
 }
 
 /// The room type of rooms made for calls (MSC3417), from `m.room.create`.

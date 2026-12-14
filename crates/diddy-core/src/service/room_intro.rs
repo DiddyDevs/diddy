@@ -45,10 +45,7 @@ impl Core {
                     .and_then(|old| old.event_id.as_ref());
                 info.predecessor_event_id = last_event.map(ToString::to_string);
                 let creator = event.sender;
-                let name = match room.get_member_no_sync(&creator).await {
-                    Ok(Some(member)) => member.display_name().map(str::to_owned),
-                    _ => None,
-                };
+                let name = crate::room_state::member_display_name(&room, &creator).await;
                 info.creator_name = Some(creator_label(name.as_deref(), creator.as_str()));
                 info.creator_id = Some(creator.to_string());
                 info.created_ms = Some(u64::from(event.origin_server_ts.0));

@@ -289,7 +289,7 @@ pub fn via_servers(
     levels: &Value,
     creators: &HashSet<String>,
     creator_sender: Option<&str>,
-    members: &[String],
+    members: &[impl AsRef<str>],
 ) -> Vec<String> {
     let strongest = if creators.is_empty() {
         let default = levels["users_default"].as_i64().unwrap_or(0);
@@ -306,7 +306,7 @@ pub fn via_servers(
     };
     let mut population: HashMap<&str, usize> = HashMap::new();
     for member in members {
-        if let Some(server) = server_of(member) {
+        if let Some(server) = server_of(member.as_ref()) {
             *population.entry(server).or_default() += 1;
         }
     }
@@ -451,6 +451,16 @@ mod tests {
         );
         let found = bots(&[], &[commands, removed]);
         assert_eq!(found, HashSet::from(["@cmd:x.org".to_owned()]));
+    }
+
+    #[test]
+    fn via_servers_count_joined_matrix_ids_without_copying_them() {
+        let ids = ["@a:z.org", "@b:a.org", "@c:z.org"]
+            .map(|id| matrix_sdk::ruma::UserId::parse(id).unwrap());
+        assert_eq!(
+            via_servers(&Value::Null, &HashSet::new(), None, &ids),
+            ["z.org", "a.org"]
+        );
     }
 
     #[test]

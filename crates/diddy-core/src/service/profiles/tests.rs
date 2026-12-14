@@ -240,6 +240,49 @@ fn write(server: &MockServer) {
     });
 }
 
+#[test]
+fn local_display_names_match_the_sdk_even_after_a_name_is_cleared() {
+    use matrix_sdk::ruma::{events::room::member::SyncRoomMemberEvent, room_id};
+    use matrix_sdk_base::store::StateChanges;
+
+    let server = MockServer::start(RoomKind::default());
+    run(&server, async |client| {
+        let room = client.get_room(room_id!("!options:mock")).unwrap();
+        let user = user_id!("@bob:mock");
+        let store = client.state_store();
+        let mut changes = StateChanges::default();
+        let mut joined = member(user.as_str());
+        joined["content"]["displayname"] = json!("Original");
+        let raw: Raw<matrix_sdk::ruma::events::AnySyncStateEvent> =
+            Raw::from_json_string(joined.to_string()).unwrap();
+        changes.add_state_event(room.room_id(), raw.deserialize().unwrap(), raw);
+        store.save_changes(&changes).await.unwrap();
+
+        for expected in [Some("Original"), Some("New"), None] {
+            if expected != Some("Original") {
+                let mut profile = member(user.as_str());
+                profile["content"]["displayname"] = json!(expected);
+                let profile: SyncRoomMemberEvent = serde_json::from_value(profile).unwrap();
+                let mut changes = StateChanges::default();
+                changes
+                    .profiles
+                    .entry(room.room_id().to_owned())
+                    .or_default()
+                    .insert(user.to_owned(), profile.into());
+                store.save_changes(&changes).await.unwrap();
+            }
+            let sdk = room.get_member_no_sync(user).await.unwrap().unwrap();
+            assert_eq!(sdk.display_name(), expected);
+            assert_eq!(
+                crate::room_state::member_display_name(&room, user)
+                    .await
+                    .as_deref(),
+                expected
+            );
+        }
+    });
+}
+
 /// Signs a client in at the mock, syncs the options room and runs `test`.
 fn run<T>(server: &MockServer, test: impl AsyncFnOnce(Client) -> T) -> T {
     tokio::runtime::Builder::new_current_thread()

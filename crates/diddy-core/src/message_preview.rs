@@ -75,12 +75,7 @@ impl Core {
                 .unwrap_or_default()
                 .to_owned();
             let sender_name = match UserId::parse(&sender_id) {
-                Ok(user_id) => room
-                    .get_member_no_sync(&user_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|member| member.display_name().map(str::to_owned)),
+                Ok(user_id) => crate::room_state::member_display_name(&room, &user_id).await,
                 Err(_) => None,
             }
             .filter(|name| !name.trim().is_empty())

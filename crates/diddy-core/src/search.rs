@@ -192,12 +192,7 @@ impl Core {
                 let Some(room) = client.get_room(&room_id) else {
                     continue;
                 };
-                hit.profile_name = room
-                    .get_member_no_sync(&sender)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|member| member.display_name().map(str::to_owned));
+                hit.profile_name = crate::room_state::member_display_name(&room, &sender).await;
             }
 
             Ok(SearchResults {

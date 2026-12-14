@@ -116,10 +116,9 @@ impl Notifications {
 
                     // Both lookups use the local store so sync doesn't wait on
                     // a request for a profile or extra room state.
-                    let member = room.get_member_no_sync(sender).await.ok().flatten();
-                    let name = member
-                        .as_ref()
-                        .and_then(|member| member.display_name())
+                    let display_name = crate::room_state::member_display_name(&room, sender).await;
+                    let name = display_name
+                        .as_deref()
                         .filter(|name| !name.trim().is_empty())
                         .unwrap_or(sender.as_str());
                     let room_name = if room.is_direct().await.unwrap_or(false) {
