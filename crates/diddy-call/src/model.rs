@@ -567,7 +567,12 @@ mod tests {
 
     #[test]
     fn other_members_rows_follow_the_roster_alone() {
-        let theirs = member("them", "@them:x", false, &[(MediaStreamKind::ScreenShare, false)]);
+        let theirs = member(
+            "them",
+            "@them:x",
+            false,
+            &[(MediaStreamKind::ScreenShare, false)],
+        );
         let view = session_view(SessionInputs {
             room_id: "!r:x",
             status: &RtcStatus::Connecting,

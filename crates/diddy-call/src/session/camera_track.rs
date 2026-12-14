@@ -41,11 +41,7 @@ impl CameraTrack {
             input.close().await;
             result
         });
-        Ok(Self {
-            stop,
-            task,
-            slot,
-        })
+        Ok(Self { stop, task, slot })
     }
 
     pub async fn stop(self, call: Option<&LiveKitCall>) {

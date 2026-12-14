@@ -18,7 +18,7 @@ use matrix_rtc_call_sdk::{
 };
 use matrix_rtc_core::compat::MembershipFormat;
 use matrix_rtc_core::{RoomOptions, SlotEncryption, SlotState};
-use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, MediaStreamKind, PublishOptions};
+use matrix_rtc_transport::{I420Buffer, MediaStreamKind, PublishOptions};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
