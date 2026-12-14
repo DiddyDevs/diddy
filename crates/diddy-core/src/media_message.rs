@@ -48,6 +48,8 @@ pub enum MediaKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MediaSourceRef {
     Plain(String),
+    /// A user-started video in an FxTwitter card, never a Matrix attachment.
+    XVideo(String),
     /// An encrypted file; `json` is the serialised key material, kept as text
     /// so no matrix-sdk type crosses into the UI.
     Encrypted {
@@ -57,10 +59,10 @@ pub enum MediaSourceRef {
 }
 
 impl MediaSourceRef {
-    /// The `mxc://` URI, which identifies the file in caches.
+    /// The source URI, which identifies the file in caches.
     pub fn uri(&self) -> &str {
         match self {
-            Self::Plain(url) | Self::Encrypted { url, .. } => url,
+            Self::Plain(url) | Self::XVideo(url) | Self::Encrypted { url, .. } => url,
         }
     }
 
@@ -80,6 +82,7 @@ impl MediaSourceRef {
 
     pub(crate) fn to_sdk(&self) -> Result<MediaSource> {
         match self {
+            Self::XVideo(_) => bail!("a post video is not a Matrix attachment"),
             Self::Plain(url) => crate::media::validate_mxc(url).map(MediaSource::Plain),
             Self::Encrypted { json, .. } => {
                 serde_json::from_str(json).context("invalid encryption info of the file")
@@ -813,6 +816,11 @@ impl Core {
     ) -> CoreFuture<std::sync::Arc<Vec<u8>>> {
         let core = self.clone();
         self.run(async move {
+            if let MediaSourceRef::XVideo(url) = source {
+                return crate::link_preview::fetch_post_video(&url)
+                    .await
+                    .map(std::sync::Arc::new);
+            }
             let sdk_source = source.to_sdk()?;
             let (format_key, format) = media_format(format, source.is_encrypted());
             // Plain and encrypted sources of one URI hold different bytes.

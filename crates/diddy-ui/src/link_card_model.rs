@@ -2,7 +2,10 @@
 //! picture is, how the accent colour is read.
 
 use diddy_core::link_preview::extract_urls;
-use diddy_core::{EventContent, strip_reply_fallback};
+use diddy_core::{
+    EventContent, MediaContent, MediaKind, MediaSourceRef, PreviewImage, XPostMedia,
+    strip_reply_fallback,
+};
 
 /// Width of a card, where there is room for it (the previous client's 400 px).
 pub const CARD_WIDTH: f32 = 400.;
@@ -22,6 +25,37 @@ pub fn card_urls(content: &EventContent) -> Vec<String> {
             extract_urls(strip_reply_fallback(body))
         }
         _ => Vec::new(),
+    }
+}
+
+/// Only the picture or poster is fetched on display. The player gets
+/// the video source on Play and the browser link remains a fallback.
+pub fn post_media_sources(
+    media: &XPostMedia,
+) -> (Option<PreviewImage>, String, Option<MediaContent>) {
+    match media {
+        XPostMedia::Photo { url, .. } => (Some(PreviewImage::Http(url.clone())), url.clone(), None),
+        XPostMedia::Video { url, poster } => (
+            poster.clone().map(PreviewImage::Http),
+            url.clone(),
+            Some(MediaContent {
+                kind: MediaKind::Video,
+                source: MediaSourceRef::XVideo(url.clone()),
+                filename: "post.mp4".into(),
+                mimetype: Some("video/mp4".into()),
+                caption: None,
+                size: None,
+                width: None,
+                height: None,
+                blurhash: None,
+                duration_ms: None,
+                preview: None,
+                animated: false,
+                upload: None,
+                spoiler: None,
+                voice: None,
+            }),
+        ),
     }
 }
 
@@ -63,6 +97,27 @@ mod tests {
             formatted_html: None,
             edited: false,
         }
+    }
+
+    #[test]
+    fn post_videos_keep_the_poster_separate_from_playback() {
+        let url = "https://video.twimg.com/a.mp4".to_owned();
+        let poster = "https://pbs.twimg.com/a.jpg".to_owned();
+        let (shown, target, video) = post_media_sources(&XPostMedia::Video {
+            url: url.clone(),
+            poster: Some(poster.clone()),
+        });
+        assert_eq!(shown, Some(PreviewImage::Http(poster.clone())));
+        assert_eq!(target, url);
+        assert_eq!(
+            video.expect("playable video").source,
+            MediaSourceRef::XVideo(url)
+        );
+        let (_, _, photo) = post_media_sources(&XPostMedia::Photo {
+            url: poster,
+            alt: String::new(),
+        });
+        assert!(photo.is_none());
     }
 
     #[test]
