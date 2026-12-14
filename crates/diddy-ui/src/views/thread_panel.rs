@@ -46,8 +46,6 @@ const MEDIA_WIDTH: f32 = 296.;
 const PAGINATE_WITHIN_ROWS: usize = 4;
 /// Replies requested per back-pagination.
 const BATCH: u16 = 30;
-/// A thread with fewer events than this loads more on its own.
-const MIN_EVENTS_ON_OPEN: usize = 25;
 
 /// What the panel asks of the workspace besides [`MessageIntent`].
 pub enum ThreadPanelEvent {
@@ -71,7 +69,7 @@ pub struct ThreadPanel {
     permissions: RoomPermissions,
     /// Power tags, bots and via servers of the room.
     senders: RoomSenders,
-    menu: Option<(Point<Pixels>, Box<EventItem>)>,
+    menu: Option<(Point<Pixels>, Rc<EventItem>)>,
     /// The most used emojis, read when the menu opened.
     menu_recents: Vec<String>,
     /// The reaction viewer, while open.
@@ -214,9 +212,9 @@ impl ThreadPanel {
         panel
     }
 
-    fn open_menu(&mut self, position: Point<Pixels>, event: &EventItem, cx: &mut Context<Self>) {
+    fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.core.data_dir());
-        self.menu = Some((position, Box::new(event.clone())));
+        self.menu = Some((position, event));
         self.load_permissions(cx);
         crate::saved_store::prepare(cx);
         cx.notify();
@@ -307,16 +305,9 @@ impl ThreadPanel {
         cx.notify();
     }
 
-    fn event_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|item| matches!(item.kind, ItemKind::Event(_)))
-            .count()
-    }
-
     /// Loads history while the thread is too short to fill the panel.
     fn fill(&mut self, cx: &mut Context<Self>) {
-        if self.loaded && self.event_count() < MIN_EVENTS_ON_OPEN {
+        if self.loaded && model::needs_more_history(&self.items) {
             self.paginate(cx);
         }
     }
@@ -618,19 +609,14 @@ impl ThreadPanel {
         }
     }
 
-    fn action_handler(&self, event: &EventItem, cx: &mut Context<Self>) -> ActionHandler {
+    fn action_handler(&self, event: Rc<EventItem>, cx: &mut Context<Self>) -> ActionHandler {
         let view = cx.weak_entity();
-        let event = Rc::new(event.clone());
         Rc::new(move |action, window, cx| {
             view.update(cx, |this, cx| {
                 this.on_message_action(&event, action, window, cx)
             })
             .ok();
         })
-    }
-
-    fn rich_text_for(&mut self, id: &str, event: &EventItem) -> Option<Rc<RichText>> {
-        self.rich.get(id, event)
     }
 
     fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -642,12 +628,10 @@ impl ThreadPanel {
             // A command a card's button typed for you; the card shows its effect.
             ItemKind::Event(event) if event.card_action => div().into_any_element(),
             ItemKind::Event(event) => {
-                let event = event.clone();
-                let id = item.id.clone();
                 let group_start =
                     is_group_start(&self.items, ix, &diddy_core::TimelineFilter::SHOW_ALL);
-                let rich = self.rich_text_for(&id, &event);
-                let row = self.render_event(ix, &event, group_start, rich, cx);
+                let rich = self.rich.get(&item.id, event);
+                let row = self.render_event(ix, event, group_start, rich, cx);
                 if event.event_id.as_deref() != Some(self.root_event_id.as_str()) {
                     return row;
                 }
@@ -695,7 +679,8 @@ impl ThreadPanel {
         }
 
         let available = Available::for_event(event, self.permissions, true);
-        let handler = self.action_handler(event, cx);
+        let context_event = Rc::new(event.clone());
+        let handler = self.action_handler(context_event.clone(), cx);
         let group = SharedString::from(format!("thread-message-{ix}"));
         let time = model::local_message_time_label(event.timestamp_ms);
 
@@ -804,7 +789,6 @@ impl ThreadPanel {
             }
             _ => None,
         };
-        let context_event = event.clone();
         let pills_me = rich.as_ref().is_some_and(|rich| {
             let own = AppState::global(cx)
                 .read(cx)
@@ -817,9 +801,9 @@ impl ThreadPanel {
         let for_me = is_for_me(event, AppState::global(cx).read(cx).own_user_id(), pills_me);
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
-            let event = event.clone();
+            let event = context_event.clone();
             Rc::new(move |position, _, cx| {
-                view.update(cx, |this, cx| this.open_menu(position, &event, cx))
+                view.update(cx, |this, cx| this.open_menu(position, event.clone(), cx))
                     .ok();
             })
         };
@@ -877,7 +861,7 @@ impl ThreadPanel {
                 row.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, down: &MouseDownEvent, _, cx| {
-                        this.open_menu(down.position, &context_event, cx);
+                        this.open_menu(down.position, context_event.clone(), cx);
                     }),
                 )
             })
@@ -946,7 +930,7 @@ impl Render for ThreadPanel {
                 event.event_id.as_deref(),
                 cx,
             );
-            let handler = self.action_handler(&event, cx);
+            let handler = self.action_handler(event.clone(), cx);
             let view = cx.weak_entity();
             message_menu(
                 position,

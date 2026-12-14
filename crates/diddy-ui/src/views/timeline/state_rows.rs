@@ -2,6 +2,8 @@
 //! room intro at the top and the skeleton rows while history loads. The rules
 //! are in `state_rows_model`; this is the drawing.
 
+use std::rc::Rc;
+
 use diddy_core::EventItem;
 use diddy_core::state_text::StateContent;
 use gpui::prelude::*;
@@ -246,14 +248,14 @@ impl TimelineView {
             .into_any_element();
 
         let available = Available::for_event(event, self.permissions, false);
-        let handler = self.action_handler(event, cx);
+        let context_event = Rc::new(event.clone());
+        let handler = self.action_handler(context_event.clone(), cx);
         let group = SharedString::from(format!("message-{ix}"));
-        let context_event = event.clone();
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
-            let event = event.clone();
-            std::rc::Rc::new(move |position, _, cx| {
-                view.update(cx, |this, cx| this.open_menu(position, &event, cx))
+            let event = context_event.clone();
+            Rc::new(move |position, _, cx| {
+                view.update(cx, |this, cx| this.open_menu(position, event.clone(), cx))
                     .ok();
             })
         };
@@ -271,7 +273,7 @@ impl TimelineView {
             row.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, down: &MouseDownEvent, _, cx| {
-                    this.open_menu(down.position, &context_event, cx)
+                    this.open_menu(down.position, context_event.clone(), cx)
                 }),
             )
         })
