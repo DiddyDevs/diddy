@@ -5,23 +5,56 @@
 //! `decor_picker_model`, the rules of what is kept in `Decorations`.
 
 use diddy_core::profile_decor::{
-    Nameplate, ProfileEffect, ProfileFrame, Slot as DecorSlot, parse_effect, parse_frame,
-    parse_nameplate, resolve_nameplate,
+    Nameplate, NameplateEdit, NameplateFit, ProfileEffect, ProfileFrame, Slot as DecorSlot,
+    parse_effect, parse_frame, parse_nameplate, resolve_nameplate,
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, ElementId, FontWeight, PathPromptOptions, SharedString, Window, div,
-    px,
+    AnyElement, App, Context, CursorStyle, ElementId, Entity, FontWeight, ImageSource, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PathPromptOptions, SharedString, Window, div, px,
 };
 use serde_json::json;
 
 use super::super::kit::{self, Tone, button, disabled_button, fs};
-use super::{SettingsView, heading, panel};
-use crate::components::{h_flex, v_flex};
-use crate::decor_picker_model::{can_clear, choice_line, import_failure, picker_copy};
+use super::{SettingsView, colour_input, field_row, heading, input, panel};
+use crate::components::{InputEvent, TextInput, h_flex, v_flex};
+use crate::decor_picker_model::{
+    PLATE_COLOR_FALLBACK, can_clear, choice_line, import_failure, picker_copy, plate_color_change,
+};
 use crate::icons::Icon;
+use crate::image_pos_model::{DEFAULT_POS, dragged, zoom_by, zoom_label};
+use crate::images;
+use crate::profile_model::parse_color;
 use crate::theme::ActiveTheme as _;
+use crate::views::positioned_image::{natural_size, positioned_image};
 use crate::views::profile_decor::{effect_overlay, framed, nameplate_backdrop};
+
+/// Size of the "Visible part" editor: the previous client's 420 px wide
+/// frame in the 560 × 80 shape of a nameplate.
+const POSITION_EDITOR: (f32, f32) = (420., 60.);
+const POSITION_EDITOR_COMPACT: (f32, f32) = (280., 40.);
+
+/// The hex field of the nameplate's colour (#599): a typed colour is set at
+/// once, an empty field clears it.
+pub(super) fn plate_color_input(
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) -> Entity<TextInput> {
+    let field = input(PLATE_COLOR_FALLBACK, window, cx);
+    cx.subscribe(&field, |this, field, event: &InputEvent, cx| {
+        if !matches!(event, InputEvent::Change) {
+            return;
+        }
+        if let Some(color) = plate_color_change(field.read(cx).value()) {
+            this.profile
+                .decor
+                .edit_nameplate(NameplateEdit::Color(color));
+            cx.notify();
+        }
+    })
+    .detach();
+    field
+}
 
 /// Size of the previews in the grids.
 const PLATE_SIZE: (f32, f32) = (132., 40.);
@@ -50,7 +83,16 @@ impl SettingsView {
     ) -> AnyElement {
         let copy = picker_copy(slot);
         let theme = cx.theme().clone();
-        let selected = self.profile.decor.selected(slot).map(str::to_owned);
+        let selected = if slot == DecorSlot::Nameplate {
+            // The gradient grid: a colour or picture without a preset is "None".
+            self.profile
+                .decor
+                .nameplate()
+                .and_then(|plate| plate.preset)
+                .map(|preset| preset.id.to_owned())
+        } else {
+            self.profile.decor.selected(slot).map(str::to_owned)
+        };
         let mut grid = h_flex().flex_wrap().gap(px(8.)).items_start();
         grid = grid.child(swatch(
             cx,
@@ -105,12 +147,15 @@ impl SettingsView {
                 (slot_id(slot, "clear"), 0usize),
                 "Remove",
                 Tone::Quiet,
-                cx.listener(move |this, _, _, cx| this.choose_decoration(slot, None, cx)),
+                cx.listener(move |this, _, window, cx| this.clear_decoration(slot, window, cx)),
             )
         });
+        let plate = slot == DecorSlot::Nameplate;
         panel(cx, compact)
             .child(heading(cx, glyph, copy.title, copy.description))
+            .children(plate.then(|| self.nameplate_style(compact, cx)))
             .child(grid)
+            .children(plate.then(|| self.nameplate_fill(compact, cx)))
             .child(
                 h_flex()
                     .w_full()
@@ -128,7 +173,237 @@ impl SettingsView {
                     .children(clear),
             )
             .child(kit::hint(cx, copy.import_hint))
+            .children(
+                plate
+                    .then(|| self.nameplate_position(compact, cx))
+                    .flatten(),
+            )
             .into_any_element()
+    }
+
+    /// "Style": fading in from the right, or over the whole row.
+    fn nameplate_style(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
+        let fit = self.profile.decor.nameplate_fit();
+        let control = kit::segmented(
+            cx,
+            "nameplate-fit",
+            &["Fade in", "Whole row"],
+            usize::from(fit == NameplateFit::Full),
+            move |index, _, cx| {
+                let fit = if index == 1 {
+                    NameplateFit::Full
+                } else {
+                    NameplateFit::Fade
+                };
+                view.update(cx, |this, cx| {
+                    this.edit_nameplate(NameplateEdit::Fit(fit), cx)
+                })
+                .ok();
+            },
+        );
+        field_row(cx, "Style", None, control, compact)
+    }
+
+    /// Under the gradients: "Flowing" for a preset, else the colour wash, as
+    /// in the previous client.
+    fn nameplate_fill(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let plate = self.profile.decor.nameplate();
+        let view = cx.weak_entity();
+        if let Some(plate) = plate.as_ref().filter(|plate| plate.preset.is_some()) {
+            let control = kit::switch(cx, "nameplate-flow", plate.flow, move |on, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.edit_nameplate(NameplateEdit::Flow(on), cx)
+                })
+                .ok();
+            });
+            return field_row(
+                cx,
+                "Flowing",
+                Some("The gradient slowly moves, where animations are on."),
+                control,
+                compact,
+            );
+        }
+        let has_color = plate.as_ref().is_some_and(|plate| plate.color.is_some());
+        let clear = has_color.then(|| {
+            button(
+                cx,
+                ("nameplate-color-clear", 0usize),
+                "Clear",
+                Tone::Quiet,
+                cx.listener(|this, _, window, cx| {
+                    this.profile
+                        .plate_color
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.edit_nameplate(NameplateEdit::Color(None), cx);
+                }),
+            )
+        });
+        let control = h_flex()
+            .w_full()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().child(colour_input(
+                cx,
+                self.profile.plate_color.clone(),
+                parse_color(PLATE_COLOR_FALLBACK),
+            )))
+            .children(clear)
+            .into_any_element();
+        field_row(
+            cx,
+            "Colour",
+            Some("Hex, like #7aa2f7. Shown when no gradient is picked."),
+            control,
+            compact,
+        )
+    }
+
+    /// "Visible part": drag the picture to choose what the rows show, and
+    /// zoom, like the previous client's position editor.
+    fn nameplate_position(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let plate = self.profile.decor.nameplate()?;
+        let mxc = plate.image_mxc.clone()?;
+        let source = ImageSource::from(images::banner(&mxc, None, cx)?);
+        let natural = natural_size(&source, cx)?;
+        let size = if compact {
+            POSITION_EDITOR_COMPACT
+        } else {
+            POSITION_EDITOR
+        };
+        let theme = cx.theme().clone();
+        let pos = plate.image_pos;
+        let current = pos.unwrap_or(DEFAULT_POS);
+        let frame = div()
+            .id("nameplate-position")
+            .relative()
+            .flex_none()
+            .w(px(size.0))
+            .h(px(size.1))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.border)
+            .cursor(CursorStyle::OpenHand)
+            .child(positioned_image(
+                "nameplate-position-picture",
+                source,
+                Some(current),
+                cx,
+            ))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.profile.plate_drag = Some((event.position, current));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let Some((start, from)) = this.profile.plate_drag else {
+                    return;
+                };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.profile.plate_drag = None;
+                    return;
+                }
+                let delta = event.position - start;
+                let pos = dragged(
+                    from,
+                    (f32::from(delta.x), f32::from(delta.y)),
+                    size,
+                    natural,
+                );
+                this.edit_nameplate(NameplateEdit::ImagePos(Some(pos)), cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.profile.plate_drag = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.profile.plate_drag = None),
+            );
+        let zoom = |steps: f64, label: &'static str, id: usize, cx: &mut Context<Self>| {
+            button(
+                cx,
+                ("nameplate-zoom", id),
+                label,
+                Tone::Secondary,
+                cx.listener(move |this, _, _, cx| {
+                    let pos = zoom_by(current, steps);
+                    this.edit_nameplate(NameplateEdit::ImagePos(Some(pos)), cx);
+                }),
+            )
+        };
+        let reset = if pos.is_some() {
+            button(
+                cx,
+                ("nameplate-position-reset", 0usize),
+                "Reset",
+                Tone::Quiet,
+                cx.listener(|this, _, _, cx| {
+                    this.edit_nameplate(NameplateEdit::ImagePos(None), cx)
+                }),
+            )
+        } else {
+            disabled_button(
+                cx,
+                ("nameplate-position-reset", 0usize),
+                "Reset",
+                Tone::Quiet,
+            )
+        };
+        let controls = h_flex()
+            .gap(px(8.))
+            .items_center()
+            .child(div().text_size(fs(13.)).child("Zoom"))
+            .child(zoom(-1., "−", 0, cx))
+            .child(
+                div()
+                    .min_w(px(36.))
+                    .text_size(fs(13.))
+                    .child(SharedString::from(zoom_label(pos))),
+            )
+            .child(zoom(1., "+", 1, cx))
+            .child(reset);
+        Some(
+            v_flex()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(fs(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Visible part"),
+                )
+                .child(kit::hint(
+                    cx,
+                    "Drag the picture to choose the visible part.",
+                ))
+                .child(frame)
+                .child(controls)
+                .into_any_element(),
+        )
+    }
+
+    fn edit_nameplate(&mut self, edit: NameplateEdit, cx: &mut Context<Self>) {
+        self.profile.decor.edit_nameplate(edit);
+        self.profile.error = None;
+        self.profile.notice = None;
+        cx.notify();
+    }
+
+    /// "Remove": the whole decoration goes.
+    fn clear_decoration(&mut self, slot: DecorSlot, window: &mut Window, cx: &mut Context<Self>) {
+        self.profile.decor.clear(slot);
+        if slot == DecorSlot::Nameplate {
+            self.profile.plate_drag = None;
+            self.profile
+                .plate_color
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.profile.error = None;
+        self.profile.notice = None;
+        cx.notify();
     }
 
     fn choose_decoration(&mut self, slot: DecorSlot, preset: Option<&str>, cx: &mut Context<Self>) {

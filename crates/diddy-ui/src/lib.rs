@@ -23,6 +23,7 @@ mod emoji_font_model;
 pub mod explore_model;
 pub mod icons;
 mod idle;
+mod image_pos_model;
 mod images;
 pub mod inbox_model;
 pub mod jump_to_time_model;

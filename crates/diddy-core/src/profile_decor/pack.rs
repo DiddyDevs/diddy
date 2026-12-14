@@ -8,10 +8,10 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{
-    EffectPreset, FramePreset, MAX_EFFECT_LAYERS, MAX_FRAME_LAYERS, NAMEPLATE_PRESETS,
-    ProfileEffect, ProfileFrame, parse_effect, parse_frame, parse_nameplate,
+    EffectPreset, FramePreset, MAX_EFFECT_LAYERS, MAX_FRAME_LAYERS, NAMEPLATE_PRESETS, Nameplate,
+    NameplateFit, ProfileEffect, ProfileFrame, parse_effect, parse_frame, parse_nameplate,
 };
-use crate::profile::{DiddyProfile, ImageUpload, MAX_IMAGE_BYTES, safe_color};
+use crate::profile::{DiddyProfile, ImagePos, ImageUpload, MAX_IMAGE_BYTES, safe_color};
 use crate::{Core, CoreFuture};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,23 +74,150 @@ impl Decorations {
         }
     }
 
+    /// Picks a built-in, or none. A nameplate keeps its other settings
+    /// (style, colour, picture), as the previous client's `patchPlate` does;
+    /// an effect or frame is replaced.
     pub fn select(&mut self, slot: Slot, preset: Option<&str>) {
-        self.0[slot as usize] = preset
-            .filter(|id| slot.presets().iter().any(|(key, _)| id == key))
-            .map(|id| json!({"preset": id}));
+        let preset = preset.filter(|id| slot.presets().iter().any(|(key, _)| id == key));
+        if slot == Slot::Nameplate {
+            return self.edit_nameplate(NameplateEdit::Preset(preset.map(str::to_owned)));
+        }
+        self.0[slot as usize] = preset.map(|id| json!({"preset": id}));
+    }
+
+    /// Takes the whole decoration away.
+    pub fn clear(&mut self, slot: Slot) {
+        self.0[slot as usize] = None;
     }
 
     pub fn selected(&self, slot: Slot) -> Option<&str> {
         let value = self.0[slot as usize].as_ref()?;
+        // A nameplate with only a style set draws nothing.
+        if slot == Slot::Nameplate {
+            parse_nameplate(value)?;
+        }
         value
             .get("preset")
             .and_then(Value::as_str)
             .or(Some("custom"))
     }
 
+    /// An import: a nameplate's picture (and the colour of its pack) goes
+    /// into the nameplate in place of the previous picture, keeping the
+    /// rest; an effect or frame is replaced.
     pub fn set_uploaded(&mut self, slot: Slot, value: Value) {
-        self.0[slot as usize] = Some(value);
+        if slot != Slot::Nameplate {
+            self.0[slot as usize] = Some(value);
+            return;
+        }
+        self.edit_nameplate(NameplateEdit::RemoveMedia);
+        let mut plate = self.raw_nameplate();
+        if let Value::Object(upload) = value {
+            plate.extend(upload);
+        }
+        self.store_nameplate(plate);
     }
+
+    /// The nameplate as edited, for the controls of its card.
+    pub fn nameplate(&self) -> Option<Nameplate> {
+        parse_nameplate(self.0[Slot::Nameplate as usize].as_ref()?)
+    }
+
+    /// The style of the nameplate as edited, even while it draws nothing.
+    pub fn nameplate_fit(&self) -> NameplateFit {
+        let full = self.0[Slot::Nameplate as usize]
+            .as_ref()
+            .and_then(|value| value.get("fit"))
+            .and_then(Value::as_str)
+            == Some("full");
+        if full {
+            NameplateFit::Full
+        } else {
+            NameplateFit::Fade
+        }
+    }
+
+    /// One change from the nameplate card (#599), written in the previous
+    /// client's format so both clients show each other's nameplates: keys
+    /// that are off are left out (`fit` only as `"full"`, `flow` only as
+    /// `true`). Keys this client does not know stay as they are.
+    pub fn edit_nameplate(&mut self, edit: NameplateEdit) {
+        let mut plate = self.raw_nameplate();
+        let mut set = |key: &str, value: Option<Value>| match value {
+            Some(value) => {
+                plate.insert(key.to_owned(), value);
+            }
+            None => {
+                plate.remove(key);
+            }
+        };
+        match edit {
+            NameplateEdit::Fit(fit) => {
+                set("fit", (fit == NameplateFit::Full).then(|| json!("full")));
+            }
+            NameplateEdit::Preset(preset) => {
+                let preset =
+                    preset.filter(|id| NAMEPLATE_PRESETS.iter().any(|p| p.id == id.as_str()));
+                if preset.is_none() {
+                    set("flow", None);
+                }
+                set("preset", preset.map(Value::from));
+            }
+            NameplateEdit::Flow(flow) => set("flow", flow.then_some(Value::Bool(true))),
+            NameplateEdit::Color(color) => {
+                set(
+                    "color",
+                    color.as_deref().and_then(safe_color).map(Value::from),
+                );
+            }
+            NameplateEdit::ImagePos(pos) => set("imagePos", pos.map(image_pos_value)),
+            NameplateEdit::RemoveMedia => {
+                set("imageMxc", None);
+                set("videoMxc", None);
+                set("imagePos", None);
+            }
+        }
+        self.store_nameplate(plate);
+    }
+
+    fn raw_nameplate(&self) -> serde_json::Map<String, Value> {
+        self.0[Slot::Nameplate as usize]
+            .as_ref()
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn store_nameplate(&mut self, plate: serde_json::Map<String, Value>) {
+        self.0[Slot::Nameplate as usize] = (!plate.is_empty()).then_some(Value::Object(plate));
+    }
+}
+
+/// A change to the nameplate from Settings → Profile → Avatar (#599).
+#[derive(Clone, Debug, PartialEq)]
+pub enum NameplateEdit {
+    /// "Fade in" or "Whole row".
+    Fit(NameplateFit),
+    /// A gradient preset by id, or none (which also stops it flowing).
+    Preset(Option<String>),
+    /// The preset gradient moves.
+    Flow(bool),
+    /// The colour wash; `None` clears it. Not a colour: cleared too.
+    Color(Option<String>),
+    /// The visible part of the picture; `None` is the middle.
+    ImagePos(Option<ImagePos>),
+    /// Takes away the picture or video and its position.
+    RemoveMedia,
+}
+
+/// `imagePos` as the previous client writes it, clamped like the parser.
+fn image_pos_value(pos: ImagePos) -> Value {
+    let round = |value: f64| (value * 100.).round() / 100.;
+    json!({
+        "x": round(pos.x.clamp(0., 100.)),
+        "y": round(pos.y.clamp(0., 100.)),
+        "zoom": round(pos.zoom.clamp(1., 3.)),
+    })
 }
 
 const PACK_MAX: usize = 24 * 1024 * 1024;
@@ -323,5 +450,135 @@ impl Core {
             }
             pack.payload(slot, uris)
         })
+    }
+}
+
+#[cfg(test)]
+mod nameplate_edit_tests {
+    use super::*;
+
+    fn edited(edits: impl IntoIterator<Item = NameplateEdit>) -> Decorations {
+        let mut decor = Decorations::default();
+        for edit in edits {
+            decor.edit_nameplate(edit);
+        }
+        decor
+    }
+
+    fn raw(decor: &Decorations) -> Option<&Value> {
+        decor.0[Slot::Nameplate as usize].as_ref()
+    }
+
+    #[test]
+    fn edits_are_written_in_the_previous_clients_format() {
+        let decor = edited([
+            NameplateEdit::Preset(Some("aurora".into())),
+            NameplateEdit::Flow(true),
+            NameplateEdit::Fit(NameplateFit::Full),
+            NameplateEdit::Color(Some("#ABC".into())),
+        ]);
+        assert_eq!(
+            raw(&decor),
+            Some(&json!({ "preset": "aurora", "flow": true, "fit": "full", "color": "#aabbcc" }))
+        );
+        // Off is left out, not written as false or "fade".
+        let mut decor = decor;
+        decor.edit_nameplate(NameplateEdit::Flow(false));
+        decor.edit_nameplate(NameplateEdit::Fit(NameplateFit::Fade));
+        assert_eq!(
+            raw(&decor),
+            Some(&json!({ "preset": "aurora", "color": "#aabbcc" }))
+        );
+        let plate = decor.nameplate().unwrap();
+        assert_eq!(plate.preset.unwrap().id, "aurora");
+        assert_eq!(plate.color.as_deref(), Some("#aabbcc"));
+    }
+
+    #[test]
+    fn no_preset_also_stops_the_flow_and_unknown_presets_are_none() {
+        let mut decor = edited([
+            NameplateEdit::Preset(Some("gold".into())),
+            NameplateEdit::Flow(true),
+            NameplateEdit::Color(Some("#112233".into())),
+        ]);
+        decor.select(Slot::Nameplate, None);
+        assert_eq!(raw(&decor), Some(&json!({ "color": "#112233" })));
+        decor.edit_nameplate(NameplateEdit::Preset(Some("rainbow".into())));
+        assert_eq!(raw(&decor), Some(&json!({ "color": "#112233" })));
+        // A colour that is no colour clears it, and an empty nameplate is none.
+        decor.edit_nameplate(NameplateEdit::Color(Some("red; x".into())));
+        assert_eq!(raw(&decor), None);
+        assert_eq!(decor.selected(Slot::Nameplate), None);
+    }
+
+    #[test]
+    fn a_preset_keeps_the_picture_and_style_like_the_previous_client() {
+        let mut decor = Decorations::default();
+        decor.set_uploaded(
+            Slot::Nameplate,
+            json!({ "imageMxc": "mxc://example.org/a", "color": "#ff0000" }),
+        );
+        decor.edit_nameplate(NameplateEdit::Fit(NameplateFit::Full));
+        decor.select(Slot::Nameplate, Some("ocean"));
+        assert_eq!(
+            raw(&decor),
+            Some(&json!({
+                "imageMxc": "mxc://example.org/a", "color": "#ff0000",
+                "fit": "full", "preset": "ocean"
+            }))
+        );
+        assert_eq!(decor.selected(Slot::Nameplate), Some("ocean"));
+        // Remove takes it all away.
+        decor.clear(Slot::Nameplate);
+        assert_eq!(raw(&decor), None);
+    }
+
+    #[test]
+    fn a_new_picture_replaces_the_old_one_and_its_position() {
+        let mut decor = edited([NameplateEdit::Preset(Some("mint".into()))]);
+        decor.set_uploaded(
+            Slot::Nameplate,
+            json!({ "imageMxc": "mxc://example.org/a" }),
+        );
+        decor.edit_nameplate(NameplateEdit::ImagePos(Some(ImagePos {
+            x: 120.,
+            y: 33.333,
+            zoom: 0.5,
+        })));
+        assert_eq!(
+            raw(&decor).unwrap()["imagePos"],
+            json!({ "x": 100.0, "y": 33.33, "zoom": 1.0 })
+        );
+        let mut old = raw(&decor).unwrap().clone();
+        old["videoMxc"] = json!("mxc://example.org/v");
+        decor.set_uploaded(Slot::Nameplate, old);
+        decor.set_uploaded(
+            Slot::Nameplate,
+            json!({ "imageMxc": "mxc://example.org/b" }),
+        );
+        assert_eq!(
+            raw(&decor),
+            Some(&json!({ "preset": "mint", "imageMxc": "mxc://example.org/b" }))
+        );
+        decor.edit_nameplate(NameplateEdit::RemoveMedia);
+        assert_eq!(raw(&decor), Some(&json!({ "preset": "mint" })));
+    }
+
+    #[test]
+    fn a_style_alone_is_kept_but_draws_nothing() {
+        let decor = edited([NameplateEdit::Fit(NameplateFit::Full)]);
+        assert_eq!(raw(&decor), Some(&json!({ "fit": "full" })));
+        assert_eq!(decor.nameplate_fit(), NameplateFit::Full);
+        assert_eq!(decor.nameplate(), None);
+        assert_eq!(decor.selected(Slot::Nameplate), None);
+        // Keys of other clients survive an edit.
+        let mut decor = Decorations::default();
+        decor.set_uploaded(Slot::Frame, json!({ "preset": "gold" }));
+        decor.0[Slot::Nameplate as usize] = Some(json!({ "preset": "gold", "x-other": 1 }));
+        decor.edit_nameplate(NameplateEdit::Flow(true));
+        assert_eq!(
+            raw(&decor),
+            Some(&json!({ "preset": "gold", "x-other": 1, "flow": true }))
+        );
     }
 }

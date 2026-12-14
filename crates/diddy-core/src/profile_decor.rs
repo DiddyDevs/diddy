@@ -7,7 +7,7 @@
 //! numbers are clamped.
 
 mod pack;
-pub use pack::{Decorations, Slot};
+pub use pack::{Decorations, NameplateEdit, Slot};
 
 use serde_json::{Map, Value};
 
