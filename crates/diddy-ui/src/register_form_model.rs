@@ -2,7 +2,7 @@
 //! plain functions so they are tested without a homeserver;
 //! `views/register.rs` only draws them.
 
-use diddy_core::RegistrationForm;
+use diddy_core::{EmailField, RegistrationForm, email_problem};
 
 /// What the person typed and ticked.
 pub struct FormInput<'a> {
@@ -10,6 +10,7 @@ pub struct FormInput<'a> {
     pub password: &'a str,
     pub confirmation: &'a str,
     pub token: &'a str,
+    pub email: &'a str,
     pub accepted_terms: bool,
 }
 
@@ -28,23 +29,38 @@ pub fn form_problem(form: &RegistrationForm, input: &FormInput) -> Option<&'stat
     if form.token && input.token.trim().is_empty() {
         return Some("Enter the registration token.");
     }
+    if let Some(address) = email_to_send(form, input.email) {
+        if let Some(problem) = email_problem(&address) {
+            return Some(problem);
+        }
+    } else if form.email == EmailField::Required {
+        return Some("Enter your email address.");
+    }
     if !form.terms.is_empty() && !input.accepted_terms {
         return Some("Accept the server Terms and Conditions to continue.");
     }
     None
 }
 
+/// The address to verify: what was typed into the email field, if the form
+/// has one and it is not blank.
+pub fn email_to_send(form: &RegistrationForm, email: &str) -> Option<String> {
+    let email = email.trim();
+    (form.email != EmailField::None && !email.is_empty()).then(|| email.to_owned())
+}
+
 /// What happens in the browser after the form is sent, said before so it does
-/// not come as a surprise. CAPTCHA and email checks cannot be answered here.
+/// not come as a surprise. A CAPTCHA cannot be solved here; the email address
+/// is verified in the app (#598).
 pub fn browser_notice(form: &RegistrationForm) -> Option<&'static str> {
-    match (form.captcha, form.email) {
-        (true, true) => Some(
-            "You will solve a CAPTCHA and verify your email address in the browser after this.",
-        ),
-        (true, false) => Some("You will solve a CAPTCHA in the browser after this."),
-        (false, true) => Some("You will verify your email address in the browser after this."),
-        (false, false) => None,
-    }
+    form.captcha
+        .then_some("You will solve a CAPTCHA in the browser after this.")
+}
+
+/// The text of the step that waits for the mail link, as in the previous
+/// client.
+pub fn email_sent_message(address: &str) -> String {
+    format!("Please check your email \"{address}\" and validate before continuing further.")
 }
 
 #[cfg(test)]
@@ -59,6 +75,7 @@ mod tests {
             password: "hunter2",
             confirmation: "hunter2",
             token: "",
+            email: "",
             accepted_terms: false,
         }
     }
@@ -122,11 +139,70 @@ mod tests {
     fn the_browser_steps_are_announced() {
         let mut form = RegistrationForm::default();
         assert_eq!(browser_notice(&form), None);
+        // The address is verified in the app, so it is not announced.
+        form.email = EmailField::Required;
+        assert_eq!(browser_notice(&form), None);
         form.captcha = true;
-        assert!(browser_notice(&form).unwrap().contains("CAPTCHA in the"));
-        form.email = true;
-        assert!(browser_notice(&form).unwrap().contains("and verify"));
-        form.captcha = false;
-        assert!(browser_notice(&form).unwrap().contains("email address"));
+        assert_eq!(
+            browser_notice(&form),
+            Some("You will solve a CAPTCHA in the browser after this.")
+        );
+    }
+
+    #[test]
+    fn an_optional_address_is_sent_only_when_typed() {
+        let form = RegistrationForm {
+            email: EmailField::Optional,
+            ..Default::default()
+        };
+        assert_eq!(form_problem(&form, &input()), None);
+        assert_eq!(email_to_send(&form, "   "), None);
+        assert_eq!(
+            email_to_send(&form, " alice@example.org "),
+            Some("alice@example.org".into())
+        );
+        let mut typed = input();
+        typed.email = "alice";
+        assert_eq!(
+            form_problem(&form, &typed),
+            Some("Enter a valid email address.")
+        );
+        typed.email = "alice@example.org";
+        assert_eq!(form_problem(&form, &typed), None);
+        // A server without an email stage gets no address.
+        assert_eq!(
+            email_to_send(&RegistrationForm::default(), "alice@example.org"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_required_address_must_be_typed() {
+        let form = RegistrationForm {
+            token: true,
+            email: EmailField::Required,
+            terms: terms(),
+            ..Default::default()
+        };
+        let mut typed = input();
+        typed.token = "abc";
+        // In the order of the fields: token, email, terms.
+        assert_eq!(
+            form_problem(&form, &typed),
+            Some("Enter your email address.")
+        );
+        typed.email = "alice@example.org";
+        assert_eq!(
+            form_problem(&form, &typed),
+            Some("Accept the server Terms and Conditions to continue.")
+        );
+    }
+
+    #[test]
+    fn the_waiting_step_names_the_address() {
+        assert_eq!(
+            email_sent_message("alice@example.org"),
+            "Please check your email \"alice@example.org\" and validate before continuing further."
+        );
     }
 }

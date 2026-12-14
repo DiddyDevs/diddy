@@ -175,12 +175,12 @@ pub use scheduled::{
 pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
 pub use senders::{PowerTag, RoomSenders};
 pub use service::{
-    BackgroundAccount, Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest,
-    PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand, RegistrationForm,
-    RegistrationPolicy, RegistrationProgress, RegistrationRequest, RegistrationStep,
-    RegistrationVerification, RoomAvatar, RoutePreview, ScheduleOutcome, ScheduleRequest,
-    SsoAuthorization, SsoLoginRequest, SwitchedAccount, UsernameAvailability,
-    normalize_registration_username,
+    BackgroundAccount, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
+    OAuthLoginRequest, PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand,
+    RegistrationForm, RegistrationPolicy, RegistrationProgress, RegistrationRequest,
+    RegistrationStep, RegistrationVerification, RoomAvatar, RoutePreview, ScheduleOutcome,
+    ScheduleRequest, SsoAuthorization, SsoLoginRequest, SwitchedAccount, UsernameAvailability,
+    email_problem, normalize_registration_username,
 };
 pub use service::{DeviceAccountAction, device_account_url};
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
