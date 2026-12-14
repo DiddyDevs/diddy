@@ -28,6 +28,10 @@ use tracing::{info, warn};
 use crate::share_quality::{SHARE_FPS, share_frame_size};
 use crate::view::{FrameSlot, ShareSource};
 
+/// Memory measurement against a real server (Linux only: reads `/proc`).
+#[cfg(all(test, target_os = "linux"))]
+mod live_bench;
+
 /// The time between two captures: [`SHARE_FPS`] frames per second keep text
 /// readable and the encoder load low.
 const CAPTURE_INTERVAL: Duration = Duration::from_millis(1000 / SHARE_FPS as u64);
