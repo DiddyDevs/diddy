@@ -4,6 +4,7 @@
 //! Kept free of GPUI so the wording and the rules can be tested.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use diddy_core::{RoomSummary, SpaceSummary};
 
@@ -17,9 +18,12 @@ pub const HOME_TOOLTIP: &str = "Home";
 pub const EXPLORE_TOOLTIP: &str = "Explore Community";
 pub const ADD_TOOLTIP: &str = "Add Space";
 
-/// What a space's tile on the rail shows besides its avatar.
+/// Display data shared by the rail, folder previews and drag ghosts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpaceTile {
+    pub id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
     /// The badge: the same sum as [`crate::rail::unread_for`].
     pub unread: Unread,
     /// Its name, or the rooms that make its badge ("Unread in General,
@@ -30,7 +34,13 @@ pub struct SpaceTile {
 
 /// The tile of every space, by space ID. The rooms are indexed once for all
 /// of them: the rail draws every tile on each render.
-pub fn space_tiles(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> HashMap<String, SpaceTile> {
+pub fn space_tiles(
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+) -> HashMap<String, Rc<SpaceTile>> {
+    if spaces.is_empty() {
+        return HashMap::new();
+    }
     let index = SpaceIndex::new(rooms, spaces);
     spaces
         .iter()
@@ -47,12 +57,36 @@ pub fn space_tiles(rooms: &[RoomSummary], spaces: &[SpaceSummary]) -> HashMap<St
                 format!("Unread in {}", unread.join(", "))
             };
             let tile = SpaceTile {
+                id: space.id.clone(),
+                name: space.name.clone(),
+                avatar_url: space.avatar_url.clone(),
                 unread: Unread::of_listed(&below),
                 tooltip,
             };
-            (space.id.clone(), tile)
+            (space.id.clone(), Rc::new(tile))
         })
         .collect()
+}
+
+/// A closed folder shows up to four avatars, but its badge and tooltip
+/// cover every space in the order already resolved by rail_items.
+pub fn folder_preview(
+    content: &[String],
+    tiles: &HashMap<String, Rc<SpaceTile>>,
+) -> (Unread, Vec<Rc<SpaceTile>>) {
+    const PREVIEW_LIMIT: usize = 4;
+    let mut unread = Unread::default();
+    let mut preview = Vec::with_capacity(content.len().min(PREVIEW_LIMIT));
+    for tile in content.iter().filter_map(|id| tiles.get(id)) {
+        unread.notifications = unread
+            .notifications
+            .saturating_add(tile.unread.notifications);
+        unread.highlights = unread.highlights.saturating_add(tile.unread.highlights);
+        if preview.len() < PREVIEW_LIMIT {
+            preview.push(tile.clone());
+        }
+    }
+    (unread, preview)
 }
 
 /// The groups of a space tile's right-click menu, split by hairlines: less
@@ -196,6 +230,36 @@ mod tests {
             }
         );
         assert!(!tiles.contains_key("!gone"));
+    }
+
+    #[test]
+    fn folder_counts_spaces_beyond_the_four_preview_avatars() {
+        let rooms = [room("!a", "General", 3, 1)];
+        let spaces = [
+            space("!1", "One", &["!a"]),
+            space("!2", "Two", &[]),
+            space("!3", "Three", &[]),
+            space("!4", "Four", &[]),
+            space("!5", "Five", &[]),
+        ];
+        let tiles = space_tiles(&rooms, &spaces);
+        let ids = ["!5", "!gone", "!4", "!3", "!2", "!1"].map(String::from);
+        let (unread, preview) = folder_preview(&ids, &tiles);
+        assert_eq!(
+            unread,
+            Unread {
+                notifications: 3,
+                highlights: 1
+            }
+        );
+        assert_eq!(
+            preview
+                .iter()
+                .map(|tile| tile.id.as_str())
+                .collect::<Vec<_>>(),
+            ["!5", "!4", "!3", "!2"]
+        );
+        assert!(Rc::ptr_eq(&preview[0], &tiles["!5"]));
     }
 
     #[test]
