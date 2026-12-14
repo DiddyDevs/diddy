@@ -27,7 +27,7 @@ use crate::audio::{self, Capture, Playback, PlaybackMix, Processing};
 use crate::camera;
 use crate::microphone::diagnosis::{self, MicAccess, OpenFailure, Watchdog};
 use crate::microphone::{self, MicCommand};
-use crate::model::{self, LocalFlags, SessionInputs};
+use crate::model::{self, Capturing, LocalFlags, SessionInputs};
 use crate::pcm;
 use crate::ping;
 use crate::screen::{self, ScreenCapture};
@@ -515,7 +515,19 @@ struct RemoteVideo {
 
 struct Screen {
     capture: ScreenCapture,
-    track: Arc<dyn LocalTrackHandle>,
+}
+
+/// Takes one of our own publications down through the engine. That is what
+/// drops the stream from our roster entry, which the call controls read; the
+/// track handle's own `unpublish` leaves the roster showing the stream for the
+/// rest of the call. A failure is only logged: the capture is gone either way.
+async fn retract(call: Option<&LiveKitCall>, kind: MediaStreamKind, what: &str) {
+    let Some(call) = call else {
+        return;
+    };
+    if let Err(err) = call.engine().unpublish(kind).await {
+        debug!("unpublishing {what} failed: {err}");
+    }
 }
 
 // Keep requested audio separate so an intervening push-to-talk release or
@@ -678,7 +690,7 @@ impl Actor {
                     let reason = result.unwrap_or_else(|err| err.to_string());
                     warn!("sharing the system sound stopped: {reason}");
                     if let Some(sound) = self.system_sound.take() {
-                        sound.finish().await;
+                        sound.finish(self.call.as_ref()).await;
                     }
                     self.system_sound_error = Some(reason);
                     self.publish();
@@ -695,7 +707,7 @@ impl Actor {
                         Ok(Ok(())) => {}
                     }
                     if let Some(camera) = self.camera.take() {
-                        camera.finish().await;
+                        camera.finish(self.call.as_ref()).await;
                     }
                     self.camera_notice = Some("The camera stopped. Turn it on to try again.");
                     self.publish();
@@ -1025,7 +1037,7 @@ impl Actor {
             let call = self.call.as_ref().context("The call has ended.")?;
             self.camera = Some(CameraTrack::start(call, self.camera_device.as_deref()).await?);
         } else if !on && let Some(camera) = self.camera.take() {
-            camera.stop().await;
+            camera.stop(self.call.as_ref()).await;
         }
         Ok(())
     }
@@ -1068,23 +1080,26 @@ impl Actor {
             .context("could not publish the screen share")?;
         match ScreenCapture::start(track.clone(), source).await {
             Ok(capture) => {
-                self.screen = Some(Screen { capture, track });
+                self.screen = Some(Screen { capture });
                 self.sync_system_sound().await;
                 Ok(())
             }
             Err(err) => {
-                let _ = track.unpublish().await;
+                retract(Some(call), MediaStreamKind::ScreenShare, "the screen share").await;
                 Err(err)
             }
         }
     }
 
     async fn stop_screen_share(&mut self) {
-        if let Some(Screen { capture, track }) = self.screen.take() {
+        if let Some(Screen { capture }) = self.screen.take() {
             drop(capture);
-            if let Err(err) = track.unpublish().await {
-                debug!("unpublishing the screen share failed: {err}");
-            }
+            retract(
+                self.call.as_ref(),
+                MediaStreamKind::ScreenShare,
+                "the screen share",
+            )
+            .await;
         }
         self.sync_system_sound().await;
     }
@@ -1097,7 +1112,7 @@ impl Actor {
         if !wanted {
             self.system_sound_error = None;
             if let Some(sound) = self.system_sound.take() {
-                sound.stop().await;
+                sound.stop(self.call.as_ref()).await;
             }
             return;
         }
@@ -1352,6 +1367,10 @@ impl Actor {
             room_id: &self.room_id,
             status: &status,
             local: &effective_audio(&self.local, self.agent),
+            capturing: Capturing {
+                camera: self.camera.is_some(),
+                screen: self.screen.is_some(),
+            },
             participants: &participants,
             speaking: &self.speaking,
             video,
@@ -1396,7 +1415,7 @@ impl Actor {
             ping.abort();
         }
         if let Some(camera) = self.camera.take() {
-            camera.stop().await;
+            camera.stop(self.call.as_ref()).await;
         }
         self.stop_screen_share().await;
         for (_, task) in self.remote.drain() {
