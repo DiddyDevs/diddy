@@ -511,11 +511,26 @@ pub fn typing_pill_rise(progress: f32) -> (f32, f32) {
     (progress, TYPING_PILL_HEIGHT / 2. * (1. - progress))
 }
 
+/// Fill the initial viewport in rooms and threads. Stop at the 25th event
+/// even when a long history is already loaded.
+pub fn needs_more_history(items: &[TimelineItem]) -> bool {
+    const MIN_EVENTS_ON_OPEN: usize = 25;
+    items
+        .iter()
+        .filter(|item| matches!(item.kind, ItemKind::Event(_)))
+        .nth(MIN_EVENTS_ON_OPEN - 1)
+        .is_none()
+}
+
 /// Whether "Jump to Unread" and "Mark as Read" float over the list: the room
 /// has unread messages and the "New Messages" marker is not on screen, either
 /// not loaded or above the first visible row.
-pub fn unread_chips_visible(unread: bool, marker: Option<usize>, first_visible: usize) -> bool {
-    unread && marker.is_none_or(|marker| marker < first_visible)
+pub fn unread_chips_visible(
+    unread: bool,
+    marker: impl FnOnce() -> Option<usize>,
+    first_visible: usize,
+) -> bool {
+    unread && marker().is_none_or(|marker| marker < first_visible)
 }
 
 /// Whether the typing pill shows: somebody types and the pill was not
@@ -863,6 +878,18 @@ mod tests {
 
     fn ids(items: &[TimelineItem]) -> Vec<&str> {
         items.iter().map(|i| i.id.as_str()).collect()
+    }
+
+    #[test]
+    fn initial_history_counts_events_but_skips_virtual_rows() {
+        let mut items = vec![text("a", "al", 0); 24];
+        items.push(TimelineItem {
+            id: "marker".into(),
+            kind: ItemKind::ReadMarker,
+        });
+        assert!(needs_more_history(&items));
+        items.push(state("s", "al", 1));
+        assert!(!needs_more_history(&items));
     }
 
     #[test]
@@ -1262,11 +1289,15 @@ mod tests {
 
     #[test]
     fn unread_chips_show_while_the_marker_is_out_of_sight() {
-        assert!(!unread_chips_visible(false, None, 0));
-        assert!(unread_chips_visible(true, None, 0));
-        assert!(unread_chips_visible(true, Some(2), 5));
-        assert!(!unread_chips_visible(true, Some(5), 5));
-        assert!(!unread_chips_visible(true, Some(9), 5));
+        assert!(!unread_chips_visible(
+            false,
+            || panic!("read rooms need no marker scan"),
+            0
+        ));
+        assert!(unread_chips_visible(true, || None, 0));
+        assert!(unread_chips_visible(true, || Some(2), 5));
+        assert!(!unread_chips_visible(true, || Some(5), 5));
+        assert!(!unread_chips_visible(true, || Some(9), 5));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use chrono::{DateTime, Local, TimeZone};
 use diddy_core::state_text::{StateContent, StateKind, StateSpan};
-use diddy_core::{EventContent, ItemKind, TimelineFilter, TimelineItem};
+use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem};
 
 use crate::icons::Icon;
 use crate::timeline_model::clock_label;
@@ -70,6 +70,7 @@ pub struct UpdateRun {
 /// What an item means for folding: an update of this kind, an event the
 /// settings hide (skipped, it neither counts nor ends a run) or anything else
 /// (ends a run).
+#[derive(PartialEq, Eq)]
 enum Fold {
     Update(StateKind),
     Hidden,
@@ -84,6 +85,22 @@ fn fold_of(item: &TimelineItem, filter: &TimelineFilter) -> Fold {
             _ => Fold::Break,
         },
         _ => Fold::Break,
+    }
+}
+
+/// Called before applying each diff. Appending ordinary messages cannot
+/// change an existing run, and receipt edits usually leave folding intact.
+/// Changes that shift row indices always require a fresh pass.
+pub fn affects_runs(items: &[TimelineItem], diff: &TimelineDiff, filter: &TimelineFilter) -> bool {
+    let update = |item: &TimelineItem| matches!(fold_of(item, filter), Fold::Update(_));
+    match diff {
+        TimelineDiff::PushBack(item) => update(item),
+        TimelineDiff::Append(items) => items.iter().any(update),
+        TimelineDiff::Set { index, item } => items.get(*index).is_some_and(|old| {
+            let fold = fold_of(item, filter);
+            fold != fold_of(old, filter) || (matches!(fold, Fold::Update(_)) && old.id != item.id)
+        }),
+        _ => true,
     }
 }
 
@@ -159,7 +176,9 @@ pub fn summarize_updates(kinds: &[StateKind]) -> String {
 
 /// The run an item belongs to, if any.
 pub fn run_at(runs: &[UpdateRun], ix: usize) -> Option<&UpdateRun> {
-    runs.iter().find(|run| run.range.contains(&ix))
+    // find_update_runs emits disjoint ranges in timeline order.
+    let index = runs.partition_point(|run| run.range.end <= ix);
+    runs.get(index).filter(|run| run.range.start <= ix)
 }
 
 /// "Created by @ava on 9 December 2026 9:43 AM".
@@ -331,6 +350,45 @@ mod tests {
                 edited: false,
             })),
         )
+    }
+
+    #[test]
+    fn only_reuse_runs_when_folds_and_keys_stay_the_same() {
+        let items = [state("1", StateKind::Join), message("2")];
+        let affects = |diff| affects_runs(&items, &diff, &TimelineFilter::SHOW_ALL);
+        let set = |index, item| TimelineDiff::Set { index, item };
+        assert!(!affects(set(0, state("1", StateKind::Join))));
+        assert!(affects(set(0, state("new", StateKind::Join))));
+        assert!(affects(set(0, state("1", StateKind::Leave))));
+        assert!(affects(set(0, message("1"))));
+        assert!(!affects(set(1, message("edited"))));
+        assert!(!affects(TimelineDiff::PushBack(message("3"))));
+        assert!(affects(TimelineDiff::PushFront(message("3"))));
+        assert!(affects(TimelineDiff::Append(vec![
+            message("3"),
+            state("4", StateKind::Join)
+        ])));
+    }
+
+    #[test]
+    fn run_lookup_handles_gaps_and_exclusive_ends() {
+        let items = [
+            message("a"),
+            state("1", StateKind::Join),
+            state("2", StateKind::Join),
+            state("3", StateKind::Join),
+            message("b"),
+            state("4", StateKind::Join),
+            state("5", StateKind::Join),
+            state("6", StateKind::Join),
+        ];
+        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL);
+        for ix in 0..=items.len() {
+            assert_eq!(
+                run_at(&runs, ix),
+                runs.iter().find(|run| run.range.contains(&ix))
+            );
+        }
     }
 
     #[test]
