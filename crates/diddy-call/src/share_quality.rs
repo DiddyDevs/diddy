@@ -5,7 +5,7 @@
 //! painting. The rules live here as plain functions so they are testable
 //! without the media stack.
 
-use matrix_rtc_transport::{VideoEncodingLimits, VideoSourceConfig};
+use matrix_rtc_transport::{PublishOptions, VideoEncodingLimits, VideoSourceConfig};
 
 use crate::view::VideoSource;
 
@@ -51,6 +51,21 @@ pub fn share_encoding() -> VideoEncodingLimits {
         max_bitrate_bps: Some(SHARE_MAX_BITRATE_BPS),
         max_framerate: Some(SHARE_FPS),
     }
+}
+
+/// How a screen share is published: one layer.
+///
+/// Simulcast would encode the share three times (1440p, 720p and 360p). With
+/// libvpx's VP8 at 1440p that is about 160 MiB resident for the encoders, 45 MiB
+/// of them for the two smaller layers, and a third of the encoder's CPU, for
+/// pictures nobody here asks for: a watcher pins the full-size layer (see
+/// `share_watch::share_constraints`), because text is unreadable on the smaller
+/// ones.
+pub fn share_publish_options() -> PublishOptions {
+    let mut options =
+        PublishOptions::screen_share(share_source()).with_video_encoding(share_encoding());
+    options.simulcast = false;
+    options
 }
 
 /// The size to publish a captured `width` x `height` frame at: unchanged when
@@ -133,6 +148,20 @@ mod tests {
             let (sw, sh) = share_frame_size(w, h).unwrap();
             assert!(sw <= source.width && sh <= source.height);
         }
+    }
+
+    #[test]
+    fn a_share_is_published_as_a_single_layer() {
+        let options = share_publish_options();
+        assert!(!options.simulcast);
+        assert_eq!(
+            options.kind,
+            matrix_rtc_transport::MediaStreamKind::ScreenShare
+        );
+        assert_eq!(options.video_encoding, share_encoding());
+        let source = share_source();
+        let video = options.video.expect("a video source");
+        assert_eq!((video.width, video.height), (source.width, source.height));
     }
 
     #[test]

@@ -1072,10 +1072,7 @@ impl Actor {
             bail!("the call has ended");
         };
         let track = call
-            .publish(
-                PublishOptions::screen_share(share_quality::share_source())
-                    .with_video_encoding(share_quality::share_encoding()),
-            )
+            .publish(share_quality::share_publish_options())
             .await
             .context("could not publish the screen share")?;
         match ScreenCapture::start(track.clone(), source).await {
@@ -1264,7 +1261,7 @@ impl Actor {
                 self.remote.insert(key, task);
             }
             MediaStreamKind::Camera | MediaStreamKind::ScreenShare => {
-                let Some(mut frames) = track.video_frames() else {
+                let Some(frames) = track.video_frames() else {
                     return;
                 };
                 let source = if kind == MediaStreamKind::Camera {
@@ -1284,20 +1281,7 @@ impl Actor {
                 let slot = FrameSlot::new();
                 let task_slot = slot.clone();
                 let max_width = share_quality::max_frame_width(source);
-                let task = tokio::spawn(async move {
-                    // Converting is the expensive part; skip it for frames
-                    // the UI would not paint anyway.
-                    let mut last = Instant::now() - Duration::from_millis(FRAME_INTERVAL_MS);
-                    while let Some(frame) = frames.next().await {
-                        if last.elapsed() < Duration::from_millis(FRAME_INTERVAL_MS) {
-                            continue;
-                        }
-                        last = Instant::now();
-                        if let Some(bgra) = convert(&frame.buffer, max_width) {
-                            task_slot.publish(bgra);
-                        }
-                    }
-                });
+                let task = tokio::spawn(pump_video(frames, task_slot, max_width));
                 self.video
                     .insert((member.to_owned(), source), RemoteVideo { user_id, slot });
                 self.remote.insert(key, task);
@@ -1455,7 +1439,29 @@ impl Actor {
     }
 }
 
-fn convert(buffer: &I420Buffer, max_width: u32) -> Option<crate::view::VideoFrame> {
+/// Feeds a remote video track into the slot the UI polls.
+pub(crate) async fn pump_video(
+    mut frames: impl futures_util::Stream<Item = matrix_rtc_transport::VideoFrame> + Unpin,
+    slot: FrameSlot,
+    max_width: u32,
+) {
+    // Converting is the expensive part; skip it for frames the UI would not
+    // paint anyway: those that come faster than it paints, and all of them
+    // while no view polls the slot (another room is open, the window is
+    // minimized).
+    let mut last = Instant::now() - Duration::from_millis(FRAME_INTERVAL_MS);
+    while let Some(frame) = frames.next().await {
+        if !slot.requested() || last.elapsed() < Duration::from_millis(FRAME_INTERVAL_MS) {
+            continue;
+        }
+        last = Instant::now();
+        if let Some(bgra) = convert(&frame.buffer, max_width) {
+            slot.publish(bgra);
+        }
+    }
+}
+
+pub(crate) fn convert(buffer: &I420Buffer, max_width: u32) -> Option<crate::view::VideoFrame> {
     video::i420_to_bgra(
         &I420 {
             width: buffer.width,
@@ -1480,6 +1486,56 @@ mod tests {
     #[test]
     fn the_room_slot_id_is_one_the_sdk_accepts() {
         matrix_rtc_core::validate_slot_id(SLOT_ID, APPLICATION).unwrap();
+    }
+
+    fn tiny_frame() -> matrix_rtc_transport::VideoFrame {
+        matrix_rtc_transport::VideoFrame {
+            buffer: I420Buffer {
+                width: 2,
+                height: 2,
+                data_y: vec![128; 4],
+                stride_y: 2,
+                data_u: vec![128],
+                stride_u: 1,
+                data_v: vec![128],
+                stride_v: 1,
+            },
+            rotation: matrix_rtc_transport::VideoRotation::Deg0,
+            timestamp_us: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn frames_are_only_converted_while_somebody_polls_the_slot() {
+        let slot = FrameSlot::new();
+        pump_video(
+            futures_util::stream::iter([tiny_frame()]),
+            slot.clone(),
+            1280,
+        )
+        .await;
+        // The first poll finds nothing, and asks for the next frame.
+        assert!(
+            slot.take_latest().is_none(),
+            "nobody asked: nothing converted"
+        );
+        pump_video(
+            futures_util::stream::iter([tiny_frame()]),
+            slot.clone(),
+            1280,
+        )
+        .await;
+        assert!(slot.take_latest().is_some(), "asked: converted");
+        // Painted once, not asked again: the next frame is skipped, and a
+        // viewer that went away leaves nothing behind.
+        pump_video(
+            futures_util::stream::iter([tiny_frame()]),
+            slot.clone(),
+            1280,
+        )
+        .await;
+        slot.release();
+        assert!(slot.take_latest().is_none());
     }
 
     #[test]
