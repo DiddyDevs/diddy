@@ -3,7 +3,7 @@
 //! A child module of `service` so it can use `Core`'s private internals
 //! without widening their visibility.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt as _;
 use matrix_sdk::room::Receipts;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId};
-use matrix_sdk::{Room, RoomState};
+use matrix_sdk::{Client, Room, RoomState};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, SendTarget, Timeline, TimelineEventFocusThreadMode, TimelineEventItemId,
     TimelineFocus, TimelineReadReceiptTracking, default_event_filter,
@@ -373,42 +373,33 @@ impl Core {
         self.mark_rooms_read(vec![room_id])
     }
 
-    /// "Mark as Read" of the room list's menus: [`Core::mark_room_read`] for
-    /// every room of `room_ids` at once, without waiting. A room nobody has
-    /// opened gets a timeline just for this, which is not kept. Goes on after
-    /// a failure and reports the first one.
+    /// Mark every unread room in Home or a space, or a single selected room.
     pub fn mark_rooms_read(&self, room_ids: Vec<String>) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let mut first_error = None;
-            for room_id in room_ids {
-                let result = async {
-                    let room_id = RoomId::parse(&room_id)?;
-                    let (timeline, reads) = match core.inner.timelines.read_state(&room_id) {
-                        Some(state) => state,
-                        None => {
-                            let room = client.get_room(&room_id).context("unknown room")?;
-                            if room.state() != RoomState::Joined {
-                                return Ok(());
-                            }
-                            (Arc::new(build_timeline(&room).await?), Arc::default())
-                        }
-                    };
-                    let _guard = reads.sending.lock().await;
-                    // An explicit read supersedes any queued automatic read.
-                    reads.take();
-                    let public = core.inner.public_receipts.load(Ordering::Relaxed);
-                    send_read_receipts(&timeline, public).await
-                }
-                .await;
-                if let Err(err) = result {
-                    tracing::warn!("marking {room_id} as read failed: {err:#}");
-                    first_error.get_or_insert(err);
-                }
-            }
-            first_error.map_or(Ok(()), Err)
+            mark_read_batch(&room_ids, |id| core.mark_one_read(&client, id)).await
         })
+    }
+
+    async fn mark_one_read(&self, client: &Client, room_id: &str) -> Result<()> {
+        let room_id = RoomId::parse(room_id)?;
+        let (timeline, reads) = match self.inner.timelines.read_state(&room_id) {
+            Some(state) => state,
+            None => {
+                let room = client.get_room(&room_id).context("unknown room")?;
+                if room.state() != RoomState::Joined {
+                    return Ok(());
+                }
+                // A temporary timeline must not evict one the user opened.
+                (Arc::new(build_timeline(&room).await?), Arc::default())
+            }
+        };
+        let _guard = reads.sending.lock().await;
+        // An explicit read supersedes any queued automatic read.
+        reads.take();
+        let public = self.inner.public_receipts.load(Ordering::Relaxed);
+        send_read_receipts(&timeline, public).await
     }
 
     /// Tells the room whether the user is typing. The SDK suppresses repeated
@@ -614,6 +605,44 @@ impl Core {
     }
 }
 
+/// Limit both temporary timelines and concurrent requests to the homeserver.
+const MARK_READ_CONCURRENCY: usize = 4;
+
+/// Keep sending even if a room is slow or fails. Report the first failure in
+/// input order, regardless of which request finished first.
+async fn mark_read_batch<'a, F: Future<Output = Result<()>>>(
+    room_ids: &'a [String],
+    mark: impl Fn(&'a str) -> F,
+) -> Result<()> {
+    if let [room_id] = room_ids {
+        return mark(room_id).await.inspect_err(|err| {
+            tracing::warn!("marking {room_id} as read failed: {err:#}");
+        });
+    }
+    // Uncached rooms have no shared receipt queue. Never send twice to one
+    // room in the same batch, even if it appeared under two subspaces.
+    let mut seen = HashSet::new();
+    let requests = (0..room_ids.len()).filter_map(|index| {
+        let id = &room_ids[index];
+        if !seen.insert(id) {
+            return None;
+        }
+        let request = mark(id);
+        Some(async move { (index, request.await) })
+    });
+    let mut results = futures_util::stream::iter(requests).buffer_unordered(MARK_READ_CONCURRENCY);
+    let mut first_error = None;
+    while let Some((index, result)) = results.next().await {
+        if let Err(err) = result {
+            tracing::warn!("marking {} as read failed: {err:#}", room_ids[index]);
+            if first_error.as_ref().is_none_or(|(first, _)| index < *first) {
+                first_error = Some((index, err));
+            }
+        }
+    }
+    first_error.map_or(Ok(()), |(_, err)| Err(err))
+}
+
 /// The room's main timeline as the room view shows it.
 async fn build_timeline(room: &Room) -> Result<Timeline> {
     Ok(room
@@ -670,6 +699,55 @@ async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_slow_room_does_not_hold_up_the_rest_or_change_which_error_is_reported() {
+        let ids = ["slow", "other", "ok", "other", "last", "extra"].map(String::from);
+        let release = tokio::sync::Notify::new();
+        let finished = std::cell::RefCell::new(Vec::new());
+        let batch = mark_read_batch(&ids, |id| {
+            let release = &release;
+            let finished = &finished;
+            async move {
+                if id == "slow" {
+                    release.notified().await;
+                }
+                finished.borrow_mut().push(id);
+                anyhow::ensure!(!matches!(id, "slow" | "other"), "{id}");
+                Ok(())
+            }
+        });
+        tokio::pin!(batch);
+        assert!(futures_util::poll!(&mut batch).is_pending());
+        finished.borrow_mut().sort_unstable();
+        assert_eq!(*finished.borrow(), ["extra", "last", "ok", "other"]);
+        release.notify_one();
+        assert_eq!(batch.await.unwrap_err().to_string(), "slow");
+    }
+
+    #[tokio::test]
+    async fn bulk_reads_limit_simultaneous_rooms_and_finish_every_request() {
+        use std::cell::Cell;
+
+        for count in [0, 1, MARK_READ_CONCURRENCY * 2 + 1] {
+            let ids: Vec<_> = (0..count).map(|i| i.to_string()).collect();
+            let active = Cell::new(0);
+            let peak = Cell::new(0);
+            let done = Cell::new(0);
+            mark_read_batch(&ids, |_| async {
+                active.set(active.get() + 1);
+                peak.set(peak.get().max(active.get()));
+                tokio::task::yield_now().await;
+                active.set(active.get() - 1);
+                done.set(done.get() + 1);
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert_eq!(peak.get(), count.min(MARK_READ_CONCURRENCY));
+            assert_eq!(done.get(), count);
+        }
+    }
 
     #[test]
     fn a_read_during_a_send_starts_another_batch() {
