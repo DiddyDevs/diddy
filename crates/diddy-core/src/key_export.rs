@@ -3,7 +3,7 @@
 //! SESSION DATA-----`), so files of the previous client, Element and other
 //! clients import here and the other way round.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
 use matrix_sdk::encryption::{KeyExportError, RoomKeyImportError};
@@ -38,6 +38,27 @@ pub fn import_error_message(error: &RoomKeyImportError) -> String {
     }
 }
 
+/// A directory only the user can enter (`0700` on Unix), next to `target`
+/// so the final rename stays on one filesystem. Removed when dropped.
+fn staging_dir(target: &Path) -> anyhow::Result<tempfile::TempDir> {
+    let parent = match target.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    tempfile::Builder::new()
+        .prefix(".diddy-keys-")
+        .tempdir_in(parent)
+        .with_context(|| format!("Could not write to {}", parent.display()))
+}
+
+/// Narrows the exported file to the user and moves it onto `target`.
+fn finish_export(staged: &Path, target: &Path) -> anyhow::Result<()> {
+    let file = crate::private_file::open(staged, std::fs::OpenOptions::new().read(true))?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(staged, target).with_context(|| format!("Could not write {}", target.display()))
+}
+
 impl Core {
     /// Writes every room key this device has to `path`, encrypted with the
     /// passphrase (#81).
@@ -48,11 +69,21 @@ impl Core {
                 bail!("Enter a password.");
             }
             let client = core.client().await?;
+            // The SDK writes the file in place with the umask's permissions.
+            // It writes into a private directory beside the target instead,
+            // and the finished file then replaces the target in one rename,
+            // so a failed export leaves an older one as it was.
+            let staging = staging_dir(&path)?;
+            let staged = staging.path().join(KEY_EXPORT_FILE_NAME);
             client
                 .encryption()
-                .export_room_keys(path, &passphrase, |_| true)
+                .export_room_keys(staged.clone(), &passphrase, |_| true)
                 .await
                 .context("Could not export the keys")?;
+            tokio::task::spawn_blocking(move || finish_export(&staged, &path))
+                .await
+                .context("Could not export the keys")??;
+            drop(staging);
             Ok(())
         })
     }
@@ -79,6 +110,34 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_export_replaces_the_old_one_privately() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("keys.txt");
+        std::fs::write(&target, "old export").unwrap();
+        let staging = staging_dir(&target).unwrap();
+        let staged = staging.path().join(KEY_EXPORT_FILE_NAME);
+        // A failed export leaves the old file.
+        drop(staging_dir(&target).unwrap());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old export");
+
+        std::fs::write(&staged, "new export").unwrap();
+        finish_export(&staged, &target).unwrap();
+        drop(staging);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new export");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["keys.txt"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
 
     #[test]
     fn wrong_passphrase_reads_like_the_previous_client() {

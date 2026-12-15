@@ -180,7 +180,8 @@ async fn download(
 ) -> Result<()> {
     let mut response =
         request_asset(client, asset, &asset.name, Duration::from_secs(30 * 60)).await?;
-    let mut file = fs::File::create_new(path).await?;
+    let file = crate::private_file::options().create_new(true).open(path)?;
+    let mut file = fs::File::from_std(file);
     let mut hasher = Sha256::new();
     while let Some(chunk) = response
         .chunk()

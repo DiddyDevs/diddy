@@ -64,7 +64,7 @@ fn read_stamps(path: &Path) -> StampFile {
 }
 
 fn write_stamps(path: &Path, file: &StampFile) {
-    if let Err(error) = std::fs::write(path, file.encode()) {
+    if let Err(error) = diddy_core::private_file::write(path, file.encode()) {
         tracing::warn!("could not save the settings sync stamps: {error:#}");
     }
 }

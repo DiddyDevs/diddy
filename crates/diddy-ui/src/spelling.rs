@@ -121,7 +121,7 @@ pub fn add_word(word: &str, cx: &mut App) {
     spelling.own = Arc::new(own);
     spelling.generation += 1;
     cx.background_spawn(async move {
-        if let Err(err) = std::fs::write(&path, text) {
+        if let Err(err) = diddy_core::private_file::write(&path, text) {
             tracing::warn!("saving the spelling word list failed: {err}");
         }
     })

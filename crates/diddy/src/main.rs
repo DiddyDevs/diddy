@@ -54,6 +54,7 @@ fn main() -> Result<()> {
     let audio = diddy_ui::audio::Audio::new(root.data_dir());
     let (core, events) = Core::new(paths)?;
 
+    let instance_dir = root.root_dir().to_path_buf();
     let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
     #[cfg(target_os = "macos")]
     app.on_reopen(diddy_ui::show_main_window);
@@ -62,7 +63,15 @@ fn main() -> Result<()> {
         diddy_ui::init(core, events, settings_file, window_state_file, cx);
         install_actions(cx);
         if let Some((listener, token)) = instance {
-            show_on_second_start(listener, token, cx);
+            show_on_second_start(listener, token.clone(), cx);
+            // GPUI may end the process inside `quit` (macOS), so this does
+            // not wait for `run` to return.
+            let dir = instance_dir.clone();
+            cx.on_app_quit(move |_| {
+                single_instance::release(&dir, &token);
+                async {}
+            })
+            .detach();
         }
         diddy_ui::open_main_window(cx);
         desktop::init(cx);
