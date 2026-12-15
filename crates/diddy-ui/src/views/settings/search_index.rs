@@ -240,6 +240,7 @@ pub const INDEX: [Entry; 11] = [
             "Update repository",
             "Options",
             "Clear Cache & Reload",
+            "Clear playback cache",
             "Open-source licenses",
             "Credits",
         ],

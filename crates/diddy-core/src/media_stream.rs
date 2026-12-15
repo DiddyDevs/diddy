@@ -412,6 +412,60 @@ fn evict(dir: &Path, limit: u64) {
     }
 }
 
+/// The bytes of the finished downloads in `dir`. A download in progress
+/// (`.part`) is not counted: [`clear_finished`] leaves it alone.
+fn finished_size(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().ends_with(PART))
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// Deletes the finished downloads in `dir` and returns how many bytes that
+/// freed. Downloads in progress stay, and so does a file the system will not
+/// delete (Windows keeps files that a player has open): the first such error
+/// is returned once the rest is gone.
+fn clear_finished(dir: &Path) -> Result<u64> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err).with_context(|| format!("could not read {}", dir.display())),
+    };
+    let mut freed = 0;
+    let mut failed = None;
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().ends_with(PART) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => freed += meta.len(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                failed.get_or_insert_with(|| {
+                    anyhow::Error::new(err)
+                        .context(format!("could not delete {}", entry.path().display()))
+                });
+            }
+        }
+    }
+    match failed {
+        Some(err) => Err(err),
+        None => Ok(freed),
+    }
+}
+
 /// Deletes downloads a crash left unfinished. Once per process.
 fn sweep_parts(dir: &Path) {
     static SWEPT: OnceLock<()> = OnceLock::new();
@@ -521,6 +575,28 @@ impl Core {
 }
 
 impl Core {
+    /// The size of the playback cache on disk. The cache is shared by every
+    /// account of this profile.
+    pub fn playback_cache_size(&self) -> crate::CoreFuture<u64> {
+        let dir = self.media_cache_dir();
+        self.run(async move {
+            tokio::task::spawn_blocking(move || finished_size(&dir))
+                .await
+                .context("core task aborted")
+        })
+    }
+
+    /// Deletes the playback cache of every account of this profile; what is
+    /// playing is downloaded again when it is needed. Returns the freed bytes.
+    pub fn clear_playback_cache(&self) -> crate::CoreFuture<u64> {
+        let dir = self.media_cache_dir();
+        self.run(async move {
+            tokio::task::spawn_blocking(move || clear_finished(&dir))
+                .await
+                .context("core task aborted")?
+        })
+    }
+
     /// Writes the file of `source` (decrypted) to `path`, through the disk
     /// cache: no copy of it is held in memory, and a file played before is
     /// not downloaded again. Written under another name first, so a
@@ -772,6 +848,23 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         shared.fail("network".into());
         assert!(waiting.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn clearing_the_playback_cache_frees_finished_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("one"), [0u8; 10]).unwrap();
+        fs::write(dir.path().join("two"), [0u8; 5]).unwrap();
+        fs::write(dir.path().join(format!("three.abc.{PART}")), [0u8; 100]).unwrap();
+        assert_eq!(finished_size(dir.path()), 15);
+        assert_eq!(clear_finished(dir.path()).unwrap(), 15);
+        assert_eq!(finished_size(dir.path()), 0);
+        assert!(dir.path().join(format!("three.abc.{PART}")).exists());
+        assert!(!dir.path().join("one").exists());
+        // Nothing to clear is not an error, and neither is a missing folder.
+        assert_eq!(clear_finished(dir.path()).unwrap(), 0);
+        assert_eq!(clear_finished(&dir.path().join("missing")).unwrap(), 0);
+        assert_eq!(finished_size(&dir.path().join("missing")), 0);
     }
 
     #[test]

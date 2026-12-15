@@ -275,6 +275,7 @@ impl SettingsView {
         self.devices_page.refresh(&self.state, cx);
         self.local_backup.reset(window, cx);
         self.notifications.refresh(&self.state, cx);
+        self.about.refresh_playback_cache(&self.state, cx);
         self.emojis.refresh(&self.state, cx);
         self.soundboard.refresh(cx);
         cx.notify();
