@@ -7,11 +7,11 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    Div, ElementId, Entity, EventEmitter, Focusable as _, FontWeight, Pixels, Point, Role,
-    SharedString, Stateful, Task, Window, div, px,
+    Div, ElementId, Entity, EventEmitter, Focusable as _, FontWeight, Role, SharedString, Stateful,
+    Task, Window, div, px,
 };
 
-use super::login::ServerPicker;
+use super::login::{ServerMenu, ServerPicker};
 use super::{auth, oauth};
 use crate::components::{Button, InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -24,7 +24,7 @@ use crate::theme::ActiveTheme as _;
 pub(super) struct BackToLogin;
 
 impl ServerPicker for RegisterView {
-    fn menu_position(&mut self) -> &mut Option<Point<Pixels>> {
+    fn server_menu(&mut self) -> &mut ServerMenu {
         &mut self.server_menu
     }
 
@@ -34,7 +34,7 @@ impl ServerPicker for RegisterView {
 }
 
 pub(super) struct RegisterView {
-    server_menu: Option<Point<Pixels>>,
+    server_menu: ServerMenu,
     availability: Option<UsernameAvailability>,
     name_lookup: Option<Task<()>>,
     homeserver: Entity<TextInput>,
@@ -162,7 +162,7 @@ impl RegisterView {
         .detach();
 
         let mut this = Self {
-            server_menu: None,
+            server_menu: ServerMenu::default(),
             availability: None,
             name_lookup: None,
             homeserver,
