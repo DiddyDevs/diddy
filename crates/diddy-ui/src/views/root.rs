@@ -7,7 +7,7 @@ use gpui::{DismissEvent, Entity, Window, div, px};
 use super::backdrop::BackdropView;
 use super::connection_recovery::{self, Recovery};
 use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections, OpenConnectionsMenu};
-use super::intro::{Intro, OpenIntro};
+use super::intro::{Intro, IntroOpen, OpenIntro};
 use super::login::{CreateAccount, ResetPassword};
 use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport};
 use super::quick_search::ToggleQuickSearch;
@@ -98,6 +98,8 @@ impl DiddyRoot {
             cx.observe(&stats, |_, _, cx| cx.notify()).detach();
         }
         let workspace = cx.new(|cx| Workspace::new(window, cx));
+        let intro = (!prefs::current(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
+        cx.set_global(IntroOpen(intro.is_some()));
         Self {
             state,
             login,
@@ -106,7 +108,7 @@ impl DiddyRoot {
             workspace,
             settings: None,
             settings_open: false,
-            intro: (!prefs::current(cx).matrix_intro_seen).then(|| Self::intro(window, cx)),
+            intro,
             connections: None,
             myinstants: None,
             core_generation,
@@ -312,6 +314,7 @@ impl DiddyRoot {
             window,
             move |this, _, _: &DismissEvent, window, cx| {
                 this.intro = None;
+                cx.set_global(IntroOpen(false));
                 if matches!(this.state.read(cx).session, SessionState::LoggedOut)
                     && this.register.is_none()
                     && this.reset_password.is_none()
@@ -431,6 +434,7 @@ impl Render for DiddyRoot {
             }))
             .on_action(cx.listener(|this, _: &OpenIntro, window, cx| {
                 this.intro = Some(Self::intro(window, cx));
+                cx.set_global(IntroOpen(true));
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenMyInstantsImport, window, cx| {

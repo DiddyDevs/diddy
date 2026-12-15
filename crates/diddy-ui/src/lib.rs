@@ -75,6 +75,7 @@ mod space_auto_join;
 pub mod space_model;
 pub mod space_order;
 mod spelling;
+pub mod startup_dialogs_model;
 pub mod startup_stats;
 pub mod state;
 pub mod state_rows_model;

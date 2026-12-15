@@ -8,9 +8,20 @@ use gpui::{
 
 use crate::components::{Button, Modal, h_flex, v_flex};
 use crate::settings;
+use crate::startup_dialogs_model::sheet_width;
 use crate::theme::ActiveTheme as _;
 
 actions!(diddy, [OpenIntro]);
+
+/// Whether the introduction is open, for the "Welcome to Diddy" guide, which
+/// waits for it (see `startup_dialogs_model`).
+#[derive(Default)]
+pub(crate) struct IntroOpen(pub bool);
+
+impl gpui::Global for IntroOpen {}
+
+/// The widest the introduction's sheet gets.
+const WIDTH: f32 = 540.;
 
 pub(super) const TITLE: &str = "Matrix for people coming from Discord";
 
@@ -208,7 +219,10 @@ impl Render for Intro {
             "matrix-intro",
             format!("{TITLE} · {}/{}", self.step + 1, STEPS.len()),
         )
-        .width(px(540.))
+        .width(px(sheet_width(
+            f32::from(window.viewport_size().width),
+            WIDTH,
+        )))
         .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
         .child(body)
         .child(dots)
