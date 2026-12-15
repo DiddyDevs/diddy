@@ -796,6 +796,18 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_room_previews_default_on_and_an_explicit_off_is_kept() {
+        assert!(Settings::default().url_preview_encrypted);
+        // Settings saved before the switch existed get the default.
+        let old: Settings = serde_json::from_str(r#"{"url_preview":true}"#).unwrap();
+        assert!(old.url_preview_encrypted);
+        let off: Settings = serde_json::from_str(r#"{"url_preview_encrypted":false}"#).unwrap();
+        assert!(!off.url_preview_encrypted);
+        let round: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!round.url_preview_encrypted);
+    }
+
+    #[test]
     fn the_call_switches_make_the_voice_settings() {
         let mut settings = Settings::default();
         assert_eq!(settings.voice(), VoiceSettings::default());

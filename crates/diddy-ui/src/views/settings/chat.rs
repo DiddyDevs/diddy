@@ -22,6 +22,14 @@ pub const DATE_PRESETS: [&str; 6] = [
     "",
 ];
 
+/// What "Url Preview" says is contacted: in rooms without encryption the
+/// homeserver, for posts on X FxTwitter.
+pub(crate) const URL_PREVIEW_TEXT: &str = "Cards and pictures under links. In rooms that are not encrypted your homeserver loads the page. Links to posts on X are loaded from FxTwitter, an outside service.";
+
+/// What "Url Preview in Encrypted Room" says is contacted. It is on unless
+/// turned off here (or on another device that shares this setting).
+pub(crate) const URL_PREVIEW_ENCRYPTED_TEXT: &str = "On unless you turn it off. Diddy loads the linked site itself, so that site sees this device's network address; the link is not sent to your homeserver. Links to posts on X are loaded from FxTwitter, an outside service.";
+
 /// Today formatted with `pattern`.
 pub fn today_as(pattern: &str) -> String {
     let today = Local::now().date_naive();
@@ -264,7 +272,7 @@ impl SettingsView {
                     cx,
                     "url-preview",
                     "Url Preview",
-                    Some("Cards and pictures under links."),
+                    Some(URL_PREVIEW_TEXT),
                     s.url_preview,
                     |v, _, cx| prefs::edit(cx, |s| s.url_preview = v),
                 ),
@@ -272,7 +280,7 @@ impl SettingsView {
                     cx,
                     "url-preview-enc",
                     "Url Preview in Encrypted Room",
-                    Some("Diddy reads the page itself, the link is not sent to your homeserver."),
+                    Some(URL_PREVIEW_ENCRYPTED_TEXT),
                     s.url_preview_encrypted,
                     |v, _, cx| prefs::edit(cx, |s| s.url_preview_encrypted = v),
                 ),
@@ -481,6 +489,16 @@ fn date_help(cx: &mut gpui::App, window: &mut Window) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_texts_name_what_is_contacted() {
+        for text in [URL_PREVIEW_TEXT, URL_PREVIEW_ENCRYPTED_TEXT] {
+            assert!(text.contains("FxTwitter"), "{text}");
+        }
+        assert!(URL_PREVIEW_TEXT.contains("homeserver"));
+        assert!(URL_PREVIEW_ENCRYPTED_TEXT.contains("linked site"));
+        assert!(URL_PREVIEW_ENCRYPTED_TEXT.contains("not sent to your homeserver"));
+    }
 
     #[test]
     fn activity_is_hidden_only_when_both_are_off() {
