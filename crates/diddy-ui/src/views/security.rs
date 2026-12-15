@@ -172,9 +172,7 @@ impl SecurityCenter {
         let state = self.state.read(cx);
         let status = state.encryption;
         let something_open = self.dialog.is_some() || !state.verifications.is_empty();
-        let asked = cx
-            .try_global::<VerifyPromptsShown>()
-            .is_some_and(|shown| shown.0.contains(&session));
+        let asked = Self::was_asked(&session, cx);
         if !should_prompt(&status, asked, something_open) {
             return;
         }
@@ -184,6 +182,26 @@ impl SecurityCenter {
         self.prompted = true;
         self.dialog = Some(Dialog::VerifyChoice);
         self.reset_form_state();
+    }
+
+    /// Whether the choice of how to verify was already offered for `session`.
+    fn was_asked(session: &str, cx: &App) -> bool {
+        cx.try_global::<VerifyPromptsShown>()
+            .is_some_and(|shown| shown.0.contains(session))
+    }
+
+    /// Whether verification has the screen or is about to: a dialog of this
+    /// centre is open, a verification is under way, or the choice of how to
+    /// verify is due and opens by itself with the next state change. The
+    /// "Welcome to Diddy" guide waits for it.
+    pub fn verification_pending(&self, cx: &App) -> bool {
+        let Some(session) = self.session_id(cx) else {
+            return false;
+        };
+        let state = self.state.read(cx);
+        self.dialog.is_some()
+            || !state.verifications.is_empty()
+            || should_prompt(&state.encryption, Self::was_asked(&session, cx), false)
     }
 
     /// Remembers that this session was offered verification, so it is not

@@ -9,7 +9,7 @@
 //! on purpose stays left. The list looks again every ten minutes and when the
 //! joined spaces change.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use diddy_core::diddy_rooms::{DiddyRoom, SCAN_INTERVAL_SECS};
 use diddy_core::{
@@ -21,6 +21,8 @@ use gpui::{
     hsla, px, relative,
 };
 
+use super::intro::IntroOpen;
+use super::security::SecurityCenter;
 use super::settings::OpenProfileSettings;
 use super::styled_name::styled_name;
 use crate::components::{Button, STATUS_OPTIONS, Spinner, h_flex, v_flex};
@@ -29,6 +31,7 @@ use crate::onboarding_profile_model::{
     NAME_COLORS, NAME_FONTS, StyleEdit, edited, picked_color, picked_font, save_message,
     shows_editor,
 };
+use crate::startup_dialogs_model::{GuideBlockers, STATE_GRACE, sheet_width, verification_unknown};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, radius};
 
@@ -113,6 +116,14 @@ pub(crate) const STEPS: [Step; 4] = [
     },
 ];
 
+/// The widest the sheet gets: the previous client's sheet is `94vw` of a
+/// window, which on a wide window made it a strip across the whole screen.
+const SHEET_MAX_WIDTH: f32 = 560.;
+
+/// The body is at least as high as the tallest plain step, so the buttons
+/// stay where they are from one step to the next.
+const BODY_MIN_HEIGHT: f32 = 340.;
+
 pub(crate) const LAST_STEP: usize = STEPS.len() - 1;
 
 /// "Make it yours", which has the small profile editor.
@@ -164,6 +175,11 @@ fn mark_joined(found: &mut [DiddyRoom], room_id: &str) {
 
 pub struct OnboardingGuide {
     state: Entity<AppState>,
+    /// Verification comes first: the guide waits while it has the screen.
+    security: Entity<SecurityCenter>,
+    /// When the account's state was read, for the short wait for the
+    /// verification state of a new session.
+    ready_at: Option<Instant>,
     /// The account the guide was read for, so that switching accounts reads
     /// the other account's file.
     user_id: Option<String>,
@@ -188,8 +204,13 @@ pub struct OnboardingGuide {
 }
 
 impl OnboardingGuide {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        security: Entity<SecurityCenter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = AppState::global(cx);
+        cx.observe(&security, |_, _, cx| cx.notify()).detach();
         cx.observe_in(&state, window, |this, _, window, cx| {
             this.sync_account(window, cx)
         })
@@ -214,6 +235,8 @@ impl OnboardingGuide {
         .detach();
         let mut guide = Self {
             state,
+            security,
+            ready_at: None,
             user_id: None,
             onboarding: None,
             step: 0,
@@ -309,6 +332,7 @@ impl OnboardingGuide {
         }
         self.user_id = user_id.clone();
         self.onboarding = None;
+        self.ready_at = None;
         self.step = 0;
         self.found.clear();
         self.space_ids = space_ids;
@@ -322,15 +346,20 @@ impl OnboardingGuide {
         let read = self.state.read(cx).core().onboarding();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(onboarding) = read.await else { return };
-            this.update_in(cx, |this, window, cx| {
+            this.update_in(cx, |this, _, cx| {
                 if this.user_id != user_id {
                     return;
                 }
                 let show = shows_guide(Some(&onboarding));
                 this.onboarding = Some(onboarding);
                 if show {
-                    // Escape needs the focus.
-                    window.focus(&this.focus, cx);
+                    this.ready_at = Some(Instant::now());
+                    // The wait for the verification state ends by itself.
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(STATE_GRACE).await;
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
                 }
                 cx.notify();
             })
@@ -579,9 +608,14 @@ impl OnboardingGuide {
 }
 
 impl Render for OnboardingGuide {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !shows_guide(self.onboarding.as_ref()) {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.may_show(cx) {
             return div().into_any_element();
+        }
+        // Escape needs the focus, which the guide lost while something else
+        // had the screen (verification, the settings).
+        if !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
         }
         let theme = cx.theme().clone();
         let step = self.step;
@@ -634,11 +668,29 @@ impl Render for OnboardingGuide {
                         ),
                 );
 
-        self.frame(content, footer, &theme, cx)
+        let width = px(sheet_width(
+            f32::from(window.viewport_size().width),
+            SHEET_MAX_WIDTH,
+        ));
+        self.frame(content, footer, width, &theme, cx)
     }
 }
 
 impl OnboardingGuide {
+    /// Whether the guide is read, not done and has the screen to itself: the
+    /// Matrix introduction and verification come first.
+    fn may_show(&self, cx: &Context<Self>) -> bool {
+        if !shows_guide(self.onboarding.as_ref()) {
+            return false;
+        }
+        let blockers = GuideBlockers {
+            intro_open: cx.try_global::<IntroOpen>().is_some_and(|open| open.0),
+            verification: self.security.read(cx).verification_pending(cx),
+            verification_unknown: verification_unknown(&self.state.read(cx).encryption),
+        };
+        blockers.allows_guide(self.ready_at.map(|at| at.elapsed()).unwrap_or_default())
+    }
+
     /// Escape: finishes the guide.
     fn escape(&mut self, cx: &mut Context<Self>) {
         if shows_guide(self.onboarding.as_ref()) {
@@ -651,6 +703,7 @@ impl OnboardingGuide {
         &self,
         content: AnyElement,
         footer: gpui::Div,
+        width: gpui::Pixels,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -673,11 +726,11 @@ impl OnboardingGuide {
             .bg(hsla(0., 0., 0., if theme.dark { 0.6 } else { 0.4 }))
             .occlude()
             .child(
-                // 94 % of the window wide like the previous client's sheet, but
-                // only as tall as its content (at most 92 %), so no blank area
+                // As wide as [`sheet_width`] says, and only as tall as its
+                // content (at most 92 % of the window), so no blank area
                 // stays under the footer; a longer body scrolls.
                 v_flex()
-                    .w(relative(0.94))
+                    .w(width)
                     .max_h(relative(0.92))
                     .overflow_hidden()
                     .rounded(radius::CARD)
@@ -690,7 +743,7 @@ impl OnboardingGuide {
                         v_flex()
                             .id("onboarding-body")
                             .overflow_y_scroll()
-                            .min_h(px(260.))
+                            .min_h(px(BODY_MIN_HEIGHT))
                             .pt(px(24.))
                             .px(px(24.))
                             .pb(px(16.))
@@ -839,6 +892,9 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
                             )
                             .child(
                                 v_flex()
+                                    // Wraps instead of running under the frame.
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(px(4.))
                                     .child(
                                         div()
