@@ -361,11 +361,11 @@ pub(crate) async fn member_profiles(
         // has one (a cleared name stays cleared), else the member event.
         let profile = match profiles.get(user_id) {
             Some(profile) => MemberProfile {
-                name: profile.content.displayname.clone(),
+                name: crate::visible_text::clean_name(profile.content.displayname.as_deref()),
                 avatar_url: profile.content.avatar_url.as_ref().map(ToString::to_string),
             },
             None => MemberProfile {
-                name: event.displayname_value().map(str::to_owned),
+                name: crate::visible_text::clean_name(event.displayname_value()),
                 avatar_url: event.avatar_url().map(ToString::to_string),
             },
         };
@@ -414,9 +414,7 @@ impl NameCache {
                 if let Some(avatar) = member.avatar_url() {
                     self.avatars.insert(user_id.to_owned(), avatar.to_string());
                 }
-                member
-                    .display_name()
-                    .map(str::to_owned)
+                crate::visible_text::clean_name(member.display_name())
                     .unwrap_or_else(|| fallback_name(user_id.as_str()))
             }
             _ => fallback_name(user_id.as_str()),
@@ -694,7 +692,7 @@ impl NameCache {
         let sender_id = event.sender();
         let (sender_name, sender_avatar) = match event.sender_profile() {
             TimelineDetails::Ready(profile) => (
-                profile.display_name.clone(),
+                crate::visible_text::clean_name(profile.display_name.as_deref()),
                 profile.avatar_url.as_ref().map(ToString::to_string),
             ),
             _ => (None, None),
@@ -987,8 +985,7 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
                 .unwrap_or(EventContent::Unsupported),
         },
         TimelineItemContent::MembershipChange(change) => {
-            let name = change
-                .display_name()
+            let name = crate::visible_text::clean_name(change.display_name().as_deref())
                 .unwrap_or_else(|| fallback_name(change.user_id().as_str()));
             EventContent::State(state_text::membership(change.change(), sender, &name))
         }

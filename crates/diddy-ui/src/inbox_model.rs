@@ -517,6 +517,16 @@ mod tests {
     }
 
     #[test]
+    fn every_listed_word_can_match() {
+        // The text is lowercased, so a word with a capital letter never would.
+        for word in BAD_WORDS.iter() {
+            assert_eq!(*word, word.to_lowercase(), "{word}");
+            // `_` counts as a word boundary next to any word.
+            assert!(has_bad_words(&format!("x _{word}_ x")), "{word}");
+        }
+    }
+
+    #[test]
     fn invites_are_grouped_like_the_previous_client() {
         let friend = invite("Friends", InviteKind::Room, Some("@f:x"));
         assert_eq!(

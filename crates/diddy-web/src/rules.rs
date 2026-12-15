@@ -176,6 +176,10 @@ pub const SECURITY_HEADERS: &[(&str, &str)] = &[
         "camera=(), microphone=(), geolocation=(), interest-cohort=()",
     ),
     ("cross-origin-opener-policy", "same-origin"),
+    // TLS ends in front of this server; browsers ignore the header on plain
+    // HTTP and keep to HTTPS for a year once they saw it there. Subdomains
+    // are not included: they are not served from here.
+    ("strict-transport-security", "max-age=31536000"),
 ];
 
 /// The name under which an asset is served: its content hash goes before the extension

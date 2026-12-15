@@ -709,7 +709,7 @@ impl Watch {
 
     async fn name_of(&mut self, event: &ThreadListItemEvent) -> String {
         match sdk_name(event) {
-            Some(name) => name.to_owned(),
+            Some(name) => name,
             None => self.names.resolve(&event.sender).await,
         }
     }
@@ -742,9 +742,11 @@ impl Watch {
 }
 
 /// The sender's name as the SDK loaded it with the event, if it did.
-fn sdk_name(event: &ThreadListItemEvent) -> Option<&str> {
+fn sdk_name(event: &ThreadListItemEvent) -> Option<String> {
     match &event.sender_profile {
-        TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
+        TimelineDetails::Ready(profile) => {
+            crate::visible_text::clean_name(profile.display_name.as_deref())
+        }
         _ => None,
     }
 }
