@@ -1,5 +1,5 @@
-//! The previous client's "this server uses Diddy" prompt
-//! (`plugins/diddy/onboarding.ts`): the Diddy rooms in the user's joined
+//! What the guide's "Join a Diddy server" step lists
+//! (`plugins/diddy/onboarding.ts` in the previous client): the Diddy rooms in the user's joined
 //! spaces, found through the server's `/hierarchy`, so rooms the user has not
 //! joined yet count too. A room is a Diddy room by the same markers as an
 //! options room ([`crate::profile::is_options_room`]): its name or the tag
@@ -21,7 +21,7 @@ use crate::service::{Core, CoreFuture};
 const MAX_PAGES: usize = 3;
 const PAGE_SIZE: u32 = 50;
 
-/// How often the prompt looks again, as in the previous client.
+/// How often the list looks again, as in the previous client.
 pub const SCAN_INTERVAL_SECS: u64 = 10 * 60;
 
 /// A Diddy room the user can see.
@@ -39,15 +39,6 @@ pub struct DiddyRoom {
 }
 
 impl DiddyRoom {
-    /// What "Not now" puts off: the space, or the room itself outside one.
-    pub fn dismiss_key(&self) -> &str {
-        if self.space_id.is_empty() {
-            &self.room_id
-        } else {
-            &self.space_id
-        }
-    }
-
     /// What [`Core::join_room_at`] takes; without servers from the space,
     /// the server of the room ID.
     pub fn address(&self) -> RoomAddress {
@@ -66,17 +57,6 @@ impl DiddyRoom {
             via,
         }
     }
-}
-
-/// The rooms the prompt asks about: not joined yet, and not put off for
-/// their space with "Not now".
-pub fn prompt_rooms(found: &[DiddyRoom], dismissed: &[String]) -> Vec<DiddyRoom> {
-    found
-        .iter()
-        .filter(|room| !room.joined)
-        .filter(|room| !dismissed.iter().any(|key| key == room.dismiss_key()))
-        .cloned()
-        .collect()
 }
 
 /// A room as one page of `/hierarchy` lists it.
@@ -297,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_sync_does_not_prompt_for_an_already_joined_room() {
+    fn a_partial_sync_does_not_list_an_already_joined_room_as_missing() {
         let mut rooms = vec![
             found("!synced:x", "!one:x", true),
             found("!pending:x", "!two:x", false),
@@ -310,28 +290,7 @@ mod tests {
         let server = HashSet::from(["!pending:x".to_owned()]);
         confirm_membership(&mut rooms, Some(&server));
         assert!(rooms[0].joined && rooms[1].joined);
-        assert_eq!(prompt_rooms(&rooms, &[]), rooms[2..]);
-    }
-
-    #[test]
-    fn the_prompt_asks_about_unjoined_rooms_not_put_off() {
-        let rooms = [
-            found("!a:x.org", "!s1:x.org", false),
-            found("!b:x.org", "!s2:x.org", false),
-            found("!c:x.org", "!s3:x.org", true),
-            found("!d:x.org", "", false),
-        ];
-        let ids = |dismissed: &[String]| -> Vec<String> {
-            prompt_rooms(&rooms, dismissed)
-                .into_iter()
-                .map(|room| room.room_id)
-                .collect()
-        };
-        assert_eq!(ids(&[]), ["!a:x.org", "!b:x.org", "!d:x.org"]);
-        // "Not now" puts off a space, or a room outside one.
-        assert_eq!(ids(&["!s1:x.org".into(), "!d:x.org".into()]), ["!b:x.org"]);
-        assert_eq!(rooms[0].dismiss_key(), "!s1:x.org");
-        assert_eq!(rooms[3].dismiss_key(), "!d:x.org");
+        assert!(!rooms[2].joined);
     }
 
     #[test]
