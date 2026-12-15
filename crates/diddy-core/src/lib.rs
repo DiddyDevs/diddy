@@ -53,6 +53,7 @@ pub mod paths;
 pub mod planned;
 pub mod polls;
 pub mod presence;
+pub mod private_file;
 pub mod profile;
 pub mod profile_decor;
 pub mod profile_layout;

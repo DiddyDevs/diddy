@@ -165,12 +165,7 @@ impl Core {
         let path = self.scheduled_file();
         let result = StoredSchedule::encode(user_id, &data.records)
             .map_err(anyhow::Error::from)
-            .and_then(|text| {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
-                std::fs::write(&path, text).map_err(anyhow::Error::from)
-            });
+            .and_then(|text| crate::private_file::write(&path, text).map_err(anyhow::Error::from));
         if let Err(err) = result {
             warn!("saving the scheduled messages failed: {err:#}");
         }

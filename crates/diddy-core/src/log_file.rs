@@ -8,7 +8,7 @@
 //!
 //! It holds technical events and errors only, never message texts.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -81,10 +81,7 @@ impl RotatingLog {
     }
 
     fn reopen(&mut self) -> io::Result<()> {
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(FILE_NAME))?;
+        let file = crate::private_file::append(&self.dir.join(FILE_NAME))?;
         self.len = file.metadata()?.len();
         self.file = Some(file);
         Ok(())
