@@ -12,7 +12,7 @@ pub struct Entry {
     pub titles: &'static [&'static str],
 }
 
-pub const INDEX: [Entry; 11] = [
+pub const INDEX: [Entry; 12] = [
     Entry {
         page: Page::Chat,
         keywords: "language editor messages media links privacy time date layout timeline preview",
@@ -114,6 +114,21 @@ pub const INDEX: [Entry; 11] = [
             "Nameplates",
             "Profile effects",
             "Profile frames",
+        ],
+    },
+    Entry {
+        page: Page::Privacy,
+        keywords: "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs",
+        titles: &[
+            "Privacy",
+            "What Diddy shares and stores",
+            "Link previews",
+            "Typing & read receipts",
+            "Notification content",
+            "Update checks",
+            "Diagnostics",
+            "Local data",
+            "Profile visibility",
         ],
     },
     Entry {
