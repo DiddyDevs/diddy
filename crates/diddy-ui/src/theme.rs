@@ -8,6 +8,7 @@ use gpui::{App, Global, Hsla, Window, WindowAppearance, rgb};
 use crate::background_model::AppBackground;
 use crate::custom_theme_model::{panel_alphas, theme_def};
 use crate::settings;
+use crate::theme_choice_model::active_theme_id;
 use crate::theme_data::{THEMES, ThemeDef};
 
 /// Browser-style default: 16 px is 100 % text size.
@@ -518,17 +519,8 @@ pub fn def(id: &str) -> &'static ThemeDef {
 /// or dark theme of the operating system's appearance, otherwise the chosen
 /// one.
 pub fn theme_for(settings: &Settings, appearance: WindowAppearance) -> ThemeDef {
-    let id = match settings.theme_mode {
-        ThemeMode::System => {
-            if is_dark(ThemeMode::System, appearance) {
-                &settings.dark_theme
-            } else {
-                &settings.light_theme
-            }
-        }
-        ThemeMode::Light | ThemeMode::Dark => &settings.theme,
-    };
-    theme_def(settings, id)
+    let system_dark = is_dark(ThemeMode::System, appearance);
+    theme_def(settings, active_theme_id(settings, system_dark))
 }
 
 /// Which of the eight user colours a Matrix ID gets: the previous client's
@@ -614,6 +606,35 @@ mod tests {
     fn system_mode_follows_appearance() {
         assert!(is_dark(ThemeMode::System, WindowAppearance::VibrantDark));
         assert!(!is_dark(ThemeMode::System, WindowAppearance::Light));
+    }
+
+    /// The theme follows the system while the window is open: the same settings give the
+    /// choice of the new appearance each time the system switches.
+    #[test]
+    fn the_theme_follows_the_system_when_it_switches() {
+        let settings = Settings {
+            theme_mode: ThemeMode::System,
+            light_theme: "easter".into(),
+            dark_theme: "butter".into(),
+            theme: "diddy".into(),
+            ..Settings::default()
+        };
+        for (appearance, id) in [
+            (WindowAppearance::Light, "easter"),
+            (WindowAppearance::Dark, "butter"),
+            (WindowAppearance::VibrantLight, "easter"),
+            (WindowAppearance::VibrantDark, "butter"),
+            (WindowAppearance::Light, "easter"),
+        ] {
+            assert_eq!(theme_for(&settings, appearance).id, id);
+            assert_eq!(Theme::resolve(&settings, appearance).id, id);
+        }
+        // A fixed theme ignores the system.
+        let fixed = Settings {
+            theme_mode: ThemeMode::Dark,
+            ..settings
+        };
+        assert_eq!(theme_for(&fixed, WindowAppearance::Light).id, "diddy");
     }
 
     #[test]
