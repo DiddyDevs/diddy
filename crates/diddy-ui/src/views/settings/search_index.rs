@@ -228,7 +228,7 @@ pub const INDEX: [Entry; 11] = [
     },
     Entry {
         page: Page::About,
-        keywords: "version cache reload credits source sync devices licenses third-party notices",
+        keywords: "version cache reload credits source sync devices licenses third-party notices log diagnostic report privacy redact",
         titles: &[
             "About",
             "Diddy",
@@ -241,6 +241,9 @@ pub const INDEX: [Entry; 11] = [
             "Options",
             "Clear Cache & Reload",
             "Clear playback cache",
+            "Diagnostics",
+            "Log file",
+            "Diagnostic report",
             "Open-source licenses",
             "Credits",
         ],

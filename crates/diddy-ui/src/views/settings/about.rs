@@ -21,7 +21,11 @@ use crate::views::auth::TAGLINE;
 use crate::views::welcome::{REPO_URL, releases_url};
 
 pub struct AboutState {
-    error: Option<SharedString>,
+    pub(super) error: Option<SharedString>,
+    /// What was done, shown under the page (where a report was saved).
+    pub(super) notice: Option<SharedString>,
+    /// The "Save diagnostic report" dialog, while it is open.
+    pub(super) report: Option<super::diagnostics::ReportDialog>,
     /// "Copy Path" reads "Copied" until this task ends.
     copied: Option<Task<()>>,
     /// The update repository as typed; a valid one is saved at once.
@@ -53,6 +57,8 @@ impl AboutState {
         .detach();
         let state = Self {
             error: None,
+            notice: None,
+            report: None,
             copied: None,
             repository,
             playback_cache: None,
@@ -65,6 +71,8 @@ impl AboutState {
     /// Clears the page's transient state when the settings open again.
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
         self.error = None;
+        self.notice = None;
+        self.report = None;
         self.copied = None;
         self.show_saved_repository(window, cx);
     }
@@ -466,6 +474,9 @@ impl SettingsView {
             )],
         );
         let mut sections = vec![header, diddy, options, updates, diagnostics, credits];
+        if let Some(notice) = self.about.notice.clone() {
+            sections.push(hint(cx, notice));
+        }
         if let Some(error) = self.about.error.clone() {
             sections.push(error_line(cx, error));
         }
@@ -482,6 +493,7 @@ impl SettingsView {
             |path| path.display().to_string().into(),
         );
         let view = cx.weak_entity();
+        let report_view = view.clone();
         let open = pill(
             cx,
             "log-open-folder",
@@ -535,23 +547,47 @@ impl SettingsView {
             vec![
                 card(
                     cx,
-                    vec![row(
-                        cx,
-                        "Log file",
-                        Some(shown),
-                        Some(
-                            h_flex()
-                                .gap(px(8.))
-                                .child(open)
-                                .child(copy)
-                                .into_any_element(),
+                    vec![
+                        row(
+                            cx,
+                            "Log file",
+                            Some(shown),
+                            Some(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .child(open)
+                                    .child(copy)
+                                    .into_any_element(),
+                            ),
                         ),
-                    )],
+                        row(
+                            cx,
+                            "Diagnostic report",
+                            Some(
+                                "A copy of the current and previous log file without user and room IDs, server names, web addresses and similar details. You see it before it is saved."
+                                    .into(),
+                            ),
+                            Some(
+                                pill(
+                                    cx,
+                                    "save-report",
+                                    "Save diagnostic report…",
+                                    Tone::Secondary,
+                                    {
+                                        let view = report_view.clone();
+                                        move |_, _, cx| {
+                                            view.update(cx, |this, cx| this.open_report(cx)).ok();
+                                        }
+                                    },
+                                )
+                                .h(px(32.))
+                                .px(px(16.))
+                                .into_any_element(),
+                            ),
+                        ),
+                    ],
                 ),
-                hint(
-                    cx,
-                    "The log file holds technical events and errors, no message texts. Attach it to a bug report.",
-                ),
+                hint(cx, super::diagnostics::HELP),
             ],
         )
     }
