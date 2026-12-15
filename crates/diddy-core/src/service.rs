@@ -228,6 +228,10 @@ struct Inner {
     clearing_cache: AtomicBool,
     /// The direct chats the user closed, see [`Core::close_dm`].
     closed_dms: closed_dms::ClosedDmCache,
+    /// Counts `SessionChange::TokensRefreshed` notifications seen by
+    /// `watch_session` (which subscribes before startup tasks and sync begin).
+    #[cfg(test)]
+    token_refreshes: tokio::sync::watch::Sender<usize>,
 }
 
 impl Drop for Inner {
@@ -338,6 +342,8 @@ impl Core {
                 profiles: Default::default(),
                 scheduled: Default::default(),
                 clearing_cache: AtomicBool::new(false),
+                #[cfg(test)]
+                token_refreshes: tokio::sync::watch::Sender::new(0),
             }),
         };
         (core, receiver)
@@ -699,13 +705,16 @@ impl Core {
             .build()
             .await?;
         // Before restoring: an expired access token is refreshed by the very
-        // first request.
+        // first request, so register both the persistence callback and the
+        // session-change subscription first.
         self.persist_token_refreshes(&client, &stored);
+        let session_changes = client.subscribe_to_session_changes();
         // Matrix and OAuth sessions restore through the same call.
         client
             .restore_session(stored.session.auth_session())
             .await?;
-        self.activate(client, stored).await?;
+        self.activate_with_session_changes(client, stored, session_changes)
+            .await?;
         Ok(true)
     }
 
@@ -787,6 +796,17 @@ impl Core {
     }
 
     async fn activate(&self, client: Client, stored: StoredSession) -> Result<()> {
+        let session_changes = client.subscribe_to_session_changes();
+        self.activate_with_session_changes(client, stored, session_changes)
+            .await
+    }
+
+    async fn activate_with_session_changes(
+        &self,
+        client: Client,
+        stored: StoredSession,
+        session_changes: tokio::sync::broadcast::Receiver<SessionChange>,
+    ) -> Result<()> {
         self.persist_token_refreshes(&client, &stored);
         let settings = self.load_presence().await;
         *self.inner.presence.lock().await = settings.clone();
@@ -911,7 +931,7 @@ impl Core {
             }),
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(self.clone().watch_sync(sync.clone())),
-            self.spawn(self.clone().watch_session(client.clone())),
+            self.spawn(self.clone().watch_session(session_changes)),
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
@@ -1046,12 +1066,15 @@ impl Core {
 
     /// Reports an expired session. Refreshed tokens are saved by
     /// [`Core::persist_token_refreshes`].
-    async fn watch_session(self, client: Client) {
-        let mut changes = client.subscribe_to_session_changes();
+    async fn watch_session(self, mut changes: tokio::sync::broadcast::Receiver<SessionChange>) {
         loop {
             match changes.recv().await {
                 Ok(SessionChange::UnknownToken(_)) => self.emit(CoreEvent::SessionExpired),
-                Ok(SessionChange::TokensRefreshed) | Err(RecvError::Lagged(_)) => {}
+                Ok(SessionChange::TokensRefreshed) => {
+                    #[cfg(test)]
+                    self.inner.token_refreshes.send_modify(|count| *count += 1);
+                }
+                Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             }
         }

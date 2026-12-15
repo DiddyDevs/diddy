@@ -65,49 +65,42 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
     // `restore()` does not block on network requests, so drive one
     // authenticated call and wait for the refresh to be persisted before
     // quitting.
-    let refresh_after_restore = |core: &Core, previous_refresh: Option<String>| {
+    let refresh_after_restore = |core: &Core| {
         let handle = core.clone();
-        let session_file = paths.session_file();
         wait(core.run(async move {
             let client = handle.client().await?;
-            let mut changes = client.subscribe_to_session_changes();
+            let mut refreshed = handle.inner.token_refreshes.subscribe();
             client.whoami().await?;
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                let saved = crate::session::load(&session_file)?
-                    .and_then(|s| s.session.tokens().refresh_token.clone());
-                if saved != previous_refresh {
-                    return Ok(());
-                }
-                if std::time::Instant::now() >= deadline {
-                    anyhow::bail!("rotated refresh token was not persisted in time");
-                }
-                let _ = tokio::time::timeout(Duration::from_millis(20), changes.recv()).await;
+            // Wait for `TokensRefreshed` (emitted after `save_session` writes
+            // the rotated token to disk, just before the SDK releases its
+            // internal refresh lock), and wait for the startup presence task to
+            // settle so neither races with the next `expire_access_token()`.
+            if *refreshed.borrow() == 0 {
+                tokio::time::timeout(Duration::from_secs(5), refreshed.changed())
+                    .await
+                    .context("timed out waiting for TokensRefreshed")??;
             }
+            let _publish = handle.inner.presence_publish.lock().await;
+            // Let the SDK's spawned refresh task drop its lock guard right
+            // after broadcasting `TokensRefreshed`.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(())
         }))
         .unwrap();
     };
 
-    let saved_refresh = || {
-        crate::session::load(&paths.session_file())
-            .unwrap()
-            .and_then(|s| s.session.tokens().refresh_token.clone())
-    };
-
     server.expire_access_token_after_quit();
-    let before_first = saved_refresh();
     let (core, _events) = Core::new(paths.clone()).unwrap();
     assert!(wait(core.restore()).unwrap());
-    refresh_after_restore(&core, before_first);
+    refresh_after_restore(&core);
     let first = server.refreshes();
     assert!(first >= 1);
     quit(core);
 
     server.expire_access_token_after_quit();
-    let before_second = saved_refresh();
     let (core, _events) = Core::new(paths.clone()).unwrap();
     assert!(wait(core.restore()).unwrap());
-    refresh_after_restore(&core, before_second);
+    refresh_after_restore(&core);
     let second = server.refreshes();
     assert!(second > first);
 
