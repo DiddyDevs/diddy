@@ -9,7 +9,9 @@
 //! ```
 //!
 //! Only the MyInstants path and the name are stored, no audio and no own
-//! files: every device downloads a missing sound from MyInstants itself. A
+//! files: a device downloads a missing sound from MyInstants itself, on its
+//! own only if the user turned that on (off by default: it means this device
+//! contacts an outside service), otherwise when the user asks for it. A
 //! removal leaves a marker for 30 days so a merge does not bring the sound
 //! back; per sound the newer of "added" and "removed" wins.
 //!
@@ -357,6 +359,22 @@ impl SoundList {
     }
 }
 
+/// Which of the `missing` sounds (those of the account this device does not
+/// have, see [`SyncPlan::download`]) this run downloads. With `automatic` all
+/// of them: this device contacts MyInstants on its own. Without, only the
+/// ones the user asked for (`requested`, MyInstants paths).
+pub fn downloads_wanted(
+    missing: &[SyncedSound],
+    automatic: bool,
+    requested: &[String],
+) -> Vec<SyncedSound> {
+    missing
+        .iter()
+        .filter(|sound| automatic || requested.contains(&sound.path))
+        .cloned()
+        .collect()
+}
+
 /// What the device remembers about the sync, stored next to the library.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncFile {
@@ -494,6 +512,21 @@ mod tests {
             sounds: sounds.to_vec(),
             removed: removed.to_vec(),
         }
+    }
+
+    #[test]
+    fn without_the_opt_in_only_requested_sounds_are_downloaded() {
+        let missing = [sound("a", 3), sound("b", 2), sound("c", 1)];
+        // Off (the default): nothing without a request, only the asked-for ones with.
+        assert!(downloads_wanted(&missing, false, &[]).is_empty());
+        assert_eq!(
+            downloads_wanted(&missing, false, &[path("b"), path("gone")]),
+            [sound("b", 2)]
+        );
+        // On: everything missing, whatever was asked.
+        assert_eq!(downloads_wanted(&missing, true, &[]), missing);
+        assert_eq!(downloads_wanted(&missing, true, &[path("b")]), missing);
+        assert!(downloads_wanted(&[], true, &[]).is_empty());
     }
 
     #[test]

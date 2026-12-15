@@ -442,6 +442,11 @@ pub struct Settings {
     pub agent_voice_show_others: bool,
     /// The soundboard's keys also work while Diddy is in the background.
     pub soundboard_hotkeys_background: bool,
+    /// Download the MyInstants sounds that other devices added to the synced
+    /// soundboard without being asked. Off by default: it makes this device
+    /// contact MyInstants, an outside service, by itself. While off, the list
+    /// still syncs and a missing sound is downloaded when the user asks.
+    pub soundboard_auto_download: bool,
     /// Watch together: skip sponsor segments.
     pub watch_together_sponsorblock: bool,
     pub call_devices: CallDevicePreferences,
@@ -540,6 +545,7 @@ impl Default for Settings {
             agent_voice_mute: AgentMute::default(),
             agent_voice_show_others: true,
             soundboard_hotkeys_background: false,
+            soundboard_auto_download: false,
             watch_together_sponsorblock: false,
             call_devices: CallDevicePreferences::default(),
             auto_join_spaces: Default::default(),
@@ -776,6 +782,17 @@ mod tests {
         let saved: Settings = serde_json::from_str(r#"{"agent_voice_detect":true}"#).unwrap();
         assert!(!saved.agent_voice_enabled);
         assert!(!Settings::default().agent_voice_enabled);
+    }
+
+    #[test]
+    fn synced_sounds_are_not_downloaded_by_themselves_unless_turned_on() {
+        assert!(!Settings::default().soundboard_auto_download);
+        // Settings saved before the switch existed stay off.
+        let saved: Settings =
+            serde_json::from_str(r#"{"soundboard_hotkeys_background":true}"#).unwrap();
+        assert!(!saved.soundboard_auto_download);
+        let on: Settings = serde_json::from_str(r#"{"soundboard_auto_download":true}"#).unwrap();
+        assert!(on.soundboard_auto_download);
     }
 
     #[test]
