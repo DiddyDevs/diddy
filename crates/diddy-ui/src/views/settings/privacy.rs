@@ -69,6 +69,15 @@ pub fn update_value(check: bool, nightly: bool) -> String {
     }
 }
 
+/// What the soundboard download switch says.
+pub fn sound_download_value(automatic: bool) -> String {
+    if automatic {
+        "Synced sounds are downloaded automatically".to_owned()
+    } else {
+        "Only when you ask".to_owned()
+    }
+}
+
 /// The overview for `settings`.
 pub fn items(settings: &Settings) -> Vec<Item> {
     vec![
@@ -77,7 +86,7 @@ pub fn items(settings: &Settings) -> Vec<Item> {
             title: "Link previews",
             value: link_preview_value(settings.url_preview, settings.url_preview_encrypted),
             scope: scope_of(settings, "url_preview"),
-            detail: "A preview requests the linked page. In encrypted rooms Diddy does this itself, so the link never reaches your homeserver.",
+            detail: "A preview requests the linked page. In unencrypted rooms your homeserver loads it. In encrypted rooms Diddy loads it itself, so the linked site sees this device's network address and the link never reaches your homeserver. Posts on X are loaded from FxTwitter, an outside service.",
             page: Page::Chat,
         },
         Item {
@@ -106,6 +115,14 @@ pub fn items(settings: &Settings) -> Vec<Item> {
             scope: scope_of(settings, "notification_content"),
             detail: "What system and in-app notifications show. The lock screen and the notification centre belong to this device.",
             page: Page::Notifications,
+        },
+        Item {
+            id: "privacy-sounds",
+            title: "Soundboard downloads",
+            value: sound_download_value(settings.soundboard_auto_download),
+            scope: scope_of(settings, "soundboard_auto_download"),
+            detail: "Your list of MyInstants sounds is saved to your account. A missing sound is downloaded from MyInstants, an outside service that sees this device's network address.",
+            page: Page::Calls,
         },
         Item {
             id: "privacy-updates",
@@ -240,6 +257,7 @@ mod tests {
                 "privacy-link-previews",
                 "privacy-activity",
                 "privacy-notifications",
+                "privacy-sounds",
                 "privacy-updates",
                 "privacy-diagnostics",
                 "privacy-local-data",
@@ -255,6 +273,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(value(&defaults, "privacy-notifications"), "Full preview");
+        assert_eq!(value(&defaults, "privacy-sounds"), "Only when you ask");
 
         let private = Settings {
             url_preview: false,
@@ -263,6 +282,7 @@ mod tests {
             check_updates_at_start: false,
             show_notifications: false,
             notification_content: NotificationContent::Minimal,
+            soundboard_auto_download: true,
             ..Settings::default()
         };
         let items = items(&private);
@@ -272,6 +292,10 @@ mod tests {
             "Typing status: not sent · Read receipts: private"
         );
         assert_eq!(value(&items, "privacy-updates"), "Off");
+        assert_eq!(
+            value(&items, "privacy-sounds"),
+            "Synced sounds are downloaded automatically"
+        );
         assert_eq!(
             value(&items, "privacy-notifications"),
             "\"New message\" only (desktop notifications are off)"
@@ -284,7 +308,7 @@ mod tests {
             assert!(
                 matches!(
                     item.page,
-                    Page::Chat | Page::Notifications | Page::About | Page::Profile
+                    Page::Chat | Page::Notifications | Page::Calls | Page::About | Page::Profile
                 ),
                 "{}",
                 item.id
@@ -309,6 +333,7 @@ mod tests {
         for key in [
             "send_typing_notifications",
             "notification_content",
+            "soundboard_auto_download",
             "check_updates_at_start",
         ] {
             assert_eq!(
