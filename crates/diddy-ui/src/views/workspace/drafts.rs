@@ -205,7 +205,7 @@ impl Workspace {
         };
         let path = self.drafts_path(cx);
         cx.background_spawn(async move {
-            if let Err(err) = std::fs::write(&path, json) {
+            if let Err(err) = diddy_core::private_file::write(&path, json) {
                 tracing::warn!("saving the drafts failed: {err}");
             }
         })

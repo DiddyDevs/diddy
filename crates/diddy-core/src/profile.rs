@@ -144,7 +144,13 @@ fn safe_angle(value: &Value, fallback: f64) -> f64 {
 
 /// Trimmed text of at most `max` characters, `None` when empty.
 fn safe_text(value: &Value, max: usize) -> Option<String> {
-    let text: String = value.as_str()?.chars().take(max * 2).take(max).collect();
+    let text: String = value
+        .as_str()?
+        .chars()
+        .take(max * 2)
+        .filter(|c| !crate::visible_text::is_hidden_format(*c))
+        .take(max)
+        .collect();
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
 }
@@ -155,6 +161,7 @@ fn clean_text(value: &Value, max: usize) -> Option<String> {
         .as_str()?
         .chars()
         .take(max * 2)
+        .filter(|c| !crate::visible_text::is_hidden_format(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(max)
         .collect();

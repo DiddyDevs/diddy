@@ -109,7 +109,7 @@ fn directory_server(input: &str, own_server: &str) -> Result<Option<OwnedServerN
 
 /// One line without the line breaks and runs of spaces topics often have.
 pub(crate) fn one_line(text: Option<&str>) -> String {
-    text.unwrap_or_default()
+    crate::visible_text::clean(text.unwrap_or_default())
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

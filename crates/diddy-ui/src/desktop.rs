@@ -1,3 +1,4 @@
+use diddy_core::settings::NotificationContent;
 use diddy_core::{RoomSummary, SessionState};
 use gpui::{App, SystemNotification, SystemNotificationAction};
 
@@ -94,9 +95,22 @@ pub(crate) fn parse_tag(tag: &str) -> (Option<&str>, &str) {
 }
 
 /// The title of a notification from an account in the background, which
-/// names that account (#67).
-pub(crate) fn naming_account(title: &str, account: &str) -> String {
-    format!("{title} · {account}")
+/// names that account (#67), unless the notification content setting asks
+/// for no names at all.
+pub(crate) fn naming_account(content: NotificationContent, title: &str, account: &str) -> String {
+    match content {
+        NotificationContent::Minimal => title.to_owned(),
+        _ => format!("{title} · {account}"),
+    }
+}
+
+/// The body of a Freedesktop notification, with the characters of its
+/// markup escaped so a message cannot format (or break) the notification.
+#[cfg(any(target_os = "linux", test))]
+fn escape_body_markup(body: &str) -> String {
+    body.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 pub(crate) fn show_notification(
@@ -107,11 +121,12 @@ pub(crate) fn show_notification(
     cx: &App,
 ) {
     // Freedesktop notification daemons may interpret markup in the body.
+    // The title (summary) is plain text in the specification and is passed
+    // as it is: escaped, a sender called "Tom & Jerry" would read "Tom &amp;
+    // Jerry" on daemons that follow it, such as Plasma. Chromium, and with it
+    // the previous client, does the same.
     #[cfg(target_os = "linux")]
-    let body = body
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+    let body = escape_body_markup(&body);
 
     let notification = SystemNotification {
         // Replaces the previous notification for this room.
@@ -187,6 +202,14 @@ pub(crate) fn current_window_title(cx: &App) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn notification_bodies_cannot_carry_markup() {
+        assert_eq!(
+            escape_body_markup("<b>Tom & Jerry</b>"),
+            "&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;"
+        );
+    }
+
     fn room(notifications: u64, highlights: u64) -> RoomSummary {
         RoomSummary {
             id: String::new(),
@@ -230,8 +253,24 @@ mod tests {
     #[test]
     fn background_notifications_name_the_account() {
         assert_eq!(
-            naming_account("Alice", "@me:example.org"),
+            naming_account(NotificationContent::Full, "Alice", "@me:example.org"),
             "Alice · @me:example.org"
+        );
+        assert_eq!(
+            naming_account(
+                NotificationContent::SenderAndRoom,
+                "Alice",
+                "@me:example.org"
+            ),
+            "Alice · @me:example.org"
+        );
+    }
+
+    #[test]
+    fn the_lowest_content_level_leaves_the_account_out() {
+        assert_eq!(
+            naming_account(NotificationContent::Minimal, "Diddy", "@me:example.org"),
+            "Diddy"
         );
     }
 

@@ -692,7 +692,7 @@ impl SettingsView {
             };
             let shown = path.clone();
             let written = cx
-                .background_spawn(async move { std::fs::write(&path, text) })
+                .background_spawn(async move { diddy_core::private_file::write(&path, text) })
                 .await;
             this.update(cx, |this, cx| {
                 this.profile.notice = None;
@@ -2500,7 +2500,7 @@ impl SettingsView {
 }
 
 fn picked_picture(upload: ImageUpload) -> Result<Picked, String> {
-    let format = images::sniff_format(&upload.data)
+    let format = images::decodable_format(&upload.data)
         .ok_or_else(|| "This picture cannot be shown.".to_owned())?;
     let preview = Arc::new(Image::from_bytes(format, upload.data.clone()));
     Ok(Picked { upload, preview })

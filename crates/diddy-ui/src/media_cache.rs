@@ -14,7 +14,7 @@ use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
 use gpui::{App, AppContext as _, EntityId, Global, Image, ImageFormat, ImageSource, RenderImage};
 use image::{Frame, RgbaImage};
 
-use crate::images::sniff_format;
+use crate::images::decodable_format;
 use crate::media_budget::{self, Key, Source};
 use crate::media_model::{blurhash_rgba, playback_file_name, safe_file_name};
 use crate::state::AppState;
@@ -145,7 +145,7 @@ pub fn image(
         .fetch_media_source(source.clone(), format);
     cx.spawn(async move |cx| {
         let entry = match request.await {
-            Ok(bytes) => match sniff_format(&bytes) {
+            Ok(bytes) => match decodable_format(&bytes) {
                 Some(format) => Entry::Ready(Arc::new(Image::from_bytes(format, bytes.to_vec()))),
                 None => Entry::Failed,
             },
@@ -414,7 +414,7 @@ fn estimate_encoded_moving_bytes(bytes: &[u8]) -> usize {
 }
 
 fn decode_moving(bytes: &[u8]) -> Decoded {
-    match sniff_format(bytes) {
+    match decodable_format(bytes) {
         Some(ImageFormat::Png) => match crate::apng::frames(bytes, crate::apng::MAX_FRAME_BYTES) {
             Some(frames) => Decoded::Frames(frames),
             None => Decoded::Bytes(

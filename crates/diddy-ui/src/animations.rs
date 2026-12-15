@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use diddy_core::{FetchFormat, MediaSourceRef};
 use gpui::{App, Context, EntityId, Global, ImageFormat, RenderImage};
-use image::{AnimationDecoder as _, Frame};
+use image::{AnimationDecoder as _, Frame, ImageDecoder as _};
 
 use crate::animation_model::{frame_at, played_delay};
 use crate::images::sniff_format;
@@ -196,17 +196,28 @@ fn wake_in<V: 'static>(wait: Duration, cx: &mut Context<V>) {
 /// has a single frame, is not a GIF, WebP or PNG, or its frames would take
 /// more than `crate::apng::MAX_FRAME_BYTES`.
 fn decode(bytes: &[u8]) -> Option<(Vec<Frame>, Vec<u32>)> {
-    let mut frames = match sniff_format(bytes)? {
-        ImageFormat::Gif => collect(
-            image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
-                .ok()?
-                .into_frames(),
-        )?,
+    let format = sniff_format(bytes)?;
+    // Measured from the headers before decoding, so a picture that claims
+    // huge frames or thousands of them is shown still instead.
+    if !crate::apng::fits(bytes, crate::apng::MAX_FRAME_BYTES) {
+        return None;
+    }
+    let mut frames = match format {
+        ImageFormat::Gif => {
+            let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
+            decoder
+                .set_limits(diddy_core::image_limits::limits())
+                .ok()?;
+            collect(decoder.into_frames())?
+        }
         ImageFormat::Webp => {
-            let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
+            let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
             if !decoder.has_animation() {
                 return None;
             }
+            decoder
+                .set_limits(diddy_core::image_limits::limits())
+                .ok()?;
             collect(decoder.into_frames())?
         }
         // Already in BGRA.
@@ -306,6 +317,14 @@ mod tests {
         // BGRA: the red of frame 1 moved to the third byte.
         let [blue, _, red, _] = frames[1].buffer().get_pixel(0, 0).0;
         assert!(red > 50 && blue < 20, "{red} {blue}");
+    }
+
+    #[test]
+    fn the_frame_budget_is_checked_from_the_headers() {
+        let bytes = gif(&[50, 100, 200]);
+        // Three frames of 4 × 4 RGBA pixels.
+        assert!(crate::apng::fits(&bytes, 3 * 4 * 4 * 4));
+        assert!(!crate::apng::fits(&bytes, 3 * 4 * 4 * 4 - 1));
     }
 
     #[test]

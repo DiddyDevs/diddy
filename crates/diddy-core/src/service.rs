@@ -416,6 +416,11 @@ impl Core {
         self.inner.notifications.set_enabled(enabled);
     }
 
+    /// How much of a message the notifications of this core show.
+    pub fn set_notification_content(&self, content: crate::settings::NotificationContent) {
+        self.inner.notifications.set_content(content);
+    }
+
     /// The room in the foreground window, if that window is focused.
     pub fn set_focused_room(&self, room_id: Option<String>) {
         self.inner.notifications.set_focused_room(room_id);
@@ -807,6 +812,10 @@ impl Core {
         stored: StoredSession,
         session_changes: tokio::sync::broadcast::Receiver<SessionChange>,
     ) -> Result<()> {
+        // Media downloads through the SDK stop at a size cap.
+        client
+            .set_media_fetcher(crate::media_fetch::CappedMediaFetcher::shared())
+            .await;
         self.persist_token_refreshes(&client, &stored);
         let settings = self.load_presence().await;
         *self.inner.presence.lock().await = settings.clone();
@@ -1199,8 +1208,9 @@ impl Core {
     }
 
     async fn persist_presence(&self, settings: &PresenceSettings) -> Result<()> {
-        tokio::fs::create_dir_all(self.inner.paths.data_dir()).await?;
-        tokio::fs::write(self.inner.paths.presence_file(), settings.encode()?).await?;
+        let path = self.inner.paths.presence_file();
+        let contents = settings.encode()?;
+        tokio::task::spawn_blocking(move || crate::private_file::write(&path, contents)).await??;
         Ok(())
     }
 }

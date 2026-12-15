@@ -84,8 +84,8 @@ fn read_file(library: &Soundboard) -> SyncFile {
 }
 
 fn write_file(library: &Soundboard, file: &SyncFile) -> Result<()> {
-    std::fs::create_dir_all(library.directory())?;
-    std::fs::write(file_path(library), file.encode()).context("write the soundboard sync file")
+    diddy_core::private_file::write(&file_path(library), file.encode())
+        .context("write the soundboard sync file")
 }
 
 fn now_ms() -> u64 {

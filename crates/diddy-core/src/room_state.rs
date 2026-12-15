@@ -345,9 +345,9 @@ async fn invite_summary(room: &Room) -> InviteSummary {
         inviter_id: details
             .as_ref()
             .map(|details| details.inviter_id.to_string()),
-        inviter_name: inviter
-            .and_then(|inviter| inviter.display_name())
-            .map(str::to_owned),
+        inviter_name: crate::visible_text::clean_name(
+            inviter.and_then(|inviter| inviter.display_name()),
+        ),
     }
 }
 
@@ -372,13 +372,14 @@ async fn left_rooms(client: &Client) -> Vec<LeftRoomSummary> {
 }
 
 pub(crate) async fn room_name(room: &Room) -> String {
-    match room.cached_display_name() {
+    let name = match room.cached_display_name() {
         Some(name) => name.to_string(),
         None => match room.display_name().await {
             Ok(name) => name.to_string(),
-            Err(_) => room.room_id().to_string(),
+            Err(_) => return room.room_id().to_string(),
         },
-    }
+    };
+    crate::visible_text::clean_name(Some(&name)).unwrap_or_else(|| room.room_id().to_string())
 }
 
 pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
@@ -498,7 +499,8 @@ impl RoomReads {
 /// rebuilding the room list need not read power levels, ambiguity maps and
 /// ignored users for every DM. Require the membership event as the SDK does.
 pub(crate) async fn member_display_name(room: &Room, user: &UserId) -> Option<String> {
-    read_member_display_name(room, user).await.ok().flatten()
+    let name = read_member_display_name(room, user).await.ok().flatten();
+    crate::visible_text::clean_name(name.as_deref())
 }
 
 // A missing name is cacheable. A failed read or malformed event is not.

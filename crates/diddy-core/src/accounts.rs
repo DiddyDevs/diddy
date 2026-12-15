@@ -20,7 +20,6 @@
 //! [`AppPaths::for_account`]: crate::paths::AppPaths::for_account
 
 use std::fs;
-use std::io::Write;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::Mutex;
@@ -420,16 +419,8 @@ pub fn load(path: &Path) -> Registry {
 
 /// Writes the registry atomically (temporary file, then rename).
 pub fn save(path: &Path, registry: &Registry) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(registry.encode()?.as_bytes())?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp, path).with_context(|| format!("failed to write {}", path.display()))?;
+    crate::private_file::write(path, registry.encode()?)
+        .with_context(|| format!("failed to write {}", path.display()))?;
     Ok(())
 }
 

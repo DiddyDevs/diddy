@@ -74,22 +74,20 @@ impl Core {
                 matches!(url.scheme(), "http" | "https"),
                 "not a web address"
             );
-            let response = reqwest::Client::builder()
+            let mut response = reqwest::Client::builder()
                 .timeout(ICON_TIMEOUT)
                 .build()?
                 .get(url)
                 .send()
                 .await?
                 .error_for_status()?;
-            ensure!(
-                response
-                    .content_length()
-                    .is_none_or(|length| length <= MAX_ICON_BYTES as u64),
-                "the logo is too large"
-            );
-            let bytes = response.bytes().await?;
-            ensure!(bytes.len() <= MAX_ICON_BYTES, "the logo is too large");
-            Ok(Arc::new(bytes.to_vec()))
+            let mut bytes = Vec::new();
+            crate::media_fetch::read_capped(&mut response, MAX_ICON_BYTES as u64, |chunk| {
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            })
+            .await?;
+            Ok(Arc::new(bytes))
         })
     }
 

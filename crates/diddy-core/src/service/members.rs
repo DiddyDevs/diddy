@@ -220,7 +220,7 @@ async fn load_members(room: &Room, all: bool, tags: &Value) -> Result<RoomMember
                 )?,
                 since: event.origin_server_ts().map(|ts| ts.0.into()),
                 bot: bots.contains(&user_id),
-                display_name: member.display_name().map(str::to_owned),
+                display_name: crate::visible_text::clean_name(member.display_name()),
                 avatar_url: member.avatar_url().map(|url| url.to_string()),
                 power_level: power_level(member.power_level()),
                 user_id,

@@ -123,6 +123,7 @@ pub const INDEX: [Entry; 11] = [
             "Notifications",
             "System",
             "Desktop Notifications",
+            "Notification Content",
             "Notification Sound",
             "Email Notification",
             "All Messages",

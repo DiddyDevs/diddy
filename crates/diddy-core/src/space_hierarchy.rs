@@ -86,7 +86,7 @@ fn space_child(room: &SpaceRoom) -> SpaceChild {
     let name = Some(one_line(room.name.as_deref()))
         .filter(|name| !name.is_empty())
         .or_else(|| alias.clone())
-        .unwrap_or_else(|| room.display_name.clone());
+        .unwrap_or_else(|| crate::visible_text::clean(&room.display_name).into_owned());
     SpaceChild {
         room_id: room.room_id.to_string(),
         name,

@@ -734,7 +734,8 @@ impl AppState {
                 let new = new_invite_count(&account.invites, &invites);
                 if account.invites_loaded && new > 0 && account.alerts_allowed() {
                     let (title, body) = invite_notification(new);
-                    let title = desktop::naming_account(&title, account.label());
+                    let content = crate::settings::current(cx).notification_content;
+                    let title = desktop::naming_account(content, &title, account.label());
                     desktop::show_invite_notification(&account.account_id(), title, body, cx);
                     if let Some(audio) = cx.try_global::<Audio>() {
                         audio.player.play(AppSound::Invitation);
@@ -788,7 +789,8 @@ impl AppState {
                     let tag = desktop::notification_tag(&account_id, &room_id);
                     self.notified
                         .note_message(tag, event_id, thread_root, sent_ts_ms);
-                    let title = desktop::naming_account(&title, account.label());
+                    let content = crate::settings::current(cx).notification_content;
+                    let title = desktop::naming_account(content, &title, account.label());
                     desktop::show_notification(&account_id, room_id, title, body, cx);
                     play_message_sound(is_highlight, cx);
                 }
@@ -1779,7 +1781,11 @@ fn evict_lru<V>(
 fn announce_incoming_call(account_id: &str, account: Option<&str>, call: &IncomingCall, cx: &App) {
     let (title, body) = call_state::incoming_notification(call);
     let title = match account {
-        Some(account) => desktop::naming_account(&title, account),
+        Some(account) => desktop::naming_account(
+            crate::settings::current(cx).notification_content,
+            &title,
+            account,
+        ),
         None => title,
     };
     desktop::show_notification(account_id, call.room_id.clone(), title, body, cx);

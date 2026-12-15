@@ -53,11 +53,8 @@ pub fn load(path: &Path) -> Option<WindowState> {
 }
 
 pub fn save(path: &Path, state: &WindowState) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let json = serde_json::to_string(state).map_err(std::io::Error::other)?;
-    std::fs::write(path, json)
+    crate::private_file::write(path, json)
 }
 
 /// Fits a window into a work area: never larger than the area and fully

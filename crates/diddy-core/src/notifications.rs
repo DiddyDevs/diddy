@@ -17,6 +17,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::CoreEvent;
 use crate::events::{ReadMark, ReadThread};
+use crate::settings::NotificationContent;
 
 const RECENT_EVENTS: usize = 512;
 pub(crate) const NAME_LIMIT: usize = 60;
@@ -24,6 +25,7 @@ const PREVIEW_LIMIT: usize = 160;
 
 struct Preferences {
     enabled: bool,
+    content: NotificationContent,
     focused_room: Option<String>,
 }
 
@@ -38,6 +40,7 @@ impl Notifications {
             started_at: MilliSecondsSinceUnixEpoch::now(),
             preferences: Mutex::new(Preferences {
                 enabled: true,
+                content: NotificationContent::default(),
                 focused_room: None,
             }),
         }
@@ -48,6 +51,20 @@ impl Notifications {
             .lock()
             .expect("notification preferences")
             .enabled = enabled;
+    }
+
+    pub(crate) fn set_content(&self, content: NotificationContent) {
+        self.preferences
+            .lock()
+            .expect("notification preferences")
+            .content = content;
+    }
+
+    fn content(&self) -> NotificationContent {
+        self.preferences
+            .lock()
+            .expect("notification preferences")
+            .content
     }
 
     pub(crate) fn set_focused_room(&self, room_id: Option<String>) {
@@ -130,7 +147,12 @@ impl Notifications {
                                 .map_or_else(|_| room_id.to_owned(), |name| name.to_string()),
                         )
                     };
-                    let (title, body) = notification_text(name, room_name.as_deref(), preview);
+                    let (title, body) = notification_text(
+                        notifications.content(),
+                        name,
+                        room_name.as_deref(),
+                        preview,
+                    );
                     if notifications.allows_room(room_id) {
                         let _ = events.try_send(CoreEvent::Notification {
                             room_id: room_id.to_owned(),
@@ -262,15 +284,32 @@ fn message_preview(event: &AnySyncTimelineEvent) -> Option<&str> {
     }
 }
 
-fn notification_text(sender: &str, room: Option<&str>, preview: &str) -> (String, String) {
+/// What a message notification says when it is the only thing shown.
+const NEW_MESSAGE: &str = "New message";
+
+/// The title and body of the notification about a message, with as much of it
+/// as `content` allows. The room is left out for a direct message (`None`).
+fn notification_text(
+    content: NotificationContent,
+    sender: &str,
+    room: Option<&str>,
+    preview: &str,
+) -> (String, String) {
+    if content == NotificationContent::Minimal {
+        // No name at all: the title is the app's.
+        return ("Diddy".into(), NEW_MESSAGE.into());
+    }
     let sender = single_line(sender, NAME_LIMIT);
     let title = match room.map(|name| single_line(name, NAME_LIMIT)) {
         Some(room) if !room.is_empty() => format!("{sender} — {room}"),
         _ => sender,
     };
-    let body = single_line(preview, PREVIEW_LIMIT);
+    let body = match content {
+        NotificationContent::Full => single_line(preview, PREVIEW_LIMIT),
+        _ => String::new(),
+    };
     let body = if body.is_empty() {
-        "New message".into()
+        NEW_MESSAGE.into()
     } else {
         body
     };
@@ -280,7 +319,10 @@ fn notification_text(sender: &str, room: Option<&str>, preview: &str) -> (String
 pub(crate) fn single_line(text: &str, limit: usize) -> String {
     let text: String = text
         .chars()
-        .filter(|character| !character.is_control() || character.is_whitespace())
+        .filter(|character| {
+            (!character.is_control() || character.is_whitespace())
+                && !crate::visible_text::is_hidden_format(*character)
+        })
         .collect();
     let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if let Some((end, _)) = line.grapheme_indices(true).nth(limit) {
@@ -422,17 +464,58 @@ mod tests {
         assert_eq!(thread_root(&serde_json::json!({ "body": "hi" })), None);
     }
 
+    const FULL: NotificationContent = NotificationContent::Full;
+
     #[test]
     fn text_for_rooms_and_direct_messages() {
         assert_eq!(
-            notification_text(" Alice ", Some("Project\n chat"), "Hello\tworld"),
+            notification_text(FULL, " Alice ", Some("Project\n chat"), "Hello\tworld"),
             ("Alice — Project chat".into(), "Hello world".into()),
         );
         assert_eq!(
-            notification_text("Alice", None, "Encrypted message"),
+            notification_text(FULL, "Alice", None, "Encrypted message"),
             ("Alice".into(), "Encrypted message".into()),
         );
-        assert_eq!(notification_text("Alice", None, " \n ").1, "New message");
+        assert_eq!(
+            notification_text(FULL, "Alice", None, " \n ").1,
+            "New message"
+        );
+    }
+
+    #[test]
+    fn sender_and_room_leave_the_message_out() {
+        let level = NotificationContent::SenderAndRoom;
+        assert_eq!(
+            notification_text(level, "Alice", Some("Project"), "the secret plan"),
+            ("Alice — Project".into(), "New message".into()),
+        );
+        assert_eq!(
+            notification_text(level, "Alice", None, "the secret plan"),
+            ("Alice".into(), "New message".into()),
+        );
+        // A name still cannot turn the title around.
+        assert_eq!(
+            notification_text(level, "Mallory\u{202E}x", Some("R"), "hi").0,
+            "Malloryx — R",
+        );
+    }
+
+    #[test]
+    fn the_lowest_level_names_nobody() {
+        for (room, preview) in [
+            (Some("Project"), "the secret plan"),
+            (None, "Encrypted message"),
+        ] {
+            let (title, body) =
+                notification_text(NotificationContent::Minimal, "Alice", room, preview);
+            assert_eq!(body, "New message");
+            for secret in ["Alice", "Project", "secret", "Encrypted"] {
+                assert!(
+                    !title.contains(secret) && !body.contains(secret),
+                    "{secret}"
+                );
+            }
+        }
     }
 
     const ME: &str = "@me:example.org";
@@ -542,5 +625,13 @@ mod tests {
     fn truncation_keeps_grapheme_clusters_intact() {
         assert_eq!(single_line("abcd", 4), "abcd");
         assert_eq!(single_line("a👩🏽‍💻e\u{301}z", 3), "a👩🏽‍💻…");
+    }
+
+    #[test]
+    fn names_cannot_turn_the_title_around() {
+        let (title, _) =
+            notification_text(FULL, "Mallory\u{202E}ecilA", Some("Room\u{200F}"), "hi");
+        assert_eq!(title, "MalloryecilA — Room");
+        assert_eq!(single_line("abc\u{2067}def\u{2069}", 4), "abc…");
     }
 }

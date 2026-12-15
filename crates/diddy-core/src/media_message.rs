@@ -602,20 +602,10 @@ pub struct ImagePlan {
     pub thumbnail: Option<Thumbnail>,
 }
 
-/// Decodes a picture with its EXIF rotation applied, as viewers show it.
+/// Decodes a picture with its EXIF rotation applied, as viewers show it,
+/// within [`crate::image_limits`].
 fn decode_oriented(bytes: &[u8]) -> Option<(image::ImageFormat, image::DynamicImage)> {
-    use image::ImageDecoder as _;
-    let reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let format = reader.format()?;
-    let mut decoder = reader.into_decoder().ok()?;
-    let orientation = decoder.orientation().ok();
-    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
-    if let Some(orientation) = orientation {
-        picture.apply_orientation(orientation);
-    }
-    Some((format, picture))
+    crate::image_limits::decode(bytes)
 }
 
 fn blurhash_of(picture: &image::DynamicImage) -> Option<String> {
@@ -659,10 +649,7 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
 }
 
 fn is_animated_gif(bytes: &[u8]) -> bool {
-    use image::AnimationDecoder as _;
-    image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
-        .map(|d| d.into_frames().take(2).count() > 1)
-        .unwrap_or(false)
+    crate::image_limits::frame_count(image::ImageFormat::Gif, bytes) > 1
 }
 
 fn is_animated_webp(bytes: &[u8]) -> bool {

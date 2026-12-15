@@ -369,7 +369,7 @@ impl RoomRoles {
                 .unwrap_or_else(|| Permission::UsersDefault.level_in(&levels))
         });
         Self {
-            roles: roles(&levels, &room_tags),
+            roles: roles(&levels, &room_tags, own_level),
             named: room_tags.keys().copied().collect(),
             founders,
             levels,
@@ -427,28 +427,60 @@ impl RoomRoles {
     }
 }
 
-/// Every number in the power levels, at any depth: these are the levels that
-/// can come up as somebody's level or as a permission.
-fn used_levels(content: &Value) -> BTreeSet<i64> {
-    fn walk(value: &Value, out: &mut BTreeSet<i64>) {
-        match value {
-            Value::Number(number) => out.extend(number.as_i64()),
-            Value::Object(map) => map.values().for_each(|value| walk(value, out)),
-            _ => {}
+/// The most roles the Permissions page lists. Power levels may hold many
+/// thousand distinct numbers within the 64 KiB of an event, and each would be
+/// a chip and a picker entry.
+const MAX_ROLES: usize = 64;
+
+/// How often each level comes up where the specification puts levels: the
+/// top-level fields (`ban`, `kick`, `events_default` and the like) and the
+/// values of `events`, `notifications` and `users`. Numbers deeper down mean
+/// nothing to a server and are not levels.
+fn used_levels(content: &Value) -> BTreeMap<i64, usize> {
+    let mut out = BTreeMap::new();
+    let mut count = |value: &Value| {
+        if let Some(level) = value.as_i64() {
+            *out.entry(level).or_insert(0) += 1;
+        }
+    };
+    let Value::Object(fields) = content else {
+        return out;
+    };
+    for (key, value) in fields {
+        match (key.as_str(), value) {
+            ("events" | "notifications" | "users", Value::Object(map)) => {
+                map.values().for_each(&mut count);
+            }
+            _ => count(value),
         }
     }
-    let mut out = BTreeSet::new();
-    walk(content, &mut out);
     out
 }
 
-/// The roles of a room, highest first: Admin, Moderator and Member, those the
-/// room named, and every other level its power levels use.
-fn roles(levels: &Value, room_tags: &BTreeMap<i64, PowerTag>) -> Vec<Role> {
-    let mut all = used_levels(levels);
-    all.extend(BUILT_IN_LEVELS);
-    all.extend(room_tags.keys());
-    all.into_iter()
+/// The roles of a room, highest first: Admin, Moderator and Member, the
+/// user's own level, those the room named, and the other levels its power
+/// levels use. At most [`MAX_ROLES`]: the built-in roles and the user's own
+/// level always stay, then the named roles (highest first), and the rest of
+/// the room goes to the levels used most. A level that is left out still has
+/// its label ([`RoomRoles::tag`]) wherever somebody holds it.
+fn roles(levels: &Value, room_tags: &BTreeMap<i64, PowerTag>, own: Option<i64>) -> Vec<Role> {
+    let mut kept: BTreeSet<i64> = BUILT_IN_LEVELS.into_iter().chain(own).collect();
+    let named: Vec<i64> = room_tags.keys().rev().copied().collect();
+    for level in named {
+        if kept.len() >= MAX_ROLES {
+            break;
+        }
+        kept.insert(level);
+    }
+    let mut others: Vec<(i64, usize)> = used_levels(levels)
+        .into_iter()
+        .filter(|(level, _)| !kept.contains(level))
+        .collect();
+    // Most used first, the higher level on a tie.
+    others.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
+    let room = MAX_ROLES.saturating_sub(kept.len());
+    kept.extend(others.into_iter().take(room).map(|(level, _)| level));
+    kept.into_iter()
         .rev()
         .map(|level| Role {
             level,
@@ -615,6 +647,39 @@ mod tests {
         );
         assert_eq!(room.own_level, Some(75));
         assert_eq!(room.tag(60).name, "Moderator 60");
+    }
+
+    #[test]
+    fn only_the_levels_of_the_specification_are_roles() {
+        let room = room(
+            json!({"ban": 60, "custom": {"deep": {"er": 61}}, "notifications": {"room": 40}}),
+            Value::Null,
+        );
+        let levels: Vec<i64> = room.roles.iter().map(|role| role.level).collect();
+        assert_eq!(levels, [100, 60, 50, 40, 0]);
+    }
+
+    #[test]
+    fn a_flood_of_levels_cannot_push_out_roles_that_matter() {
+        let mut users = serde_json::Map::new();
+        for level in 1000..3000 {
+            users.insert(format!("@u{level}:x"), json!(level));
+        }
+        // Two people share level 7, so it is used more than any flooded one.
+        users.insert("@a:x".into(), json!(7));
+        users.insert("@b:x".into(), json!(7));
+        users.insert(ME.into(), json!(3));
+        let tags = json!({"5": {"name": "Helper"}});
+        let room = room(json!({"users": users}), tags);
+        assert_eq!(room.roles.len(), MAX_ROLES);
+        let has = |level| room.roles.iter().any(|role| role.level == level);
+        for level in [100, 50, 0, 3, 5, 7] {
+            assert!(has(level), "{level}");
+        }
+        assert!(room.assignable().len() <= MAX_ROLES);
+        // A level that was left out keeps its label.
+        assert!(!has(1000));
+        assert!(room.tag(1000).name.ends_with(" 1000"));
     }
 
     #[test]

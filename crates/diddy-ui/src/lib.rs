@@ -260,6 +260,7 @@ pub(crate) fn apply_settings_to_core(
     foreground: bool,
 ) {
     core.set_notifications_enabled(settings.show_notifications);
+    core.set_notification_content(settings.notification_content);
     core.set_privacy(
         settings.send_typing_notifications,
         settings.send_read_receipts,

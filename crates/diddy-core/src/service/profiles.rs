@@ -234,7 +234,7 @@ impl Core {
             let matrix = matrix_profile(&client, &own)
                 .await
                 .context("Could not load your profile.")?;
-            profile.display_name = matrix.display_name;
+            profile.display_name = crate::visible_text::clean_name(matrix.display_name.as_deref());
             profile.avatar_url = matrix.avatar_url;
             profile.matrix_loaded = true;
             profile.diddy = core
@@ -426,7 +426,8 @@ impl Core {
         // The plain Matrix profile. Servers may hide it from strangers.
         match matrix_profile(&client, &user).await {
             Ok(matrix) => {
-                profile.display_name = matrix.display_name;
+                profile.display_name =
+                    crate::visible_text::clean_name(matrix.display_name.as_deref());
                 profile.avatar_url = matrix.avatar_url;
                 profile.matrix_loaded = true;
             }
