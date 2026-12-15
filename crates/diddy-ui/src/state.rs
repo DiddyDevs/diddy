@@ -1229,7 +1229,9 @@ impl AppState {
             matches!(self.session, SessionState::LoggedIn { .. }) && !self.session_expired;
         if let Some(idle) = self.idle.report(now, signed_in) {
             tracing::info!("automatic idle: {}", if idle { "away" } else { "back" });
-            // The user is away from every account at once.
+            // Every core is told, so that an account that is brought on screen
+            // later knows; only the one on screen shows it, the accounts in the
+            // background are offline (see `Core::set_idle`).
             let cores = std::iter::once(&self.core).chain(
                 self.background
                     .iter()

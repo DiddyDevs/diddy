@@ -63,6 +63,21 @@ impl PresenceSettings {
         }
     }
 
+    /// What the server is told: the account on screen shows the chosen preset
+    /// (with automatic idle, see [`Self::effective_presence`]); every other
+    /// signed-in account, one that only syncs in the background, shows as
+    /// offline whatever its preset is, and never goes idle by itself. The
+    /// chosen preset is kept, so the account shows it again when it is on
+    /// screen. Do Not Disturb still mutes the account locally, see
+    /// [`Presence::is_dnd`] on [`Self::presence`].
+    pub fn published_presence(&self, on_screen: bool, idle: bool) -> Presence {
+        if on_screen {
+            self.effective_presence(idle)
+        } else {
+            Presence::Invisible
+        }
+    }
+
     pub fn encode(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
@@ -108,6 +123,43 @@ mod tests {
             PresenceSettings::default().effective_presence(true),
             Presence::Idle
         );
+    }
+
+    #[test]
+    fn only_the_account_on_screen_shows_its_preset_and_idles() {
+        let with = |presence| PresenceSettings {
+            presence,
+            status_message: Some("lunch".into()),
+        };
+        // On screen: the preset, and automatic idle turns online into idle.
+        assert_eq!(
+            with(Presence::Online).published_presence(true, false),
+            Presence::Online
+        );
+        assert_eq!(
+            with(Presence::Online).published_presence(true, true),
+            Presence::Idle
+        );
+        // Manual choices stay on screen, idle or not.
+        for presence in [Presence::DoNotDisturb, Presence::Invisible, Presence::Idle] {
+            for idle in [false, true] {
+                assert_eq!(with(presence).published_presence(true, idle), presence);
+            }
+        }
+        // In the background everything is offline, idle or not.
+        for presence in [
+            Presence::Online,
+            Presence::Idle,
+            Presence::DoNotDisturb,
+            Presence::Invisible,
+        ] {
+            for idle in [false, true] {
+                assert_eq!(
+                    with(presence).published_presence(false, idle),
+                    Presence::Invisible
+                );
+            }
+        }
     }
 
     #[test]
