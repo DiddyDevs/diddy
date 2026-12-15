@@ -26,6 +26,10 @@ pub struct AboutState {
     copied: Option<Task<()>>,
     /// The update repository as typed; a valid one is saved at once.
     repository: Entity<TextInput>,
+    /// Bytes in the playback cache, once counted.
+    playback_cache: Option<u64>,
+    /// The playback cache is being deleted.
+    clearing_playback: bool,
 }
 
 impl AboutState {
@@ -51,6 +55,8 @@ impl AboutState {
             error: None,
             copied: None,
             repository,
+            playback_cache: None,
+            clearing_playback: false,
         };
         state.show_saved_repository(window, cx);
         state
@@ -61,6 +67,24 @@ impl AboutState {
         self.error = None;
         self.copied = None;
         self.show_saved_repository(window, cx);
+    }
+
+    /// Counts the playback cache again.
+    pub fn refresh_playback_cache(
+        &mut self,
+        state: &Entity<crate::state::AppState>,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let request = state.read(cx).core().playback_cache_size();
+        cx.spawn(async move |this, cx| {
+            let size = request.await.ok();
+            this.update(cx, |this, cx| {
+                this.about.playback_cache = size;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn show_saved_repository(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
@@ -83,6 +107,21 @@ fn repository_setting(typed: &str) -> Option<String> {
         } else {
             repository.to_owned()
         },
+    )
+}
+
+/// The text under "Clear Cache & Reload".
+const CLEAR_CACHE_TEXT: &str = "Clear this account's cached data and sync again. You'll stay signed in and keep your encryption keys.";
+
+/// The text under "Clear playback cache": what it holds, how big it is, and
+/// that it is not the account's.
+fn playback_cache_text(size: Option<u64>) -> String {
+    let size = match size {
+        Some(size) => format!(" It holds {} now.", diddy_core::format_size(size)),
+        None => String::new(),
+    };
+    format!(
+        "Audio and video you played are kept on this device so they start at once next time.{size} This cache is shared by all accounts on this device, so clearing it affects every account. It is filled again as you play media."
     )
 }
 
@@ -116,6 +155,29 @@ const CREDITS: [Credit; 1] = [Credit {
 }];
 
 impl SettingsView {
+    fn clear_playback_cache(&mut self, cx: &mut Context<Self>) {
+        if self.about.clearing_playback {
+            return;
+        }
+        self.about.clearing_playback = true;
+        self.about.error = None;
+        let request = self.state.read(cx).core().clear_playback_cache();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.about.clearing_playback = false;
+                this.about.error = result.err().map(|e| {
+                    format!("The playback cache could not be cleared completely: {e:#}").into()
+                });
+                this.about.refresh_playback_cache(&this.state, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn about_page(
         &mut self,
         _window: &mut Window,
@@ -200,7 +262,7 @@ impl SettingsView {
                     row(
                         cx,
                         "Clear Cache & Reload",
-                        Some("Clear all your locally stored data and reload from server.".into()),
+                        Some(CLEAR_CACHE_TEXT.into()),
                         Some(
                             pill(cx, "clear-cache", "Clear Cache", Tone::Secondary, {
                                 let view = view.clone();
@@ -225,6 +287,33 @@ impl SettingsView {
                             .px(px(16.))
                             .into_any_element(),
                         ),
+                    ),
+                    row(
+                        cx,
+                        "Clear playback cache",
+                        Some(playback_cache_text(self.about.playback_cache).into()),
+                        Some({
+                            let clear = pill(
+                                cx,
+                                "clear-playback-cache",
+                                "Clear playback cache",
+                                Tone::Secondary,
+                                {
+                                    let view = view.clone();
+                                    move |_, _, cx| {
+                                        view.update(cx, |this, cx| this.clear_playback_cache(cx))
+                                            .ok();
+                                    }
+                                },
+                            )
+                            .h(px(32.))
+                            .px(px(16.));
+                            if self.about.clearing_playback {
+                                clear.opacity(0.5).cursor_default().into_any_element()
+                            } else {
+                                clear.into_any_element()
+                            }
+                        }),
                     ),
                     row(
                         cx,
@@ -487,5 +576,22 @@ mod tests {
         assert_eq!(repository_setting("owner"), None);
         assert_eq!(repository_setting("owner/"), None);
         assert_eq!(repository_setting(""), None);
+    }
+
+    #[test]
+    fn the_playback_cache_text_names_its_size_and_scope() {
+        let text = playback_cache_text(Some(1_500_000));
+        assert!(text.contains("1.5 MB"), "{text}");
+        assert!(text.contains("shared by all accounts on this device"));
+        let unknown = playback_cache_text(None);
+        assert!(!unknown.contains("holds"), "{unknown}");
+        assert!(unknown.contains("shared by all accounts on this device"));
+    }
+
+    #[test]
+    fn the_clear_cache_text_says_what_stays() {
+        assert!(CLEAR_CACHE_TEXT.contains("this account's cached data"));
+        assert!(CLEAR_CACHE_TEXT.contains("stay signed in"));
+        assert!(CLEAR_CACHE_TEXT.contains("encryption keys"));
     }
 }
