@@ -280,7 +280,10 @@ fn notification_text(sender: &str, room: Option<&str>, preview: &str) -> (String
 pub(crate) fn single_line(text: &str, limit: usize) -> String {
     let text: String = text
         .chars()
-        .filter(|character| !character.is_control() || character.is_whitespace())
+        .filter(|character| {
+            (!character.is_control() || character.is_whitespace())
+                && !crate::visible_text::is_hidden_format(*character)
+        })
         .collect();
     let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if let Some((end, _)) = line.grapheme_indices(true).nth(limit) {
@@ -542,5 +545,12 @@ mod tests {
     fn truncation_keeps_grapheme_clusters_intact() {
         assert_eq!(single_line("abcd", 4), "abcd");
         assert_eq!(single_line("a👩🏽‍💻e\u{301}z", 3), "a👩🏽‍💻…");
+    }
+
+    #[test]
+    fn names_cannot_turn_the_title_around() {
+        let (title, _) = notification_text("Mallory\u{202E}ecilA", Some("Room\u{200F}"), "hi");
+        assert_eq!(title, "MalloryecilA — Room");
+        assert_eq!(single_line("abc\u{2067}def\u{2069}", 4), "abc…");
     }
 }
