@@ -45,60 +45,158 @@ impl Matrix {
         }
     }
 
-    /// (R from V, G from U, G from V, B from U) for limited-range input.
-    fn coefficients(self) -> (f32, f32, f32, f32) {
+    /// Fixed-point 8-bit `(rv, gu, gv, bu)` coefficients for limited-range
+    /// input (`Y = 298 * (luma - 16)`).
+    fn fixed_coefficients(self) -> (i32, i32, i32, i32) {
         match self {
-            Self::Bt601 => (1.596, 0.392, 0.813, 2.017),
-            Self::Bt709 => (1.793, 0.213, 0.533, 2.112),
+            Self::Bt601 => (409, 100, 208, 516),
+            Self::Bt709 => (459, 55, 136, 541),
         }
     }
 }
 
-/// Bilinear sample of a plane at the centre-aligned position (`x`, `y`) in
-/// that plane's pixels.
-fn sample(plane: &[u8], stride: usize, size: (usize, usize), x: f32, y: f32) -> f32 {
-    let max_x = size.0.saturating_sub(1) as f32;
-    let max_y = size.1.saturating_sub(1) as f32;
-    let x = x.clamp(0., max_x);
-    let y = y.clamp(0., max_y);
-    let (x0, y0) = (x as usize, y as usize);
-    let (x1, y1) = (
-        (x0 + 1).min(size.0.saturating_sub(1)),
-        (y0 + 1).min(size.1.saturating_sub(1)),
-    );
-    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-    let at = |px: usize, py: usize| f32::from(plane.get(py * stride + px).copied().unwrap_or(0));
-    let top = at(x0, y0) * (1. - fx) + at(x1, y0) * fx;
-    let bottom = at(x0, y1) * (1. - fx) + at(x1, y1) * fx;
-    top * (1. - fy) + bottom * fy
+#[inline(always)]
+fn clamp_byte(value: i32) -> u8 {
+    value.clamp(0, 255) as u8
 }
 
-fn to_byte(value: f32) -> u8 {
-    value.round().clamp(0., 255.) as u8
+/// Precomputed horizontal bilinear lookup entry: `(i0, i1, frac_8bit)`.
+#[derive(Clone, Copy)]
+struct Tap {
+    i0: usize,
+    i1: usize,
+    /// Interpolation weight in `0..=256`.
+    weight: i32,
+}
+
+fn build_taps(dst_len: usize, src_len: usize, half_step: bool) -> Vec<Tap> {
+    let scale = src_len as f32 / dst_len.max(1) as f32;
+    let max_idx = src_len.saturating_sub(1);
+    let max_f = max_idx as f32;
+    let factor = if half_step { scale * 0.5 } else { scale };
+    let mut taps = Vec::with_capacity(dst_len);
+    for i in 0..dst_len {
+        let pos = ((i as f32 + 0.5) * factor - 0.5).clamp(0.0, max_f);
+        let i0 = pos as usize;
+        let i1 = (i0 + 1).min(max_idx);
+        let weight = ((pos - i0 as f32) * 256.0).round() as i32;
+        taps.push(Tap { i0, i1, weight });
+    }
+    taps
+}
+
+#[inline(always)]
+fn sample_row_pair(row0: &[u8], row1: &[u8], tap: Tap, inv_fy: i32, fy: i32) -> i32 {
+    let inv_fx = 256 - tap.weight;
+    let top = i32::from(row0[tap.i0]) * inv_fx + i32::from(row0[tap.i1]) * tap.weight;
+    let bottom = i32::from(row1[tap.i0]) * inv_fx + i32::from(row1[tap.i1]) * tap.weight;
+    (top * inv_fy + bottom * fy + 32_768) >> 16
+}
+
+/// Fast 1:1 fixed-point YUV 4:2:0 to BGRA conversion without floating-point
+/// bilinear sampling.
+fn yuv_to_bgra_1to1(planes: &YuvPlanes<'_>, matrix: Matrix) -> Vec<u8> {
+    let (width, height) = planes.size;
+    let (rv, gu, gv, bu) = matrix.fixed_coefficients();
+    let mut out = vec![0u8; width * height * 4];
+    for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
+        let y_start = row * planes.strides.0;
+        let y_row = &planes.y[y_start..y_start + width];
+        let cy = row / 2;
+        let chroma_w = width.div_ceil(2);
+        let u_start = cy * planes.strides.1;
+        let v_start = cy * planes.strides.2;
+        let u_row = &planes.u[u_start..u_start + chroma_w];
+        let v_row = &planes.v[v_start..v_start + chroma_w];
+
+        let mut pairs = line.chunks_exact_mut(8);
+        let mut x = 0usize;
+        for pair in &mut pairs {
+            let cx = x >> 1;
+            let u = i32::from(u_row[cx]) - 128;
+            let v = i32::from(v_row[cx]) - 128;
+            let db = bu * u + 128;
+            let dg = -gu * u - gv * v + 128;
+            let dr = rv * v + 128;
+
+            let y0 = 298 * (i32::from(y_row[x]) - 16);
+            pair[0] = clamp_byte((y0 + db) >> 8);
+            pair[1] = clamp_byte((y0 + dg) >> 8);
+            pair[2] = clamp_byte((y0 + dr) >> 8);
+            pair[3] = 255;
+
+            let y1 = 298 * (i32::from(y_row[x + 1]) - 16);
+            pair[4] = clamp_byte((y1 + db) >> 8);
+            pair[5] = clamp_byte((y1 + dg) >> 8);
+            pair[6] = clamp_byte((y1 + dr) >> 8);
+            pair[7] = 255;
+            x += 2;
+        }
+        let rem = pairs.into_remainder();
+        if rem.len() == 4 {
+            let cx = x >> 1;
+            let u = i32::from(u_row[cx]) - 128;
+            let v = i32::from(v_row[cx]) - 128;
+            let y0 = 298 * (i32::from(y_row[x]) - 16);
+            rem[0] = clamp_byte((y0 + bu * u + 128) >> 8);
+            rem[1] = clamp_byte((y0 - gu * u - gv * v + 128) >> 8);
+            rem[2] = clamp_byte((y0 + rv * v + 128) >> 8);
+            rem[3] = 255;
+        }
+    }
+    out
 }
 
 /// Converts `planes` to BGRA at `target` size (opaque alpha).
 pub(crate) fn yuv_to_bgra(planes: &YuvPlanes<'_>, target: (u32, u32), matrix: Matrix) -> Vec<u8> {
     let (width, height) = (target.0 as usize, target.1 as usize);
     let (src_w, src_h) = planes.size;
+    if width == 0 || height == 0 || src_w == 0 || src_h == 0 {
+        return vec![0u8; width * height * 4];
+    }
     let chroma = (src_w.div_ceil(2), src_h.div_ceil(2));
-    let (rv, gu, gv, bu) = matrix.coefficients();
-    let scale_x = src_w as f32 / width.max(1) as f32;
-    let scale_y = src_h as f32 / height.max(1) as f32;
+    let planes_valid = planes.strides.0 >= src_w
+        && planes.strides.1 >= chroma.0
+        && planes.strides.2 >= chroma.0
+        && planes.y.len() >= planes.strides.0 * (src_h - 1) + src_w
+        && planes.u.len() >= planes.strides.1 * (chroma.1 - 1) + chroma.0
+        && planes.v.len() >= planes.strides.2 * (chroma.1 - 1) + chroma.0;
+
+    if planes_valid && width == src_w && height == src_h {
+        return yuv_to_bgra_1to1(planes, matrix);
+    }
+
+    let (rv, gu, gv, bu) = matrix.fixed_coefficients();
     let mut out = vec![0u8; width * height * 4];
+    if !planes_valid {
+        return out;
+    }
+
+    let y_x_taps = build_taps(width, src_w, false);
+    let c_x_taps = build_taps(width, chroma.0, false);
+    let y_y_taps = build_taps(height, src_h, false);
+    let c_y_taps = build_taps(height, chroma.1, false);
+
     for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
-        let sy = (row as f32 + 0.5) * scale_y - 0.5;
-        let cy = (row as f32 + 0.5) * scale_y / 2. - 0.5;
-        for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let sx = (column as f32 + 0.5) * scale_x - 0.5;
-            let cx = (column as f32 + 0.5) * scale_x / 2. - 0.5;
-            let luma = sample(planes.y, planes.strides.0, planes.size, sx, sy);
-            let u = sample(planes.u, planes.strides.1, chroma, cx, cy) - 128.;
-            let v = sample(planes.v, planes.strides.2, chroma, cx, cy) - 128.;
-            let y = 1.164 * (luma - 16.);
-            pixel[0] = to_byte(y + bu * u);
-            pixel[1] = to_byte(y - gu * u - gv * v);
-            pixel[2] = to_byte(y + rv * v);
+        let yt = y_y_taps[row];
+        let ct = c_y_taps[row];
+        let y_row0 = &planes.y[yt.i0 * planes.strides.0..yt.i0 * planes.strides.0 + src_w];
+        let y_row1 = &planes.y[yt.i1 * planes.strides.0..yt.i1 * planes.strides.0 + src_w];
+        let u_row0 = &planes.u[ct.i0 * planes.strides.1..ct.i0 * planes.strides.1 + chroma.0];
+        let u_row1 = &planes.u[ct.i1 * planes.strides.1..ct.i1 * planes.strides.1 + chroma.0];
+        let v_row0 = &planes.v[ct.i0 * planes.strides.2..ct.i0 * planes.strides.2 + chroma.0];
+        let v_row1 = &planes.v[ct.i1 * planes.strides.2..ct.i1 * planes.strides.2 + chroma.0];
+        let inv_yfy = 256 - yt.weight;
+        let inv_cfy = 256 - ct.weight;
+
+        for (column, pixel) in line.chunks_exact_mut(4).enumerate() {
+            let luma = sample_row_pair(y_row0, y_row1, y_x_taps[column], inv_yfy, yt.weight);
+            let u = sample_row_pair(u_row0, u_row1, c_x_taps[column], inv_cfy, ct.weight) - 128;
+            let v = sample_row_pair(v_row0, v_row1, c_x_taps[column], inv_cfy, ct.weight) - 128;
+            let y = 298 * (luma - 16);
+            pixel[0] = clamp_byte((y + bu * u + 128) >> 8);
+            pixel[1] = clamp_byte((y - gu * u - gv * v + 128) >> 8);
+            pixel[2] = clamp_byte((y + rv * v + 128) >> 8);
             pixel[3] = 255;
         }
     }

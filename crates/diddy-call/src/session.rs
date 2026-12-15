@@ -1250,13 +1250,22 @@ impl Actor {
                     member.to_owned()
                 };
                 let task = tokio::spawn(async move {
+                    struct QueueGuard {
+                        mix: PlaybackMix,
+                        queue: String,
+                    }
+                    impl Drop for QueueGuard {
+                        fn drop(&mut self) {
+                            self.mix.remove(&self.queue);
+                        }
+                    }
+                    let guard = QueueGuard { mix, queue };
                     let mut resampler = None;
                     while let Some(frame) = frames.next().await {
                         let resampler =
                             resampler.get_or_insert_with(|| audio::resampler_for(&frame));
-                        mix.push(&queue, &frame, resampler);
+                        guard.mix.push(&guard.queue, &frame, resampler);
                     }
-                    mix.remove(&queue);
                 });
                 self.remote.insert(key, task);
             }
