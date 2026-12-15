@@ -273,13 +273,7 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<
     if std::env::var_os("DIDDY_NO_UPDATE_CHECK").is_some_and(|value| value == "1") {
         return;
     }
-    let client = match http_client() {
-        Ok(client) => client,
-        Err(error) => {
-            tracing::debug!(%error, "could not initialize the update checker");
-            return;
-        }
-    };
+    let mut client: Option<Client> = None;
     let strategy = InstallStrategy::detect(
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -298,9 +292,19 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<
         if !config.enabled.load(Ordering::Relaxed) {
             continue;
         }
+        let client = match client.as_ref() {
+            Some(existing) => existing,
+            None => match http_client() {
+                Ok(built) => client.insert(built),
+                Err(error) => {
+                    tracing::debug!(%error, "could not initialize the update checker");
+                    return;
+                }
+            },
+        };
         let repository = config.repository();
         let nightly = config.nightly.load(Ordering::Relaxed);
-        match releases(&client, &repository).await {
+        match releases(client, &repository).await {
             Ok(releases) => {
                 if config.repository() != repository
                     || config.nightly.load(Ordering::Relaxed) != nightly

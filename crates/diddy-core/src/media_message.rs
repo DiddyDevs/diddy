@@ -4,7 +4,7 @@
 //! pure functions (caption rules, MIME → kind, preview choice) so it can be
 //! tested without a homeserver. Fetching and uploading live at the bottom.
 
-use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -161,15 +161,27 @@ pub fn spoiler_extra_content(
     })
 }
 
+/// Maximum spoiler upload transaction ids kept for local-echo matching.
+const MAX_SPOILER_ECHOES: usize = 128;
+
 /// Transaction ids of our own uploads marked as spoilers: their local echo
 /// has no event JSON to read the mark from.
-static SPOILER_ECHOES: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+static SPOILER_ECHOES: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(Default::default);
+
+fn record_spoiler_echo(transaction_id: String) {
+    if let Ok(mut echoes) = SPOILER_ECHOES.lock() {
+        if echoes.len() >= MAX_SPOILER_ECHOES {
+            echoes.pop_front();
+        }
+        echoes.push_back(transaction_id);
+    }
+}
 
 /// Whether this local echo is one of our spoiler uploads.
 pub(crate) fn is_spoiler_echo(transaction_id: &str) -> bool {
     SPOILER_ECHOES
         .lock()
-        .is_ok_and(|echoes| echoes.contains(transaction_id))
+        .is_ok_and(|echoes| echoes.iter().any(|id| id == transaction_id))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -866,11 +878,8 @@ impl Core {
             let extra_content =
                 spoiler_extra_content(kind_for_mime(prepared.mime.as_ref()), request.spoiler);
             let txn_id = TransactionId::new();
-            if request.spoiler
-                && extra_content.is_some()
-                && let Ok(mut echoes) = SPOILER_ECHOES.lock()
-            {
-                echoes.insert(txn_id.to_string());
+            if request.spoiler && extra_content.is_some() {
+                record_spoiler_echo(txn_id.to_string());
             }
             let config = AttachmentConfig {
                 txn_id: Some(txn_id),

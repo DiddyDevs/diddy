@@ -9,16 +9,19 @@ use matrix_sdk::{
     },
 };
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, OnceLock},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 // The SDK already caches downloads on disk. Keep small, frequently reused
 // files in RAM and let a large attachment go with its last reader.
 const CACHE_LIMIT: usize = 4 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 512;
 static CACHE: OnceLock<Mutex<Lru>> = OnceLock::new();
+type InflightResult = Option<std::result::Result<Arc<Vec<u8>>, String>>;
+static INFLIGHT: OnceLock<Mutex<HashMap<String, watch::Receiver<InflightResult>>>> =
+    OnceLock::new();
 #[derive(Default)]
 struct Lru {
     entries: VecDeque<(String, Arc<Vec<u8>>)>,
@@ -153,7 +156,7 @@ impl Core {
 
     /// Looks `key` up in the cache and downloads `source` on a miss. The cache
     /// lock is not held during the download, so a big file does not stall
-    /// avatars; two requests for the same file may both download it.
+    /// avatars; concurrent requests for the same key share one download.
     pub(crate) async fn fetch_cached_source(
         &self,
         key: String,
@@ -164,16 +167,77 @@ impl Core {
         if let Some(bytes) = cache.lock().await.get(&key) {
             return Ok(bytes);
         }
+
+        let inflight = INFLIGHT.get_or_init(|| Mutex::new(HashMap::new()));
+        let (waiter, sender) = {
+            let mut map = inflight.lock().await;
+            if let Some(bytes) = cache.lock().await.get(&key) {
+                return Ok(bytes);
+            }
+            if let Some(rx) = map.get(&key) {
+                (Some(rx.clone()), None)
+            } else {
+                let (tx, rx) = watch::channel(None);
+                map.insert(key.clone(), rx);
+                (None, Some(tx))
+            }
+        };
+
+        if let Some(mut rx) = waiter {
+            let _ = rx.wait_for(Option::is_some).await;
+            if let Some(result) = rx.borrow().clone() {
+                return result.map_err(|msg| anyhow::anyhow!(msg));
+            }
+            // The leader was cancelled before sending; fall through and fetch.
+            if let Some(bytes) = cache.lock().await.get(&key) {
+                return Ok(bytes);
+            }
+        }
+
+        struct Cleanup<'a> {
+            inflight: &'a Mutex<HashMap<String, watch::Receiver<InflightResult>>>,
+            key: Option<String>,
+        }
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                if let Some(key) = self.key.take() {
+                    let inflight = self.inflight;
+                    if let Ok(mut map) = inflight.try_lock() {
+                        map.remove(&key);
+                    }
+                }
+            }
+        }
+        let mut cleanup = Cleanup {
+            inflight,
+            key: sender.as_ref().map(|_| key.clone()),
+        };
+
         let request = MediaRequestParameters { source, format };
-        let bytes = self
-            .client()
-            .await?
-            .media()
-            .get_media_content(&request, true)
-            .await?;
-        let bytes = Arc::new(bytes);
-        cache.lock().await.insert(key, bytes.clone());
-        Ok(bytes)
+        let fetched = match self.client().await {
+            Ok(client) => client
+                .media()
+                .get_media_content(&request, true)
+                .await
+                .map(Arc::new)
+                .map_err(anyhow::Error::from),
+            Err(err) => Err(err),
+        };
+
+        if let Ok(bytes) = &fetched {
+            cache.lock().await.insert(key.clone(), bytes.clone());
+        }
+        if cleanup.key.take().is_some() {
+            inflight.lock().await.remove(&key);
+        }
+        if let Some(tx) = sender {
+            let shared = match &fetched {
+                Ok(bytes) => Ok(bytes.clone()),
+                Err(err) => Err(err.to_string()),
+            };
+            let _ = tx.send(Some(shared));
+        }
+        fetched
     }
 }
 

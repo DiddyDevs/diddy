@@ -453,29 +453,56 @@ impl NameCache {
         }
     }
 
+    /// Collects user IDs referenced by `items` that are not yet in `self.names`.
+    fn collect_missing_users<'a>(
+        &self,
+        items: impl IntoIterator<Item = &'a Arc<SdkItem>>,
+        wanted: &mut Vec<OwnedUserId>,
+    ) {
+        for event in items.into_iter().filter_map(|item| item.as_event()) {
+            if !matches!(event.sender_profile(), TimelineDetails::Ready(_))
+                && !self.names.contains_key(event.sender())
+            {
+                wanted.push(event.sender().to_owned());
+            }
+            for user_id in event.read_receipts().keys() {
+                if !self.names.contains_key(user_id) {
+                    wanted.push(user_id.clone());
+                }
+            }
+            for user_id in message_actions::related_users(event) {
+                if !self.names.contains_key(&user_id) {
+                    wanted.push(user_id);
+                }
+            }
+        }
+    }
+
     /// Looks up the names that items need but the SDK did not provide: receipt
     /// users and senders whose profile is not loaded yet.
     async fn warm_up<'a>(&mut self, items: impl IntoIterator<Item = &'a Arc<SdkItem>>) {
         let items: Vec<&Arc<SdkItem>> = items.into_iter().collect();
         let mut wanted = Vec::new();
-        for event in items.iter().filter_map(|item| item.as_event()) {
-            if !matches!(event.sender_profile(), TimelineDetails::Ready(_)) {
-                wanted.push(event.sender().to_owned());
-            }
-            wanted.extend(event.read_receipts().keys().cloned());
-            wanted.extend(message_actions::related_users(event));
+        self.collect_missing_users(items.iter().copied(), &mut wanted);
+        if !wanted.is_empty() {
+            self.prefetch(&wanted).await;
         }
-        self.prefetch(&wanted).await;
         for item in items {
             if let Some(event) = item.as_event() {
-                if !matches!(event.sender_profile(), TimelineDetails::Ready(_)) {
-                    self.resolve(event.sender()).await;
+                if !matches!(event.sender_profile(), TimelineDetails::Ready(_))
+                    && !self.names.contains_key(event.sender())
+                {
+                    let _ = self.resolve(event.sender()).await;
                 }
                 for user_id in event.read_receipts().keys() {
-                    self.resolve(user_id).await;
+                    if !self.names.contains_key(user_id) {
+                        let _ = self.resolve(user_id).await;
+                    }
                 }
                 for user_id in message_actions::related_users(event) {
-                    self.resolve(&user_id).await;
+                    if !self.names.contains_key(&user_id) {
+                        let _ = self.resolve(&user_id).await;
+                    }
                 }
                 if let (Some(event_id), Some(poll)) = (event.event_id(), poll_state(event)) {
                     self.check_poll(event_id, event.sender(), poll).await;
@@ -514,7 +541,7 @@ impl NameCache {
             self.polls.remove(poll_id);
             return;
         };
-        if matches!(self.polls.get(poll_id), Some((end, None)) if *end == sdk_end) {
+        if matches!(self.polls.get(poll_id), Some((end, _)) if *end == sdk_end) {
             return;
         }
         let Some((ends, votes)) = self.poll_relations(poll_id).await else {
@@ -633,6 +660,31 @@ impl NameCache {
         &mut self,
         diffs: Vec<VectorDiff<Arc<SdkItem>>>,
     ) -> Vec<TimelineDiff> {
+        // Batch-prefetch all missing member profiles across the entire diff
+        // batch in a single store read instead of once per diff entry.
+        let mut wanted = Vec::new();
+        for diff in &diffs {
+            match diff {
+                VectorDiff::Append { values } | VectorDiff::Reset { values } => {
+                    self.collect_missing_users(values.iter(), &mut wanted);
+                }
+                VectorDiff::PushFront { value }
+                | VectorDiff::PushBack { value }
+                | VectorDiff::Insert { value, .. }
+                | VectorDiff::Set { value, .. } => {
+                    self.collect_missing_users([value], &mut wanted);
+                }
+                VectorDiff::Clear
+                | VectorDiff::PopFront
+                | VectorDiff::PopBack
+                | VectorDiff::Remove { .. }
+                | VectorDiff::Truncate { .. } => {}
+            }
+        }
+        if !wanted.is_empty() {
+            self.prefetch(&wanted).await;
+        }
+
         let mut out = Vec::with_capacity(diffs.len());
         for diff in diffs {
             let mapped = match diff {

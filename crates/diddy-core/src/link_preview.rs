@@ -413,19 +413,29 @@ pub fn head_ended(bytes: &[u8]) -> bool {
     bytes.windows(7).any(|w| w.eq_ignore_ascii_case(b"</head>"))
 }
 
+/// Finds the earliest ASCII case-insensitive match of any needle in `haystack`.
+fn find_ascii_icase_min(haystack: &[u8], needles: &[&[u8]]) -> Option<usize> {
+    needles
+        .iter()
+        .filter_map(|needle| {
+            haystack
+                .windows(needle.len())
+                .position(|w| w.eq_ignore_ascii_case(needle))
+        })
+        .min()
+}
+
 /// Reads a page's OpenGraph data, with the usual fallbacks (Twitter cards,
 /// `<title>`, `<meta name="description">`). `None` if the page has nothing
 /// worth a card.
 pub fn parse_open_graph(html: &str, page_url: &str) -> Option<LinkPreview> {
     let html = &html[..floor_boundary(html, MAX_PAGE_BYTES)];
-    let lower = html.to_ascii_lowercase();
-    let head_end = ["</head", "<body"]
-        .iter()
-        .filter_map(|marker| lower.find(marker))
-        .min()
+    // Locate the end of `<head>` without allocating a lowercased copy of the
+    // entire 2 MiB document.
+    let head_end = find_ascii_icase_min(html.as_bytes(), &[b"</head", b"<body"])
         .unwrap_or(html.len());
     let head = &html[..head_end];
-    let head_lower = &lower[..head_end];
+    let head_lower = head.to_ascii_lowercase();
 
     let mut meta: HashMap<String, String> = HashMap::new();
     let mut from = 0;
@@ -692,11 +702,53 @@ pub fn parse_x_post(json: &str, requested_id: &str) -> Option<XPost> {
 // ---------------------------------------------------------------------------
 // Network
 
-type Kept = HashMap<String, Option<Arc<LinkCard>>>;
+/// Bounded LRU cache for link preview cards so hitting `MAX_KEPT` evicts only
+/// the oldest entry instead of wiping the whole cache.
+#[derive(Default)]
+struct Kept {
+    entries: HashMap<String, Option<Arc<LinkCard>>>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl Kept {
+    fn get(&mut self, key: &str) -> Option<Option<Arc<LinkCard>>> {
+        let value = self.entries.get(key)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key.to_owned());
+        Some(value)
+    }
+
+    fn insert(&mut self, key: String, value: Option<Arc<LinkCard>>) {
+        if let Some(pos) = self.order.iter().position(|k| k == &key) {
+            self.order.remove(pos);
+        } else {
+            while self.entries.len() >= MAX_KEPT {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.entries.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+}
 
 fn kept() -> &'static Mutex<Kept> {
     static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
     KEPT.get_or_init(Mutex::default)
+}
+
+/// Cap concurrent external web preview fetches so scrolling a link-heavy room
+/// does not open dozens of simultaneous TLS connections and HTML buffers.
+const MAX_CONCURRENT_LINK_FETCHES: usize = 6;
+
+fn fetch_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_LINK_FETCHES))
 }
 
 fn cache_key(url: &str, encrypted: bool) -> String {
@@ -896,14 +948,21 @@ impl Core {
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&key)
             {
-                return Ok(known.clone());
+                return Ok(known);
+            }
+            let _permit = fetch_semaphore().acquire().await?;
+            // Re-check after waiting on the semaphore in case another request
+            // already populated this URL.
+            if let Some(known) = kept()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&key)
+            {
+                return Ok(known);
             }
             let card = core.build_link_card(&url, timestamp_ms, encrypted).await?;
             let card = card.map(Arc::new);
             let mut kept = kept().lock().unwrap_or_else(PoisonError::into_inner);
-            if kept.len() >= MAX_KEPT {
-                kept.clear();
-            }
             kept.insert(key, card.clone());
             Ok(card)
         })

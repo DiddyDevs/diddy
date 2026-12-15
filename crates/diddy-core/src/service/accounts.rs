@@ -150,7 +150,8 @@ impl Core {
                 let (new_core, events) = match running {
                     Some(running) => (running, None),
                     None => {
-                        let (new_core, events) = Core::new(paths)?;
+                        let (new_core, events) =
+                            Core::with_shared_runtime(paths, core.inner.runtime.clone(), true);
                         (new_core, Some(events))
                     }
                 };
@@ -198,6 +199,7 @@ impl Core {
     /// checks for updates; switching to it hands it over as it is.
     pub fn open_in_background(&self, id: String) -> CoreFuture<BackgroundAccount> {
         let paths = self.inner.paths.clone();
+        let runtime = self.inner.runtime.clone();
         self.run(async move {
             if id == paths.account_id() || !accounts::is_valid_id(&id) {
                 bail!("Invalid connection id.");
@@ -209,7 +211,7 @@ impl Core {
             })
             .await?
             .context("This connection does not exist (any more).")?;
-            let (core, events) = Core::with_workers(paths, Some(accounts::BACKGROUND_WORKERS))?;
+            let (core, events) = Core::with_shared_runtime(paths, runtime, false);
             core.set_update_checks(false);
             Ok(BackgroundAccount { core, events })
         })
@@ -231,12 +233,19 @@ impl Core {
     }
 
     /// Hands this core to the background: the call is left (it belongs to
-    /// the screen), no room is focused and updates are checked by the core
-    /// on screen only. Sync, notifications and incoming calls go on.
+    /// the screen), no room is focused, UI-only caches are dropped, and
+    /// updates are checked by the core on screen only. Sync, notifications and
+    /// incoming calls go on.
     async fn enter_background(&self) {
         self.leave_call_inner().await;
         self.set_focused_room(None);
         self.set_update_checks(false);
+        self.inner.timelines.clear();
+        self.inner.threads.close();
+        self.inner.thread_watch.clear();
+        self.inner.members.close();
+        self.inner.space_listings.clear();
+        self.inner.profiles.clear();
     }
 
     /// Deletes the account `id`: its list entry, its stored login (session
