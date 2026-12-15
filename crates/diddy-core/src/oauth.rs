@@ -283,12 +283,7 @@ impl ClientIds {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&tmp, path)?;
+        crate::private_file::write(path, serde_json::to_vec_pretty(self)?)?;
         Ok(())
     }
 
@@ -345,15 +340,27 @@ fn request_target(head: &str) -> Option<&str> {
     (method == "GET" && version.starts_with("HTTP/") && parts.next().is_none()).then_some(target)
 }
 
+/// The request target as a URL, if it is the root of our own listener. A
+/// target is normally a bare path, but `//host/…` (scheme-relative) or an
+/// absolute URL would resolve to another host, which is never our redirect.
+fn loopback_root(target: &str) -> Option<Url> {
+    const BASE: &str = "http://loopback";
+    let url = Url::parse(BASE).ok()?.join(target).ok()?;
+    (url.scheme() == "http"
+        && url.host_str() == Some("loopback")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/")
+        .then_some(url)
+}
+
 /// Decides whether a request target is the answer to *our* authorization
 /// request. Anything else (other paths, wrong or missing `state`, no `code`)
 /// is `None` and gets ignored, so neither a stray local request nor a forged
 /// redirect from a web page can complete or abort the login.
 pub(crate) fn parse_redirect(target: &str, expected_state: &str) -> Option<Redirect> {
-    let url = Url::parse("http://loopback").ok()?.join(target).ok()?;
-    if url.path() != "/" {
-        return None;
-    }
+    let url = loopback_root(target)?;
     let query = url.query()?;
     let mut state_matches = false;
     let mut code = false;
@@ -385,10 +392,7 @@ pub(crate) fn parse_redirect(target: &str, expected_state: &str) -> Option<Redir
 /// ourselves (it keeps the query it was given). The returned `query` is what
 /// the SDK takes to sign in.
 pub(crate) fn parse_sso_redirect(target: &str, expected_state: &str) -> Option<Redirect> {
-    let url = Url::parse("http://loopback").ok()?.join(target).ok()?;
-    if url.path() != "/" {
-        return None;
-    }
+    let url = loopback_root(target)?;
     let query = url.query()?;
     let mut state_matches = false;
     let mut token = false;
@@ -728,6 +732,21 @@ mod tests {
             parse_redirect("/?code=abc&state=s3cr3t-state-and-more", STATE),
             None
         );
+    }
+
+    #[test]
+    fn targets_that_name_another_host_are_not_our_redirect() {
+        for target in [
+            "//evil.example/?code=abc&state=s3cr3t-state",
+            "http://evil.example/?code=abc&state=s3cr3t-state",
+            "https://loopback/?code=abc&state=s3cr3t-state",
+            "http://loopback:81/?code=abc&state=s3cr3t-state",
+            "//user@loopback/?code=abc&state=s3cr3t-state",
+        ] {
+            assert_eq!(parse_redirect(target, STATE), None, "{target}");
+            let sso = target.replace("code=", "loginToken=");
+            assert_eq!(parse_sso_redirect(&sso, STATE), None, "{sso}");
+        }
     }
 
     #[test]

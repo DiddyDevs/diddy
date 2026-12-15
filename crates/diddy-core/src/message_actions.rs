@@ -444,10 +444,10 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
 
 fn embedded_sender(event: &EmbeddedEvent, name_of: &dyn Fn(&UserId) -> String) -> String {
     match &event.sender_profile {
-        TimelineDetails::Ready(profile) => profile
-            .display_name
-            .clone()
-            .unwrap_or_else(|| name_of(&event.sender)),
+        TimelineDetails::Ready(profile) => {
+            crate::visible_text::clean_name(profile.display_name.as_deref())
+                .unwrap_or_else(|| name_of(&event.sender))
+        }
         _ => name_of(&event.sender),
     }
 }

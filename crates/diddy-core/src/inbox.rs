@@ -94,10 +94,7 @@ impl Core {
                 let Some(room) = client.get_room(&room_id) else {
                     continue;
                 };
-                let room_name = room
-                    .display_name()
-                    .await
-                    .map_or_else(|_| room.room_id().to_string(), |name| name.to_string());
+                let room_name = crate::room_state::room_name(&room).await;
                 let senders = member_profiles(&room, &senders).await.unwrap_or_default();
                 rooms.insert(room_id, RoomNames { room_name, senders });
             }

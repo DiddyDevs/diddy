@@ -376,12 +376,12 @@ impl Soundboard {
     fn lock(&self) -> Result<File> {
         fs::create_dir_all(&self.directory).context("create soundboard directory")?;
         // Lock a separate file because publishing metadata replaces the JSON file.
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.directory.join(".lock"))?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        // Private like the library itself (NamedTempFile files are 0600).
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(self.directory.join(".lock"))?;
         file.lock().context("lock soundboard library")?;
         Ok(file)
     }

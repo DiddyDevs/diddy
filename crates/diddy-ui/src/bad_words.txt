@@ -1,6 +1,10 @@
 # Word list of badwords-list 2.0.1 (MIT, Copyright (c) 2013 Maurice Butler),
-# as the previous client uses it, plus two words it adds. One word per line;
-# lines starting with # are comments. See packaging/licenses/bundled.md.
+# as the previous client uses it, plus two words it adds. One word per line, in
+# lower case (the text is lowercased before the search); lines starting with #
+# are comments. See packaging/licenses/bundled.md.
+# "God" of the original list is left out: the previous client lowercases the
+# text before its case-sensitive search, so it never matched there either, and
+# the word alone says nothing about spam.
 
 4r5e
 5h1t
@@ -212,7 +216,6 @@ gangbangs
 gaylord
 gaysex
 goatse
-God
 god-dam
 god-damned
 goddamn

@@ -480,8 +480,8 @@ impl Core {
             cache_name(&uri),
             crate::session::random_string(8)
         ));
-        let file =
-            File::create(&part).with_context(|| format!("could not create {}", part.display()))?;
+        let file = crate::private_file::create(&part)
+            .with_context(|| format!("could not create {}", part.display()))?;
         let shared = Shared::new(State {
             path: part.clone(),
             ..State::default()
@@ -544,7 +544,7 @@ fn copy_to(stream: &MediaStream, path: &Path) -> Result<()> {
     partial.push(".part");
     let partial = PathBuf::from(partial);
     let result = (|| {
-        let mut out = File::create(&partial)
+        let mut out = crate::private_file::create(&partial)
             .with_context(|| format!("could not create {}", partial.display()))?;
         io::copy(
             &mut io::BufReader::with_capacity(256 * 1024, stream.reader()),

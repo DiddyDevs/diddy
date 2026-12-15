@@ -692,7 +692,7 @@ impl SettingsView {
             };
             let shown = path.clone();
             let written = cx
-                .background_spawn(async move { std::fs::write(&path, text) })
+                .background_spawn(async move { diddy_core::private_file::write(&path, text) })
                 .await;
             this.update(cx, |this, cx| {
                 this.profile.notice = None;

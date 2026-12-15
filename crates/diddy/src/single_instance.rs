@@ -57,7 +57,18 @@ pub fn request(token: &str, args: &[String]) -> String {
 /// The arguments of a request, or `None` when its token is not `token`.
 pub fn parse_request(token: &str, raw: &str) -> Option<Vec<String>> {
     let mut lines = raw.lines();
-    (lines.next()? == token).then(|| lines.map(str::to_owned).collect())
+    same_token(lines.next()?, token).then(|| lines.map(str::to_owned).collect())
+}
+
+/// Compares in time that does not depend on where the tokens differ, so
+/// the answer time gives nothing of the token away.
+fn same_token(given: &str, token: &str) -> bool {
+    given.len() == token.len()
+        && given
+            .bytes()
+            .zip(token.bytes())
+            .fold(0, |diff, (a, b)| diff | (a ^ b))
+            == 0
 }
 
 pub enum Start {
@@ -83,9 +94,22 @@ pub fn claim(dir: &Path, args: &[String]) -> std::io::Result<Start> {
         port: listener.local_addr()?.port(),
         token: random_token(),
     };
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(&file, endpoint.format())?;
+    // Only the user may read the token.
+    diddy_core::private_file::write(&file, endpoint.format())?;
     Ok(Start::First(listener, endpoint.token))
+}
+
+/// Removes the instance file when Diddy ends, so its token does not outlive
+/// it. Left alone if another Diddy has written its own file since.
+pub fn release(dir: &Path, token: &str) {
+    let file = dir.join("instance");
+    let ours = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|raw| Endpoint::parse(&raw))
+        .is_some_and(|endpoint| same_token(&endpoint.token, token));
+    if ours {
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 fn hand_over(endpoint: &Endpoint, args: &[String]) -> std::io::Result<()> {
@@ -182,6 +206,40 @@ mod tests {
     fn a_request_with_another_token_is_refused() {
         assert_eq!(parse_request("t0k", &request("other", &[])), None);
         assert_eq!(parse_request("t0k", ""), None);
+    }
+
+    #[test]
+    fn tokens_compare_by_every_byte() {
+        assert!(same_token("abc123", "abc123"));
+        assert!(!same_token("abc124", "abc123"));
+        assert!(!same_token("abc12", "abc123"));
+        assert!(!same_token("", "abc123"));
+    }
+
+    #[test]
+    fn the_file_goes_with_its_own_instance_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let Start::First(_listener, token) = claim(dir.path(), &[]).unwrap() else {
+            panic!("the first start must claim the profile");
+        };
+        let file = dir.path().join("instance");
+        release(dir.path(), "someone-else");
+        assert!(file.exists());
+        release(dir.path(), &token);
+        assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_reads_the_token() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let _start = claim(dir.path(), &[]).unwrap();
+        let mode = std::fs::metadata(dir.path().join("instance"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

@@ -9,7 +9,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -647,17 +646,7 @@ fn parse(data: &[u8]) -> Result<Settings> {
 /// Writes atomically, like the session file, so a crash never leaves a
 /// half-written settings file behind.
 pub fn save(path: &Path, settings: &Settings) -> Result<()> {
-    let dir = path
-        .parent()
-        .context("settings file has no parent directory")?;
-    fs::create_dir_all(dir)?;
-    let tmp = path.with_extension("json.tmp");
-    {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(&serde_json::to_vec_pretty(settings)?)?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
+    crate::private_file::write(path, serde_json::to_vec_pretty(settings)?)?;
     Ok(())
 }
 

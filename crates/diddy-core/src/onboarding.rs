@@ -47,10 +47,7 @@ impl Onboarding {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, self.encode())
+        crate::private_file::write(path, self.encode())
     }
 
     /// "Skip", "Finish" or closing the guide.
