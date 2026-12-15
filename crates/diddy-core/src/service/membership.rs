@@ -429,7 +429,7 @@ impl Core {
                 .into_iter()
                 .map(|user| crate::UserSuggestion {
                     user_id: user.user_id.to_string(),
-                    display_name: user.display_name.filter(|name| !name.trim().is_empty()),
+                    display_name: crate::visible_text::clean_name(user.display_name.as_deref()),
                     avatar_url: user.avatar_url.map(|uri| uri.to_string()),
                 })
                 .collect())

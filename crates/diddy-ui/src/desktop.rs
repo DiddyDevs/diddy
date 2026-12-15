@@ -99,6 +99,15 @@ pub(crate) fn naming_account(title: &str, account: &str) -> String {
     format!("{title} · {account}")
 }
 
+/// The body of a Freedesktop notification, with the characters of its
+/// markup escaped so a message cannot format (or break) the notification.
+#[cfg(any(target_os = "linux", test))]
+fn escape_body_markup(body: &str) -> String {
+    body.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 pub(crate) fn show_notification(
     account_id: &str,
     room_id: String,
@@ -107,11 +116,12 @@ pub(crate) fn show_notification(
     cx: &App,
 ) {
     // Freedesktop notification daemons may interpret markup in the body.
+    // The title (summary) is plain text in the specification and is passed
+    // as it is: escaped, a sender called "Tom & Jerry" would read "Tom &amp;
+    // Jerry" on daemons that follow it, such as Plasma. Chromium, and with it
+    // the previous client, does the same.
     #[cfg(target_os = "linux")]
-    let body = body
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+    let body = escape_body_markup(&body);
 
     let notification = SystemNotification {
         // Replaces the previous notification for this room.
@@ -186,6 +196,14 @@ pub(crate) fn current_window_title(cx: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_bodies_cannot_carry_markup() {
+        assert_eq!(
+            escape_body_markup("<b>Tom & Jerry</b>"),
+            "&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;"
+        );
+    }
 
     fn room(notifications: u64, highlights: u64) -> RoomSummary {
         RoomSummary {
