@@ -53,7 +53,8 @@ fn staging_dir(target: &Path) -> anyhow::Result<tempfile::TempDir> {
 
 /// Narrows the exported file to the user and moves it onto `target`.
 fn finish_export(staged: &Path, target: &Path) -> anyhow::Result<()> {
-    let file = crate::private_file::open(staged, std::fs::OpenOptions::new().read(true))?;
+    // Flushing needs write access on Windows.
+    let file = crate::private_file::open(staged, std::fs::OpenOptions::new().write(true))?;
     file.sync_all()?;
     drop(file);
     std::fs::rename(staged, target).with_context(|| format!("Could not write {}", target.display()))
