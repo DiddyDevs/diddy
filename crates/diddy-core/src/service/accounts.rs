@@ -10,6 +10,7 @@
 //! that then restores that account's session as on start-up.
 
 use std::fs;
+use std::sync::atomic::Ordering;
 
 use anyhow::{Context, bail};
 use tracing::{info, warn};
@@ -122,6 +123,12 @@ impl Core {
             }
             let signed_in = core.inner.active.lock().await.is_some();
             let left_running = keep_running && signed_in;
+            // The account leaves the screen: it shows as offline from now on
+            // (also when its session stops, so that it does not stay online
+            // until the server times it out).
+            if let Err(err) = core.apply_on_screen(false).await {
+                warn!("setting the presence of the account left failed: {err:#}");
+            }
             let was_active = if left_running {
                 core.enter_background().await;
                 false
@@ -180,12 +187,22 @@ impl Core {
                             warn!("failed to delete {}: {err}", dir.display());
                         }
                     }
+                    // The account now on screen shows its status again; a core
+                    // that ran in the background used its idle state meanwhile.
+                    if let Err(err) = switched.core.apply_on_screen(true).await {
+                        warn!("setting the presence of the account opened failed: {err:#}");
+                    }
                     Ok(switched)
                 }
                 Err(err) => {
-                    // Stay on this account.
-                    if was_active && let Err(err) = core.restore_inner().await {
-                        warn!("restoring the session after a failed switch failed: {err:#}");
+                    // Stay on this account, which shows its status again.
+                    if was_active {
+                        core.inner.on_screen.store(true, Ordering::Relaxed);
+                        if let Err(err) = core.restore_inner().await {
+                            warn!("restoring the session after a failed switch failed: {err:#}");
+                        }
+                    } else if let Err(err) = core.apply_on_screen(true).await {
+                        warn!("setting the presence after a failed switch failed: {err:#}");
                     }
                     Err(err.context("The account could not be opened."))
                 }
@@ -213,6 +230,8 @@ impl Core {
             .context("This connection does not exist (any more).")?;
             let (core, events) = Core::with_shared_runtime(paths, runtime, false);
             core.set_update_checks(false);
+            // Signs in as offline: it is not on screen.
+            core.inner.on_screen.store(false, Ordering::Relaxed);
             Ok(BackgroundAccount { core, events })
         })
     }

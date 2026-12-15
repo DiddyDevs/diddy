@@ -191,6 +191,9 @@ struct Inner {
     presence_publish: Mutex<()>,
     presence_generation: std::sync::atomic::AtomicU64,
     idle: AtomicBool,
+    /// This core's account is the one on screen; the others show as offline
+    /// (see [`PresenceSettings::published_presence`]).
+    on_screen: AtomicBool,
     is_dnd: AtomicBool,
     timelines: timelines::Timelines,
     threads: message_actions::Threads,
@@ -321,6 +324,7 @@ impl Core {
                 presence_publish: Mutex::new(()),
                 presence_generation: std::sync::atomic::AtomicU64::new(0),
                 idle: AtomicBool::new(false),
+                on_screen: AtomicBool::new(true),
                 is_dnd: AtomicBool::new(false),
                 timelines: Default::default(),
                 threads: Default::default(),
@@ -537,6 +541,7 @@ impl Core {
                 .presence_generation
                 .fetch_add(1, Ordering::AcqRel);
             core.inner.idle.store(false, Ordering::Relaxed);
+            let published = settings.published_presence(core.is_on_screen(), false);
             core.inner
                 .is_dnd
                 .store(presence.is_dnd(), Ordering::Relaxed);
@@ -544,7 +549,7 @@ impl Core {
             core.emit(CoreEvent::OwnPresence(settings.clone()));
             let client = core.client().await?;
             let _publish = core.inner.presence_publish.lock().await;
-            apply_presence(&client, &settings, presence, true).await?;
+            apply_presence(&client, &settings, published, true).await?;
             publish_dnd_marker(&client, presence.is_dnd()).await?;
             drop(_publish);
             // Other Diddy clients read the status from the profile.
@@ -554,22 +559,59 @@ impl Core {
     }
 
     /// Update automatic idle state. Manual DND and Invisible choices are kept.
+    /// Only the account on screen goes idle (the others are offline anyway):
+    /// a core in the background only remembers the state, for when it is
+    /// brought on screen.
     pub fn set_idle(&self, idle: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             core.inner.idle.store(idle, Ordering::Relaxed);
-            core.inner
-                .presence_generation
-                .fetch_add(1, Ordering::AcqRel);
-            let settings = core.inner.presence.lock().await.clone();
-            let effective = settings.effective_presence(idle);
-            core.inner
-                .is_dnd
-                .store(effective.is_dnd(), Ordering::Relaxed);
-            let client = core.client().await?;
-            let _publish = core.inner.presence_publish.lock().await;
-            apply_presence(&client, &settings, effective, true).await
+            if !core.is_on_screen() {
+                return Ok(());
+            }
+            core.publish_presence().await
         })
+    }
+
+    /// Whether this core's account is the one on screen.
+    pub fn is_on_screen(&self) -> bool {
+        self.inner.on_screen.load(Ordering::Relaxed)
+    }
+
+    /// Marks this core's account as the one on screen or as one in the
+    /// background, and tells the server: the account on screen shows its
+    /// status again (online, or the manual Do Not Disturb or Invisible), an
+    /// account in the background goes offline. Nothing is sent while signed
+    /// out; signing in publishes the right state by itself.
+    pub fn set_on_screen(&self, on_screen: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.apply_on_screen(on_screen).await })
+    }
+
+    async fn apply_on_screen(&self, on_screen: bool) -> Result<()> {
+        let changed = self.inner.on_screen.swap(on_screen, Ordering::Relaxed) != on_screen;
+        if !changed || self.inner.active.lock().await.is_none() {
+            return Ok(());
+        }
+        self.publish_presence().await
+    }
+
+    /// Tells the server the presence this account shows now, from its chosen
+    /// preset, automatic idle and whether it is on screen.
+    async fn publish_presence(&self) -> Result<()> {
+        // Supersedes a sign-in publication that has not run yet.
+        self.inner
+            .presence_generation
+            .fetch_add(1, Ordering::AcqRel);
+        let settings = self.inner.presence.lock().await.clone();
+        let published = settings
+            .published_presence(self.is_on_screen(), self.inner.idle.load(Ordering::Relaxed));
+        self.inner
+            .is_dnd
+            .store(settings.presence.is_dnd(), Ordering::Relaxed);
+        let client = self.client().await?;
+        let _publish = self.inner.presence_publish.lock().await;
+        apply_presence(&client, &settings, published, true).await
     }
 
     /// Whether this client should suppress desktop notifications for the user.
@@ -830,8 +872,10 @@ impl Core {
             .store(settings.presence.is_dnd(), Ordering::Relaxed);
         // Set the SDK's local presence state synchronously (no HTTP request)
         // before starting sliding sync so saved Invisible/Offline does not
-        // briefly advertise Online.
-        if let Err(err) = apply_presence(&client, &settings, settings.presence, false).await {
+        // briefly advertise Online. An account in the background starts as
+        // offline.
+        let published = settings.published_presence(self.is_on_screen(), false);
+        if let Err(err) = apply_presence(&client, &settings, published, false).await {
             warn!("setting local presence failed: {err:#}");
         }
         self.emit(CoreEvent::OwnPresence(settings.clone()));
@@ -919,13 +963,9 @@ impl Core {
                 }
                 // Presence is optional on many servers; never block sign-in or
                 // initial sync on these two HTTP PUT round-trips.
-                if let Err(err) = apply_presence(
-                    &presence_client,
-                    &presence_settings,
-                    presence_settings.presence,
-                    true,
-                )
-                .await
+                let published = presence_settings.published_presence(core.is_on_screen(), false);
+                if let Err(err) =
+                    apply_presence(&presence_client, &presence_settings, published, true).await
                 {
                     warn!("setting the presence failed: {err:#}");
                 }
