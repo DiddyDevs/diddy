@@ -335,6 +335,25 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_room_previews_are_on_unless_turned_off_explicitly() {
+        // A fresh install and an account that never set it have it on.
+        assert!(Settings::default().url_preview_encrypted);
+        let unrelated = values(json!({ "hour24_clock": true }));
+        assert!(apply_values(&Settings::default(), &unrelated).url_preview_encrypted);
+        // An explicit off from another device is taken over (and stays off).
+        let off = values(json!({ "url_preview_encrypted": false }));
+        let taken = apply_values(&Settings::default(), &off);
+        assert!(!taken.url_preview_encrypted);
+        assert!(taken.url_preview, "the general switch is separate");
+        assert!(!apply_values(&taken, &unrelated).url_preview_encrypted);
+        // An explicit on turns it back on.
+        let on = values(json!({ "url_preview_encrypted": true }));
+        assert!(apply_values(&taken, &on).url_preview_encrypted);
+        // What a device with it off shares is that off.
+        assert_eq!(synced_values(&taken)["url_preview_encrypted"], json!(false));
+    }
+
+    #[test]
     fn every_synced_key_is_a_setting() {
         let all = serde_json::to_value(Settings::default()).unwrap();
         for key in SYNCED_KEYS {
