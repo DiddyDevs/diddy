@@ -214,6 +214,10 @@ pub struct TextInput {
     goal_x: Option<Pixels>,
     /// From the last paint of a multi-line field.
     last_multi: Option<Rc<TextLayout>>,
+    /// Cached shaped multiline layout reused across `request_layout`,
+    /// `prepaint`, and cursor-blink redraws while text, runs, width, and
+    /// typography stay unchanged.
+    multi_layout_cache: RefCell<Option<MultiLayoutCache>>,
     /// Stretches drawn as chips and edited as one unit, set by the owner.
     pills: Vec<Range<usize>>,
     undo: UndoStack<Snapshot>,
@@ -240,6 +244,15 @@ struct Snapshot {
 }
 
 const UNDO_STEPS: usize = 100;
+
+struct MultiLayoutCache {
+    text: SharedString,
+    runs: Vec<TextRun>,
+    width: Pixels,
+    font_size: Pixels,
+    line_height: Pixels,
+    layout: Rc<TextLayout>,
+}
 
 struct SpellingCache {
     content: SharedString,
@@ -318,6 +331,7 @@ impl TextInput {
             intercept: false,
             goal_x: None,
             last_multi: None,
+            multi_layout_cache: RefCell::new(None),
             pills: Vec::new(),
             undo: UndoStack::new(UNDO_STEPS),
             typed_whitespace: false,
@@ -376,6 +390,46 @@ impl TextInput {
 
     fn is_multiline(&self) -> bool {
         self.multiline && !self.masked
+    }
+
+    /// Returns a cached multiline [`TextLayout`] when text, runs, width, and
+    /// typography match, avoiding redundant shaping across `request_layout`,
+    /// `prepaint`, and cursor-blink redraws.
+    fn shaped_multiline(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        width: Pixels,
+        line_height: Pixels,
+        window: &mut Window,
+    ) -> Rc<TextLayout> {
+        if let Some(cached) = self.multi_layout_cache.borrow().as_ref()
+            && cached.width == width
+            && cached.font_size == font_size
+            && cached.line_height == line_height
+            && cached.text == text
+            && cached.runs == runs
+        {
+            return cached.layout.clone();
+        }
+        let layout = Rc::new(TextLayout::shape(
+            text.clone(),
+            font_size,
+            runs,
+            width,
+            line_height,
+            window,
+        ));
+        *self.multi_layout_cache.borrow_mut() = Some(MultiLayoutCache {
+            text,
+            runs: runs.to_vec(),
+            width,
+            font_size,
+            line_height,
+            layout: layout.clone(),
+        });
+        layout
     }
 
     /// Whether the text is shown as bullets.
@@ -1717,7 +1771,8 @@ impl Element for TextElement {
                 let input = entity.read(cx);
                 let placeholder = cx.theme().placeholder();
                 let (text, runs) = input.text_runs(&text_style, placeholder, cx);
-                let layout = TextLayout::shape(text, font_size, &runs, width, line_height, window);
+                let layout =
+                    input.shaped_multiline(text, font_size, &runs, width, line_height, window);
                 size(width, layout.height().min(max_height).max(line_height))
             });
         (layout_id, ())
@@ -1741,14 +1796,14 @@ impl Element for TextElement {
 
         if input.is_multiline() {
             let line_height = window.line_height();
-            let layout = Rc::new(TextLayout::shape(
+            let layout = input.shaped_multiline(
                 text,
                 font_size,
                 &runs,
                 bounds.size.width,
                 line_height,
                 window,
-            ));
+            );
             let empty = input.content.is_empty();
             let cursor_at = if empty { 0 } else { input.cursor_offset() };
             let cursor_point = layout.point_for_offset(cursor_at);

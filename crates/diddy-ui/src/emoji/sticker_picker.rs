@@ -6,7 +6,8 @@ use crate::theme::img;
 use diddy_core::{StickerPack, StickerRef};
 use gpui::prelude::*;
 use gpui::{
-    Context, EventEmitter, ImageSource, MouseButton, Render, ScrollHandle, Window, div, px,
+    Context, EventEmitter, ImageSource, MouseButton, Render, UniformListScrollHandle, Window, div,
+    px, uniform_list,
 };
 
 use crate::components::{Tooltip, h_flex, icon, v_flex};
@@ -26,7 +27,7 @@ pub enum StickerPickerEvent {
 pub struct StickerPicker {
     packs: Vec<StickerPack>,
     selected: usize,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     /// The packs are still being fetched.
     loading: bool,
     /// Draws its own border and background; off inside the emoji board.
@@ -49,7 +50,7 @@ impl StickerPicker {
         Self {
             packs: sticker_board_packs(packs),
             selected: 0,
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             loading: false,
             framed: true,
         }
@@ -160,7 +161,7 @@ impl Render for StickerPicker {
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         owner.update(cx, |this, cx| {
                             this.selected = index;
-                            this.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                            this.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
                             cx.notify();
                         });
                     })
@@ -168,38 +169,51 @@ impl Render for StickerPicker {
             .collect::<Vec<_>>();
 
         let pack = &self.packs[selected];
-        let rows = pack
-            .stickers
-            .chunks(COLUMNS)
-            .enumerate()
-            .map(|(row, chunk)| {
-                h_flex().children(chunk.iter().enumerate().map(|(column, sticker)| {
-                    let owner = owner.clone();
-                    let picked = sticker.clone();
-                    let label = sticker.body.clone();
-                    let picture =
-                        crate::images::thumbnail(&sticker.mxc_uri, PICTURE as u32, view, cx);
-                    div()
-                        .id(("sticker", row * COLUMNS + column))
-                        .size(px(CELL))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|el| el.bg(theme.list_hover))
-                        .tooltip(move |_, cx| Tooltip::text(label.clone(), cx))
-                        .children(
-                            picture.map(|image| img(ImageSource::from(image)).size(px(PICTURE))),
-                        )
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            let picked = picked.clone();
-                            owner.update(cx, |_, cx| cx.emit(StickerPickerEvent::Picked(picked)));
-                        })
-                }))
+        let stickers = pack.stickers.clone();
+        let row_count = stickers.len().div_ceil(COLUMNS);
+        let owner_for_rows = owner.clone();
+        let list_hover = theme.list_hover;
+        let row_list = uniform_list("sticker-grid", row_count, move |rows, _window, cx| {
+            rows.map(|row| {
+                let start = row * COLUMNS;
+                let end = (start + COLUMNS).min(stickers.len());
+                h_flex()
+                    .h(px(CELL))
+                    .children((start..end).map(|index| {
+                        let sticker = &stickers[index];
+                        let owner = owner_for_rows.clone();
+                        let picked = sticker.clone();
+                        let label = sticker.body.clone();
+                        let picture =
+                            crate::images::thumbnail(&sticker.mxc_uri, PICTURE as u32, view, cx);
+                        div()
+                            .id(("sticker", index))
+                            .size(px(CELL))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |el| el.bg(list_hover))
+                            .tooltip(move |_, cx| Tooltip::text(label.clone(), cx))
+                            .children(
+                                picture
+                                    .map(|image| img(ImageSource::from(image)).size(px(PICTURE))),
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let picked = picked.clone();
+                                owner.update(cx, |_, cx| {
+                                    cx.emit(StickerPickerEvent::Picked(picked))
+                                });
+                            })
+                    }))
+                    .into_any_element()
             })
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+        })
+        .h(px(CELL * 2.5))
+        .track_scroll(&self.scroll);
 
         frame
             .child(
@@ -215,14 +229,7 @@ impl Render for StickerPicker {
                     .text_color(theme.muted_foreground)
                     .child(pack.name.clone()),
             )
-            .child(
-                v_flex()
-                    .id("sticker-grid")
-                    .h(px(CELL * 2.5))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(rows),
-            )
+            .child(row_list)
             .into_any_element()
     }
 }

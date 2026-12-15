@@ -4,18 +4,20 @@
 //! pass never asks twice, and refreshes the windows when something arrives.
 //! A link that gave nothing (or an error) stays empty for the session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use diddy_core::link_preview::image_dimensions;
 use diddy_core::{LinkCard, PreviewImage};
-use gpui::{App, Global, Image};
+use gpui::{App, AppContext as _, Global, RenderImage};
 
-use crate::images::sniff_format;
+use crate::preview_shrink;
 use crate::state::AppState;
 
-/// Cards and pictures kept at once.
-const MAX_KEPT: usize = 300;
+/// Cards kept in memory at once.
+const MAX_CARDS: usize = 300;
+/// Decoded link-card pictures kept at once (entries and BGRA bytes).
+const MAX_PICTURE_ENTRIES: usize = 64;
+const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;
 
 enum Card {
     Loading,
@@ -23,23 +25,67 @@ enum Card {
     Ready(Option<Arc<LinkCard>>),
 }
 
-/// A decoded card picture and its size in pixels.
+/// A decoded, downscaled card picture and its pixel dimensions.
 #[derive(Clone)]
 pub struct Picture {
-    pub image: Arc<Image>,
+    pub image: Arc<RenderImage>,
     pub size: (u32, u32),
 }
 
 enum Slot {
     Loading,
-    Ready(Picture),
+    Ready { picture: Picture, bytes: usize },
     Failed,
 }
 
 #[derive(Default)]
 struct LinkUi {
     cards: HashMap<(String, bool), Card>,
+    card_order: VecDeque<(String, bool)>,
     pictures: HashMap<PreviewImage, Slot>,
+    picture_order: VecDeque<PreviewImage>,
+    picture_bytes: usize,
+}
+
+impl LinkUi {
+    fn touch_picture(&mut self, key: &PreviewImage) {
+        if let Some(pos) = self.picture_order.iter().position(|k| k == key) {
+            self.picture_order.remove(pos);
+        }
+        self.picture_order.push_back(key.clone());
+    }
+
+    fn evict_pictures(&mut self, incoming_bytes: usize) -> Vec<Arc<RenderImage>> {
+        let mut evicted = Vec::new();
+        while self.pictures.len() >= MAX_PICTURE_ENTRIES
+            || self.picture_bytes.saturating_add(incoming_bytes) > MAX_PICTURE_BYTES
+        {
+            let Some(victim) = self.picture_order.pop_front() else {
+                break;
+            };
+            match self.pictures.get(&victim) {
+                Some(Slot::Loading) => {
+                    // Keep in-flight entries; stop if nothing else can leave.
+                    self.picture_order.push_back(victim);
+                    if !self
+                        .pictures
+                        .values()
+                        .any(|slot| !matches!(slot, Slot::Loading))
+                    {
+                        break;
+                    }
+                }
+                Some(_) => {
+                    if let Some(Slot::Ready { picture, bytes }) = self.pictures.remove(&victim) {
+                        self.picture_bytes = self.picture_bytes.saturating_sub(bytes);
+                        evicted.push(picture.image);
+                    }
+                }
+                None => {}
+            }
+        }
+        evicted
+    }
 }
 
 impl Global for LinkUi {}
@@ -61,10 +107,16 @@ pub fn card(url: &str, timestamp_ms: u64, encrypted: bool, cx: &mut App) -> Card
         Some(Card::Loading) => return CardState::Loading,
         None => {}
     }
-    if ui.cards.len() >= MAX_KEPT {
-        ui.cards.retain(|_, card| matches!(card, Card::Loading));
+    while ui.cards.len() >= MAX_CARDS {
+        let Some(oldest) = ui.card_order.pop_front() else {
+            break;
+        };
+        if matches!(ui.cards.get(&oldest), Some(Card::Ready(_))) {
+            ui.cards.remove(&oldest);
+        }
     }
     ui.cards.insert(key.clone(), Card::Loading);
+    ui.card_order.push_back(key.clone());
     let request =
         AppState::global(cx)
             .read(cx)
@@ -93,45 +145,71 @@ pub fn card(url: &str, timestamp_ms: u64, encrypted: bool, cx: &mut App) -> Card
 pub fn picture(image: &PreviewImage, cx: &mut App) -> Option<Picture> {
     let ui = cx.default_global::<LinkUi>();
     match ui.pictures.get(image) {
-        Some(Slot::Ready(picture)) => return Some(picture.clone()),
+        Some(Slot::Ready { picture, .. }) => {
+            let picture = picture.clone();
+            ui.touch_picture(image);
+            return Some(picture);
+        }
         Some(Slot::Loading | Slot::Failed) => return None,
         None => {}
     }
-    if ui.pictures.len() >= MAX_KEPT {
-        ui.pictures
-            .extract_if(|_, picture| matches!(picture, Slot::Ready(_)))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .for_each(|(_, picture)| {
-                if let Slot::Ready(picture) = picture {
-                    picture.image.remove_asset(cx);
-                }
-            });
+    let evicted = ui.evict_pictures(0);
+    ui.pictures.insert(image.clone(), Slot::Loading);
+    ui.picture_order.push_back(image.clone());
+    for old in evicted {
+        cx.drop_image(old, None);
     }
-    cx.default_global::<LinkUi>()
-        .pictures
-        .insert(image.clone(), Slot::Loading);
     let request = AppState::global(cx)
         .read(cx)
         .core()
         .fetch_link_image(image.clone());
     let key = image.clone();
     cx.spawn(async move |cx| {
-        let picture = match request.await {
-            Ok(bytes) => match (sniff_format(&bytes), image_dimensions(&bytes)) {
-                (Some(format), Some(size)) => Slot::Ready(Picture {
-                    image: Arc::new(Image::from_bytes(format, bytes.to_vec())),
-                    size,
-                }),
-                _ => Slot::Failed,
-            },
+        let slot = match request.await {
+            Ok(bytes) => {
+                let decoded = cx
+                    .background_spawn(async move { preview_shrink::decode(&bytes) })
+                    .await;
+                match decoded {
+                    Some(frame) => {
+                        let size = frame.buffer().dimensions();
+                        let decoded_bytes = (size.0 as usize)
+                            .saturating_mul(size.1 as usize)
+                            .saturating_mul(4);
+                        Slot::Ready {
+                            picture: Picture {
+                                image: Arc::new(RenderImage::new(vec![frame])),
+                                size,
+                            },
+                            bytes: decoded_bytes,
+                        }
+                    }
+                    None => Slot::Failed,
+                }
+            }
             Err(err) => {
                 tracing::debug!("loading a card picture failed: {err:#}");
                 Slot::Failed
             }
         };
         cx.update(|cx| {
-            cx.default_global::<LinkUi>().pictures.insert(key, picture);
+            let incoming = match &slot {
+                Slot::Ready { bytes, .. } => *bytes,
+                _ => 0,
+            };
+            let evicted = {
+                let ui = cx.default_global::<LinkUi>();
+                let evicted = ui.evict_pictures(incoming);
+                if let Some(Slot::Ready { bytes, .. }) = ui.pictures.insert(key.clone(), slot) {
+                    ui.picture_bytes = ui.picture_bytes.saturating_sub(bytes);
+                }
+                ui.picture_bytes = ui.picture_bytes.saturating_add(incoming);
+                ui.touch_picture(&key);
+                evicted
+            };
+            for old in evicted {
+                cx.drop_image(old, None);
+            }
             cx.refresh_windows();
         });
     })

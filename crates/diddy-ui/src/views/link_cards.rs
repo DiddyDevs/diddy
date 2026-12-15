@@ -42,7 +42,8 @@ pub(super) fn for_event<V: 'static>(
         .selected_room()
         .is_some_and(|room| room.is_encrypted);
     let enabled = {
-        let settings = crate::settings::store(cx).read(cx).settings().clone();
+        let store = crate::settings::store(cx).read(cx);
+        let settings = store.settings();
         link_preview::previews_enabled(
             encrypted,
             settings.url_preview,

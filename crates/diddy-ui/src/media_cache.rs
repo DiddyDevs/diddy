@@ -61,16 +61,25 @@ enum Decoded {
     Unknown,
 }
 
+/// Maximum moving decorations (nameplates/effects) kept in GPU/RAM at once.
+const MAX_MOVING: usize = 32;
+/// Maximum blurhash stand-ins kept in GPU atlas at once; unbounded blurhashes
+/// can permanently pin 4 MiB GPU atlas pages.
+const MAX_BLURS: usize = 128;
+
 #[derive(Default)]
 struct MediaUi {
     images: HashMap<Source, Entry<Image>>,
     images_waiting: Waiting<Source>,
     previews: HashMap<Source, Entry<RenderImage>>,
     previews_waiting: Waiting<Source>,
-    /// Few and small (nameplates), so kept for the session.
+    /// Bounded LRU of moving decorations (nameplates/effects).
     moving: HashMap<MediaSourceRef, Moving>,
+    moving_order: std::collections::VecDeque<MediaSourceRef>,
     moving_waiting: Waiting<MediaSourceRef>,
+    /// Bounded LRU of decoded blurhash placeholders.
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
+    blur_order: std::collections::VecDeque<(String, u32, u32)>,
     saves: HashMap<MediaSourceRef, SaveState>,
     plays: HashMap<MediaSourceRef, PlayState>,
     /// Spoilers clicked open this session, by message and source.
@@ -104,7 +113,7 @@ pub fn image(
     ui.images_waiting.wait(key.clone(), view);
     let evicted: Vec<_> = if ui.images.len() >= MAX_IMAGES {
         ui.images
-            .extract_if(|_, entry| matches!(entry, Entry::Ready(_)))
+            .extract_if(|_, entry| matches!(entry, Entry::Ready(_) | Entry::Failed))
             .collect()
     } else {
         Vec::new()
@@ -233,7 +242,14 @@ pub fn moving_image(
 ) -> Option<ImageSource> {
     let ui = cx.default_global::<MediaUi>();
     match ui.moving.get(source) {
-        Some(Moving::Ready(image)) => return Some(image.clone()),
+        Some(Moving::Ready(image)) => {
+            let image = image.clone();
+            if let Some(pos) = ui.moving_order.iter().position(|k| k == source) {
+                ui.moving_order.remove(pos);
+            }
+            ui.moving_order.push_back(source.clone());
+            return Some(image);
+        }
         Some(Moving::Failed) => return None,
         Some(Moving::Loading) => {
             ui.moving_waiting.wait(source.clone(), view);
@@ -241,8 +257,32 @@ pub fn moving_image(
         }
         None => {}
     }
+    let mut evicted = Vec::new();
+    while ui.moving.len() >= MAX_MOVING {
+        let Some(oldest) = ui.moving_order.pop_front() else {
+            break;
+        };
+        if matches!(ui.moving.get(&oldest), Some(Moving::Loading)) {
+            ui.moving_order.push_back(oldest);
+            if !ui
+                .moving
+                .values()
+                .any(|entry| !matches!(entry, Moving::Loading))
+            {
+                break;
+            }
+            continue;
+        }
+        if let Some(Moving::Ready(old)) = ui.moving.remove(&oldest) {
+            evicted.push(old);
+        }
+    }
     ui.moving.insert(source.clone(), Moving::Loading);
+    ui.moving_order.push_back(source.clone());
     ui.moving_waiting.wait(source.clone(), view);
+    for old in evicted {
+        release_moving(old, cx);
+    }
 
     let request = AppState::global(cx)
         .read(cx)
@@ -270,14 +310,31 @@ pub fn moving_image(
             Decoded::Unknown => Moving::Failed,
         };
         cx.update(|cx| {
-            let ui = cx.default_global::<MediaUi>();
-            let redraw = ui.moving_waiting.arrived(&source);
-            ui.moving.insert(source, entry);
+            if let Moving::Ready(ImageSource::Image(image)) = &entry {
+                image.claim_asset(cx);
+            }
+            let (redraw, replaced) = {
+                let ui = cx.default_global::<MediaUi>();
+                let redraw = ui.moving_waiting.arrived(&source);
+                let replaced = ui.moving.insert(source, entry);
+                (redraw, replaced)
+            };
+            if let Some(Moving::Ready(old)) = replaced {
+                release_moving(old, cx);
+            }
             waiting::redraw(redraw, cx);
         });
     })
     .detach();
     None
+}
+
+fn release_moving(source: ImageSource, cx: &mut App) {
+    match source {
+        ImageSource::Render(image) => cx.drop_image(image, None),
+        ImageSource::Image(image) => image.release_asset(cx),
+        _ => {}
+    }
 }
 
 fn decode_moving(bytes: &[u8]) -> Decoded {
@@ -305,8 +362,16 @@ pub fn blurhash_image(hash: &str, size: (f32, f32), cx: &mut App) -> Option<Arc<
     let width = 32;
     let height = ((width as f32 * size.1 / size.0.max(1.)).round() as u32).clamp(8, 64);
     let key = (hash.to_owned(), width, height);
-    if let Some(cached) = cx.default_global::<MediaUi>().blurs.get(&key) {
-        return cached.clone();
+    {
+        let ui = cx.default_global::<MediaUi>();
+        if let Some(cached) = ui.blurs.get(&key) {
+            let result = cached.clone();
+            if let Some(pos) = ui.blur_order.iter().position(|k| k == &key) {
+                ui.blur_order.remove(pos);
+            }
+            ui.blur_order.push_back(key);
+            return result;
+        }
     }
     let image = blurhash_rgba(hash, width, height).and_then(|mut rgba| {
         // GPUI paints BGRA.
@@ -316,9 +381,23 @@ pub fn blurhash_image(hash: &str, size: (f32, f32), cx: &mut App) -> Option<Arc<
         let buffer = RgbaImage::from_raw(width, height, rgba)?;
         Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
     });
-    cx.default_global::<MediaUi>()
-        .blurs
-        .insert(key, image.clone());
+    let mut evicted = Vec::new();
+    {
+        let ui = cx.default_global::<MediaUi>();
+        while ui.blurs.len() >= MAX_BLURS {
+            let Some(oldest) = ui.blur_order.pop_front() else {
+                break;
+            };
+            if let Some(Some(old)) = ui.blurs.remove(&oldest) {
+                evicted.push(old);
+            }
+        }
+        ui.blur_order.push_back(key.clone());
+        ui.blurs.insert(key, image.clone());
+    }
+    for old in evicted {
+        cx.drop_image(old, None);
+    }
     image
 }
 

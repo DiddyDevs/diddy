@@ -74,12 +74,43 @@ pub(super) fn render_media<V: EventEmitter<OpenViewer> + 'static>(
         .into_any_element()
 }
 
-fn render_caption<V: 'static>(caption: &Caption, cx: &mut Context<V>) -> AnyElement {
-    let theme = cx.theme().clone();
-    let rich = match &caption.formatted_html {
+/// Bounded UI cache for parsed media captions so scrolling and redraws do not
+/// re-parse HTML/plain captions on every frame.
+const MAX_CACHED_CAPTIONS: usize = 256;
+
+#[derive(Default)]
+struct CaptionCache {
+    entries: std::collections::HashMap<(Option<String>, String), std::rc::Rc<RichText>>,
+    order: std::collections::VecDeque<(Option<String>, String)>,
+}
+
+impl gpui::Global for CaptionCache {}
+
+fn cached_caption(caption: &Caption, cx: &mut gpui::App) -> std::rc::Rc<RichText> {
+    let key = (caption.formatted_html.clone(), caption.body.clone());
+    let cache = cx.default_global::<CaptionCache>();
+    if let Some(rich) = cache.entries.get(&key) {
+        return rich.clone();
+    }
+    let rich = std::rc::Rc::new(match &caption.formatted_html {
         Some(html) => RichText::from_html(html),
         None => RichText::from_plain(&caption.body),
-    };
+    });
+    while cache.entries.len() >= MAX_CACHED_CAPTIONS {
+        if let Some(oldest) = cache.order.pop_front() {
+            cache.entries.remove(&oldest);
+        } else {
+            break;
+        }
+    }
+    cache.order.push_back(key.clone());
+    cache.entries.insert(key, rich.clone());
+    rich
+}
+
+fn render_caption<V: 'static>(caption: &Caption, cx: &mut Context<V>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let rich = cached_caption(caption, cx);
     div()
         .child(rich_text_element(&rich, &theme, |_, _, _| {}))
         .into_any_element()

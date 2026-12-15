@@ -432,8 +432,8 @@ pub fn parse_open_graph(html: &str, page_url: &str) -> Option<LinkPreview> {
     let html = &html[..floor_boundary(html, MAX_PAGE_BYTES)];
     // Locate the end of `<head>` without allocating a lowercased copy of the
     // entire 2 MiB document.
-    let head_end = find_ascii_icase_min(html.as_bytes(), &[b"</head", b"<body"])
-        .unwrap_or(html.len());
+    let head_end =
+        find_ascii_icase_min(html.as_bytes(), &[b"</head", b"<body"]).unwrap_or(html.len());
     let head = &html[..head_end];
     let head_lower = head.to_ascii_lowercase();
 

@@ -11,8 +11,8 @@ use diddy_core::{AttachmentRequest, AttachmentSource, Mention, check_upload_size
 use gpui::prelude::*;
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
-    Image, ImageFormat, ImageSource, ObjectFit, PathPromptOptions, SharedString, Stateful, Window,
-    div, px, relative,
+    ImageFormat, ImageSource, ObjectFit, PathPromptOptions, RenderImage, SharedString, Stateful,
+    Window, div, px, relative,
 };
 
 use crate::components::{Button, Tooltip, h_flex, icon, v_flex};
@@ -27,8 +27,9 @@ const MAX_STAGED: usize = 10;
 const THUMB: f32 = 48.;
 
 enum Preview {
-    Path(PathBuf),
-    Image(Arc<Image>),
+    Loading,
+    Ready(Arc<RenderImage>),
+    Failed,
 }
 
 struct Staged {
@@ -117,6 +118,14 @@ impl Attachments {
             if selected != this.room {
                 this.room = selected;
                 this.clear(cx);
+            }
+        })
+        .detach();
+        cx.on_release(|this, cx| {
+            for staged in this.staged.drain(..) {
+                if let Some(Preview::Ready(image)) = staged.preview {
+                    cx.drop_image(image, None);
+                }
             }
         })
         .detach();
@@ -214,13 +223,16 @@ impl Attachments {
                     continue;
                 }
             };
-            let preview = is_previewable_image(name).then(|| Preview::Path(path.clone()));
-            self.stage(
+            let want_preview = is_previewable_image(name);
+            let id = self.stage(
                 name.to_owned(),
                 metadata.len(),
                 AttachmentSource::Path(path.clone()),
-                preview,
+                want_preview.then_some(Preview::Loading),
             );
+            if want_preview && let Some(id) = id {
+                self.load_preview_from_path(id, path.clone(), cx);
+            }
         }
         cx.emit(AttachmentsEvent::Changed);
         cx.notify();
@@ -252,15 +264,19 @@ impl Attachments {
                     _ => None,
                 });
                 for (index, image) in images.enumerate() {
-                    self.stage(
+                    let bytes = image.bytes.clone();
+                    let id = self.stage(
                         pasted_name(image.format, index),
-                        image.bytes.len() as u64,
+                        bytes.len() as u64,
                         AttachmentSource::Bytes {
                             filename: pasted_name(image.format, index),
-                            bytes: image.bytes.clone(),
+                            bytes: bytes.clone(),
                         },
-                        Some(Preview::Image(Arc::new(image.clone()))),
+                        Some(Preview::Loading),
                     );
+                    if let Some(id) = id {
+                        self.load_preview_from_bytes(id, bytes, cx);
+                    }
                 }
                 cx.emit(AttachmentsEvent::Changed);
                 cx.notify();
@@ -275,26 +291,27 @@ impl Attachments {
         size: u64,
         source: AttachmentSource,
         preview: Option<Preview>,
-    ) {
+    ) -> Option<u64> {
         if self.staged.len() >= MAX_STAGED {
             self.notice = Some(format!(
                 "At most {MAX_STAGED} files can be attached at once."
             ));
-            return;
+            return None;
         }
         if let Err(err) = check_upload_size(size, self.max_upload.flatten()) {
             self.notice = Some(format!("{name}: {err}"));
-            return;
+            return None;
         }
         if size == 0 {
             self.notice = Some(format!("{name} is empty."));
-            return;
+            return None;
         }
         // A collapsed board would hide what was just added.
         self.open = true;
         self.next_id += 1;
+        let id = self.next_id;
         self.staged.push(Staged {
-            id: self.next_id,
+            id,
             name,
             size,
             source,
@@ -302,6 +319,48 @@ impl Attachments {
             spoiler: false,
             cover: None,
         });
+        Some(id)
+    }
+
+    fn load_preview_from_path(&self, id: u64, path: PathBuf, cx: &mut Context<Self>) {
+        let decoded = cx.background_spawn(async move {
+            let bytes = std::fs::read(path).ok()?;
+            crate::preview_shrink::decode(&bytes)
+        });
+        self.finish_preview(id, decoded, cx);
+    }
+
+    fn load_preview_from_bytes(&self, id: u64, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let decoded = cx.background_spawn(async move { crate::preview_shrink::decode(&bytes) });
+        self.finish_preview(id, decoded, cx);
+    }
+
+    fn finish_preview(
+        &self,
+        id: u64,
+        decoded: gpui::Task<Option<image::Frame>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let frame = decoded.await;
+            let image = frame.map(|frame| Arc::new(RenderImage::new(vec![frame])));
+            this.update(cx, |this, cx| {
+                if let Some(staged) = this.staged.iter_mut().find(|s| s.id == id) {
+                    let next = match image {
+                        Some(image) => Preview::Ready(image),
+                        None => Preview::Failed,
+                    };
+                    if let Some(Preview::Ready(old)) = staged.preview.replace(next) {
+                        cx.drop_image(old, None);
+                    }
+                    cx.notify();
+                } else if let Some(image) = image {
+                    cx.drop_image(image, None);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The "Spoiler" chip of a picture: marks or unmarks it, and works out the
@@ -316,15 +375,11 @@ impl Attachments {
             return;
         }
         staged.cover = Some(None);
-        let preview = match &staged.preview {
-            Some(Preview::Path(path)) => Preview::Path(path.clone()),
-            Some(Preview::Image(image)) => Preview::Image(image.clone()),
-            None => return,
-        };
+        let source = staged.source.clone();
         let hash = cx.background_spawn(async move {
-            let bytes = match preview {
-                Preview::Path(path) => std::fs::read(path).ok()?,
-                Preview::Image(image) => image.bytes.clone(),
+            let bytes = match source {
+                AttachmentSource::Path(path) => std::fs::read(path).ok()?,
+                AttachmentSource::Bytes { bytes, .. } => bytes,
             };
             diddy_core::image_blurhash(&bytes)
         });
@@ -342,7 +397,12 @@ impl Attachments {
     }
 
     fn remove(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.staged.retain(|s| s.id != id);
+        if let Some(pos) = self.staged.iter().position(|s| s.id == id) {
+            let removed = self.staged.remove(pos);
+            if let Some(Preview::Ready(image)) = removed.preview {
+                cx.drop_image(image, None);
+            }
+        }
         cx.emit(AttachmentsEvent::Changed);
         cx.notify();
     }
@@ -366,6 +426,9 @@ impl Attachments {
             .into_iter()
             .enumerate()
             .map(|(index, staged)| {
+                if let Some(Preview::Ready(image)) = staged.preview {
+                    cx.drop_image(image, None);
+                }
                 (
                     staged.name,
                     AttachmentRequest {
@@ -406,7 +469,11 @@ impl Attachments {
         if self.staged.is_empty() && self.notice.is_none() {
             return;
         }
-        self.staged.clear();
+        for staged in self.staged.drain(..) {
+            if let Some(Preview::Ready(image)) = staged.preview {
+                cx.drop_image(image, None);
+            }
+        }
         self.notice = None;
         cx.emit(AttachmentsEvent::Changed);
         cx.notify();
@@ -541,9 +608,8 @@ impl Render for Attachments {
             .map(|staged| {
                 let id = staged.id;
                 let thumb = match &staged.preview {
-                    Some(Preview::Path(path)) => Some(ImageSource::from(path.clone())),
-                    Some(Preview::Image(image)) => Some(ImageSource::from(image.clone())),
-                    None => None,
+                    Some(Preview::Ready(image)) => Some(ImageSource::from(image.clone())),
+                    Some(Preview::Loading | Preview::Failed) | None => None,
                 };
                 let badge = match &staged.source {
                     AttachmentSource::Path(path) => file_stem_badge(path),
@@ -729,6 +795,7 @@ impl Render for Attachments {
 mod tests {
     use super::*;
     use gpui::ExternalPaths;
+    use gpui::Image;
 
     fn image(format: ImageFormat, bytes: &[u8]) -> ClipboardEntry {
         ClipboardEntry::Image(Image::from_bytes(format, bytes.to_vec()))

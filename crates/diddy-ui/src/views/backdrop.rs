@@ -187,12 +187,23 @@ struct Pictures {
 }
 
 impl Pictures {
-    fn new(backdrop: &Backdrop) -> Self {
-        let svg = |source: String| Arc::new(Image::from_bytes(ImageFormat::Svg, source.into()));
+    fn new(backdrop: &Backdrop, cx: &mut App) -> Self {
+        let svg = |source: String, cx: &mut App| {
+            let image = Arc::new(Image::from_bytes(ImageFormat::Svg, source.into()));
+            image.claim_asset(cx);
+            image
+        };
         Self {
             theme: backdrop.theme,
-            glows: svg(glow_svg(&backdrop.glows)),
-            shapes: (!backdrop.shapes.is_empty()).then(|| svg(shapes_svg(backdrop.shapes))),
+            glows: svg(glow_svg(&backdrop.glows), cx),
+            shapes: (!backdrop.shapes.is_empty()).then(|| svg(shapes_svg(backdrop.shapes), cx)),
+        }
+    }
+
+    fn release(self, cx: &mut App) {
+        self.glows.release_asset(cx);
+        if let Some(shapes) = self.shapes {
+            shapes.release_asset(cx);
         }
     }
 }
@@ -211,6 +222,12 @@ impl BackdropView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
+        cx.on_release(|this, cx| {
+            if let Some(pictures) = this.pictures.take() {
+                pictures.release(cx);
+            }
+        })
+        .detach();
         Self {
             pictures: None,
             video: None,
@@ -290,18 +307,25 @@ impl Render for BackdropView {
         self.volume = chosen.volume;
         let frame = self.video_frame(&chosen, window, cx);
         if chosen.is_shown() {
-            self.pictures = None;
+            if let Some(old) = self.pictures.take() {
+                old.release(cx);
+            }
             self.ticker = None;
             return user_background(chosen, frame, cx);
         }
         let theme_id = cx.theme().id;
         let Some(backdrop) = backdrop(theme_id) else {
-            self.pictures = None;
+            if let Some(old) = self.pictures.take() {
+                old.release(cx);
+            }
             self.ticker = None;
             return div().into_any_element();
         };
         if self.pictures.as_ref().map(|pictures| pictures.theme) != Some(theme_id) {
-            self.pictures = Some(Pictures::new(backdrop));
+            if let Some(old) = self.pictures.take() {
+                old.release(cx);
+            }
+            self.pictures = Some(Pictures::new(backdrop, cx));
         }
         let moving = backdrop.motion != Motion::Still;
         self.tick(moving, window, cx);

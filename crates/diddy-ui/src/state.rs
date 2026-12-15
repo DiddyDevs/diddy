@@ -56,6 +56,11 @@ pub struct EventTarget {
     pub seq: u64,
 }
 
+/// Upper bounds for session-wide presence and profile maps so large Matrix
+/// communities cannot grow UI heap memory without limit.
+const MAX_CACHED_PROFILES: usize = 512;
+const MAX_CACHED_PRESENCES: usize = 2048;
+
 pub struct AppState {
     core: Core,
     pub session: SessionState,
@@ -1303,6 +1308,10 @@ impl AppState {
         self.dismiss_toast(key, cx);
     }
 
+    pub(crate) fn is_window_focused(&self) -> bool {
+        self.window_focused
+    }
+
     pub(crate) fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
         self.update_focused_room();
@@ -1642,6 +1651,14 @@ impl AppState {
                 let unchanged =
                     known.is_some_and(|known| presence_shows_the_same(known, &presence));
                 self.presences.insert(presence.user_id.clone(), presence);
+                if self.presences.len() > MAX_CACHED_PRESENCES {
+                    let drop_count = self.presences.len() - MAX_CACHED_PRESENCES / 2;
+                    let drop_keys: Vec<String> =
+                        self.presences.keys().take(drop_count).cloned().collect();
+                    for key in drop_keys {
+                        self.presences.remove(&key);
+                    }
+                }
                 if unchanged {
                     return;
                 }
@@ -1663,7 +1680,22 @@ impl AppState {
                     unchanged &= self.own_avatar_url == profile.avatar_url;
                     self.own_avatar_url = profile.avatar_url.clone();
                 }
+                let own_id = self.own_user_id().map(str::to_owned);
                 self.profiles.insert(user_id, profile);
+                if self.profiles.len() > MAX_CACHED_PROFILES {
+                    let drop_count = self.profiles.len() - MAX_CACHED_PROFILES / 2;
+                    let drop_keys: Vec<String> = self
+                        .profiles
+                        .keys()
+                        .filter(|k| own_id.as_deref() != Some(k.as_str()))
+                        .take(drop_count)
+                        .cloned()
+                        .collect();
+                    for key in drop_keys {
+                        self.profiles.remove(&key);
+                        self.profile_requests.remove(&key);
+                    }
+                }
                 if unchanged {
                     return;
                 }

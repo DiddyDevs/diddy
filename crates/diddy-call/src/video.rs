@@ -96,7 +96,7 @@ pub fn i420_to_bgra(image: &I420<'_>, max_width: u32) -> Option<VideoFrame> {
         let y_row = &image.y[(sy * image.stride_y) as usize..];
         let u_row = &image.u[((sy / 2) * image.stride_u) as usize..];
         let v_row = &image.v[((sy / 2) * image.stride_v) as usize..];
-        for (ox, pixel) in out_row.chunks_exact_mut(4).enumerate() {
+        for (ox, pixel) in out_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let sx = ox * step as usize;
             pixel.copy_from_slice(&yuv_to_bgra(y_row[sx], u_row[sx / 2], v_row[sx / 2]));
         }

@@ -328,7 +328,12 @@ impl Core {
     /// switching it off right after the start already prevents it.
     pub fn set_update_checks(&self, enabled: bool) {
         self.inner.update_checks.set_enabled(enabled);
-        if enabled && !self.inner.update_watcher_started.swap(true, Ordering::AcqRel) {
+        if enabled
+            && !self
+                .inner
+                .update_watcher_started
+                .swap(true, Ordering::AcqRel)
+        {
             self.inner.runtime.spawn(update::watch(
                 self.inner.events.clone(),
                 self.inner.update_checks.clone(),

@@ -322,7 +322,8 @@ fn run(commands: Receiver<Command>) {
                 if let Some(old) = track.take() {
                     old.stop();
                 }
-                let (Some(output), Some(source)) = (output.get_or_open(), feed.source(start)) else {
+                let (Some(output), Some(source)) = (output.get_or_open(), feed.source(start))
+                else {
                     handle.fail();
                     continue;
                 };

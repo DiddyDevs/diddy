@@ -23,7 +23,7 @@ use crate::pdf_model::{
     MAX_PDF_BYTES, ZOOM_DEFAULT, drawn_size, jump_target, page_label, page_scale, pdf_too_big,
     step_page, zoom_in, zoom_label, zoom_out,
 };
-use crate::pdf_render::{self, PdfInfo};
+use crate::pdf_render::PdfDocument;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, img, radius};
 
@@ -33,10 +33,7 @@ pub enum PdfViewerEvent {
 
 enum Load {
     Loading,
-    Ready {
-        bytes: Arc<Vec<u8>>,
-        info: Arc<PdfInfo>,
-    },
+    Ready { doc: Arc<PdfDocument> },
     Failed(SharedString),
 }
 
@@ -90,6 +87,12 @@ impl PdfViewer {
         } else {
             Load::Loading
         };
+        cx.on_release(|this, cx| {
+            if let Some(shown) = this.shown.take() {
+                cx.drop_image(shown.image, None);
+            }
+        })
+        .detach();
         let mut this = Self {
             media,
             focus,
@@ -115,13 +118,11 @@ impl PdfViewer {
             let result = match request.await {
                 Ok(bytes) if bytes.len() as u64 > MAX_PDF_BYTES => Err(too_big_message()),
                 Ok(bytes) => {
-                    let opened = {
-                        let bytes = bytes.clone();
-                        cx.background_spawn(async move { pdf_render::open(&bytes) })
-                            .await
-                    };
+                    let opened = cx
+                        .background_spawn(async move { PdfDocument::open(bytes).map(Arc::new) })
+                        .await;
                     match opened {
-                        Ok(info) => Ok((bytes, Arc::new(info))),
+                        Ok(doc) => Ok(doc),
                         Err(error) => Err(error.message().to_owned()),
                     }
                 }
@@ -129,7 +130,7 @@ impl PdfViewer {
             };
             this.update(cx, |this, cx| {
                 this.load = match result {
-                    Ok((bytes, info)) => Load::Ready { bytes, info },
+                    Ok(doc) => Load::Ready { doc },
                     Err(message) => Load::Failed(message.into()),
                 };
                 cx.notify();
@@ -145,7 +146,7 @@ impl PdfViewer {
 
     fn page_count(&self) -> usize {
         match &self.load {
-            Load::Ready { info, .. } => info.page_sizes.len(),
+            Load::Ready { doc } => doc.info().page_sizes.len(),
             _ => 0,
         }
     }
@@ -243,24 +244,22 @@ impl PdfViewer {
 
     /// Renders the page the state asks for if the picture on screen is not it.
     fn ensure_page(&mut self, key: PageKey, cx: &mut Context<Self>) {
-        let Load::Ready { bytes, info } = &self.load else {
+        let Load::Ready { doc } = &self.load else {
             return;
         };
         if self.requested == Some(key) {
             return;
         }
-        let Some(&(width, height)) = info.page_sizes.get(key.page) else {
+        let Some(&(width, height)) = doc.info().page_sizes.get(key.page) else {
             return;
         };
         self.requested = Some(key);
         self.page_error = None;
         let scale = page_scale(width, height, key.fit_width, key.zoom, key.device_scale);
-        let bytes = bytes.clone();
+        let doc = doc.clone();
         cx.spawn(async move |this, cx| {
             let rendered = cx
-                .background_spawn(
-                    async move { pdf_render::render_page(&bytes, key.page, scale.scale) },
-                )
+                .background_spawn(async move { doc.render_page(key.page, scale.scale) })
                 .await;
             this.update(cx, |this, cx| {
                 // Another page or zoom was asked for meanwhile.
@@ -272,10 +271,13 @@ impl PdfViewer {
                         let size = drawn_size((page.width, page.height), key.device_scale);
                         match RgbaImage::from_raw(page.width, page.height, page.bgra) {
                             Some(buffer) => {
-                                this.shown = Some(Shown {
+                                let next = Shown {
                                     image: Arc::new(RenderImage::new(vec![Frame::new(buffer)])),
                                     size,
-                                });
+                                };
+                                if let Some(old) = this.shown.replace(next) {
+                                    cx.drop_image(old.image, None);
+                                }
                             }
                             None => {
                                 this.page_error = Some("This page could not be drawn.".into());

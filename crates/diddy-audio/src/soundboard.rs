@@ -368,7 +368,8 @@ impl Soundboard {
             return Ok(cached);
         }
         let bytes = read_clip(&path)?;
-        let pcm = decode::decode(bytes, clip.format.extension()).context("decode soundboard clip")?;
+        let pcm =
+            decode::decode(bytes, clip.format.extension()).context("decode soundboard clip")?;
         if let Some(stamp) = stamp {
             clip_cache_put(path, stamp, pcm.clone());
         }

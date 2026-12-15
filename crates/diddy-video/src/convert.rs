@@ -109,9 +109,9 @@ fn yuv_to_bgra_1to1(planes: &YuvPlanes<'_>, matrix: Matrix) -> Vec<u8> {
         let u_row = &planes.u[u_start..u_start + chroma_w];
         let v_row = &planes.v[v_start..v_start + chroma_w];
 
-        let mut pairs = line.chunks_exact_mut(8);
+        let (pairs, rem) = line.as_chunks_mut::<8>();
         let mut x = 0usize;
-        for pair in &mut pairs {
+        for pair in pairs {
             let cx = x >> 1;
             let u = i32::from(u_row[cx]) - 128;
             let v = i32::from(v_row[cx]) - 128;
@@ -132,7 +132,6 @@ fn yuv_to_bgra_1to1(planes: &YuvPlanes<'_>, matrix: Matrix) -> Vec<u8> {
             pair[7] = 255;
             x += 2;
         }
-        let rem = pairs.into_remainder();
         if rem.len() == 4 {
             let cx = x >> 1;
             let u = i32::from(u_row[cx]) - 128;
@@ -189,7 +188,7 @@ pub(crate) fn yuv_to_bgra(planes: &YuvPlanes<'_>, target: (u32, u32), matrix: Ma
         let inv_yfy = 256 - yt.weight;
         let inv_cfy = 256 - ct.weight;
 
-        for (column, pixel) in line.chunks_exact_mut(4).enumerate() {
+        for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let luma = sample_row_pair(y_row0, y_row1, y_x_taps[column], inv_yfy, yt.weight);
             let u = sample_row_pair(u_row0, u_row1, c_x_taps[column], inv_cfy, ct.weight) - 128;
             let v = sample_row_pair(v_row0, v_row1, c_x_taps[column], inv_cfy, ct.weight) - 128;

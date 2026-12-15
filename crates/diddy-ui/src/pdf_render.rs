@@ -55,17 +55,62 @@ pub struct PdfInfo {
     pub page_sizes: Vec<(f32, f32)>,
 }
 
-pub fn open(bytes: &Arc<Vec<u8>>) -> Result<PdfInfo, PdfError> {
-    let pdf = Pdf::new(bytes.clone())?;
-    let page_sizes: Vec<_> = pdf
-        .pages()
-        .iter()
-        .map(|page| page.render_dimensions())
-        .collect();
-    if page_sizes.is_empty() {
-        return Err(PdfError::Empty);
+/// A parsed PDF kept open while the viewer is on screen, so turning pages or
+/// zooming does not re-parse the whole document every time.
+pub struct PdfDocument {
+    pdf: Pdf,
+    info: PdfInfo,
+}
+
+impl PdfDocument {
+    pub fn open(bytes: Arc<Vec<u8>>) -> Result<Self, PdfError> {
+        let pdf = Pdf::new(bytes)?;
+        let page_sizes: Vec<_> = pdf
+            .pages()
+            .iter()
+            .map(|page| page.render_dimensions())
+            .collect();
+        if page_sizes.is_empty() {
+            return Err(PdfError::Empty);
+        }
+        Ok(Self {
+            pdf,
+            info: PdfInfo { page_sizes },
+        })
     }
-    Ok(PdfInfo { page_sizes })
+
+    pub fn info(&self) -> &PdfInfo {
+        &self.info
+    }
+
+    pub fn render_page(&self, index: usize, scale: f32) -> Result<RenderedPage, PdfError> {
+        let page = self.pdf.pages().get(index).ok_or(PdfError::NoSuchPage)?;
+        let pixmap = render(
+            page,
+            &RenderCache::new(),
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            &PixmapSettings {
+                x_scale: scale,
+                y_scale: scale,
+                bg_color: WHITE,
+            },
+        );
+        let mut bgra = pixmap.data_as_u8_slice().to_vec();
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        Ok(RenderedPage {
+            width: u32::from(pixmap.width()),
+            height: u32::from(pixmap.height()),
+            bgra,
+        })
+    }
+}
+
+#[cfg(test)]
+pub fn open(bytes: &Arc<Vec<u8>>) -> Result<PdfInfo, PdfError> {
+    Ok(PdfDocument::open(bytes.clone())?.info)
 }
 
 /// A rendered page, in the byte order GPUI paints (BGRA, opaque).
@@ -76,33 +121,13 @@ pub struct RenderedPage {
 }
 
 /// Page `index` (from 0) at `scale` pixels per point, on a white background.
+#[cfg(test)]
 pub fn render_page(
     bytes: &Arc<Vec<u8>>,
     index: usize,
     scale: f32,
 ) -> Result<RenderedPage, PdfError> {
-    let pdf = Pdf::new(bytes.clone())?;
-    let page = pdf.pages().get(index).ok_or(PdfError::NoSuchPage)?;
-    let pixmap = render(
-        page,
-        &RenderCache::new(),
-        &InterpreterSettings::default(),
-        &RenderSettings::default(),
-        &PixmapSettings {
-            x_scale: scale,
-            y_scale: scale,
-            bg_color: WHITE,
-        },
-    );
-    let mut bgra = pixmap.data_as_u8_slice().to_vec();
-    for pixel in bgra.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    Ok(RenderedPage {
-        width: u32::from(pixmap.width()),
-        height: u32::from(pixmap.height()),
-        bgra,
-    })
+    PdfDocument::open(bytes.clone())?.render_page(index, scale)
 }
 
 #[cfg(test)]

@@ -42,6 +42,9 @@ pub struct EmojiPicker {
     recents: EmojiRecents,
     selected: usize,
     hovered: Option<&'static Emoji>,
+    /// Cached search/category list so hovering between tiles does not re-scan
+    /// every emoji on every mouse move.
+    cached_results: Option<std::rc::Rc<Vec<EmojiMatch>>>,
     scroll_handle: UniformListScrollHandle,
     /// Draws its own border and background; off inside the emoji board.
     framed: bool,
@@ -56,6 +59,7 @@ impl EmojiPicker {
             if matches!(event, InputEvent::Change) {
                 this.query = this.search_input.read(cx).value().to_owned();
                 this.selected = 0;
+                this.cached_results = None;
                 cx.notify();
             }
         })
@@ -68,6 +72,7 @@ impl EmojiPicker {
             recents: EmojiRecents::new(path),
             selected: 0,
             hovered: None,
+            cached_results: None,
             scroll_handle: UniformListScrollHandle::new(),
             framed: true,
         }
@@ -83,6 +88,15 @@ impl EmojiPicker {
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::Focusable as _;
         self.search_input.focus_handle(cx).focus(window, cx);
+    }
+
+    fn cached_results(&mut self) -> std::rc::Rc<Vec<EmojiMatch>> {
+        if let Some(cached) = &self.cached_results {
+            return cached.clone();
+        }
+        let computed = std::rc::Rc::new(self.results());
+        self.cached_results = Some(computed.clone());
+        computed
     }
 
     fn results(&self) -> Vec<EmojiMatch> {
@@ -124,12 +138,13 @@ impl EmojiPicker {
     fn pick(&mut self, emoji: &Emoji, cx: &mut Context<Self>) {
         let value = emoji.as_str().to_owned();
         let _ = self.recents.record(&value);
+        self.cached_results = None;
         cx.emit(EmojiPickerEvent::Picked(value));
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        let count = self.results().len();
+        let count = self.cached_results().len();
         match key {
             "up" if count > 0 => {
                 self.selected = self.selected.saturating_sub(COLUMNS);
@@ -163,7 +178,7 @@ impl EmojiPicker {
 impl Render for EmojiPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let results = self.results();
+        let results = self.cached_results();
         let row_count = results.len().div_ceil(COLUMNS);
         let selected = self.selected;
         let owner = cx.entity();
@@ -191,6 +206,7 @@ impl Render for EmojiPicker {
                     owner.update(cx, |this, cx| {
                         this.category = category;
                         this.selected = 0;
+                        this.cached_results = None;
                         cx.notify();
                     });
                 })
@@ -277,6 +293,7 @@ impl Render for EmojiPicker {
                             owner.update(cx, |this, cx| {
                                 this.skin_tone = tone;
                                 this.selected = 0;
+                                this.cached_results = None;
                                 cx.notify();
                             });
                         })

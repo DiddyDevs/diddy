@@ -115,7 +115,7 @@ pub fn nameplate_backdrop(
                     .w(relative(FLOW_WIDTH))
                     .with_animation(
                         id,
-                        Animation::new(FLOW_PERIOD * 2).repeat(),
+                        Animation::new(FLOW_PERIOD * 2).repeat().with_max_fps(30.),
                         |layer, delta| layer.left(relative(-flow_offset(delta))),
                     )
                     .into_any_element()

@@ -213,6 +213,7 @@ pub fn toggle(track: &Track, cx: &mut App) {
     {
         if current.handle.paused() {
             current.handle.resume();
+            ensure_ticker(cx);
         } else {
             current.handle.pause();
         }
@@ -230,7 +231,11 @@ pub fn seek(track: &Track, fraction: f32, cx: &mut App) {
     let ui = cx.default_global::<TrackUi>();
     if let Some(current) = ui.active(&track.key) {
         let target = at_fraction(fraction, current.duration());
+        let resumed = !current.handle.paused();
         if current.handle.seek(target) {
+            if resumed {
+                ensure_ticker(cx);
+            }
             cx.refresh_windows();
             return;
         }
@@ -395,16 +400,30 @@ fn ensure_ticker(cx: &mut App) {
             cx.background_executor().timer(TICK).await;
             let keep_going = cx.update(|cx| {
                 let ui = cx.default_global::<TrackUi>();
-                let playing = ui
-                    .current
-                    .as_ref()
-                    .is_some_and(|current| !current.handle.finished());
-                if !playing {
-                    ui.ticking = false;
+                match ui.current.as_ref() {
+                    Some(current) if !current.handle.finished() => {
+                        if current.handle.paused() {
+                            // Stop polling while paused; resuming restarts the ticker.
+                            ui.ticking = false;
+                            return false;
+                        }
+                        cx.refresh_windows();
+                        true
+                    }
+                    Some(_) => {
+                        // Drop the finished feed immediately so up to 128 MiB
+                        // of decoded PCM does not stay pinned in RAM.
+                        ui.current = None;
+                        ui.ticking = false;
+                        // One more redraw after the end shows the idle state.
+                        cx.refresh_windows();
+                        false
+                    }
+                    None => {
+                        ui.ticking = false;
+                        false
+                    }
                 }
-                // One more redraw after the end shows the idle state.
-                cx.refresh_windows();
-                playing
             });
             if !keep_going {
                 break;

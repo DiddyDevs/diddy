@@ -182,22 +182,35 @@ impl Element for InlineFlow {
 
         let style = window.text_style();
         let font_size = f32::from(style.font_size.to_pixels(window.rem_size()));
-        let wide = measure(window, flow::WIDE_SPACE);
-        let narrow = measure(window, flow::PAD);
+        let has_slots = self
+            .runs
+            .iter()
+            .any(|run| run.style.muted || run.image.as_ref().is_some_and(|image| image.emoticon));
+        let (wide, narrow) = if has_slots {
+            (
+                measure(window, flow::WIDE_SPACE),
+                measure(window, flow::PAD),
+            )
+        } else {
+            (0., 0.)
+        };
 
         let revealed = flow::revealed_ordinals(&self.env.revealed.borrow(), &self.scope);
         let is_revealed = move |ordinal: usize| revealed.contains(&ordinal);
-        let notes: Vec<(String, f32)> = self
-            .runs
-            .iter()
-            .filter(|run| run.style.muted)
-            .map(|run| {
-                (
-                    run.text.clone(),
-                    measure_text(window, &run.text, flow::NOTE_SIZE),
-                )
-            })
-            .collect();
+        let notes: Vec<(String, f32)> = if has_slots {
+            self.runs
+                .iter()
+                .filter(|run| run.style.muted)
+                .map(|run| {
+                    (
+                        run.text.clone(),
+                        measure_text(window, &run.text, flow::NOTE_SIZE),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let reserve = |content: &SlotContent| {
             let width = match content {
                 SlotContent::Emoticon(image) => flow::emoticon_size(image, font_size).0,
@@ -208,17 +221,20 @@ impl Element for InlineFlow {
             };
             flow::spacer_for(width, &[(flow::WIDE_SPACE, wide), (flow::PAD, narrow)])
         };
-        let failed_images: HashSet<&str> = self
-            .runs
-            .iter()
-            .filter_map(|run| run.image.as_ref())
-            .filter(|image| image.emoticon)
-            .filter(|image| {
-                let (source, format) = emoticon_source(image);
-                media_cache::failed(&source, format, cx)
-            })
-            .map(|image| image.mxc.as_str())
-            .collect();
+        let failed_images: HashSet<&str> = if has_slots {
+            self.runs
+                .iter()
+                .filter_map(|run| run.image.as_ref())
+                .filter(|image| image.emoticon)
+                .filter(|image| {
+                    let (source, format) = emoticon_source(image);
+                    media_cache::failed(&source, format, cx)
+                })
+                .map(|image| image.mxc.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let failed = |image: &InlineImage| failed_images.contains(image.mxc.as_str());
         let mut flow = flow::build(
             &self.runs,

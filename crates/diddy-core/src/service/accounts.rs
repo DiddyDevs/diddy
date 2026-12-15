@@ -144,7 +144,7 @@ impl Core {
                     .profile(&id, false);
                 Ok((profile, abandoned))
             })
-            .and_then(|(profile, abandoned)| {
+            .map(|(profile, abandoned)| {
                 let paths = core.inner.paths.for_account(&id);
                 let signed_in = paths.session_file().exists();
                 let (new_core, events) = match running {
@@ -155,7 +155,7 @@ impl Core {
                         (new_core, Some(events))
                     }
                 };
-                Ok((
+                (
                     SwitchedAccount {
                         core: new_core,
                         events,
@@ -166,7 +166,7 @@ impl Core {
                         left_running,
                     },
                     abandoned,
-                ))
+                )
             });
 
             match switched {

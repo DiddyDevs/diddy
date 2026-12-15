@@ -228,7 +228,11 @@ pub fn toggle(media: &MediaContent, cx: &mut App) {
     let now = Instant::now();
     if let Some(current) = ui.current.as_mut().filter(|c| c.source == media.source) {
         current.paused = !current.paused;
+        let resumed = !current.paused;
         current.apply_halt(now);
+        if resumed {
+            ensure_ticker(cx);
+        }
         cx.refresh_windows();
         return;
     }
@@ -256,6 +260,7 @@ pub fn seek(media: &MediaContent, fraction: f32, cx: &mut App) {
             // tick starts it again where the picture is, if it reaches.
             current.sound = None;
         }
+        ensure_ticker(cx);
         cx.refresh_windows();
         return;
     }
@@ -537,7 +542,14 @@ fn ensure_ticker(cx: &mut App) {
                 let ui = cx.default_global::<VideoUi>();
                 let now = Instant::now();
                 let (changed, playing) = step(ui, player.as_ref(), now);
-                if !playing {
+                let paused_idle = playing
+                    && !changed
+                    && ui
+                        .current
+                        .as_ref()
+                        .is_some_and(|c| c.paused && c.image.is_some());
+                let keep = playing && !paused_idle;
+                if !keep {
                     ui.ticking = false;
                 }
                 // A new frame, or now and then the position of a video
@@ -552,7 +564,7 @@ fn ensure_ticker(cx: &mut App) {
                     last_refresh = now;
                     cx.refresh_windows();
                 }
-                playing
+                keep
             });
             if !keep_going {
                 break;

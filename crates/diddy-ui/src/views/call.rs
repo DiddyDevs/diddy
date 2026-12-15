@@ -301,9 +301,12 @@ impl CallView {
                 cx.background_executor().timer(REPAINT_INTERVAL).await;
                 let keep_going = this
                     .update(cx, |this, cx| {
-                        let more = this.state.read(cx).calls.has_video(this.preview_hidden);
+                        let state = this.state.read(cx);
+                        let more = state.calls.has_video(this.preview_hidden);
                         if more {
-                            cx.notify();
+                            if state.is_window_focused() {
+                                cx.notify();
+                            }
                         } else {
                             this.repainting = false;
                         }
