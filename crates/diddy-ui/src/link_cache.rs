@@ -11,7 +11,7 @@ use diddy_core::link_preview::image_dimensions;
 use diddy_core::{LinkCard, PreviewImage};
 use gpui::{App, Global, Image};
 
-use crate::images::sniff_format;
+use crate::images::decodable_format;
 use crate::state::AppState;
 
 /// Cards and pictures kept at once.
@@ -118,7 +118,7 @@ pub fn picture(image: &PreviewImage, cx: &mut App) -> Option<Picture> {
     let key = image.clone();
     cx.spawn(async move |cx| {
         let picture = match request.await {
-            Ok(bytes) => match (sniff_format(&bytes), image_dimensions(&bytes)) {
+            Ok(bytes) => match (decodable_format(&bytes), image_dimensions(&bytes)) {
                 (Some(format), Some(size)) => Slot::Ready(Picture {
                     image: Arc::new(Image::from_bytes(format, bytes.to_vec())),
                     size,

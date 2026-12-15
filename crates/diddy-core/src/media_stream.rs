@@ -18,14 +18,10 @@ use std::time::{Duration, SystemTime};
 
 use aes::Aes256;
 use aes::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
-use anyhow::{Context as _, Result, anyhow, bail};
-use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
-use matrix_sdk::ruma::api::Metadata as _;
-use matrix_sdk::ruma::api::client::authenticated_media;
+use anyhow::{Context as _, Result, bail};
 use matrix_sdk::ruma::events::room::{
     EncryptedFile, EncryptedFileHash, EncryptedFileHashAlgorithm, EncryptedFileInfo, MediaSource,
 };
-use reqwest::Url;
 use sha2::{Digest, Sha256};
 
 use crate::media_message::MediaSourceRef;
@@ -35,8 +31,6 @@ type Aes256Ctr = ctr::Ctr128BE<Aes256>;
 
 /// Finished downloads kept on disk at most, all files together.
 const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
-/// A download that gets no bytes for this long has failed.
-const STALL: Duration = Duration::from_secs(60);
 /// Unfinished downloads older than this are left over from a crash.
 const STALE_PART: Duration = Duration::from_secs(24 * 60 * 60);
 const PART: &str = "part";
@@ -160,13 +154,13 @@ impl Shared {
 
 /// The key of an encrypted file.
 #[derive(Clone)]
-struct Cipher {
+pub(crate) struct Cipher {
     key: [u8; 32],
     iv: [u8; 16],
 }
 
 impl Cipher {
-    fn of(file: &EncryptedFile) -> Result<(Self, [u8; 32])> {
+    pub(crate) fn of(file: &EncryptedFile) -> Result<(Self, [u8; 32])> {
         let EncryptedFileInfo::V2(info) = &file.info else {
             bail!("this file is encrypted in a way Diddy does not know");
         };
@@ -183,7 +177,7 @@ impl Cipher {
     }
 
     /// Decrypts `buf`, which sits at `pos` in the file.
-    fn apply(&self, pos: u64, buf: &mut [u8]) {
+    pub(crate) fn apply(&self, pos: u64, buf: &mut [u8]) {
         let mut aes = Aes256Ctr::new(&self.key.into(), &self.iv.into());
         aes.seek(pos);
         aes.apply_keystream(buf);
@@ -367,26 +361,6 @@ fn cache_name(uri: &str) -> String {
     hex::encode(Sha256::digest(uri.as_bytes()))
 }
 
-/// The download URL of `uri` on `homeserver`.
-fn download_url(homeserver: &Url, uri: &str, authenticated: bool) -> Result<Url> {
-    let mxc = crate::media::validate_mxc(uri)?;
-    let (server, id) = mxc.parts().context("not a valid mxc URI")?;
-    let mut url = homeserver.clone();
-    {
-        let mut segments = url
-            .path_segments_mut()
-            .map_err(|()| anyhow!("the homeserver URL cannot have a path"))?;
-        segments.pop_if_empty();
-        if authenticated {
-            segments.extend(["_matrix", "client", "v1", "media", "download"]);
-        } else {
-            segments.extend(["_matrix", "media", "v3", "download"]);
-        }
-        segments.extend([server.as_str(), id]);
-    }
-    Ok(url)
-}
-
 /// A file of the cache: its name, size and last use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Cached {
@@ -396,9 +370,10 @@ struct Cached {
 }
 
 /// The files to delete so the rest fit in `limit`: the least recently used
-/// first.
-fn evictions(mut files: Vec<Cached>, limit: u64) -> Vec<String> {
-    let mut total: u64 = files.iter().map(|file| file.size).sum();
+/// first. Downloads still in progress (`unfinished` bytes) take their room
+/// too, though they are not deleted.
+fn evictions(mut files: Vec<Cached>, unfinished: u64, limit: u64) -> Vec<String> {
+    let mut total: u64 = files.iter().map(|file| file.size).sum::<u64>() + unfinished;
     files.sort_by_key(|file| file.used);
     let mut gone = Vec::new();
     for file in files {
@@ -415,19 +390,24 @@ fn evict(dir: &Path, limit: u64) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let mut unfinished = 0u64;
     let files = entries
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             let meta = entry.metadata().ok()?;
-            (meta.is_file() && !name.ends_with(PART)).then(|| Cached {
+            if meta.is_file() && name.ends_with(PART) {
+                unfinished += meta.len();
+                return None;
+            }
+            meta.is_file().then(|| Cached {
                 name,
                 size: meta.len(),
                 used: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
             })
         })
         .collect();
-    for name in evictions(files, limit) {
+    for name in evictions(files, unfinished, limit) {
         let _ = fs::remove_file(dir.join(name));
     }
 }
@@ -595,55 +575,22 @@ async fn download_into(
     hash: Option<[u8; 32]>,
 ) -> Result<()> {
     let client = core.client().await?;
-    let versions = client.supported_versions().await?;
-    let authenticated =
-        authenticated_media::get_content::v1::Request::PATH_BUILDER.is_supported(&versions);
-    let url = download_url(&client.homeserver(), uri, authenticated)?;
-    let mut request = client
-        .http_client()
-        .raw()
-        .get(url)
-        // The client's own timeout is meant for API calls, not for videos.
-        .timeout(Duration::from_secs(24 * 60 * 60));
-    if authenticated && let Some(token) = client.access_token() {
-        request = request.bearer_auth(token);
-    }
+    let authenticated = crate::media_fetch::uses_authenticated_media(&client).await?;
+    let url = crate::media_fetch::media_url(&client.homeserver(), uri, authenticated, None)?;
+    let mut response = crate::media_fetch::get_media(&client, url, authenticated).await?;
+    shared.update(|state| state.total = response.content_length());
     let mut sha = Sha256::new();
-    let response = request.send().await?;
-    if response.status().is_success() {
-        shared.update(|state| state.total = response.content_length());
-        let mut response = response;
-        loop {
-            let chunk = tokio::time::timeout(STALL, response.chunk())
-                .await
-                .map_err(|_| anyhow!("the download stalled"))??;
-            let Some(chunk) = chunk else {
-                break;
-            };
-            file.write_all(&chunk)?;
-            sha.update(&chunk);
+    crate::media_fetch::read_capped(
+        &mut response,
+        crate::media_fetch::MAX_STREAM_BYTES,
+        |chunk| {
+            file.write_all(chunk)?;
+            sha.update(chunk);
             shared.update(|state| state.written += chunk.len() as u64);
-        }
-    } else {
-        // An expired token, a server that wants something else: the SDK
-        // knows how to deal with that, at the price of waiting for the
-        // whole file. Encrypted files come back as they are on the server.
-        tracing::debug!(
-            status = %response.status(),
-            "streaming a media file failed, downloading it through the SDK"
-        );
-        let request = MediaRequestParameters {
-            source: MediaSource::Plain(crate::media::validate_mxc(uri)?),
-            format: MediaFormat::File,
-        };
-        let bytes = client.media().get_media_content(&request, false).await?;
-        file.write_all(&bytes)?;
-        sha.update(&bytes);
-        shared.update(|state| {
-            state.total = Some(bytes.len() as u64);
-            state.written = bytes.len() as u64;
-        });
-    }
+            Ok(())
+        },
+    )
+    .await?;
     if let Some(expected) = hash
         && sha.finalize().as_slice() != expected.as_slice()
     {
@@ -696,31 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn download_urls_use_the_authenticated_endpoint_when_there_is_one() {
-        let homeserver = Url::parse("https://matrix.example.org/").unwrap();
-        assert_eq!(
-            download_url(&homeserver, "mxc://example.org/abc123", true)
-                .unwrap()
-                .as_str(),
-            "https://matrix.example.org/_matrix/client/v1/media/download/example.org/abc123"
-        );
-        assert_eq!(
-            download_url(&homeserver, "mxc://example.org/abc123", false)
-                .unwrap()
-                .as_str(),
-            "https://matrix.example.org/_matrix/media/v3/download/example.org/abc123"
-        );
-        let below = Url::parse("https://example.org/matrix").unwrap();
-        assert_eq!(
-            download_url(&below, "mxc://example.org/abc", true)
-                .unwrap()
-                .as_str(),
-            "https://example.org/matrix/_matrix/client/v1/media/download/example.org/abc"
-        );
-        assert!(download_url(&homeserver, "https://example.org/abc", true).is_err());
-    }
-
-    #[test]
     fn cache_names_do_not_come_from_the_server() {
         let name = cache_name("mxc://example.org/../../etc");
         assert_eq!(name.len(), 64);
@@ -747,12 +669,14 @@ mod tests {
                 used: at(20),
             },
         ];
-        assert_eq!(evictions(files.clone(), 200), Vec::<String>::new());
-        assert_eq!(evictions(files.clone(), 80), vec!["old".to_owned()]);
+        assert_eq!(evictions(files.clone(), 0, 200), Vec::<String>::new());
+        assert_eq!(evictions(files.clone(), 0, 80), vec!["old".to_owned()]);
         assert_eq!(
-            evictions(files, 39),
+            evictions(files.clone(), 0, 39),
             vec!["old".to_owned(), "middle".to_owned(), "new".to_owned()]
         );
+        // Unfinished downloads count, so finished files make room for them.
+        assert_eq!(evictions(files, 40, 120), vec!["old".to_owned()]);
     }
 
     fn encrypted(plain: &[u8]) -> (Vec<u8>, EncryptedFile) {

@@ -696,6 +696,10 @@ impl Core {
     }
 
     async fn activate(&self, client: Client, stored: StoredSession) -> Result<()> {
+        // Media downloads through the SDK stop at a size cap.
+        client
+            .set_media_fetcher(crate::media_fetch::CappedMediaFetcher::shared())
+            .await;
         self.persist_token_refreshes(&client, &stored);
         let settings = self.load_presence().await;
         *self.inner.presence.lock().await = settings.clone();

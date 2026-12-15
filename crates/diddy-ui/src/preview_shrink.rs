@@ -6,9 +6,7 @@
 //! scales a too-big still picture down once, off the UI thread, to what the
 //! timeline can show.
 
-use std::io::Cursor;
-
-use image::{DynamicImage, Frame, ImageDecoder as _, ImageReader};
+use image::Frame;
 
 /// The biggest inline box (400 logical pixels) on a 2× screen.
 const PREVIEW_MAX_SIDE: u32 = 800;
@@ -16,15 +14,10 @@ const PREVIEW_MAX_SIDE: u32 = 800;
 /// Decode once, including orientation, and hand GPUI the final BGRA
 /// pixels. Animated media has a separate player. If that player declined
 /// a large animation, only its first frame belongs in the still cache.
+/// A picture too big to decode at all ([`diddy_core::image_limits`]) is
+/// `None`, like one that is broken.
 pub fn decode(bytes: &[u8]) -> Option<Frame> {
-    let mut decoder = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .into_decoder()
-        .ok()?;
-    let orientation = decoder.orientation().ok()?;
-    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
-    picture.apply_orientation(orientation);
+    let (_, mut picture) = diddy_core::image_limits::decode(bytes)?;
     if picture.width().max(picture.height()) > PREVIEW_MAX_SIDE {
         picture = picture.thumbnail(PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE);
     }
@@ -38,6 +31,8 @@ pub fn decode(bytes: &[u8]) -> Option<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::DynamicImage;
+    use std::io::Cursor;
 
     fn jpeg(width: u32, height: u32) -> Vec<u8> {
         let picture = image::RgbImage::from_fn(width, height, |x, y| {
