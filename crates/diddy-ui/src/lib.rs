@@ -255,6 +255,7 @@ pub fn show_main_window(cx: &mut App) {
 /// the core of every account switched to.
 pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::settings::Settings) {
     core.set_notifications_enabled(settings.show_notifications);
+    core.set_notification_content(settings.notification_content);
     core.set_privacy(
         settings.send_typing_notifications,
         settings.send_read_receipts,

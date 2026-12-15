@@ -2,9 +2,10 @@
 //! the account's push rules, which live on the homeserver and apply to every
 //! device.
 
+use diddy_core::settings::NotificationContent;
 use diddy_core::{CoreFuture, NotificationDefaults, NotifyMode, NotifyModes, NotifyTarget};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, SharedString, Window, div, px};
+use gpui::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{
@@ -24,6 +25,40 @@ fn mode_index(mode: NotifyMode) -> usize {
         .iter()
         .position(|candidate| *candidate == mode)
         .unwrap_or(usize::MAX)
+}
+
+/// How much of a message the notifications show, on this device.
+fn content_row(cx: &App, current: NotificationContent) -> AnyElement {
+    let labels = NotificationContent::ALL.map(|content| match content {
+        NotificationContent::Full => "Full preview",
+        NotificationContent::SenderAndRoom => "Sender and room",
+        NotificationContent::Minimal => "New message",
+    });
+    let selected = NotificationContent::ALL
+        .iter()
+        .position(|content| *content == current)
+        .unwrap_or(0);
+    row(
+        cx,
+        "Notification Content",
+        Some(
+            format!(
+                "{} On this device only, for system and in-app notifications.",
+                current.description()
+            )
+            .into(),
+        ),
+        Some(segmented(
+            cx,
+            "notification-content",
+            &labels,
+            selected,
+            |index, _, cx| {
+                let content = NotificationContent::ALL[index];
+                prefs::edit(cx, move |s| s.notification_content = content);
+            },
+        )),
+    )
 }
 
 /// What the email notification row shows.
@@ -284,6 +319,7 @@ impl SettingsView {
                         s.show_notifications,
                         |v, _, cx| prefs::edit(cx, |s| s.show_notifications = v),
                     ),
+                    content_row(cx, s.notification_content),
                     switch_row(
                         cx,
                         "notification-sound",

@@ -331,6 +331,11 @@ impl Core {
         self.inner.notifications.set_enabled(enabled);
     }
 
+    /// How much of a message the notifications of this core show.
+    pub fn set_notification_content(&self, content: crate::settings::NotificationContent) {
+        self.inner.notifications.set_content(content);
+    }
+
     /// The room in the foreground window, if that window is focused.
     pub fn set_focused_room(&self, room_id: Option<String>) {
         self.inner.notifications.set_focused_room(room_id);

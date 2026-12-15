@@ -349,6 +349,7 @@ mod tests {
         for key in [
             "font_scale",
             "show_notifications",
+            "notification_content",
             "notification_sounds",
             "sync_settings",
             "check_updates_at_start",
