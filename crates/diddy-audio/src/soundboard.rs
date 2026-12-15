@@ -358,8 +358,21 @@ impl Soundboard {
     }
 
     fn decode_stored_clip(&self, clip: &Clip) -> Result<PcmClip> {
-        let bytes = read_clip(&self.clip_path(clip))?;
-        decode::decode(bytes, clip.format.extension()).context("decode soundboard clip")
+        let path = self.clip_path(clip);
+        let stamp = fs::metadata(&path)
+            .ok()
+            .map(|meta| (meta.len(), meta.modified().ok()));
+        if let Some(stamp) = stamp
+            && let Some(cached) = clip_cache_get(&path, stamp)
+        {
+            return Ok(cached);
+        }
+        let bytes = read_clip(&path)?;
+        let pcm = decode::decode(bytes, clip.format.extension()).context("decode soundboard clip")?;
+        if let Some(stamp) = stamp {
+            clip_cache_put(path, stamp, pcm.clone());
+        }
+        Ok(pcm)
     }
 
     fn update(&self, id: ClipId, change: impl FnOnce(&mut Clip)) -> Result<()> {
@@ -399,6 +412,86 @@ impl Soundboard {
         self.directory
             .join(format!("{}.{}", clip.id, clip.format.extension()))
     }
+}
+
+/// Bounded LRU cache of decoded soundboard clips so repeated presses play
+/// immediately without re-reading and re-decoding from disk.
+const CLIP_CACHE_MAX_ENTRIES: usize = 8;
+const CLIP_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+type ClipStamp = (u64, Option<std::time::SystemTime>);
+
+struct CachedClip {
+    path: PathBuf,
+    stamp: ClipStamp,
+    pcm: PcmClip,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct ClipCache {
+    entries: std::collections::VecDeque<CachedClip>,
+    bytes: usize,
+}
+
+impl ClipCache {
+    fn get(&mut self, path: &Path, stamp: ClipStamp) -> Option<PcmClip> {
+        let idx = self
+            .entries
+            .iter()
+            .position(|entry| entry.path == path && entry.stamp == stamp)?;
+        let entry = self.entries.remove(idx)?;
+        let pcm = entry.pcm.clone();
+        self.entries.push_back(entry);
+        Some(pcm)
+    }
+
+    fn put(&mut self, path: PathBuf, stamp: ClipStamp, pcm: PcmClip) {
+        let bytes = pcm.samples.len() * std::mem::size_of::<f32>();
+        if bytes > CLIP_CACHE_MAX_BYTES {
+            return;
+        }
+        if let Some(idx) = self.entries.iter().position(|entry| entry.path == path)
+            && let Some(old) = self.entries.remove(idx)
+        {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+        while self.entries.len() >= CLIP_CACHE_MAX_ENTRIES
+            || self.bytes + bytes > CLIP_CACHE_MAX_BYTES
+        {
+            if let Some(old) = self.entries.pop_front() {
+                self.bytes = self.bytes.saturating_sub(old.bytes);
+            } else {
+                break;
+            }
+        }
+        self.bytes += bytes;
+        self.entries.push_back(CachedClip {
+            path,
+            stamp,
+            pcm,
+            bytes,
+        });
+    }
+}
+
+fn clip_cache() -> &'static std::sync::Mutex<ClipCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<ClipCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn clip_cache_get(path: &Path, stamp: ClipStamp) -> Option<PcmClip> {
+    clip_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(path, stamp)
+}
+
+fn clip_cache_put(path: PathBuf, stamp: ClipStamp, pcm: PcmClip) {
+    clip_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .put(path, stamp, pcm);
 }
 
 fn read_clip(path: &Path) -> Result<Vec<u8>> {

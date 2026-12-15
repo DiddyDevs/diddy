@@ -166,6 +166,7 @@ pub(crate) fn decode_symphonia(
     let mut decoder = get_codecs()
         .make(&track.codec_params, &Default::default())
         .context("this audio codec is not supported")?;
+    let mut sample_buf: Option<(symphonia::core::audio::SignalSpec, SampleBuffer<f32>)> = None;
     loop {
         let packet = match format.next_packet() {
             Ok(packet) => packet,
@@ -196,7 +197,14 @@ pub(crate) fn decode_symphonia(
             spec.rate > 0 && spec.channels.count() > 0,
             "invalid audio format"
         );
-        let mut buffer = SampleBuffer::<f32>::new(audio.frames() as u64, spec);
+        let needed_samples = audio.frames() * spec.channels.count();
+        let buffer = match sample_buf.as_mut() {
+            Some((prev_spec, buf)) if *prev_spec == spec && buf.capacity() >= needed_samples => buf,
+            _ => {
+                let buf = SampleBuffer::<f32>::new(audio.frames() as u64, spec);
+                &mut sample_buf.insert((spec, buf)).1
+            }
+        };
         buffer.copy_interleaved_ref(audio);
         out(
             spec.rate,
@@ -279,7 +287,23 @@ struct Shared {
 #[derive(Clone, Default)]
 pub struct TrackHandle(Arc<Shared>);
 
+/// Non-owning handle used by the audio thread to check whether an externally
+/// owned background track is still active before closing an idle output stream.
+pub(crate) struct WeakTrack(std::sync::Weak<Shared>);
+
+impl WeakTrack {
+    pub(crate) fn is_active(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|shared| !TrackHandle(shared).finished())
+    }
+}
+
 impl TrackHandle {
+    pub(crate) fn weak(&self) -> WeakTrack {
+        WeakTrack(Arc::downgrade(&self.0))
+    }
+
     pub(crate) fn attach(&self, sink: Sink) {
         let _ = self.0.sink.set(sink);
     }

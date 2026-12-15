@@ -5,7 +5,7 @@
 //! time, so the picture of a video stays in step.
 
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
@@ -38,6 +38,9 @@ struct Inner {
     /// Sample rate and channels, from the first piece on.
     format: OnceLock<(u32, u16)>,
     pieces: RwLock<Pieces>,
+    /// Lock-free mirror of `pieces.len` so `FeedSource::next` does not acquire
+    /// `pieces.read()` on every audio sample while waiting for the decoder.
+    decoded_len: AtomicUsize,
     /// Everything is decoded (or decoding failed).
     done: AtomicBool,
     error: Mutex<Option<String>>,
@@ -169,6 +172,7 @@ impl PcmFeed {
         pieces.len += piece.len();
         pieces.starts.push(start);
         pieces.pieces.push(piece.into());
+        self.0.decoded_len.store(pieces.len, Ordering::Release);
         Ok(())
     }
 
@@ -198,17 +202,83 @@ fn time_to_samples(time: Duration, rate: u32, channels: u16) -> usize {
     frames.saturating_mul(usize::from(channels.max(1)))
 }
 
+/// Coalesce small decoded packets (~20 ms) into larger chunks before pushing
+/// into [`PcmFeed`] to avoid tens of thousands of tiny `Arc<[i16]>` allocations
+/// on long tracks while still keeping startup latency low.
+const FEED_CHUNK_SAMPLES: usize = 32_768;
+
+struct Coalescer<'a> {
+    feed: &'a Weak<Inner>,
+    format: Option<(u32, u16)>,
+    pending: Vec<i16>,
+    pushed_first: bool,
+}
+
+impl<'a> Coalescer<'a> {
+    fn new(feed: &'a Weak<Inner>) -> Self {
+        Self {
+            feed,
+            format: None,
+            pending: Vec::new(),
+            pushed_first: false,
+        }
+    }
+
+    fn push(&mut self, rate: u32, channels: u16, piece: Vec<i16>) -> Result<()> {
+        if piece.is_empty() {
+            return Ok(());
+        }
+        if let Some(prev) = self.format
+            && prev != (rate, channels)
+        {
+            self.flush()?;
+            // Forward so `PcmFeed::push` rejects the format change consistently.
+            return self.send(rate, channels, piece);
+        }
+        self.format = Some((rate, channels));
+        // Push the very first packet immediately so `PcmFeed::format()` and
+        // playback startup happen without waiting for a full coalesced chunk.
+        if !self.pushed_first {
+            self.pushed_first = true;
+            return self.send(rate, channels, piece);
+        }
+        if self.pending.is_empty() && piece.len() >= FEED_CHUNK_SAMPLES {
+            return self.send(rate, channels, piece);
+        }
+        if self.pending.is_empty() {
+            self.pending.reserve(FEED_CHUNK_SAMPLES);
+        }
+        self.pending.extend_from_slice(&piece);
+        if self.pending.len() >= FEED_CHUNK_SAMPLES {
+            let chunk = std::mem::take(&mut self.pending);
+            self.send(rate, channels, chunk)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if !self.pending.is_empty()
+            && let Some((rate, channels)) = self.format
+        {
+            let chunk = std::mem::take(&mut self.pending);
+            self.send(rate, channels, chunk)?;
+        }
+        Ok(())
+    }
+
+    fn send(&self, rate: u32, channels: u16, piece: Vec<i16>) -> Result<()> {
+        let Some(inner) = self.feed.upgrade() else {
+            bail!("the sound is no longer needed");
+        };
+        PcmFeed(inner).push(rate, channels, piece)
+    }
+}
+
 fn run<R>(mut reader: R, len: Option<u64>, extension: &str, feed: &Weak<Inner>) -> Result<()>
 where
     R: Read + Seek + Send + Sync + 'static,
 {
-    let mut out = |rate: u32, channels: u16, piece: Vec<i16>| -> Result<()> {
-        // Nobody listens any more.
-        let Some(inner) = feed.upgrade() else {
-            bail!("the sound is no longer needed");
-        };
-        PcmFeed(inner).push(rate, channels, piece)
-    };
+    let mut coalescer = Coalescer::new(feed);
     let mut magic = [0u8; 4];
     let ogg = match reader.read_exact(&mut magic) {
         Ok(()) => &magic == b"OggS",
@@ -220,11 +290,14 @@ where
         let mut started = false;
         let result = decode_opus(&mut reader, &mut |rate, channels, piece| {
             started = true;
-            out(rate, channels, piece)
+            coalescer.push(rate, channels, piece)
         });
         match result {
-            Ok(()) => return Ok(()),
-            Err(error) if started => return Err(error),
+            Ok(()) => return coalescer.flush(),
+            Err(error) if started => {
+                let _ = coalescer.flush();
+                return Err(error);
+            }
             // An Ogg file of another codec (Vorbis, FLAC) goes on below.
             Err(error) => tracing::debug!(%error, "not an Ogg Opus file"),
         }
@@ -234,10 +307,6 @@ where
     // (an MP4 with its header at the end), as a seekable file.
     let reader = Arc::new(Mutex::new(reader));
     let started = std::cell::Cell::new(false);
-    let mut counted = |rate: u32, channels: u16, piece: Vec<i16>| {
-        started.set(true);
-        out(rate, channels, piece)
-    };
     let streamed = decode_symphonia(
         Box::new(Source {
             inner: reader.clone(),
@@ -245,26 +314,34 @@ where
             seekable: false,
         }),
         extension,
-        &mut counted,
+        &mut |rate, channels, piece| {
+            started.set(true);
+            coalescer.push(rate, channels, piece)
+        },
     );
     match streamed {
-        Ok(()) => return Ok(()),
-        Err(error) if started.get() => return Err(error),
+        Ok(()) => return coalescer.flush(),
+        Err(error) if started.get() => {
+            let _ = coalescer.flush();
+            return Err(error);
+        }
         Err(error) => tracing::debug!("reading the sound as a stream failed: {error:#}"),
     }
     reader
         .lock()
         .map_err(|_| anyhow::anyhow!("the reader is gone"))?
         .seek(SeekFrom::Start(0))?;
-    decode_symphonia(
+    let result = decode_symphonia(
         Box::new(Source {
             inner: reader,
             len,
             seekable: true,
         }),
         extension,
-        &mut out,
-    )
+        &mut |rate, channels, piece| coalescer.push(rate, channels, piece),
+    );
+    let _ = coalescer.flush();
+    result
 }
 
 /// Plays a [`PcmFeed`] from some point.
@@ -287,6 +364,19 @@ impl Iterator for FeedSource {
             .as_ref()
             .filter(|(start, piece)| (*start..*start + piece.len()).contains(&index));
         if cached.is_none() {
+            // Fast lock-free check: avoid acquiring the RwLock on every sample
+            // when playback is ahead of the decoder or after EOF.
+            let available = self.feed.0.decoded_len.load(Ordering::Acquire);
+            if index >= available {
+                if self.feed.finished() {
+                    if index >= self.feed.0.decoded_len.load(Ordering::Acquire) {
+                        return None;
+                    }
+                } else {
+                    self.position += 1;
+                    return Some(0.);
+                }
+            }
             let found = self.feed.0.pieces.read().ok()?.find(index);
             match found {
                 Some(piece) => self.piece = Some(piece),
