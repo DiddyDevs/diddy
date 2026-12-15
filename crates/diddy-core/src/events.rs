@@ -231,10 +231,13 @@ pub enum CoreEvent {
     SpaceChildChanged {
         space_id: String,
     },
-    /// Auto-join completed. Hidden options rooms do not cause a visible
-    /// room list update, but onboarding may still be offering to join.
+    /// Diddy joined the options room of a space by itself. Hidden options
+    /// rooms do not cause a visible room list update, so this is what lets
+    /// the app tell the user about it.
     OptionsRoomJoined {
         room_id: String,
+        /// The space it belongs to; empty when it has no name.
+        space_name: String,
     },
     /// The threads of an open room: which are unread, and the thread list.
     /// Sent after `Core::open_room` and whenever it changes.

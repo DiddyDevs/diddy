@@ -3,14 +3,15 @@
 //! Next/Finish and step dots. Finishing, skipping or Escape remember it per
 //! account in `onboarding.json`, so it shows once.
 //!
-//! Later, when a joined space has a Diddy room the user is not in, the same
-//! overlay asks "This server uses Diddy" with a button that joins it, until
-//! "Not now" puts that space off. It looks again every ten minutes and when
-//! the joined spaces change.
+//! The second step lists the Diddy rooms of the joined spaces. It only shows
+//! their state: Diddy joins them by itself in the background (see
+//! `options_rooms_upkeep`) and tells with a toast, and a room the user left
+//! on purpose stays left. The list looks again every ten minutes and when the
+//! joined spaces change.
 
 use std::time::Duration;
 
-use diddy_core::diddy_rooms::{self, DiddyRoom, SCAN_INTERVAL_SECS};
+use diddy_core::diddy_rooms::{DiddyRoom, SCAN_INTERVAL_SECS};
 use diddy_core::{
     CoreEvent, Onboarding, Presence, ProfileStatus, ProfileUpdate, SessionState, UserProfile,
 };
@@ -137,43 +138,12 @@ pub(crate) fn shows_guide(state: Option<&Onboarding>) -> bool {
     state.is_some_and(|state| !state.done)
 }
 
-/// What the overlay shows.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Shows {
-    Nothing,
-    Guide,
-    /// The "This server uses Diddy" prompt for these rooms.
-    Server(Vec<DiddyRoom>),
-}
+/// The title of the room list on the guide's second step.
+pub(crate) const JOIN_TITLE: &str = "Join a Diddy server";
 
-/// The guide until it is done, then the prompt while a Diddy room in a
-/// joined space is not joined and its space was not put off.
-pub(crate) fn what_shows(state: Option<&Onboarding>, found: &[DiddyRoom]) -> Shows {
-    let Some(state) = state else {
-        return Shows::Nothing;
-    };
-    if shows_guide(Some(state)) {
-        return Shows::Guide;
-    }
-    let rooms = diddy_rooms::prompt_rooms(found, &state.dismissed_spaces);
-    if rooms.is_empty() {
-        Shows::Nothing
-    } else {
-        Shows::Server(rooms)
-    }
-}
-
-/// The title of the room list: the prompt's, or the guide's second step.
-pub(crate) fn join_title(prompt: bool) -> &'static str {
-    if prompt {
-        "This server uses Diddy"
-    } else {
-        "Join a Diddy server"
-    }
-}
-
-pub(crate) const JOIN_TEXT: &str = "This server uses Diddy features. Join its Diddy room to see \
-     profiles, name styles and badges of other Diddy users.";
+pub(crate) const JOIN_TEXT: &str = "This server uses Diddy features. Diddy joins its Diddy room \
+     by itself, to show profiles, name styles and badges of other Diddy users. A room you \
+     left stays left.";
 
 /// The word at the end of a room's row. Diddy uses a Diddy room as soon as
 /// it is joined, so joined is connected.
@@ -185,24 +155,11 @@ pub(crate) fn room_status(room: &DiddyRoom) -> &'static str {
     }
 }
 
-/// The rooms "Join the Diddy room" joins, in the list's order.
-pub(crate) fn to_join(rooms: &[DiddyRoom]) -> Vec<DiddyRoom> {
-    rooms.iter().filter(|room| !room.joined).cloned().collect()
-}
-
 /// Options rooms in different spaces often share the same name.
 fn mark_joined(found: &mut [DiddyRoom], room_id: &str) {
     if let Some(room) = found.iter_mut().find(|room| room.room_id == room_id) {
         room.joined = true;
     }
-}
-
-/// The error under the list when joining failed, as the previous client
-/// words it.
-pub(crate) fn join_error(reason: &str) -> String {
-    format!("Could not join the room. {}", reason.trim())
-        .trim()
-        .to_owned()
 }
 
 pub struct OnboardingGuide {
@@ -221,8 +178,6 @@ pub struct OnboardingGuide {
     scanning: bool,
     /// A space changed or a join completed during the scan.
     rescan: bool,
-    joining: bool,
-    error: Option<String>,
     /// The own profile for the "Make it yours" editor, once read.
     mine: Option<UserProfile>,
     loading_mine: bool,
@@ -240,7 +195,7 @@ impl OnboardingGuide {
         })
         .detach();
         cx.subscribe(&state, |this, _, event: &CoreEvent, cx| {
-            if let CoreEvent::OptionsRoomJoined { room_id } = event {
+            if let CoreEvent::OptionsRoomJoined { room_id, .. } = event {
                 this.joined(room_id, cx);
             }
         })
@@ -267,8 +222,6 @@ impl OnboardingGuide {
             space_ids: Vec::new(),
             scanning: false,
             rescan: false,
-            joining: false,
-            error: None,
             mine: None,
             loading_mine: false,
             saving: false,
@@ -321,59 +274,6 @@ impl OnboardingGuide {
         cx.notify();
     }
 
-    /// Joins the Diddy rooms of the list one after another; the first that
-    /// fails stops the rest and shows why.
-    fn join(&mut self, rooms: Vec<DiddyRoom>, cx: &mut Context<Self>) {
-        let rooms = to_join(&rooms);
-        if self.joining || rooms.is_empty() {
-            return;
-        }
-        self.joining = true;
-        self.error = None;
-        cx.notify();
-        let core = self.state.read(cx).core().clone();
-        let user_id = self.user_id.clone();
-        cx.spawn(async move |this, cx| {
-            for room in rooms {
-                let result = core.join_room_at(room.address()).await;
-                let Ok(true) = this.update(cx, |this, cx| {
-                    if this.user_id != user_id {
-                        return false;
-                    }
-                    match &result {
-                        Ok(_) => this.joined(&room.room_id, cx),
-                        Err(err) => {
-                            this.error = Some(join_error(&format!("{err:#}")));
-                            cx.notify();
-                        }
-                    }
-                    true
-                }) else {
-                    return;
-                };
-                if result.is_err() {
-                    break;
-                }
-            }
-            this.update(cx, |this, cx| {
-                this.joining = false;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// "Not now": the prompt does not come back for these spaces.
-    fn dismiss(&mut self, rooms: &[DiddyRoom], cx: &mut Context<Self>) {
-        let Some(onboarding) = self.onboarding.as_mut() else {
-            return;
-        };
-        onboarding.dismiss(rooms.iter().map(|room| room.dismiss_key().to_owned()));
-        self.error = None;
-        self.save(cx);
-    }
-
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(onboarding) = self.onboarding.clone() else {
             return;
@@ -411,9 +311,7 @@ impl OnboardingGuide {
         self.onboarding = None;
         self.step = 0;
         self.found.clear();
-        self.joining = false;
         self.space_ids = space_ids;
-        self.error = None;
         self.mine = None;
         self.saved = None;
         cx.notify();
@@ -441,15 +339,12 @@ impl OnboardingGuide {
         .detach();
     }
 
-    /// Skip, Finish and Escape: the guide does not come back by itself, and
-    /// the prompt does not pop up right after it for the rooms it listed.
+    /// Skip, Finish and Escape: the guide does not come back by itself.
     fn finish(&mut self, cx: &mut Context<Self>) {
         let Some(onboarding) = self.onboarding.as_mut() else {
             return;
         };
         onboarding.finish();
-        onboarding.dismiss(self.found.iter().map(|room| room.dismiss_key().to_owned()));
-        self.error = None;
         self.save(cx);
     }
 
@@ -685,25 +580,15 @@ impl OnboardingGuide {
 
 impl Render for OnboardingGuide {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let prompt_rooms = match what_shows(self.onboarding.as_ref(), &self.found) {
-            Shows::Nothing => return div().into_any_element(),
-            Shows::Guide => None,
-            Shows::Server(rooms) => Some(rooms),
-        };
-        let theme = cx.theme().clone();
-        if let Some(rooms) = prompt_rooms {
-            let content = self.join_panel(&rooms, true, &theme, cx);
-            let not_now = Button::new("onboarding-not-now", "Not now")
-                .ghost()
-                .on_click(cx.listener(move |this, _, _, cx| this.dismiss(&rooms, cx)));
-            let footer = footer_row(&theme).child(div()).child(not_now);
-            return self.frame(content, footer, &theme, cx);
+        if !shows_guide(self.onboarding.as_ref()) {
+            return div().into_any_element();
         }
+        let theme = cx.theme().clone();
         let step = self.step;
         // Step 2 lists the Diddy rooms that were found, like the previous client.
         let content = if step == 1 && !self.found.is_empty() {
             let rooms = self.found.clone();
-            self.join_panel(&rooms, false, &theme, cx)
+            self.join_panel(&rooms, &theme)
         } else if step == MAKE_IT_YOURS && shows_editor(&self.found) {
             self.mini_editor(&theme, cx)
         } else {
@@ -754,12 +639,10 @@ impl Render for OnboardingGuide {
 }
 
 impl OnboardingGuide {
-    /// Escape: finishes the guide, or puts the prompt off like "Not now".
+    /// Escape: finishes the guide.
     fn escape(&mut self, cx: &mut Context<Self>) {
-        match what_shows(self.onboarding.as_ref(), &self.found) {
-            Shows::Guide => self.finish(cx),
-            Shows::Server(rooms) => self.dismiss(&rooms, cx),
-            Shows::Nothing => {}
+        if shows_guide(self.onboarding.as_ref()) {
+            self.finish(cx);
         }
     }
 
@@ -818,17 +701,11 @@ impl OnboardingGuide {
             .into_any_element()
     }
 
-    /// The previous client's `JoinPanel`: the Diddy rooms with their state,
-    /// and "Join the Diddy room" while one is not joined.
-    fn join_panel(
-        &self,
-        rooms: &[DiddyRoom],
-        prompt: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The previous client's `JoinPanel`: the Diddy rooms with their state.
+    /// Diddy joins them by itself, so there is nothing to press.
+    fn join_panel(&self, rooms: &[DiddyRoom], theme: &Theme) -> AnyElement {
         let soft = theme.foreground.opacity(0.75);
-        let all_joined = to_join(rooms).is_empty();
+        let all_joined = rooms.iter().all(|room| room.joined);
         let list = v_flex()
             .overflow_hidden()
             .rounded(radius::ROW)
@@ -871,7 +748,6 @@ impl OnboardingGuide {
                             .child(room_status(room)),
                     )
             }));
-        let join_rooms = rooms.to_vec();
         v_flex()
             .gap(px(12.))
             .child(
@@ -879,26 +755,10 @@ impl OnboardingGuide {
                     .text_size(px(16.))
                     .line_height(px(22.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(join_title(prompt)),
+                    .child(JOIN_TITLE),
             )
             .child(small_text(JOIN_TEXT, soft))
             .child(list)
-            .when(self.joining, |el| {
-                el.child(
-                    h_flex()
-                        .gap(px(8.))
-                        .items_center()
-                        .child(Spinner::new().size(px(16.)))
-                        .child(small_text("Joining and connecting, one moment...", soft)),
-                )
-            })
-            .children(self.error.clone().map(|error| {
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(18.))
-                    .text_color(theme.danger)
-                    .child(SharedString::from(error))
-            }))
             .when(all_joined, |el| {
                 el.child(
                     div()
@@ -910,20 +770,6 @@ impl OnboardingGuide {
                         .bg(theme.surface_variant.opacity(0.7))
                         .text_size(px(13.))
                         .child("Connected: profiles of other Diddy users will show up"),
-                )
-            })
-            .when(!all_joined, |el| {
-                el.child(
-                    h_flex().child(
-                        Button::new("onboarding-join", "Join the Diddy room")
-                            .primary()
-                            .disabled(self.joining)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.join(join_rooms.clone(), cx)
-                                }),
-                            ),
-                    ),
                 )
             })
             .into_any_element()
@@ -1047,10 +893,7 @@ mod tests {
     fn shows_only_once_read_and_until_done() {
         assert!(!shows_guide(None));
         assert!(shows_guide(Some(&Onboarding::default())));
-        let done = Onboarding {
-            done: true,
-            ..Onboarding::default()
-        };
+        let done = Onboarding { done: true };
         assert!(!shows_guide(Some(&done)));
     }
 
@@ -1066,66 +909,30 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_comes_after_the_guide_for_rooms_not_joined() {
-        let found = vec![
-            diddy_room("!a:x.org", "!s:x.org", false),
-            diddy_room("!b:x.org", "!t:x.org", true),
-        ];
-        assert_eq!(what_shows(None, &found), Shows::Nothing);
-        assert_eq!(
-            what_shows(Some(&Onboarding::default()), &found),
-            Shows::Guide
-        );
-        let mut done = Onboarding {
-            done: true,
-            ..Onboarding::default()
-        };
-        assert_eq!(
-            what_shows(Some(&done), &found),
-            Shows::Server(vec![found[0].clone()])
-        );
-        assert_eq!(what_shows(Some(&done), &[]), Shows::Nothing);
-        // "Not now" puts the space off.
-        done.dismiss(["!s:x.org".to_owned()]);
-        assert_eq!(what_shows(Some(&done), &found), Shows::Nothing);
-    }
-
-    #[test]
-    fn auto_join_clears_the_prompt_only_for_the_matching_room() {
+    fn auto_join_marks_only_the_matching_room() {
         let mut found = [
             diddy_room("!one:x", "!space1:x", false),
             diddy_room("!two:x", "!space2:x", false),
         ];
-        let done = Onboarding {
-            done: true,
-            ..Onboarding::default()
-        };
         mark_joined(&mut found, "!two:x");
-        assert_eq!(
-            what_shows(Some(&done), &found),
-            Shows::Server(vec![found[0].clone()])
-        );
-        mark_joined(&mut found, "!one:x");
-        assert_eq!(what_shows(Some(&done), &found), Shows::Nothing);
+        assert!(!found[0].joined && found[1].joined);
+        mark_joined(&mut found, "!unknown:x");
+        assert!(!found[0].joined);
     }
 
     #[test]
     fn the_room_list_words_it_like_the_previous_client() {
-        assert_eq!(join_title(true), "This server uses Diddy");
-        assert_eq!(join_title(false), "Join a Diddy server");
+        assert_eq!(JOIN_TITLE, "Join a Diddy server");
         assert!(JOIN_TEXT.starts_with("This server uses Diddy features."));
+        // The text tells that Diddy joins by itself, and that leaving sticks.
+        assert!(JOIN_TEXT.contains("joins its Diddy room by itself"));
+        assert!(JOIN_TEXT.contains("stays left"));
         let rooms = [
             diddy_room("!a:x.org", "!s:x.org", true),
             diddy_room("!b:x.org", "!s:x.org", false),
         ];
         assert_eq!(room_status(&rooms[0]), "Connected");
         assert_eq!(room_status(&rooms[1]), "Not joined");
-        assert_eq!(to_join(&rooms), [rooms[1].clone()]);
-        assert_eq!(
-            join_error("Forbidden. "),
-            "Could not join the room. Forbidden."
-        );
-        assert_eq!(join_error(""), "Could not join the room.");
     }
 
     #[test]

@@ -1296,11 +1296,11 @@ impl AppState {
         };
         match toast.room_id {
             Some(room_id) => self.select_room(room_id, cx),
-            None => {
-                if !self.invites.is_empty() {
-                    self.open_inbox(Page::Invites, cx);
-                }
+            None if key == toast_model::INVITES_KEY && !self.invites.is_empty() => {
+                self.open_inbox(Page::Invites, cx);
             }
+            // Only a notice, or no invitation left: there is nothing to open.
+            None => {}
         }
         self.dismiss_toast(key, cx);
     }
@@ -1449,6 +1449,26 @@ impl AppState {
                 {
                     self.rail = RailSelection::Space(id);
                 }
+            }
+            CoreEvent::OptionsRoomJoined { ref space_name, .. } => {
+                // Joined by the upkeep in the background: tell, do not ask.
+                if !self.session_expired {
+                    let (title, body) = toast_model::diddy_room_joined(space_name);
+                    self.push_toast(
+                        Toast {
+                            key: toast_model::DIDDY_ROOM_KEY.to_owned(),
+                            room_id: None,
+                            title,
+                            body,
+                            highlight: false,
+                            stamp: 0,
+                        },
+                        cx,
+                    );
+                }
+                // The guide's room list marks the room as joined.
+                cx.emit(event);
+                return;
             }
             CoreEvent::Invites(invites) => {
                 let new = new_invite_count(&self.invites, &invites);
@@ -1677,7 +1697,6 @@ impl AppState {
             | CoreEvent::Members { .. }
             | CoreEvent::RoomSettings(_)
             | CoreEvent::SpaceChildChanged { .. }
-            | CoreEvent::OptionsRoomJoined { .. }
             | CoreEvent::SoundboardChanged
             | CoreEvent::SyncedSettingsChanged => {
                 // Nothing else observes these, so skip the notify below.

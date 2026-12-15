@@ -18,6 +18,25 @@ pub const TOAST_PEEK: f32 = 8.;
 const TOAST_SCALE_STEP: f32 = 0.05;
 /// The key of the toast about new invitations.
 pub const INVITES_KEY: &str = "invites";
+/// The key of the toast that tells Diddy joined a Diddy room by itself.
+pub const DIDDY_ROOM_KEY: &str = "diddy-room";
+
+/// Title and body of the toast about the Diddy room that was joined in the
+/// background; `space_name` is empty for a space without a name.
+pub fn diddy_room_joined(space_name: &str) -> (String, String) {
+    let space_name = space_name.trim();
+    let body = if space_name.is_empty() {
+        "Diddy joined the Diddy room of a space you are in, to show profiles and name styles. \
+         Leave it any time and Diddy will not join it again."
+            .to_owned()
+    } else {
+        format!(
+            "Diddy joined the Diddy room of {space_name}, to show profiles and name styles. \
+             Leave it any time and Diddy will not join it again."
+        )
+    };
+    ("Joined the Diddy room".to_owned(), body)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
@@ -110,6 +129,15 @@ mod tests {
 
     fn keys(list: &[Toast]) -> Vec<&str> {
         list.iter().map(|t| t.key.as_str()).collect()
+    }
+
+    #[test]
+    fn the_joined_diddy_room_toast_names_the_space_when_it_has_a_name() {
+        let (title, body) = diddy_room_joined(" Friends ");
+        assert_eq!(title, "Joined the Diddy room");
+        assert!(body.starts_with("Diddy joined the Diddy room of Friends, to show"));
+        assert!(diddy_room_joined("").1.contains("of a space you are in"));
+        assert!(diddy_room_joined("  ").1.contains("of a space you are in"));
     }
 
     #[test]

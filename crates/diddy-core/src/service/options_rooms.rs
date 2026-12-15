@@ -322,6 +322,7 @@ impl Core {
                     Ok(Some(room_id)) => {
                         core.emit(CoreEvent::OptionsRoomJoined {
                             room_id: room_id.clone(),
+                            space_name: space.name().unwrap_or_default(),
                         });
                         done.joined.push(room_id);
                     }
