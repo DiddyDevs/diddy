@@ -38,6 +38,12 @@ fn inset(overlay: bool) -> f32 {
     if overlay { HEIGHT } else { 0. }
 }
 
+/// The height of the row that overlays the top of the window, 0 where the
+/// system draws the title bar. Pages that scroll keep their content below it.
+pub(crate) fn row_height() -> f32 {
+    inset(OVERLAY)
+}
+
 /// Dragging starts on a press; a double click zooms or minimises as the system
 /// is set up to.
 fn is_double_click(click_count: usize) -> bool {
