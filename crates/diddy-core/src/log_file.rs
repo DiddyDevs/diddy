@@ -44,6 +44,32 @@ pub fn log_file() -> Option<PathBuf> {
     log_dir().map(|dir| dir.join(FILE_NAME))
 }
 
+/// The log files for a diagnostic report, the previous one first (#686). A
+/// file that is not there is left out; one that cannot be read is an error.
+/// A file larger than the rotation allows (rotation failed) is cut to its end.
+pub fn read_recent() -> io::Result<Vec<crate::log_redact::LogText>> {
+    let dir = log_dir().ok_or_else(|| io::Error::other("no log folder on this system"))?;
+    read_recent_in(&dir)
+}
+
+fn read_recent_in(dir: &Path) -> io::Result<Vec<crate::log_redact::LogText>> {
+    let mut files = Vec::new();
+    for name in [OLD_FILE_NAME, FILE_NAME] {
+        let bytes = match std::fs::read(dir.join(name)) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let text = crate::log_redact::tail(&text, 2 * MAX_LOG_BYTES as usize);
+        files.push(crate::log_redact::LogText {
+            name: name.to_owned(),
+            text: text.to_owned(),
+        });
+    }
+    Ok(files)
+}
+
 /// Whether a file of `len` bytes is moved aside before `incoming` more are
 /// written. An empty file always takes the write, however long it is.
 fn needs_rotation(len: u64, incoming: usize, max: u64) -> bool {
@@ -135,6 +161,21 @@ mod tests {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn a_report_reads_the_previous_log_first_and_skips_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_recent_in(dir.path()).unwrap().is_empty());
+        std::fs::write(dir.path().join(FILE_NAME), "new\n").unwrap();
+        let files = read_recent_in(dir.path()).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "app.log");
+        std::fs::write(dir.path().join(OLD_FILE_NAME), "old\n").unwrap();
+        let files = read_recent_in(dir.path()).unwrap();
+        let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["app.log.old", "app.log"]);
+        assert_eq!(files[0].text, "old\n");
     }
 
     #[test]

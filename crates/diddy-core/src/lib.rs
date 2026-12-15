@@ -33,6 +33,7 @@ pub mod key_export;
 mod keychain;
 pub mod link_preview;
 pub mod log_file;
+pub mod log_redact;
 pub mod media;
 pub mod media_fetch;
 pub mod media_message;

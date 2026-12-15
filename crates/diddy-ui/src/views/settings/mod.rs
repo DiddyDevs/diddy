@@ -12,6 +12,7 @@ mod chat;
 mod controls;
 mod developer;
 mod devices;
+mod diagnostics;
 mod emojis;
 pub(crate) mod kit;
 mod local_backup;
@@ -330,7 +331,8 @@ impl SettingsView {
             || event.keystroke.modifiers.platform
             || event.keystroke.modifiers.alt;
         match key {
-            // The logout alert closes before the settings do.
+            // The dialogs close before the settings do.
+            "escape" if self.about.report.is_some() => self.close_report(cx),
             "escape"
                 if self
                     .security
@@ -650,5 +652,6 @@ impl Render for SettingsView {
             .child(panel)
             // Dialogs of the security centre (verification, recovery) opened from the pages.
             .when(!self.appearance_only, |el| el.child(self.security.clone()))
+            .children(self.report_dialog(cx))
     }
 }

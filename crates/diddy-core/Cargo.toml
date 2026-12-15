@@ -45,6 +45,8 @@ sha2 = "0.11"
 aes = "0.9.4"
 ctr = "0.10.1"
 hex = "0.4"
+# Diagnostic reports: finding identifiers in log lines (#686).
+regex = "1"
 tempfile = "3"
 # Attachments: image size/thumbnail/blurhash on upload, MIME types by extension.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
