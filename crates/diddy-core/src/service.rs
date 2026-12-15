@@ -372,8 +372,8 @@ impl Core {
         }
     }
 
-    pub fn set_nightly_updates(&self, enabled: bool) {
-        self.inner.update_checks.set_nightly(enabled);
+    pub fn set_update_channel(&self, channel: crate::UpdateChannel) {
+        self.inner.update_checks.set_channel(channel);
     }
 
     /// The GitHub `owner/name` that publishes the releases; empty or invalid

@@ -243,7 +243,7 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::About,
-        keywords: "version cache reload credits source sync devices licenses third-party notices log diagnostic report privacy redact",
+        keywords: "version cache reload credits source sync devices licenses third-party notices log diagnostic report privacy redact update channel stable nightly",
         titles: &[
             "About",
             "Diddy",
@@ -251,7 +251,7 @@ pub const INDEX: [Entry; 12] = [
             "Sync settings between devices",
             "Updates",
             "Check for updates",
-            "Include nightly builds",
+            "Update channel",
             "Update repository",
             "Options",
             "Clear Cache & Reload",

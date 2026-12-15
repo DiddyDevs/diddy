@@ -2,6 +2,7 @@
 //! it contacts other services, with the current values and a button to the
 //! page that has the control.
 
+use diddy_core::UpdateChannel;
 use diddy_core::settings::Settings;
 use diddy_core::settings_sync::is_synced;
 use gpui::prelude::*;
@@ -61,11 +62,11 @@ pub fn activity_value(send_typing: bool, send_read_receipts: bool) -> String {
 }
 
 /// What the update switches say together.
-pub fn update_value(check: bool, nightly: bool) -> String {
-    match (check, nightly) {
+pub fn update_value(check: bool, channel: UpdateChannel) -> String {
+    match (check, channel) {
         (false, _) => "Off".to_owned(),
-        (true, false) => "On, stable releases".to_owned(),
-        (true, true) => "On, including nightly builds".to_owned(),
+        (true, UpdateChannel::Stable) => "On, stable releases".to_owned(),
+        (true, UpdateChannel::Nightly) => "On, including nightly builds".to_owned(),
     }
 }
 
@@ -127,7 +128,7 @@ pub fn items(settings: &Settings) -> Vec<Item> {
         Item {
             id: "privacy-updates",
             title: "Update checks",
-            value: update_value(settings.check_updates_at_start, settings.nightly_updates),
+            value: update_value(settings.check_updates_at_start, settings.update_channel),
             scope: scope_of(settings, "check_updates_at_start"),
             detail: "Diddy asks GitHub for new releases about once an hour. GitHub sees your IP address; nothing of your Matrix account is sent.",
             page: Page::About,
@@ -242,9 +243,15 @@ mod tests {
 
     #[test]
     fn updates_say_what_is_looked_for() {
-        assert_eq!(update_value(false, true), "Off");
-        assert_eq!(update_value(true, false), "On, stable releases");
-        assert_eq!(update_value(true, true), "On, including nightly builds");
+        assert_eq!(update_value(false, UpdateChannel::Nightly), "Off");
+        assert_eq!(
+            update_value(true, UpdateChannel::Stable),
+            "On, stable releases"
+        );
+        assert_eq!(
+            update_value(true, UpdateChannel::Nightly),
+            "On, including nightly builds"
+        );
     }
 
     #[test]

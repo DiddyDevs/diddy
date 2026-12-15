@@ -1,4 +1,4 @@
-//! Discover stable and opt-in nightly releases independently of the Matrix session.
+//! Discover releases of the chosen channel independently of the Matrix session.
 
 mod install;
 
@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::Result;
 use reqwest::Client;
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
@@ -81,6 +81,53 @@ impl InstallStrategy {
     }
 }
 
+/// Which releases the update check offers.
+///
+/// - **Stable**: only final releases (`v0.1.0`). A build that is newer than the latest stable
+///   release, such as a nightly of the next version, stays installed until a stable release
+///   passes it: nothing is ever downgraded, because a newer build may already have migrated
+///   the data and settings in a way an older one cannot read.
+/// - **Nightly**: the newest of the nightly builds (`v0.1.0-nightly9`) and the stable releases.
+///   A nightly previews the stable version it is named after and sorts below it, so a stable
+///   `v0.1.0` still replaces `v0.1.0-nightly10`, and nightly numbers compare as numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    Nightly,
+    /// Last, because `serde(other)` must be; unknown values map here, the careful choice.
+    #[default]
+    #[serde(other)]
+    Stable,
+}
+
+impl UpdateChannel {
+    /// The channel a build starts on when none was chosen: a nightly build follows the
+    /// nightlies, a stable build the stable releases.
+    pub fn of_build(version: &str) -> Self {
+        if is_nightly_version(version) {
+            Self::Nightly
+        } else {
+            Self::Stable
+        }
+    }
+
+    /// The channel of the former "Include nightly builds" switch.
+    pub fn from_include_nightly(include: bool) -> Self {
+        if include { Self::Nightly } else { Self::Stable }
+    }
+
+    /// Whether a release of this version is offered on this channel at all.
+    pub fn offers(self, version: &str) -> bool {
+        self == Self::Nightly || !is_nightly_version(version)
+    }
+}
+
+/// Whether `version` (a tag or a version, with or without the `v`) is a `-nightlyN` build.
+pub fn is_nightly_version(version: &str) -> bool {
+    Version::parse(version.trim().trim_start_matches('v'))
+        .is_ok_and(|version| nightly_number(&version).is_some())
+}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -102,9 +149,9 @@ impl Release {
         current: &str,
         strategy: &InstallStrategy,
         repository: &str,
-        nightly: bool,
+        channel: UpdateChannel,
     ) -> Option<CoreEvent> {
-        let version = self.channel_version(nightly)?;
+        let version = self.channel_version(channel)?;
         if compare_versions(&version, &Version::parse(current).ok()?).is_le() {
             return None;
         }
@@ -119,14 +166,15 @@ impl Release {
         })
     }
 
-    fn channel_version(&self, nightly: bool) -> Option<Version> {
+    fn channel_version(&self, channel: UpdateChannel) -> Option<Version> {
         if self.draft {
             return None;
         }
         let version =
             Version::parse(self.tag_name.strip_prefix('v').unwrap_or(&self.tag_name)).ok()?;
         let stable = !self.prerelease && version.pre.is_empty();
-        (stable || (nightly && nightly_number(&version).is_some())).then_some(version)
+        let nightly = channel == UpdateChannel::Nightly && nightly_number(&version).is_some();
+        (stable || nightly).then_some(version)
     }
 
     fn asset_for(&self, version: &Version, strategy: &InstallStrategy) -> Option<UpdateAsset> {
@@ -162,10 +210,10 @@ fn compare_versions(a: &Version, b: &Version) -> std::cmp::Ordering {
     }
 }
 
-fn highest_release(releases: &[Release], nightly: bool) -> Option<&Release> {
+fn highest_release(releases: &[Release], channel: UpdateChannel) -> Option<&Release> {
     releases
         .iter()
-        .filter_map(|release| Some((release.channel_version(nightly)?, release)))
+        .filter_map(|release| Some((release.channel_version(channel)?, release)))
         .max_by(|(a, _), (b, _)| compare_versions(a, b))
         .map(|(_, release)| release)
 }
@@ -212,7 +260,7 @@ pub fn is_skipped(version: &str, skipped: &str) -> bool {
 /// What the update checker reads: switched by the settings while it runs.
 pub(crate) struct Config {
     enabled: AtomicBool,
-    nightly: AtomicBool,
+    nightly_channel: AtomicBool,
     repository: Mutex<String>,
     /// Wakes the checker when a look is due before the next hourly one.
     recheck: Notify,
@@ -222,7 +270,7 @@ impl Config {
     pub(crate) fn new() -> Self {
         Self {
             enabled: AtomicBool::new(true),
-            nightly: AtomicBool::new(false),
+            nightly_channel: AtomicBool::new(false),
             repository: Mutex::new(DEFAULT_REPOSITORY.to_owned()),
             recheck: Notify::new(),
         }
@@ -236,10 +284,16 @@ impl Config {
         }
     }
 
-    pub(crate) fn set_nightly(&self, enabled: bool) {
-        if self.nightly.swap(enabled, Ordering::Relaxed) != enabled {
+    /// A change is looked up right away: the newest release of the other channel may differ.
+    pub(crate) fn set_channel(&self, channel: UpdateChannel) {
+        let nightly = channel == UpdateChannel::Nightly;
+        if self.nightly_channel.swap(nightly, Ordering::Relaxed) != nightly {
             self.recheck.notify_one();
         }
+    }
+
+    fn channel(&self) -> UpdateChannel {
+        UpdateChannel::from_include_nightly(self.nightly_channel.load(Ordering::Relaxed))
     }
 
     /// An invalid repository falls back to the default.
@@ -303,17 +357,17 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<
             },
         };
         let repository = config.repository();
-        let nightly = config.nightly.load(Ordering::Relaxed);
+        let channel = config.channel();
         match releases(client, &repository).await {
             Ok(releases) => {
                 if config.repository() != repository
-                    || config.nightly.load(Ordering::Relaxed) != nightly
+                    || config.channel() != channel
                     || !config.enabled.load(Ordering::Relaxed)
                 {
                     continue;
                 }
-                let update = highest_release(&releases, nightly).and_then(|release| {
-                    release.update_for(VERSION, &strategy, &repository, nightly)
+                let update = highest_release(&releases, channel).and_then(|release| {
+                    release.update_for(VERSION, &strategy, &repository, channel)
                 });
                 if let Some(event) = update {
                     let _ = events.try_send(event);
@@ -350,7 +404,7 @@ mod tests {
                 current,
                 &InstallStrategy::ReleasePage,
                 DEFAULT_REPOSITORY,
-                false,
+                UpdateChannel::Stable,
             )
             .is_some()
     }
@@ -387,22 +441,161 @@ mod tests {
             assets: vec![],
         });
         assert_eq!(
-            highest_release(&releases, false).unwrap().tag_name,
+            highest_release(&releases, UpdateChannel::Stable)
+                .unwrap()
+                .tag_name,
             "v1.0.0"
         );
-        let latest = highest_release(&releases, true).unwrap();
+        let latest = highest_release(&releases, UpdateChannel::Nightly).unwrap();
         assert_eq!(latest.tag_name, "v1.1.0-nightly10");
         let update = |current| {
             latest.update_for(
                 current,
                 &InstallStrategy::ReleasePage,
                 DEFAULT_REPOSITORY,
-                true,
+                UpdateChannel::Nightly,
             )
         };
         assert!(update("1.1.0-nightly9").is_some());
         assert!(update("1.1.0-nightly10").is_none());
         assert!(update("1.1.0").is_none());
+    }
+
+    fn published(tags: &[&str]) -> Vec<Release> {
+        tags.iter()
+            .map(|tag| Release {
+                tag_name: (*tag).into(),
+                prerelease: tag.contains('-'),
+                draft: false,
+                assets: vec![],
+            })
+            .collect()
+    }
+
+    /// The version each channel offers to an installed version, given the published tags.
+    fn offer(channel: UpdateChannel, installed: &str, tags: &[&str]) -> Option<String> {
+        let releases = published(tags);
+        match highest_release(&releases, channel)?.update_for(
+            installed,
+            &InstallStrategy::ReleasePage,
+            DEFAULT_REPOSITORY,
+            channel,
+        )? {
+            CoreEvent::UpdateAvailable { version, .. } => Some(version),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_channels_offer_their_releases_over_the_installed_build() {
+        use UpdateChannel::{Nightly, Stable};
+        let tags = [
+            "v0.1.0-nightly9",
+            "v0.1.0-nightly10",
+            "v0.1.0",
+            "v0.1.1-nightly1",
+        ];
+        for (channel, installed, expected) in [
+            // The numbers of nightlies compare as numbers: 10 is newer than 9.
+            (Nightly, "0.1.0-nightly9", Some("0.1.1-nightly1")),
+            (Nightly, "0.1.0-nightly10", Some("0.1.1-nightly1")),
+            (Nightly, "0.1.1-nightly1", None),
+            // A nightly previews the stable version it is named after and sorts below it.
+            (Nightly, "0.1.0", Some("0.1.1-nightly1")),
+            (Nightly, "0.1.1", None),
+            // Stable only ever offers a final release, newer than what is installed.
+            (Stable, "0.1.0-nightly9", Some("0.1.0")),
+            (Stable, "0.1.0-nightly10", Some("0.1.0")),
+            (Stable, "0.1.0", None),
+            (Stable, "0.0.9", Some("0.1.0")),
+        ] {
+            assert_eq!(
+                offer(channel, installed, &tags).as_deref(),
+                expected,
+                "{channel:?} on {installed}"
+            );
+        }
+        // A newer stable release is offered over the nightlies of the version before it.
+        let tags = ["v0.1.0-nightly10", "v0.1.0", "v0.2.0"];
+        assert_eq!(
+            offer(Nightly, "0.1.0-nightly10", &tags).as_deref(),
+            Some("0.2.0")
+        );
+        // The nightlies of the stable version itself are older than it.
+        let tags = ["v0.1.0-nightly10", "v0.1.0"];
+        assert_eq!(offer(Nightly, "0.1.0", &tags), None);
+    }
+
+    /// Switching from Nightly to Stable while on a nightly never offers a downgrade: the newest
+    /// stable release that sorts below the installed build is not an update.
+    #[test]
+    fn stable_does_not_downgrade_a_newer_nightly() {
+        use UpdateChannel::{Nightly, Stable};
+        let tags = ["v0.1.0", "v0.2.0-nightly3", "v0.2.0-nightly4"];
+        assert_eq!(offer(Stable, "0.2.0-nightly3", &tags), None);
+        assert_eq!(offer(Stable, "0.2.0-nightly4", &tags), None);
+        // ...until the stable release catches up with it.
+        let tags = ["v0.1.0", "v0.2.0", "v0.2.0-nightly4"];
+        assert_eq!(
+            offer(Stable, "0.2.0-nightly4", &tags).as_deref(),
+            Some("0.2.0")
+        );
+        // Nothing published at all, or only nightlies on the stable channel.
+        assert_eq!(offer(Stable, "0.1.0", &[]), None);
+        assert_eq!(offer(Stable, "0.1.0", &["v0.1.1-nightly1"]), None);
+        assert_eq!(offer(Nightly, "0.1.0", &[]), None);
+    }
+
+    #[test]
+    fn channel_membership_of_a_version() {
+        for (version, nightly) in [
+            ("0.1.0-nightly9", true),
+            ("v0.1.0-nightly10", true),
+            (" 0.1.1-nightly1 ", true),
+            ("0.1.0", false),
+            ("v0.1.0", false),
+            ("0.1.0-rc.1", false),
+            ("0.1.0-preview1", false),
+            ("0.1.0-nightly", false),
+            ("0.1.1-nightly.20261212.231", false),
+            ("latest", false),
+            ("", false),
+        ] {
+            assert_eq!(is_nightly_version(version), nightly, "{version}");
+            assert!(UpdateChannel::Nightly.offers(version), "{version}");
+            assert_eq!(UpdateChannel::Stable.offers(version), !nightly, "{version}");
+        }
+    }
+
+    #[test]
+    fn a_build_starts_on_its_own_channel() {
+        for (version, channel) in [
+            ("0.1.0-nightly9", UpdateChannel::Nightly),
+            ("0.1.0", UpdateChannel::Stable),
+            ("0.1.0-rc.1", UpdateChannel::Stable),
+            ("unknown", UpdateChannel::Stable),
+        ] {
+            assert_eq!(UpdateChannel::of_build(version), channel, "{version}");
+        }
+        assert_eq!(
+            UpdateChannel::from_include_nightly(true),
+            UpdateChannel::Nightly
+        );
+        assert_eq!(
+            UpdateChannel::from_include_nightly(false),
+            UpdateChannel::Stable
+        );
+    }
+
+    #[test]
+    fn switching_the_channel_wakes_the_checker_only_on_a_change() {
+        let config = Config::new();
+        assert_eq!(config.channel(), UpdateChannel::Stable);
+        config.set_channel(UpdateChannel::Stable);
+        config.set_channel(UpdateChannel::Nightly);
+        assert_eq!(config.channel(), UpdateChannel::Nightly);
+        config.set_channel(UpdateChannel::Stable);
+        assert_eq!(config.channel(), UpdateChannel::Stable);
     }
 
     #[test]
@@ -422,9 +615,14 @@ mod tests {
             tagged("nightly", false, false),
             tagged("v1.2.0", false, false),
         ];
-        assert_eq!(highest_release(&list, false).unwrap().tag_name, "v1.10.0");
-        assert!(highest_release(&list[2..6], false).is_none());
-        assert!(highest_release(&[], false).is_none());
+        assert_eq!(
+            highest_release(&list, UpdateChannel::Stable)
+                .unwrap()
+                .tag_name,
+            "v1.10.0"
+        );
+        assert!(highest_release(&list[2..6], UpdateChannel::Stable).is_none());
+        assert!(highest_release(&[], UpdateChannel::Stable).is_none());
     }
 
     #[test]
@@ -598,7 +796,7 @@ mod tests {
                 "1.0.0",
                 &InstallStrategy::MacDiskImage,
                 DEFAULT_REPOSITORY,
-                false
+                UpdateChannel::Stable
             ),
             Some(CoreEvent::UpdateAvailable { asset: None, .. }),
         ));
@@ -609,14 +807,14 @@ mod tests {
         let release = release(&["Diddy-1.10.0-macos-arm64.dmg", CHECKSUMS]);
         let strategy = InstallStrategy::MacDiskImage;
         let Some(CoreEvent::UpdateAvailable { asset, .. }) =
-            release.update_for("1.0.0", &strategy, "diddydevs/DIDDY", false)
+            release.update_for("1.0.0", &strategy, "diddydevs/DIDDY", UpdateChannel::Stable)
         else {
             panic!("an update is offered");
         };
         assert!(asset.is_some());
         let Some(CoreEvent::UpdateAvailable {
             asset, notes_url, ..
-        }) = release.update_for("1.0.0", &strategy, "owner/fork", false)
+        }) = release.update_for("1.0.0", &strategy, "owner/fork", UpdateChannel::Stable)
         else {
             panic!("an update is offered");
         };
@@ -637,7 +835,7 @@ mod tests {
                     "1.0.0",
                     &InstallStrategy::ReleasePage,
                     DEFAULT_REPOSITORY,
-                    false
+                    UpdateChannel::Stable
                 )
                 .is_none()
         );
@@ -649,7 +847,7 @@ mod tests {
                     "1.0.0",
                     &InstallStrategy::ReleasePage,
                     DEFAULT_REPOSITORY,
-                    false
+                    UpdateChannel::Stable
                 )
                 .is_none()
         );
