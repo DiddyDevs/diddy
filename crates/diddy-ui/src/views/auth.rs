@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::connections::OpenConnectionsMenu;
+use super::titlebar;
 use crate::assets::LOGO_MARK;
 use crate::components::{Glyph, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -35,6 +36,43 @@ pub const DOT_SPACING: f32 = 40.;
 /// Radius of one dot.
 const DOT_RADIUS: f32 = 2.;
 
+/// Space kept above and below the card, so it never touches the window edge.
+const PAGE_MARGIN: f32 = 16.;
+
+/// The space above the page's content: [`PAGE_MARGIN`], or the overlay title
+/// bar's row where one covers the top of the window (macOS), so the card's
+/// header is not under the drag strip that sits on top of the page.
+fn top_space(title_bar_row: f32) -> f32 {
+    title_bar_row.max(PAGE_MARGIN)
+}
+
+/// `content` centred in the window while it fits, and from the top, scrolled,
+/// when the window is shorter. Centring alone (`justify_center` in the scroll
+/// container itself) overflows equally at both ends, and the part above the
+/// top can never be scrolled to: the card's header was cut off.
+fn centred_scroll(content: impl IntoElement) -> Stateful<Div> {
+    // Auto margins centre the content in the free space, and are zero when
+    // there is none: unlike `justify_center`, nothing is pushed above the top.
+    // `flex_none` keeps the content from being squeezed to the window's height.
+    v_flex()
+        .id("auth-scroll")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .overflow_y_scroll()
+        .child(
+            v_flex()
+                .flex_none()
+                .my_auto()
+                .items_center()
+                .gap(px(16.))
+                .pt(px(top_space(titlebar::row_height())))
+                .pb(px(PAGE_MARGIN))
+                .child(content),
+        )
+}
+
 /// The whole page: the centred card, the footer links under it, on the dots.
 pub fn page(cx: &App, header_right: AnyElement, content: Div) -> Stateful<Div> {
     let theme = cx.theme();
@@ -43,13 +81,14 @@ pub fn page(cx: &App, header_right: AnyElement, content: Div) -> Stateful<Div> {
         .relative()
         .size_full()
         .bg(theme.window)
-        .items_center()
-        .justify_center()
-        .gap(px(16.))
-        .overflow_y_scroll()
         .child(dots(theme.window_dot))
-        .child(card(cx, header_right, content))
-        .child(footer(cx))
+        .child(centred_scroll(
+            v_flex()
+                .items_center()
+                .gap(px(16.))
+                .child(card(cx, header_right, content))
+                .child(footer(cx)),
+        ))
 }
 
 /// What shows while the saved session loads, like the previous client's
@@ -99,14 +138,7 @@ pub fn centred_on_dots(cx: &App, content: Div) -> Div {
         .bg(theme.window)
         .text_color(theme.foreground)
         .child(dots(theme.window_dot))
-        .child(
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .px(px(20.))
-                .child(content),
-        )
+        .child(centred_scroll(div().px(px(20.)).child(content)))
 }
 
 /// Opens the account menu, in the card header and on the splash: the
@@ -347,6 +379,12 @@ pub fn text_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_card_clears_the_overlay_title_bar() {
+        assert_eq!(top_space(0.), PAGE_MARGIN);
+        assert_eq!(top_space(44.), 44.);
+    }
 
     #[test]
     fn dots_sit_in_the_middle_of_every_square() {
