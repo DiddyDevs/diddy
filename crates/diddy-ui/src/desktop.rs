@@ -1,3 +1,4 @@
+use diddy_core::settings::NotificationContent;
 use diddy_core::{RoomSummary, SessionState};
 use gpui::{App, SystemNotification, SystemNotificationAction};
 
@@ -94,9 +95,13 @@ pub(crate) fn parse_tag(tag: &str) -> (Option<&str>, &str) {
 }
 
 /// The title of a notification from an account in the background, which
-/// names that account (#67).
-pub(crate) fn naming_account(title: &str, account: &str) -> String {
-    format!("{title} · {account}")
+/// names that account (#67), unless the notification content setting asks
+/// for no names at all.
+pub(crate) fn naming_account(content: NotificationContent, title: &str, account: &str) -> String {
+    match content {
+        NotificationContent::Minimal => title.to_owned(),
+        _ => format!("{title} · {account}"),
+    }
 }
 
 /// The body of a Freedesktop notification, with the characters of its
@@ -248,8 +253,24 @@ mod tests {
     #[test]
     fn background_notifications_name_the_account() {
         assert_eq!(
-            naming_account("Alice", "@me:example.org"),
+            naming_account(NotificationContent::Full, "Alice", "@me:example.org"),
             "Alice · @me:example.org"
+        );
+        assert_eq!(
+            naming_account(
+                NotificationContent::SenderAndRoom,
+                "Alice",
+                "@me:example.org"
+            ),
+            "Alice · @me:example.org"
+        );
+    }
+
+    #[test]
+    fn the_lowest_content_level_leaves_the_account_out() {
+        assert_eq!(
+            naming_account(NotificationContent::Minimal, "Diddy", "@me:example.org"),
+            "Diddy"
         );
     }
 

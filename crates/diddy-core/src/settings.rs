@@ -144,6 +144,42 @@ impl MessageSpacing {
     }
 }
 
+/// How much of a message a notification shows. Per device: the lock screen
+/// and the notification centre belong to the device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationContent {
+    /// Sender and room, not the message.
+    SenderAndRoom,
+    /// Only "New message": no sender, room or account name either.
+    Minimal,
+    /// Sender, room and the start of the message. Last, because
+    /// `serde(other)` must be; unknown values map here.
+    #[default]
+    #[serde(other)]
+    Full,
+}
+
+impl NotificationContent {
+    pub const ALL: [NotificationContent; 3] = [Self::Full, Self::SenderAndRoom, Self::Minimal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full preview",
+            Self::SenderAndRoom => "Sender and room",
+            Self::Minimal => "\"New message\" only",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Full => "Sender, room and the start of the message.",
+            Self::SenderAndRoom => "Who wrote and where, but not the message.",
+            Self::Minimal => "Nothing but \"New message\": no sender, room or account name.",
+        }
+    }
+}
+
 /// What the call does while the user talks to an agent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -370,6 +406,8 @@ pub struct Settings {
     // Notifications and sounds
     /// Desktop notifications.
     pub show_notifications: bool,
+    /// How much of a message notifications show, in the app too. Per device.
+    pub notification_content: NotificationContent,
     /// Play a sound when messages arrive.
     pub notification_sounds: bool,
     /// Ids of the app sounds that are off (`AppSound::id` in diddy-audio).
@@ -482,6 +520,7 @@ impl Default for Settings {
             hour24_clock: false,
             date_format: DATE_FORMAT_DEFAULT.into(),
             show_notifications: true,
+            notification_content: NotificationContent::Full,
             notification_sounds: true,
             // The previous client starts with the invitation sound off.
             disabled_sounds: vec!["invitation".into()],
@@ -835,8 +874,27 @@ mod tests {
         assert!(settings.send_typing_notifications);
         assert!(settings.send_read_receipts);
         assert!(settings.show_notifications);
+        assert_eq!(settings.notification_content, NotificationContent::Full);
         assert!(settings.show_startup_stats);
         assert_eq!(settings.app_icon, APP_ICON_DEFAULT);
+    }
+
+    #[test]
+    fn notification_content_defaults_to_full_and_ignores_unknown_values() {
+        let read = |json: &str| parse(json.as_bytes()).unwrap().notification_content;
+        assert_eq!(read("{}"), NotificationContent::Full);
+        assert_eq!(
+            read(r#"{"notification_content":"minimal"}"#),
+            NotificationContent::Minimal
+        );
+        assert_eq!(
+            read(r#"{"notification_content":"sender_and_room"}"#),
+            NotificationContent::SenderAndRoom
+        );
+        assert_eq!(
+            read(r#"{"notification_content":"future"}"#),
+            NotificationContent::Full
+        );
     }
 
     #[test]
@@ -869,6 +927,7 @@ mod tests {
             send_read_receipts: false,
             hour24_clock: true,
             show_notifications: false,
+            notification_content: NotificationContent::SenderAndRoom,
             call_devices: CallDevicePreferences {
                 microphone: Some("USB Microphone".into()),
                 speakers: Some("Headphones".into()),
