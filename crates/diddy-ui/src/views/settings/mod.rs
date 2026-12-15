@@ -18,6 +18,7 @@ pub(crate) mod kit;
 mod local_backup;
 mod notifications;
 mod plugins;
+mod privacy;
 mod profile;
 mod search;
 mod search_index;
@@ -61,6 +62,7 @@ pub enum Page {
     Chat,
     Notifications,
     Calls,
+    Privacy,
     Profile,
     Account,
     Devices,
@@ -77,6 +79,7 @@ impl Page {
             Self::Chat => "Chat",
             Self::Notifications => "Notifications",
             Self::Calls => "Calls & Audio",
+            Self::Privacy => "Privacy",
             Self::Profile => "Profile",
             Self::Account => "Account",
             Self::Devices => "Devices",
@@ -93,6 +96,7 @@ impl Page {
             Self::Chat => Icon::Message,
             Self::Notifications => Icon::Bell,
             Self::Calls => Icon::Headphone,
+            Self::Privacy => Icon::ShieldLock,
             Self::Profile => Icon::User,
             Self::Account => Icon::ShieldUser,
             Self::Devices => Icon::Monitor,
@@ -123,6 +127,7 @@ const GROUPS: [Group; 4] = [
             Page::Chat,
             Page::Notifications,
             Page::Calls,
+            Page::Privacy,
         ],
     },
     Group {
@@ -544,6 +549,7 @@ impl SettingsView {
             Page::Chat => (self.chat_page(window, cx), vec![]),
             Page::Notifications => (self.notifications_page(window, cx), vec![]),
             Page::Calls => (self.calls_page(window, cx), vec![]),
+            Page::Privacy => (self.privacy_page(window, cx), vec![]),
             Page::Profile => (self.profile_page(window, cx), self.profile_header(cx)),
             Page::Account => (self.account_page(window, cx), vec![]),
             Page::Devices => (self.devices_page(window, cx), vec![]),

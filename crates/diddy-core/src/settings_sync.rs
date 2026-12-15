@@ -70,7 +70,7 @@ pub type Values = Map<String, Value>;
 /// When each setting was last changed, in ms since the Unix epoch.
 pub type Stamps = BTreeMap<String, u64>;
 
-fn is_synced(key: &str) -> bool {
+pub fn is_synced(key: &str) -> bool {
     SYNCED_KEYS.contains(&key)
 }
 
