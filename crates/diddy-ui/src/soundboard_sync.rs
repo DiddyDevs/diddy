@@ -5,6 +5,11 @@
 //!
 //! It runs shortly after signing in or switching accounts, when the account's
 //! list changes and after an import or a deletion here.
+//!
+//! Downloading is the only part that contacts MyInstants. It happens by
+//! itself only with "Download synced sounds automatically" on (off by
+//! default); otherwise the list still syncs, the sounds this device lacks are
+//! reported by [`missing`] and [`download`] fetches them when the user asks.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -13,7 +18,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result};
 use diddy_audio::{Clip, ClipId, Soundboard, prepare_download};
 use diddy_core::myinstants::sound_extension;
-use diddy_core::soundboard_sync::{LocalSound, SoundList, SyncFile, syncs_with};
+use diddy_core::soundboard_sync::{
+    LocalSound, SoundList, SyncFile, SyncedSound, downloads_wanted, syncs_with,
+};
 use diddy_core::{CoreEvent, SessionState, SyncState};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, WeakEntity};
 
@@ -37,6 +44,14 @@ pub struct SoundboardSync {
     /// Sounds that could not be downloaded (gone from MyInstants, say): not
     /// tried again until the next start.
     failed: HashSet<String>,
+    /// Sounds of the account this device does not have.
+    missing: Vec<SyncedSound>,
+    /// Paths the user asked to download.
+    requested: Vec<String>,
+    /// Paths being downloaded at the moment.
+    downloading: HashSet<String>,
+    /// Why the last download the user asked for failed.
+    error: Option<String>,
 }
 
 struct GlobalSoundboardSync(Entity<SoundboardSync>);
@@ -46,6 +61,53 @@ impl Global for GlobalSoundboardSync {}
 pub fn init(cx: &mut App) {
     let sync = cx.new(SoundboardSync::new);
     cx.set_global(GlobalSoundboardSync(sync));
+}
+
+/// The sounds of the account this device does not have (yet), newest first.
+pub fn missing(cx: &App) -> Vec<SyncedSound> {
+    cx.try_global::<GlobalSoundboardSync>()
+        .map(|sync| sync.0.read(cx).missing.clone())
+        .unwrap_or_default()
+}
+
+/// Whether the sound at `path` is being downloaded now.
+pub fn is_downloading(path: &str, cx: &App) -> bool {
+    cx.try_global::<GlobalSoundboardSync>()
+        .is_some_and(|sync| sync.0.read(cx).downloading.contains(path))
+}
+
+/// Why the last download the user asked for failed.
+pub fn download_error(cx: &App) -> Option<String> {
+    cx.try_global::<GlobalSoundboardSync>()
+        .and_then(|sync| sync.0.read(cx).error.clone())
+}
+
+/// The user asks to download these sounds (MyInstants paths), also with the
+/// automatic download off.
+pub fn download(paths: Vec<String>, cx: &mut App) {
+    let Some(sync) = cx.try_global::<GlobalSoundboardSync>() else {
+        return;
+    };
+    sync.0.clone().update(cx, |sync, cx| {
+        sync.error = None;
+        for path in paths {
+            // A sound that failed before is tried again on request.
+            sync.failed.remove(&path);
+            if !sync.requested.contains(&path) {
+                sync.requested.push(path);
+            }
+        }
+        sync.run(cx);
+        cx.notify();
+    });
+    audio::library_changed(cx);
+}
+
+/// The automatic download was turned on or off: look again soon.
+pub fn auto_download_changed(cx: &mut App) {
+    if let Some(sync) = cx.try_global::<GlobalSoundboardSync>() {
+        sync.0.clone().update(cx, |sync, cx| sync.run_soon(cx));
+    }
 }
 
 /// The user imported a sound here.
@@ -126,6 +188,10 @@ impl SoundboardSync {
             running: false,
             again: false,
             failed: HashSet::new(),
+            missing: Vec::new(),
+            requested: Vec::new(),
+            downloading: HashSet::new(),
+            error: None,
         }
     }
 
@@ -187,6 +253,7 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
         (state.core().clone(), me, state.core_generation(), library)
     })?;
     let Some(me) = me else {
+        forget_missing(this, cx)?;
         return Ok(());
     };
     let signed_in: Vec<String> = core
@@ -198,6 +265,7 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
         .collect();
     let mut file = read_file(&library);
     if !syncs_with(file.owner.as_deref(), &me, &signed_in) {
+        forget_missing(this, cx)?;
         return Ok(());
     }
     if file.owner.as_deref() != Some(&me) {
@@ -247,11 +315,29 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
         cx.update(audio::library_changed);
     }
 
-    for sound in plan.download {
+    // The list syncs either way; downloading is for the user to allow.
+    let automatic = cx.update(|cx| crate::settings::current(cx).soundboard_auto_download);
+    let requested = this.update(cx, |this, cx| {
+        // Not for an account that has been left meanwhile.
+        if this.state.read(cx).core_generation() != generation {
+            return Vec::new();
+        }
+        this.missing = plan.download.clone();
+        cx.notify();
+        std::mem::take(&mut this.requested)
+    })?;
+    cx.update(audio::library_changed);
+    for sound in downloads_wanted(&plan.download, automatic, &requested) {
+        let asked = requested.contains(&sound.path);
         let wanted = this.update(cx, |this, cx| {
             // Another account is on screen now.
             let same_account = this.state.read(cx).core_generation() == generation;
-            same_account.then(|| !this.failed.contains(&sound.path))
+            let skip = !asked && this.failed.contains(&sound.path);
+            if same_account && !skip {
+                this.downloading.insert(sound.path.clone());
+                cx.notify();
+            }
+            same_account.then_some(!skip)
         })?;
         match wanted {
             None => break,
@@ -260,6 +346,10 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
         }
         // Deleted here while the others were downloading.
         if read_file(&library).pending.is_removed(&sound.path) {
+            this.update(cx, |this, cx| {
+                this.downloading.remove(&sound.path);
+                cx.notify();
+            })?;
             continue;
         }
         let added = match core.myinstants_download(sound.path.clone()).await {
@@ -274,14 +364,40 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
             }
             Err(error) => Err(error),
         };
-        match added {
-            Ok(_) => cx.update(audio::library_changed),
-            Err(error) => {
-                tracing::warn!(path = %sound.path, "could not download a synced sound: {error:#}");
-                this.update(cx, |this, _| this.failed.insert(sound.path))?;
+        let done = added.is_ok();
+        if let Err(error) = &added {
+            tracing::warn!(path = %sound.path, "could not download a synced sound: {error:#}");
+        }
+        this.update(cx, |this, cx| {
+            this.downloading.remove(&sound.path);
+            match added {
+                Ok(_) => this.missing.retain(|missing| missing.path != sound.path),
+                Err(error) => {
+                    if asked {
+                        this.error =
+                            Some(format!("Could not download “{}”: {error:#}", sound.name));
+                    }
+                    this.failed.insert(sound.path);
+                }
             }
+            cx.notify();
+        })?;
+        if done {
+            cx.update(audio::library_changed);
         }
         cx.background_executor().timer(DOWNLOAD_PAUSE).await;
     }
+    cx.update(audio::library_changed);
+    Ok(())
+}
+
+/// No account is synced with: nothing is missing.
+fn forget_missing(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Result<()> {
+    this.update(cx, |this, cx| {
+        this.missing.clear();
+        this.requested.clear();
+        cx.notify();
+    })?;
+    cx.update(audio::library_changed);
     Ok(())
 }

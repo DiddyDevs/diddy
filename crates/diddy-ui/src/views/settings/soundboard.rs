@@ -22,6 +22,7 @@ use crate::soundboard_hotkeys_model::{Conflict, bindings, conflict_text, conflic
 use crate::soundboard_sync;
 use crate::theme::ActiveTheme as _;
 use crate::views::myinstants::OpenMyInstantsImport;
+use diddy_core::soundboard_sync::SyncedSound;
 
 /// Step of the volume buttons, in percent.
 const VOLUME_STEP: u8 = 10;
@@ -40,6 +41,9 @@ pub struct SoundboardState {
     busy: bool,
     error: Option<SharedString>,
     edit: Option<Edit>,
+    /// "Download synced sounds automatically" is waiting for its warning to be
+    /// confirmed.
+    confirm_auto_download: bool,
 }
 
 impl SoundboardState {
@@ -50,7 +54,9 @@ impl SoundboardState {
 
     /// Closes a rename, emoji or delete in progress; returns whether there was one.
     pub fn cancel_edit(&mut self) -> bool {
-        self.edit.take().is_some()
+        let pending = self.edit.take().is_some();
+        // Escape also leaves the warning without turning anything on.
+        std::mem::take(&mut self.confirm_auto_download) || pending
     }
 }
 
@@ -88,6 +94,9 @@ fn library(cx: &gpui::App) -> Soundboard {
 const KEYS_BACKGROUND: &str = "While you are in a call, the keys play their sounds when Diddy is not in front. Other apps then no longer get these keys.";
 const KEYS_HINT: &str = "Keys play sounds in calls. In the background they need Ctrl, Alt or Super, or a key such as F13 to F24; on Wayland they work only while a Diddy window has focus.";
 
+const AUTO_DOWNLOAD_OFF: &str = "Sounds you or others add to the synced soundboard on another device are listed here as not downloaded. This device downloads one only when you press Download.";
+const AUTO_DOWNLOAD_WARNING: &str = "With this on, this device connects to MyInstants, an outside service, by itself to download every synced sound it does not have yet. MyInstants then sees this device's network address and the sounds it asks for. Your list of sounds still syncs through your Matrix account either way.";
+
 /// A line about a problem with a clip's key, in the warning colour.
 fn warning_line(cx: &gpui::App, text: String) -> AnyElement {
     let color = cx.theme().warning;
@@ -99,6 +108,34 @@ fn warning_line(cx: &gpui::App, text: String) -> AnyElement {
         .child(icon(Icon::Warning, px(14.)))
         .child(div().flex_1().min_w_0().child(text))
         .into_any_element()
+}
+
+/// A sound of the account this device does not have: not downloaded, and
+/// downloaded when the user asks.
+fn missing_row(sound: &SyncedSound, cx: &mut Context<SettingsView>) -> AnyElement {
+    let downloading = soundboard_sync::is_downloading(&sound.path, cx);
+    let controls = if downloading {
+        div()
+            .text_size(kit::fs(12.))
+            .child("Downloading…")
+            .into_any_element()
+    } else {
+        let path = sound.path.clone();
+        pill(
+            cx,
+            SharedString::from(format!("clip-download-{}", sound.path)),
+            "Download",
+            Tone::Secondary,
+            move |_, _, cx| soundboard_sync::download(vec![path.clone()], cx),
+        )
+        .into_any_element()
+    };
+    row(
+        cx,
+        sound.name.clone(),
+        Some("Not downloaded".into()),
+        Some(controls),
+    )
 }
 
 /// A length such as `1.4 s`.
@@ -225,8 +262,20 @@ impl SettingsView {
                 window.dispatch_action(Box::new(OpenMyInstantsImport), cx);
             }),
         );
+        let missing = soundboard_sync::missing(cx);
+        let download_all = (missing.len() > 1).then(|| {
+            let paths: Vec<String> = missing.iter().map(|sound| sound.path.clone()).collect();
+            pill(
+                cx,
+                "clip-download-all",
+                format!("Download all ({})", missing.len()),
+                Tone::Secondary,
+                move |_, _, cx| soundboard_sync::download(paths.clone(), cx),
+            )
+        });
         let actions = h_flex()
             .gap(px(8.))
+            .children(download_all)
             .child(import)
             .child(add)
             .into_any_element();
@@ -235,7 +284,7 @@ impl SettingsView {
         let clips = self.soundboard.clips.clone();
         let rows: Vec<AnyElement> = match &clips {
             None => vec![row(cx, "Loading sounds…", None, None)],
-            Some(clips) if clips.is_empty() => vec![row(
+            Some(clips) if clips.is_empty() && missing.is_empty() => vec![row(
                 cx,
                 "No sounds yet",
                 Some("Add short clips and play them for everyone from a call.".into()),
@@ -255,7 +304,15 @@ impl SettingsView {
                     .collect()
             }
         };
+        let mut rows = rows;
+        if clips.is_some() {
+            rows.extend(missing.iter().map(|sound| missing_row(sound, cx)));
+        }
         let mut children = vec![card(cx, rows)];
+        children.push(self.auto_download_card(cx));
+        if let Some(error) = soundboard_sync::download_error(cx) {
+            children.push(error_line(cx, error));
+        }
         if clips.as_ref().is_some_and(|clips| !clips.is_empty()) {
             children.push(card(
                 cx,
@@ -274,6 +331,67 @@ impl SettingsView {
             children.push(error_line(cx, error));
         }
         section_with("Soundboard", actions, children)
+    }
+
+    /// The switch for downloading synced sounds by itself, and its warning.
+    fn auto_download_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let on = prefs::current(cx).soundboard_auto_download;
+        let toggle = cx.listener(move |this, on: &bool, _, cx| {
+            if *on {
+                // Turning it on makes this device contact MyInstants: ask first.
+                this.soundboard.confirm_auto_download = true;
+            } else {
+                this.soundboard.confirm_auto_download = false;
+                prefs::edit(cx, |s| s.soundboard_auto_download = false);
+                soundboard_sync::auto_download_changed(cx);
+            }
+            cx.notify();
+        });
+        let description = if on {
+            AUTO_DOWNLOAD_WARNING
+        } else {
+            AUTO_DOWNLOAD_OFF
+        };
+        let mut rows = vec![switch_row(
+            cx,
+            "soundboard-auto-download",
+            "Download synced sounds automatically",
+            Some(description),
+            on || self.soundboard.confirm_auto_download,
+            move |on, window, cx| toggle(&on, window, cx),
+        )];
+        if self.soundboard.confirm_auto_download {
+            let confirm = pill(
+                cx,
+                "soundboard-auto-download-confirm",
+                "Turn on",
+                Tone::Primary,
+                cx.listener(|this, _, _, cx| {
+                    this.soundboard.confirm_auto_download = false;
+                    prefs::edit(cx, |s| s.soundboard_auto_download = true);
+                    soundboard_sync::auto_download_changed(cx);
+                    cx.notify();
+                }),
+            );
+            let cancel = pill(
+                cx,
+                "soundboard-auto-download-cancel",
+                "Cancel",
+                Tone::Quiet,
+                cx.listener(|this, _, _, cx| {
+                    this.soundboard.confirm_auto_download = false;
+                    cx.notify();
+                }),
+            );
+            let controls = h_flex().gap(px(8.)).child(cancel).child(confirm);
+            rows.push(row(
+                cx,
+                "Connect to MyInstants by itself?",
+                Some(AUTO_DOWNLOAD_WARNING.into()),
+                Some(controls.into_any_element()),
+            ));
+        }
+        card(cx, rows)
     }
 
     fn clip_row(
