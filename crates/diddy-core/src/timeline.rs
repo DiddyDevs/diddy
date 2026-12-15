@@ -541,7 +541,7 @@ impl NameCache {
             self.polls.remove(poll_id);
             return;
         };
-        if matches!(self.polls.get(poll_id), Some((end, _)) if *end == sdk_end) {
+        if matches!(self.polls.get(poll_id), Some((end, None)) if *end == sdk_end) {
             return;
         }
         let Some((ends, votes)) = self.poll_relations(poll_id).await else {

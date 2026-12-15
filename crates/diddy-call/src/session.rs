@@ -1250,22 +1250,13 @@ impl Actor {
                     member.to_owned()
                 };
                 let task = tokio::spawn(async move {
-                    struct QueueGuard {
-                        mix: PlaybackMix,
-                        queue: String,
-                    }
-                    impl Drop for QueueGuard {
-                        fn drop(&mut self) {
-                            self.mix.remove(&self.queue);
-                        }
-                    }
-                    let guard = QueueGuard { mix, queue };
                     let mut resampler = None;
                     while let Some(frame) = frames.next().await {
                         let resampler =
                             resampler.get_or_insert_with(|| audio::resampler_for(&frame));
-                        guard.mix.push(&guard.queue, &frame, resampler);
+                        mix.push(&queue, &frame, resampler);
                     }
+                    mix.remove(&queue);
                 });
                 self.remote.insert(key, task);
             }
@@ -1302,6 +1293,15 @@ impl Actor {
     fn stop_receiving(&mut self, member: &str, kind: MediaStreamKind) {
         if let Some(task) = self.remote.remove(&(member.to_owned(), kind)) {
             task.abort();
+        }
+        if let Some(playback) = &self.playback {
+            match kind {
+                MediaStreamKind::Microphone => playback.mix().remove(member),
+                MediaStreamKind::ScreenShareAudio => {
+                    playback.mix().remove(&pcm::screen_share_queue(member))
+                }
+                _ => {}
+            }
         }
         let source = match kind {
             MediaStreamKind::Camera => Some(VideoSource::Camera),

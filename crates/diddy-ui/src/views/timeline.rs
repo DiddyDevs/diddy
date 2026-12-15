@@ -1596,6 +1596,7 @@ impl TimelineView {
                                     card,
                                     self.room_id.as_deref(),
                                     IMAGE_MAX.0,
+                                    Some(cx.entity_id()),
                                     cx,
                                 ),
                                 (None, None, EventContent::Poll(poll)) => PollCard {

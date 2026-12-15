@@ -340,8 +340,13 @@ where
         extension,
         &mut |rate, channels, piece| coalescer.push(rate, channels, piece),
     );
-    let _ = coalescer.flush();
-    result
+    match result {
+        Ok(()) => coalescer.flush(),
+        Err(error) => {
+            let _ = coalescer.flush();
+            Err(error)
+        }
+    }
 }
 
 /// Plays a [`PcmFeed`] from some point.

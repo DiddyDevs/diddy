@@ -690,6 +690,7 @@ impl ThreadPanel {
                 card,
                 Some(&self.room_id),
                 MEDIA_WIDTH,
+                Some(cx.entity_id()),
                 cx,
             )
         } else {

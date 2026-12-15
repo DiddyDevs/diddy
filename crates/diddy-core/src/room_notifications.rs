@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::Client;
@@ -131,6 +132,9 @@ pub(crate) struct NotificationRules {
     /// Cached per-room notification levels; cleared whenever push rules change
     /// so room-list rebuilds do not run N async lookups every sync tick.
     room_levels: RwLock<HashMap<String, NotificationLevel>>,
+    /// Generation bumped on every invalidation so an in-flight rebuild cannot
+    /// commit stale levels after push rules changed.
+    levels_generation: AtomicU64,
     /// Each change is computed from the current rules, so one at a time.
     pub(crate) writes: Mutex<()>,
 }
@@ -148,10 +152,15 @@ impl NotificationRules {
     }
 
     pub(crate) fn invalidate_levels(&self) {
+        self.levels_generation.fetch_add(1, Ordering::AcqRel);
         self.room_levels
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+    }
+
+    fn levels_generation(&self) -> u64 {
+        self.levels_generation.load(Ordering::Acquire)
     }
 
     fn cached_level(&self, room_id: &str) -> Option<NotificationLevel> {
@@ -162,7 +171,7 @@ impl NotificationRules {
             .copied()
     }
 
-    fn cache_levels(&self, entries: Vec<(String, NotificationLevel)>) {
+    fn cache_levels(&self, generation: u64, entries: Vec<(String, NotificationLevel)>) {
         if entries.is_empty() {
             return;
         }
@@ -170,6 +179,9 @@ impl NotificationRules {
             .room_levels
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.levels_generation.load(Ordering::Acquire) != generation {
+            return;
+        }
         for (room_id, level) in entries {
             cache.insert(room_id, level);
         }
@@ -349,6 +361,7 @@ impl Core {
         let Some(settings) = self.notification_rules().get() else {
             return;
         };
+        let generation = self.notification_rules().levels_generation();
         let mut misses = Vec::new();
         for room in rooms {
             if let Some(level) = self.notification_rules().cached_level(&room.id) {
@@ -365,7 +378,7 @@ impl Core {
             room.notification_level = level;
             misses.push((room.id.clone(), level));
         }
-        self.notification_rules().cache_levels(misses);
+        self.notification_rules().cache_levels(generation, misses);
     }
 
     /// Reports the defaults now and whenever sync brings new push rules, for

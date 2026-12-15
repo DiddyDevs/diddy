@@ -54,23 +54,17 @@ fn fetch_pixels(size: u32) -> u32 {
     diddy_core::media::rounded_thumbnail_size(size.saturating_mul(2))
 }
 
-/// Typical frame count assumed for animated thumbnails when accounting against
-/// [`MAX_CACHE_BYTES`] so multi-frame GIF/WebP avatars cannot silently exceed
-/// the budget by an order of magnitude.
-const ANIMATED_FRAME_MULTIPLIER: usize = 16;
-
 /// The approximate decoded bytes of a variant, for the cache budget: GPUI
-/// keeps decoded pictures as RGBA, eight bits a channel.
+/// keeps decoded pictures as RGBA, eight bits a channel. Animated pictures
+/// can be larger; the estimate only orders the eviction.
 fn estimated_bytes(variant: &Variant) -> usize {
-    let (width, height, frames) = match variant {
-        Variant::Square(pixels) => (*pixels, *pixels, 1),
-        Variant::AnimatedSquare(pixels) => (*pixels, *pixels, ANIMATED_FRAME_MULTIPLIER),
-        Variant::Banner => (BANNER_SIZE.0, BANNER_SIZE.1, 1),
+    let (width, height) = match variant {
+        Variant::Square(pixels) | Variant::AnimatedSquare(pixels) => (*pixels, *pixels),
+        Variant::Banner => BANNER_SIZE,
     };
     (width as usize)
         .saturating_mul(height as usize)
         .saturating_mul(4)
-        .saturating_mul(frames)
 }
 
 /// One cached picture: what it is, its share of [`ImageCache::bytes`] and
@@ -340,10 +334,7 @@ mod tests {
     #[test]
     fn the_budget_estimates_decoded_sizes() {
         assert_eq!(estimated_bytes(&Variant::Square(64)), 64 * 64 * 4);
-        assert_eq!(
-            estimated_bytes(&Variant::AnimatedSquare(32)),
-            32 * 32 * 4 * ANIMATED_FRAME_MULTIPLIER
-        );
+        assert_eq!(estimated_bytes(&Variant::AnimatedSquare(32)), 32 * 32 * 4);
         assert_eq!(estimated_bytes(&Variant::Banner), 800 * 600 * 4);
     }
 

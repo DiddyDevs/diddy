@@ -186,6 +186,10 @@ struct Inner {
     /// on, which ends whatever is still working on an older one.
     oauth_attempt: tokio::sync::watch::Sender<u64>,
     presence: Mutex<PresenceSettings>,
+    /// Serialises network presence/DND publications so a delayed startup task
+    /// cannot race with or overwrite a newer manual choice.
+    presence_publish: Mutex<()>,
+    presence_generation: std::sync::atomic::AtomicU64,
     idle: AtomicBool,
     is_dnd: AtomicBool,
     timelines: timelines::Timelines,
@@ -204,8 +208,9 @@ struct Inner {
     /// Read by the update watcher before every check.
     update_checks: Arc<update::Config>,
     /// Ensures `update::watch` is spawned at most once (lazily if started as a
-    /// background account and later promoted to the foreground).
-    update_watcher_started: AtomicBool,
+    /// background account and later promoted to the foreground), and aborts it
+    /// when this `Core` drops on the shared runtime.
+    update_watcher: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// See [`Core::set_show_options_rooms`].
     show_options_rooms: AtomicBool,
     calls: crate::call::Calls,
@@ -223,6 +228,19 @@ struct Inner {
     clearing_cache: AtomicBool,
     /// The direct chats the user closed, see [`Core::close_dm`].
     closed_dms: closed_dms::ClosedDmCache,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(handle) = self
+            .update_watcher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+    }
 }
 
 struct Active {
@@ -281,9 +299,8 @@ impl Core {
     ) -> (Self, async_channel::Receiver<CoreEvent>) {
         let (events, receiver) = async_channel::unbounded();
         let update_checks = Arc::new(update::Config::new());
-        if watch_updates {
-            runtime.spawn(update::watch(events.clone(), update_checks.clone()));
-        }
+        let update_watcher = watch_updates
+            .then(|| runtime.spawn(update::watch(events.clone(), update_checks.clone())));
         let core = Self {
             inner: Arc::new(Inner {
                 runtime,
@@ -297,6 +314,8 @@ impl Core {
                 sso: Mutex::new(None),
                 oauth_attempt: tokio::sync::watch::Sender::new(0),
                 presence: Mutex::new(PresenceSettings::default()),
+                presence_publish: Mutex::new(()),
+                presence_generation: std::sync::atomic::AtomicU64::new(0),
                 idle: AtomicBool::new(false),
                 is_dnd: AtomicBool::new(false),
                 timelines: Default::default(),
@@ -309,7 +328,7 @@ impl Core {
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 update_checks,
-                update_watcher_started: AtomicBool::new(watch_updates),
+                update_watcher: std::sync::Mutex::new(update_watcher),
                 show_options_rooms: AtomicBool::new(false),
                 calls: Default::default(),
                 members: Default::default(),
@@ -328,16 +347,18 @@ impl Core {
     /// switching it off right after the start already prevents it.
     pub fn set_update_checks(&self, enabled: bool) {
         self.inner.update_checks.set_enabled(enabled);
-        if enabled
-            && !self
+        if enabled {
+            let mut slot = self
                 .inner
-                .update_watcher_started
-                .swap(true, Ordering::AcqRel)
-        {
-            self.inner.runtime.spawn(update::watch(
-                self.inner.events.clone(),
-                self.inner.update_checks.clone(),
-            ));
+                .update_watcher
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if slot.is_none() {
+                *slot = Some(self.inner.runtime.spawn(update::watch(
+                    self.inner.events.clone(),
+                    self.inner.update_checks.clone(),
+                )));
+            }
         }
     }
 
@@ -501,6 +522,9 @@ impl Core {
             };
             core.persist_presence(&settings).await?;
             *core.inner.presence.lock().await = settings.clone();
+            core.inner
+                .presence_generation
+                .fetch_add(1, Ordering::AcqRel);
             core.inner.idle.store(false, Ordering::Relaxed);
             core.inner
                 .is_dnd
@@ -508,8 +532,10 @@ impl Core {
             // After the flag: the UI re-reads it to start or stop ringing.
             core.emit(CoreEvent::OwnPresence(settings.clone()));
             let client = core.client().await?;
+            let _publish = core.inner.presence_publish.lock().await;
             apply_presence(&client, &settings, presence, true).await?;
             publish_dnd_marker(&client, presence.is_dnd()).await?;
+            drop(_publish);
             // Other Diddy clients read the status from the profile.
             core.mirror_status(presence);
             Ok(())
@@ -521,12 +547,16 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             core.inner.idle.store(idle, Ordering::Relaxed);
+            core.inner
+                .presence_generation
+                .fetch_add(1, Ordering::AcqRel);
             let settings = core.inner.presence.lock().await.clone();
             let effective = settings.effective_presence(idle);
             core.inner
                 .is_dnd
                 .store(effective.is_dnd(), Ordering::Relaxed);
             let client = core.client().await?;
+            let _publish = core.inner.presence_publish.lock().await;
             apply_presence(&client, &settings, effective, true).await
         })
     }
@@ -760,10 +790,21 @@ impl Core {
         self.persist_token_refreshes(&client, &stored);
         let settings = self.load_presence().await;
         *self.inner.presence.lock().await = settings.clone();
+        let startup_presence_gen = self
+            .inner
+            .presence_generation
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
         self.inner.idle.store(false, Ordering::Relaxed);
         self.inner
             .is_dnd
             .store(settings.presence.is_dnd(), Ordering::Relaxed);
+        // Set the SDK's local presence state synchronously (no HTTP request)
+        // before starting sliding sync so saved Invisible/Offline does not
+        // briefly advertise Online.
+        if let Err(err) = apply_presence(&client, &settings, settings.presence, false).await {
+            warn!("setting local presence failed: {err:#}");
+        }
         self.emit(CoreEvent::OwnPresence(settings.clone()));
 
         // Keep the SDK's on-disk SQLite media cache bounded so it does not
@@ -837,8 +878,16 @@ impl Core {
         self.inner.notification_rules.attach(&client).await;
         let presence_client = client.clone();
         let presence_settings = settings;
+        let presence_core = self.downgrade();
         let tasks = vec![
             self.spawn(async move {
+                let Some(core) = presence_core.upgrade() else {
+                    return;
+                };
+                let _publish = core.inner.presence_publish.lock().await;
+                if core.inner.presence_generation.load(Ordering::Acquire) != startup_presence_gen {
+                    return;
+                }
                 // Presence is optional on many servers; never block sign-in or
                 // initial sync on these two HTTP PUT round-trips.
                 if let Err(err) = apply_presence(
@@ -850,6 +899,9 @@ impl Core {
                 .await
                 {
                     warn!("setting the presence failed: {err:#}");
+                }
+                if core.inner.presence_generation.load(Ordering::Acquire) != startup_presence_gen {
+                    return;
                 }
                 if let Err(err) =
                     publish_dnd_marker(&presence_client, presence_settings.presence.is_dnd()).await

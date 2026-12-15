@@ -63,6 +63,8 @@ struct Current {
     /// The clock without sound, kept in step with the sound while there is one.
     clock: PlaybackClock,
     paused: bool,
+    /// A seek happened and its replacement frame has not been painted yet.
+    pending_seek: bool,
     /// Waiting for the download, see [`waits`].
     waiting: bool,
     /// When play was clicked, to log how long the first frame took.
@@ -249,6 +251,7 @@ pub fn seek(media: &MediaContent, fraction: f32, cx: &mut App) {
     if let Some(current) = ui.current.as_mut().filter(|c| c.source == media.source) {
         let target = at_fraction(fraction, current.duration);
         current.stream.seek(target);
+        current.pending_seek = true;
         current.queue.clear();
         current.clock.seek(target, now);
         let seeked = current
@@ -413,6 +416,7 @@ fn play(
         // Runs once enough has downloaded, see `step`.
         clock: PlaybackClock::paused_at(start),
         paused: false,
+        pending_seek: false,
         waiting: true,
         requested,
         queue: FrameQueue::default(),
@@ -513,7 +517,11 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
             );
         }
         retired = Some((old, std::mem::replace(&mut current.painted, false)));
+        current.pending_seek = false;
         changed = true;
+    }
+    if current.stream.decoded_all() && current.queue.is_empty() {
+        current.pending_seek = false;
     }
     let ended =
         current.stream.decoded_all() && current.queue.is_empty() && position >= current.duration;
@@ -547,7 +555,7 @@ fn ensure_ticker(cx: &mut App) {
                     && ui
                         .current
                         .as_ref()
-                        .is_some_and(|c| c.paused && c.image.is_some());
+                        .is_some_and(|c| c.paused && !c.pending_seek && c.image.is_some());
                 let keep = playing && !paused_idle;
                 if !keep {
                     ui.ticking = false;

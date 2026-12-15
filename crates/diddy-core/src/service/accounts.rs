@@ -245,7 +245,7 @@ impl Core {
         self.inner.thread_watch.clear();
         self.inner.members.close();
         self.inner.space_listings.clear();
-        self.inner.profiles.clear();
+        self.inner.profiles.clear_cache();
     }
 
     /// Deletes the account `id`: its list entry, its stored login (session

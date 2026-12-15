@@ -59,8 +59,9 @@ impl Processing {
     /// Switches what runs on the microphone, for capture and playback alike.
     pub fn configure(&self, settings: VoiceSettings) {
         let aec = settings.processing().echo_cancellation;
-        self.echo_cancellation.store(aec, Ordering::Relaxed);
-        *self.module.lock().unwrap_or_else(PoisonError::into_inner) = module(settings);
+        let mut apm = self.module.lock().unwrap_or_else(PoisonError::into_inner);
+        *apm = module(settings);
+        self.echo_cancellation.store(aec, Ordering::Release);
         self.failures.store(0, Ordering::Relaxed);
     }
 

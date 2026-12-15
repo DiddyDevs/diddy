@@ -86,13 +86,19 @@ impl Default for Profiles {
 }
 
 impl Profiles {
-    pub(crate) fn clear(&self) {
+    /// Drops cached profiles and badge snapshots while keeping session metadata
+    /// (`light_rooms`) intact when moving an account to the background.
+    pub(crate) fn clear_cache(&self) {
         if let Ok(mut cache) = self.cache.lock() {
             cache.clear();
         }
         if let Ok(mut badges) = self.badges.lock() {
             badges.clear();
         }
+    }
+
+    pub(crate) fn clear(&self) {
+        self.clear_cache();
         self.set_light_rooms(Vec::new());
     }
 

@@ -325,7 +325,9 @@ impl Soundboard {
         let clip = clips.remove(index);
         // Publish the new list before removing bytes referenced by the previous list.
         self.save(&clips)?;
-        remove_clip_file(&self.clip_path(&clip));
+        let path = self.clip_path(&clip);
+        clip_cache_remove(&path);
+        remove_clip_file(&path);
         Ok(())
     }
 
@@ -365,13 +367,13 @@ impl Soundboard {
         if let Some(stamp) = stamp
             && let Some(cached) = clip_cache_get(&path, stamp)
         {
-            return Ok(cached);
+            return Ok((*cached).clone());
         }
         let bytes = read_clip(&path)?;
         let pcm =
             decode::decode(bytes, clip.format.extension()).context("decode soundboard clip")?;
         if let Some(stamp) = stamp {
-            clip_cache_put(path, stamp, pcm.clone());
+            clip_cache_put(path, stamp, std::sync::Arc::new(pcm.clone()));
         }
         Ok(pcm)
     }
@@ -425,7 +427,7 @@ type ClipStamp = (u64, Option<std::time::SystemTime>);
 struct CachedClip {
     path: PathBuf,
     stamp: ClipStamp,
-    pcm: PcmClip,
+    pcm: std::sync::Arc<PcmClip>,
     bytes: usize,
 }
 
@@ -436,7 +438,7 @@ struct ClipCache {
 }
 
 impl ClipCache {
-    fn get(&mut self, path: &Path, stamp: ClipStamp) -> Option<PcmClip> {
+    fn get(&mut self, path: &Path, stamp: ClipStamp) -> Option<std::sync::Arc<PcmClip>> {
         let idx = self
             .entries
             .iter()
@@ -447,16 +449,20 @@ impl ClipCache {
         Some(pcm)
     }
 
-    fn put(&mut self, path: PathBuf, stamp: ClipStamp, pcm: PcmClip) {
-        let bytes = pcm.samples.len() * std::mem::size_of::<f32>();
-        if bytes > CLIP_CACHE_MAX_BYTES {
-            return;
-        }
+    fn remove(&mut self, path: &Path) {
         if let Some(idx) = self.entries.iter().position(|entry| entry.path == path)
             && let Some(old) = self.entries.remove(idx)
         {
             self.bytes = self.bytes.saturating_sub(old.bytes);
         }
+    }
+
+    fn put(&mut self, path: PathBuf, stamp: ClipStamp, pcm: std::sync::Arc<PcmClip>) {
+        let bytes = pcm.samples.len() * std::mem::size_of::<f32>();
+        if bytes > CLIP_CACHE_MAX_BYTES {
+            return;
+        }
+        self.remove(&path);
         while self.entries.len() >= CLIP_CACHE_MAX_ENTRIES
             || self.bytes + bytes > CLIP_CACHE_MAX_BYTES
         {
@@ -481,18 +487,25 @@ fn clip_cache() -> &'static std::sync::Mutex<ClipCache> {
     CACHE.get_or_init(Default::default)
 }
 
-fn clip_cache_get(path: &Path, stamp: ClipStamp) -> Option<PcmClip> {
+fn clip_cache_get(path: &Path, stamp: ClipStamp) -> Option<std::sync::Arc<PcmClip>> {
     clip_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(path, stamp)
 }
 
-fn clip_cache_put(path: PathBuf, stamp: ClipStamp, pcm: PcmClip) {
+fn clip_cache_put(path: PathBuf, stamp: ClipStamp, pcm: std::sync::Arc<PcmClip>) {
     clip_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .put(path, stamp, pcm);
+}
+
+fn clip_cache_remove(path: &Path) {
+    clip_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(path);
 }
 
 fn read_clip(path: &Path) -> Result<Vec<u8>> {

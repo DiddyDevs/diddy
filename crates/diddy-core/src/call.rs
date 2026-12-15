@@ -30,7 +30,7 @@ use futures_util::{StreamExt as _, stream};
 use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::task::JoinHandle;
 #[cfg(not(feature = "livekit"))]
@@ -61,10 +61,11 @@ pub(crate) struct Calls {
     published: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
     /// Why we may not call, per room where we may not.
     blocked: StdMutex<HashMap<OwnedRoomId, &'static str>>,
-    /// Rooms whose call access has been checked at least once; regular
-    /// message/typing sync updates skip `room.power_levels()` for these unless
-    /// `m.room.power_levels` or call participants changed.
-    checked_access: StdMutex<HashSet<OwnedRoomId>>,
+    /// Rooms whose call access was last checked under the cached [`JoinPlan`];
+    /// regular message/typing sync updates skip `room.power_levels()` unless
+    /// `m.room.power_levels` or the join plan changed, or the previous read
+    /// failed.
+    checked_access: StdMutex<HashMap<OwnedRoomId, JoinPlan>>,
     /// Each room's current-format observation, while one runs.
     #[cfg(feature = "livekit")]
     call_watchers: StdMutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
@@ -387,6 +388,7 @@ impl Core {
             for (room, power_levels_changed) in rooms {
                 self.watch_call(&room);
                 let participants_changed = self.refresh_room_call(&room);
+                let plan = self.button_join_plan(&room);
                 let already_checked = !recheck_all
                     && !power_levels_changed
                     && !participants_changed
@@ -395,7 +397,8 @@ impl Core {
                         .checked_access
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .contains(room.room_id());
+                        .get(room.room_id())
+                        == Some(&plan);
                 if !already_checked {
                     to_check.push(room);
                 }
@@ -467,15 +470,21 @@ impl Core {
 
     /// Publishes why we may not call in `room`, when that changes.
     async fn refresh_call_access(&self, room: &Room) {
+        let plan = self.button_join_plan(room);
         let levels = room.power_levels().await;
-        if levels.is_ok() {
-            self.calls()
+        {
+            let mut checked = self
+                .calls()
                 .checked_access
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(room.room_id().to_owned());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if levels.is_ok() {
+                checked.insert(room.room_id().to_owned(), plan);
+            } else {
+                checked.remove(room.room_id());
+            }
         }
-        let denial = permission_denial(&levels, room.own_user_id(), self.button_join_plan(room));
+        let denial = permission_denial(&levels, room.own_user_id(), plan);
         {
             let mut blocked = self
                 .calls()

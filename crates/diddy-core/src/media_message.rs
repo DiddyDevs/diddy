@@ -835,8 +835,13 @@ impl Core {
             }
             let sdk_source = source.to_sdk()?;
             let (format_key, format) = media_format(format, source.is_encrypted());
-            // Plain and encrypted sources of one URI hold different bytes.
-            let key = format!("{}:{format_key}:{}", source.uri(), source.is_encrypted());
+            // Include full encrypted key material so two encrypted sources
+            // pointing at the same MXC URI never collide in RAM or in-flight
+            // deduplication.
+            let key = match &source {
+                MediaSourceRef::Encrypted { json, .. } => format!("{format_key}:enc:{json}"),
+                _ => format!("{}:{format_key}:plain", source.uri()),
+            };
             core.fetch_cached_source(key, sdk_source, format).await
         })
     }

@@ -147,24 +147,36 @@ impl Output {
 /// do not keep an audio mixer callback thread awake continuously.
 const IDLE_OUTPUT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Wait before retrying a failed audio output device open so transient device
+/// handoffs recover without spamming warnings on every notification.
+const RETRY_OPEN_COOLDOWN: Duration = Duration::from_secs(5);
+
 struct OutputSlot {
     output: Option<Output>,
-    unavailable: bool,
+    last_failure: Option<std::time::Instant>,
 }
 
 impl OutputSlot {
     fn new() -> Self {
         Self {
             output: None,
-            unavailable: false,
+            last_failure: None,
         }
     }
 
     fn get_or_open(&mut self) -> Option<&Output> {
-        if self.output.is_none() && !self.unavailable {
-            match Output::open() {
-                Some(output) => self.output = Some(output),
-                None => self.unavailable = true,
+        if self.output.is_none() {
+            let cooling_down = self
+                .last_failure
+                .is_some_and(|at| at.elapsed() < RETRY_OPEN_COOLDOWN);
+            if !cooling_down {
+                match Output::open() {
+                    Some(output) => {
+                        self.output = Some(output);
+                        self.last_failure = None;
+                    }
+                    None => self.last_failure = Some(std::time::Instant::now()),
+                }
             }
         }
         self.output.as_ref()

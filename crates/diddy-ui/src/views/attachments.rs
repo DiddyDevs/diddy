@@ -528,7 +528,7 @@ const PREVIEW_WIDTH: f32 = 400. - 2. * 8. - 2. * 12. - 2.;
 /// shown blurred (its blurhash; GPUI cannot blur a picture itself).
 fn media_preview(
     staged: &Staged,
-    source: ImageSource,
+    source: Option<ImageSource>,
     theme: &crate::theme::Theme,
     cx: &mut Context<Attachments>,
 ) -> Div {
@@ -557,7 +557,7 @@ fn media_preview(
         .rounded(px(8.))
         .overflow_hidden()
         .bg(gpui::black())
-        .when(!marked, |el| {
+        .when_some(source.filter(|_| !marked), |el, source| {
             el.child(img(source).size_full().object_fit(ObjectFit::Contain))
         })
         .when_some(cover, |el, cover| {
@@ -638,8 +638,8 @@ impl Render for Attachments {
                     .bg(theme.foreground.opacity(0.05))
                     .border_1()
                     .border_color(theme.foreground.opacity(0.08))
-                    .when_some(thumb, |el, source| {
-                        el.child(media_preview(staged, source, &theme, cx))
+                    .when(staged.preview.is_some(), |el| {
+                        el.child(media_preview(staged, thumb, &theme, cx))
                     })
                     .child(
                         h_flex()
