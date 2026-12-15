@@ -16,6 +16,7 @@ use diddy_call::VoiceSettings;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::membership::MemberSort;
+use crate::update::UpdateChannel;
 
 /// The previous client's "Page Zoom": between 75 % and 150 %.
 pub const FONT_SCALE_MIN: u16 = 75;
@@ -461,7 +462,10 @@ pub struct Settings {
     // Developer and updates
     pub developer_tools: bool,
     pub check_updates_at_start: bool,
-    pub nightly_updates: bool,
+    /// Which releases the update check offers. A new install follows its own build: a nightly
+    /// build starts on Nightly, a stable one on Stable. Replaces the "include nightly builds"
+    /// switch, whose value `parse` carries over.
+    pub update_channel: UpdateChannel,
     /// GitHub `owner/name` that publishes the releases; empty means Diddy's own.
     pub update_repository: String,
     /// The release the user chose not to be offered again.
@@ -552,7 +556,7 @@ impl Default for Settings {
             explore_servers: Vec::new(),
             developer_tools: false,
             check_updates_at_start: true,
-            nightly_updates: false,
+            update_channel: UpdateChannel::of_build(env!("CARGO_PKG_VERSION")),
             update_repository: String::new(),
             skipped_update_version: String::new(),
             sync_settings: false,
@@ -665,8 +669,9 @@ pub fn load(path: &Path) -> Result<Settings> {
 }
 
 /// Reads the JSON text, carrying over what older versions stored: a forced
-/// light or dark mode without a theme becomes that theme, and the "compact
-/// messages" switch becomes the compact message layout.
+/// light or dark mode without a theme becomes that theme, the "compact
+/// messages" switch becomes the compact message layout and the "include
+/// nightly builds" switch becomes the update channel.
 fn parse(data: &[u8]) -> Result<Settings> {
     let mut value: serde_json::Value = serde_json::from_slice(data)?;
     if let Some(object) = value.as_object_mut() {
@@ -679,6 +684,12 @@ fn parse(data: &[u8]) -> Result<Settings> {
             if let Some(theme) = legacy {
                 object.insert("theme".into(), theme.into());
             }
+        }
+        if !object.contains_key("update_channel")
+            && let Some(include) = object.get("nightly_updates").and_then(|on| on.as_bool())
+        {
+            let channel = UpdateChannel::from_include_nightly(include);
+            object.insert("update_channel".into(), serde_json::to_value(channel)?);
         }
         let compact = object.get("compact_layout").and_then(|on| on.as_bool());
         if compact == Some(true) && !object.contains_key("message_layout") {
@@ -1163,6 +1174,40 @@ mod tests {
                 assert_eq!(&after[key], value, "{key}");
             }
         }
+    }
+
+    #[test]
+    fn the_nightly_switch_becomes_the_update_channel() {
+        let channel = |json: &str| parse(json.as_bytes()).unwrap().update_channel;
+        assert_eq!(
+            channel(r#"{"nightly_updates":true}"#),
+            UpdateChannel::Nightly
+        );
+        assert_eq!(
+            channel(r#"{"nightly_updates":false}"#),
+            UpdateChannel::Stable
+        );
+        // A chosen channel wins over the leftover of the old switch.
+        assert_eq!(
+            channel(r#"{"nightly_updates":true,"update_channel":"stable"}"#),
+            UpdateChannel::Stable
+        );
+        assert_eq!(
+            channel(r#"{"nightly_updates":false,"update_channel":"nightly"}"#),
+            UpdateChannel::Nightly
+        );
+        // Nothing stored: the channel of the installed build.
+        assert_eq!(
+            channel("{}"),
+            UpdateChannel::of_build(env!("CARGO_PKG_VERSION"))
+        );
+        // A value of a newer version falls back to the careful channel.
+        assert_eq!(
+            channel(r#"{"update_channel":"weekly"}"#),
+            UpdateChannel::Stable
+        );
+        let saved = serde_json::to_value(Settings::default()).unwrap();
+        assert!(saved.get("nightly_updates").is_none());
     }
 
     #[test]

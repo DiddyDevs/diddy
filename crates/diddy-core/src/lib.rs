@@ -199,9 +199,9 @@ pub use timeline::{
     TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
 pub use update::{
-    DEFAULT_REPOSITORY as DEFAULT_UPDATE_REPOSITORY, UpdateAsset, UpdateOutcome,
-    effective_repository as effective_update_repository, is_skipped as is_skipped_update,
-    is_valid_repository as is_valid_update_repository,
+    DEFAULT_REPOSITORY as DEFAULT_UPDATE_REPOSITORY, UpdateAsset, UpdateChannel, UpdateOutcome,
+    effective_repository as effective_update_repository, is_nightly_version,
+    is_skipped as is_skipped_update, is_valid_repository as is_valid_update_repository,
 };
 pub use user_directory::UserSuggestion;
 pub use voice::{

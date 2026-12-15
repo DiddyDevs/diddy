@@ -4,7 +4,8 @@ use gpui::prelude::*;
 use std::time::Duration;
 
 use diddy_core::{
-    DEFAULT_UPDATE_REPOSITORY, effective_update_repository, is_valid_update_repository,
+    DEFAULT_UPDATE_REPOSITORY, UpdateChannel, effective_update_repository, is_nightly_version,
+    is_valid_update_repository,
 };
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, FontWeight, SharedString, Task, Window, div, px,
@@ -406,15 +407,25 @@ impl SettingsView {
                             s.check_updates_at_start,
                             |v, _, cx| prefs::edit(cx, |s| s.check_updates_at_start = v),
                         ),
-                        switch_row(
+                        row(
                             cx,
-                            "nightly-updates",
-                            "Include nightly builds",
+                            "Update channel",
                             Some(
-                                "Also offer experimental nightly versions. Turning this off keeps the installed version until a newer stable release.",
+                                channel_description(s.update_channel, env!("CARGO_PKG_VERSION"))
+                                    .into(),
                             ),
-                            s.nightly_updates,
-                            |v, _, cx| prefs::edit(cx, |s| s.nightly_updates = v),
+                            Some(kit::segmented(
+                                cx,
+                                "update-channel",
+                                &CHANNELS.map(channel_label),
+                                CHANNELS
+                                    .iter()
+                                    .position(|channel| *channel == s.update_channel)
+                                    .unwrap_or(0),
+                                |index, _, cx| {
+                                    prefs::edit(cx, |s| s.update_channel = CHANNELS[index])
+                                },
+                            )),
                         ),
                         row(
                             cx,
@@ -593,9 +604,42 @@ impl SettingsView {
     }
 }
 
+/// The channels in the order of the selector.
+const CHANNELS: [UpdateChannel; 2] = [UpdateChannel::Stable, UpdateChannel::Nightly];
+
+fn channel_label(channel: UpdateChannel) -> &'static str {
+    match channel {
+        UpdateChannel::Stable => "Stable",
+        UpdateChannel::Nightly => "Nightly",
+    }
+}
+
+/// What the update channel row says: what the channel offers and, on a stable channel while a
+/// nightly build is installed, that the nightly stays until a newer stable release.
+fn channel_description(channel: UpdateChannel, installed: &str) -> &'static str {
+    match channel {
+        UpdateChannel::Stable if is_nightly_version(installed) => {
+            "Only released versions. This nightly build stays installed until a newer stable release comes out."
+        }
+        UpdateChannel::Stable => "Only released versions.",
+        UpdateChannel::Nightly => {
+            "Experimental builds with the newest changes, and released versions. They may have bugs."
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_channel_selector_lists_both_channels_with_their_own_wording() {
+        assert_eq!(CHANNELS.map(channel_label), ["Stable", "Nightly"]);
+        let on_nightly = "0.1.0-nightly9";
+        assert!(channel_description(UpdateChannel::Stable, on_nightly).contains("stays installed"));
+        assert!(!channel_description(UpdateChannel::Stable, "0.1.0").contains("nightly"));
+        assert!(channel_description(UpdateChannel::Nightly, on_nightly).contains("Experimental"));
+    }
 
     #[test]
     fn only_a_valid_repository_is_stored_and_the_default_as_empty() {
