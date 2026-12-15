@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,8 +9,8 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, Entity, EventEmitter, Focusable as _, Image, Pixels, Point,
-    SharedString, Task, Window, div, px,
+    AnyElement, App, Bounds, ClickEvent, Div, Entity, EventEmitter, Focusable as _, Image,
+    MouseButton, Pixels, Point, SharedString, Task, Window, canvas, div, point, px,
 };
 
 use super::oauth::{BrowserButton, BrowserLogin};
@@ -30,23 +32,78 @@ const SERVERS: [&str; 5] = [
     "xmr.se",
 ];
 
+/// The distance between the homeserver field and the list under it (folds
+/// `PopOut offset={4}` in the previous client's `ServerPicker`).
+const MENU_GAP: Pixels = px(4.);
+
+/// Where the list of servers opens and how wide it is: directly under the
+/// field, at its width, like the previous client's pop-out.
+fn menu_placement(field: Bounds<Pixels>) -> (Point<Pixels>, Pixels) {
+    (
+        field.bottom_left() + point(px(0.), MENU_GAP),
+        field.size.width,
+    )
+}
+
+/// The servers to list for what is typed in the field. Empty text, or text
+/// that is exactly a listed server (one just picked), lists all of them, so
+/// the chevron always opens the full list; anything else narrows the list to
+/// the servers that contain it. The previous client lists all servers
+/// whatever is typed, which leaves non-matching servers in view while typing.
+fn matching_servers<'a>(servers: &[&'a str], typed: &str) -> Vec<&'a str> {
+    let typed = typed.trim().to_lowercase();
+    let typed = typed
+        .strip_prefix("https://")
+        .or_else(|| typed.strip_prefix("http://"))
+        .unwrap_or(&typed);
+    if typed.is_empty() || servers.iter().any(|server| server.to_lowercase() == typed) {
+        return servers.to_vec();
+    }
+    servers
+        .iter()
+        .copied()
+        .filter(|server| server.to_lowercase().contains(typed))
+        .collect()
+}
+
+/// The state of a homeserver picker's list.
+#[derive(Default)]
+pub(super) struct ServerMenu {
+    open: bool,
+    /// The list was open when the chevron was pressed. A press outside closes
+    /// the list before the chevron hears of it, so without this the click
+    /// that is meant to close it would open it again.
+    was_open: bool,
+    /// Where the field was drawn last; the list hangs below it.
+    field: Rc<Cell<Bounds<Pixels>>>,
+}
+
 pub(super) trait ServerPicker: Sized + 'static {
-    fn menu_position(&mut self) -> &mut Option<Point<Pixels>>;
+    fn server_menu(&mut self) -> &mut ServerMenu;
     fn server_input(&self) -> &Entity<TextInput>;
 
     /// The homeserver row of the previous client: a text input in the grey
     /// row, with the picker chevron at its right end.
     fn homeserver_field(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
+        let ServerMenu { open, field, .. } = self.server_menu();
+        let (open, field) = (*open, field.clone());
+        let recorded = field.clone();
         let chevron = auth::row_button(
             "homeserver-picker",
             px(32.),
             theme.ghost_hover,
             icon(Icon::ChevronBottom, px(20.)),
-            cx.listener(|this, event: &ClickEvent, _, cx| {
-                *this.menu_position() = Some(event.position());
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                let menu = this.server_menu();
+                let was_open = std::mem::take(&mut menu.was_open);
+                menu.open = !was_open;
                 cx.notify();
             }),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, _| this.server_menu().was_open = open),
         );
         auth::field(
             "Homeserver",
@@ -54,28 +111,45 @@ pub(super) trait ServerPicker: Sized + 'static {
                 cx,
                 self.server_input().clone(),
                 Some(chevron.into_any_element()),
+            )
+            .relative()
+            .child(
+                canvas(move |bounds, _, _| recorded.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
             ),
         )
     }
 
-    /// The picker menu of [`SERVERS`].
+    /// The picker menu of [`SERVERS`], narrowed to what is typed.
     fn render_server_menu(&mut self, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let position = (*self.menu_position())?;
+        let menu = self.server_menu();
+        if !menu.open {
+            return None;
+        }
+        let field = menu.field.get();
+        let typed = self.server_input().read(cx).value().to_string();
+        let servers = matching_servers(&SERVERS, &typed);
+        if servers.is_empty() {
+            return None;
+        }
+        let (position, width) = menu_placement(field);
         let this = cx.weak_entity();
         let dismiss = this.clone();
         let mut menu = ContextMenu::new(position, move |_, cx| {
             dismiss
                 .update(cx, |this, cx| {
-                    *this.menu_position() = None;
+                    this.server_menu().open = false;
                     cx.notify();
                 })
                 .ok();
-        });
-        for server in SERVERS {
+        })
+        .width(width);
+        for server in servers {
             let this = this.clone();
             menu = menu.item(server, None, false, move |_, window, cx| {
                 this.update(cx, |this, cx| {
-                    *this.menu_position() = None;
+                    this.server_menu().open = false;
                     this.server_input().update(cx, |input, cx| {
                         input.set_value(server, window, cx);
                         cx.emit(InputEvent::Change);
@@ -90,7 +164,7 @@ pub(super) trait ServerPicker: Sized + 'static {
 }
 
 impl ServerPicker for LoginView {
-    fn menu_position(&mut self) -> &mut Option<Point<Pixels>> {
+    fn server_menu(&mut self) -> &mut ServerMenu {
         &mut self.server_menu
     }
 
@@ -116,8 +190,8 @@ pub struct LoginView {
     /// Identity provider logos by URL; `None` while loading or if the
     /// server did not serve one, which leaves the button without a picture.
     provider_icons: HashMap<String, Option<Arc<Image>>>,
-    /// The homeserver picker is open.
-    server_menu: Option<Point<Pixels>>,
+    /// The homeserver picker's list.
+    server_menu: ServerMenu,
     /// The username hint is open.
     hint_menu: Option<Point<Pixels>>,
 }
@@ -192,7 +266,7 @@ impl LoginView {
             discovery: None,
             waiting_for_browser: false,
             provider_icons: HashMap::new(),
-            server_menu: None,
+            server_menu: ServerMenu::default(),
             hint_menu: None,
         }
     }
@@ -595,6 +669,36 @@ fn create_account_label(server: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::size;
+
+    #[test]
+    fn the_list_opens_under_the_field_at_its_width() {
+        let field = Bounds::new(point(px(100.), px(200.)), size(px(370.), px(48.)));
+        let (position, width) = menu_placement(field);
+        assert_eq!((position.x, position.y), (px(100.), px(252.)));
+        assert_eq!(width, px(370.));
+    }
+
+    #[test]
+    fn the_list_is_full_for_empty_text_and_for_a_picked_server() {
+        assert_eq!(matching_servers(&SERVERS, ""), SERVERS);
+        assert_eq!(matching_servers(&SERVERS, "  "), SERVERS);
+        assert_eq!(matching_servers(&SERVERS, "matrix.org"), SERVERS);
+        assert_eq!(matching_servers(&SERVERS, " Matrix.org "), SERVERS);
+        assert_eq!(matching_servers(&SERVERS, "https://xmr.se"), SERVERS);
+    }
+
+    #[test]
+    fn typing_narrows_the_list_to_servers_that_contain_the_text() {
+        assert_eq!(matching_servers(&SERVERS, "matrix"), ["matrix.org"]);
+        assert_eq!(matching_servers(&SERVERS, "MATR"), ["matrix.org"]);
+        assert_eq!(
+            matching_servers(&SERVERS, "org"),
+            ["matrix.org", "mozilla.org", "unredacted.org"]
+        );
+        assert_eq!(matching_servers(&SERVERS, "https://conv"), ["converser.eu"]);
+        assert!(matching_servers(&SERVERS, "nothing.example").is_empty());
+    }
 
     #[test]
     fn short_servers_fit_and_long_servers_are_never_cut_off() {

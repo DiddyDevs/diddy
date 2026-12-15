@@ -79,6 +79,8 @@ enum Entry {
 pub struct ContextMenu {
     position: Point<Pixels>,
     max_width: Pixels,
+    /// Exactly this wide, for a menu that hangs under a field of its own width.
+    width: Option<Pixels>,
     header: Option<AnyElement>,
     entries: Vec<Entry>,
     on_dismiss: Dismiss,
@@ -98,6 +100,7 @@ impl ContextMenu {
         Self {
             position,
             max_width: MAX_WIDTH,
+            width: None,
             header: None,
             entries: Vec::new(),
             on_dismiss: Rc::new(on_dismiss),
@@ -109,6 +112,12 @@ impl ContextMenu {
     /// Allows longer labels, such as the introduction in the account menu.
     pub fn max_width(mut self, width: Pixels) -> Self {
         self.max_width = width;
+        self
+    }
+
+    /// Makes the menu exactly `width` wide, such as the field it hangs under.
+    pub fn width(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
         self
     }
 
@@ -423,8 +432,8 @@ impl RenderOnce for ContextMenu {
                     v_flex()
                         .id("context-menu")
                         .occlude()
-                        .min_w(MENU_WIDTH)
-                        .max_w(self.max_width)
+                        .min_w(self.width.unwrap_or(MENU_WIDTH))
+                        .max_w(self.width.unwrap_or(self.max_width))
                         .overflow_hidden()
                         .rounded(radius::ROW)
                         .border_1()
