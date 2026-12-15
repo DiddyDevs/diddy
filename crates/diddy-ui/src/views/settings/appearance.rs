@@ -5,8 +5,8 @@ use diddy_core::settings::{
     ANIMATED_AVATAR_PLACES, CUSTOM_ACCENT_DEFAULT, CUSTOM_BACKGROUND_DEFAULT, CUSTOM_TEXT_DEFAULT,
     FONT_SCALE_MAX, FONT_SCALE_MIN, GRADIENT_ANGLE_MAX, GRADIENT_ANGLE_STEP, GRADIENT_FROM_DEFAULT,
     GRADIENT_TO_DEFAULT, LANGUAGE_SYSTEM, PANEL_OPACITY_MAX, PANEL_OPACITY_MIN, Settings,
-    THEME_CUSTOM, ThemeMode, clamp_font_scale, clamp_gradient_angle, clamp_panel_opacity,
-    format_hex_color, parse_hex_color, stored_color,
+    ThemeMode, clamp_font_scale, clamp_gradient_angle, clamp_panel_opacity, format_hex_color,
+    parse_hex_color, stored_color,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -28,6 +28,10 @@ use crate::emoji_font_model;
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _};
+use crate::theme_choice_model::{
+    self as choice, Slot, TileState, choose_fixed, choose_for_slot, follow_system,
+    stop_following_system,
+};
 use crate::theme_data::ThemeDef;
 
 /// A colour the page lets the user pick.
@@ -175,7 +179,7 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let settings = prefs::current(cx);
         let mut sections = vec![self.language_section(window, cx), self.theme_section(cx)];
-        if theme::theme_for(&settings, window.appearance()).id == THEME_CUSTOM {
+        if choice::uses_custom(&settings) {
             sections.push(self.custom_theme_section(window, cx));
         }
 
@@ -485,53 +489,21 @@ impl SettingsView {
             Some("Switch between a light and a dark theme together with your system."),
             follows_system,
             |value, window, cx| {
-                let appearance = window.appearance();
+                let system_dark = theme::is_dark(ThemeMode::System, window.appearance());
                 prefs::edit(cx, |s| {
                     if value {
-                        s.theme_mode = ThemeMode::System;
+                        follow_system(s);
                     } else {
-                        // Keep the theme on screen.
-                        choose_theme(s, theme::theme_for(s, appearance).id);
+                        stop_following_system(s, system_dark);
                     }
                 })
             },
         )];
         if follows_system {
-            for (light, title) in [(true, "Light Appearance"), (false, "Dark Appearance")] {
-                let in_use = system_dark != light;
-                let description = if in_use {
-                    "In use now."
-                } else if light {
-                    "Used when your system is in light mode."
-                } else {
-                    "Used when your system is in dark mode."
-                };
-                let current = if light {
-                    settings.light_theme.clone()
-                } else {
-                    settings.dark_theme.clone()
-                };
-                let tiles = theme_tiles(
-                    cx,
-                    &settings,
-                    if light { "light-themes" } else { "dark-themes" },
-                    &current,
-                    Some(light),
-                    move |id, cx| {
-                        prefs::edit(cx, |s| {
-                            if light {
-                                s.light_theme = id.into();
-                            } else {
-                                s.dark_theme = id.into();
-                            }
-                        })
-                    },
-                );
-                rows.push(row_with(cx, title, Some(description.into()), None, tiles));
-            }
+            rows.extend(Slot::ALL.map(|slot| slot_row(cx, &settings, slot, system_dark)));
         } else {
-            let tiles = theme_tiles(cx, &settings, "themes", &settings.theme, None, |id, cx| {
-                prefs::edit(cx, |s| choose_theme(s, id))
+            let tiles = theme_tiles(cx, &settings, "themes", None, system_dark, |id, cx| {
+                prefs::edit(cx, |s| choose_fixed(s, id))
             });
             rows.push(div().w_full().p(px(16.)).child(tiles).into_any_element());
         }
@@ -904,14 +876,46 @@ impl SettingsView {
     }
 }
 
-/// Uses the theme `id` from now on, also in the mode older versions read.
-fn choose_theme(settings: &mut Settings, id: &str) {
-    settings.theme = id.into();
-    settings.theme_mode = if theme_def(settings, id).dark {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
-    };
+/// One of the two sections of "Match System Appearance": the choice for light or dark mode,
+/// with the same cards as the single grid. The section of the system's current appearance says
+/// so; a choice in the other one is saved and confirmed in the line under the title.
+fn slot_row(cx: &gpui::App, settings: &Settings, slot: Slot, system_dark: bool) -> AnyElement {
+    let chosen = theme_def(settings, slot.theme_id(settings));
+    let tiles = theme_tiles(
+        cx,
+        settings,
+        match slot {
+            Slot::Light => "light-themes",
+            Slot::Dark => "dark-themes",
+        },
+        Some(slot),
+        system_dark,
+        move |id, cx| prefs::edit(cx, |s| choose_for_slot(s, slot, id)),
+    );
+    let badge = choice::in_use(slot, system_dark).then(|| in_use_badge(cx));
+    row_with(
+        cx,
+        slot.title(),
+        Some(choice::slot_description(slot, system_dark, chosen.name).into()),
+        badge,
+        tiles,
+    )
+}
+
+/// "In use now", at the right of the title of the section that is on screen.
+fn in_use_badge(cx: &gpui::App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .h(px(24.))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded_full()
+        .text_size(fs(12.))
+        .bg(theme.primary_container)
+        .text_color(theme.primary_on_container)
+        .child(icon(Icon::Check, px(14.)))
+        .child("In use now")
+        .into_any_element()
 }
 
 /// One of the five chips of "Pictures move in".
@@ -952,19 +956,27 @@ fn place_chip(cx: &gpui::App, id: &'static str, label: &'static str, on: bool) -
         .into_any_element()
 }
 
-/// The grid of preview tiles; `kind` limits it to light or dark themes.
+/// The grid of preview tiles. `slot` limits it to the themes of one section of "Match System
+/// Appearance" and marks that section's choice; without one it is the grid of the fixed theme.
 fn theme_tiles(
     cx: &gpui::App,
     settings: &Settings,
     id: &'static str,
-    selected: &str,
-    kind: Option<bool>,
+    slot: Option<Slot>,
+    system_dark: bool,
     on_select: impl Fn(&'static str, &mut gpui::App) + 'static + Clone,
 ) -> AnyElement {
     let tiles = all_themes(settings)
         .into_iter()
-        .filter(|def| kind.is_none_or(|light| def.dark != light))
-        .map(|def| theme_tile(cx, id, &def, def.id == selected, on_select.clone()))
+        .filter(|def| slot.is_none_or(|slot| slot.offers(def)))
+        .map(|def| {
+            let state = match slot {
+                Some(slot) => choice::tile_state(settings, slot, def.id, system_dark),
+                None if def.id == settings.theme => TileState::InUse,
+                None => TileState::Plain,
+            };
+            theme_tile(cx, id, &def, state, on_select.clone())
+        })
         .collect::<Vec<_>>();
     div()
         .w_full()
@@ -976,27 +988,32 @@ fn theme_tiles(
 }
 
 /// A preview of a theme as the previous client draws it: a sidebar with
-/// three dots, a surface with a text line and two bubbles, 16 : 10.
+/// three dots, a surface with a text line and two bubbles, 16 : 10. A thin outline keeps a
+/// light theme apart from a light card; the ring around it shows the choice: the accent for
+/// the theme in use (with a check), grey for one saved for the other appearance.
 fn theme_tile(
     cx: &gpui::App,
     group: &'static str,
     def: &ThemeDef,
-    selected: bool,
+    state: TileState,
     on_select: impl Fn(&'static str, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
     let (id, name, tokens) = (def.id, def.name, def.tokens);
     let tok = |index: usize| gpui::Hsla::from(gpui::rgb(tokens[index]));
-    let ring = if selected {
-        (theme.primary, 2.)
-    } else {
-        (theme.surface_variant_line, 1.)
+    let ring = match state {
+        TileState::InUse => theme.primary,
+        TileState::Saved => theme.muted_foreground,
+        TileState::Plain => gpui::transparent_black(),
     };
+    let chosen = state != TileState::Plain;
     let preview = h_flex()
         .w_full()
         .h(px(79.))
         .items_stretch()
         .rounded(px(7.))
+        .border_1()
+        .border_color(theme.foreground.opacity(0.18))
         .overflow_hidden()
         .bg(tok(0))
         .child(
@@ -1044,17 +1061,33 @@ fn theme_tile(
         .cursor_pointer()
         .child(
             div()
+                .relative()
                 .w_full()
                 .p(px(3.))
                 .rounded(px(10.))
-                .border(px(ring.1))
-                .border_color(ring.0)
-                .child(preview),
+                .border_2()
+                .border_color(ring)
+                .child(preview)
+                .when(state == TileState::InUse, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(-7.))
+                            .right(px(-7.))
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(theme.primary)
+                            .child(icon(Icon::Check, px(12.)).color(theme.primary_foreground)),
+                    )
+                }),
         )
         .child(
             div()
                 .text_size(fs(12.))
-                .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .when(chosen, |el| el.font_weight(FontWeight::SEMIBOLD))
                 .child(name),
         )
         .on_click(move |_, _, cx| on_select(id, cx))

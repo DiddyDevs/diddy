@@ -81,6 +81,7 @@ pub mod state;
 pub mod state_rows_model;
 mod system_hotkeys;
 pub mod theme;
+mod theme_choice_model;
 mod theme_data;
 pub mod timeline_model;
 mod toast_model;
