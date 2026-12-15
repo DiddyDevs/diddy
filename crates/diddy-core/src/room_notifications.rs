@@ -4,7 +4,9 @@
 //! [`NotificationSettings`], so other clients see the same choices. The server
 //! and the SDK evaluate the rules; nothing here filters messages itself.
 
+use std::collections::HashMap;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::Client;
@@ -127,6 +129,12 @@ pub fn normalize_keyword(input: &str) -> Result<String> {
 #[derive(Default)]
 pub(crate) struct NotificationRules {
     settings: RwLock<Option<NotificationSettings>>,
+    /// Cached per-room notification levels; cleared whenever push rules change
+    /// so room-list rebuilds do not run N async lookups every sync tick.
+    room_levels: RwLock<HashMap<String, NotificationLevel>>,
+    /// Generation bumped on every invalidation so an in-flight rebuild cannot
+    /// commit stale levels after push rules changed.
+    levels_generation: AtomicU64,
     /// Each change is computed from the current rules, so one at a time.
     pub(crate) writes: Mutex<()>,
 }
@@ -135,10 +143,48 @@ impl NotificationRules {
     pub(crate) async fn attach(&self, client: &Client) {
         let settings = client.notification_settings().await;
         *self.settings.write().expect("notification rules") = Some(settings);
+        self.invalidate_levels();
     }
 
     pub(crate) fn detach(&self) {
         *self.settings.write().expect("notification rules") = None;
+        self.invalidate_levels();
+    }
+
+    pub(crate) fn invalidate_levels(&self) {
+        self.levels_generation.fetch_add(1, Ordering::AcqRel);
+        self.room_levels
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    fn levels_generation(&self) -> u64 {
+        self.levels_generation.load(Ordering::Acquire)
+    }
+
+    fn cached_level(&self, room_id: &str) -> Option<NotificationLevel> {
+        self.room_levels
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(room_id)
+            .copied()
+    }
+
+    fn cache_levels(&self, generation: u64, entries: Vec<(String, NotificationLevel)>) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut cache = self
+            .room_levels
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.levels_generation.load(Ordering::Acquire) != generation {
+            return;
+        }
+        for (room_id, level) in entries {
+            cache.insert(room_id, level);
+        }
     }
 
     fn get(&self) -> Option<NotificationSettings> {
@@ -195,6 +241,7 @@ impl Core {
                 None => settings.delete_user_defined_room_rules(&room_id).await,
             }
             .context("Could not change the notification setting.")?;
+            core.notification_rules().invalidate_levels();
             // The push rules come back with a later sync; the room list should
             // not wait for it.
             core.emit_room_state(&core.client().await?).await;
@@ -308,20 +355,30 @@ impl Core {
         level_from_mode(mode) == NotificationLevel::Mute
     }
 
-    /// Fills in each room's level from the push rules.
+    /// Fills in each room's level from the push rules, reading from the
+    /// per-session cache for rooms already resolved since the last rule change.
     pub(crate) async fn apply_notification_levels(&self, rooms: &mut [RoomSummary]) {
         let Some(settings) = self.notification_rules().get() else {
             return;
         };
+        let generation = self.notification_rules().levels_generation();
+        let mut misses = Vec::new();
         for room in rooms {
+            if let Some(level) = self.notification_rules().cached_level(&room.id) {
+                room.notification_level = level;
+                continue;
+            }
             let Ok(room_id) = RoomId::parse(&room.id) else {
                 continue;
             };
             let mode = settings
                 .get_user_defined_room_notification_mode(&room_id)
                 .await;
-            room.notification_level = level_from_mode(mode);
+            let level = level_from_mode(mode);
+            room.notification_level = level;
+            misses.push((room.id.clone(), level));
         }
+        self.notification_rules().cache_levels(generation, misses);
     }
 
     /// Reports the defaults now and whenever sync brings new push rules, for
@@ -333,6 +390,7 @@ impl Core {
         let mut changes = settings.subscribe_to_changes();
         self.emit_notification_defaults(&settings).await;
         while let Ok(()) | Err(RecvError::Lagged(_)) = changes.recv().await {
+            self.notification_rules().invalidate_levels();
             self.emit_notification_defaults(&settings).await;
             // A changed rule is not a room update, so the list needs a push.
             self.emit_room_state(&client).await;

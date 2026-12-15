@@ -34,11 +34,17 @@ impl CustomSounds {
     /// Reads which sounds have an own file.
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         let directory = data_dir.as_ref().join("sounds");
-        let names = AppSound::ALL
-            .into_iter()
-            .filter_map(|sound| Some((sound, stored_file(&directory, sound)?)))
-            .filter_map(|(sound, path)| Some((sound, file_name(&path)?)))
-            .collect();
+        // Avoid 23 directory probes on startup when the user has no custom
+        // sounds directory yet.
+        let names = if directory.is_dir() {
+            AppSound::ALL
+                .into_iter()
+                .filter_map(|sound| Some((sound, stored_file(&directory, sound)?)))
+                .filter_map(|(sound, path)| Some((sound, file_name(&path)?)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         Self {
             directory,
             names: Arc::new(Mutex::new(names)),

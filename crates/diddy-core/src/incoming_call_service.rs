@@ -107,10 +107,13 @@ impl Core {
     }
 
     pub(crate) fn register_incoming_call_handler(&self, client: &Client) {
-        let core = self.clone();
+        let core = self.downgrade();
         client.add_event_handler(move |event: Raw<AnySyncTimelineEvent>, room: Room| {
             let core = core.clone();
             async move {
+                let Some(core) = core.upgrade() else {
+                    return;
+                };
                 if room.state() != RoomState::Joined {
                     return;
                 }

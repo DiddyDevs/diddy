@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
-use diddy_core::{FetchFormat, MediaSourceRef};
+use diddy_core::{FetchFormat, MediaSourceRef, PreviewImage};
 use gpui::{App, Context, EntityId, Global};
 
 const MAX_BYTES: usize = 12 * 1024 * 1024;
@@ -16,6 +16,7 @@ pub type Source = (MediaSourceRef, FetchFormat);
 pub enum Key {
     Preview(Source),
     Animation(Source),
+    LinkPicture(PreviewImage),
 }
 
 struct Budget<K, V> {
@@ -142,6 +143,7 @@ fn release(removed: Vec<Key>, cx: &mut App) {
         match key {
             Key::Preview(source) => crate::media_cache::evict_preview(source, cx),
             Key::Animation(source) => crate::animations::evict(source, cx),
+            Key::LinkPicture(image) => crate::link_cache::evict_picture(&image, cx),
         }
     }
 }

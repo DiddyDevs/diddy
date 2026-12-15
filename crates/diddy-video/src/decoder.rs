@@ -60,13 +60,13 @@ impl VideoFile {
     /// for files Diddy cannot play itself (another codec or container).
     pub fn open(bytes: Arc<Vec<u8>>) -> Result<Self> {
         let size = bytes.len() as u64;
-        Self::open_source(Box::new(Cursor::new(Bytes(bytes))), size)
+        Self::open_source(Box::new(Cursor::new(Bytes(bytes))), size, false)
     }
 
     /// Keep a local video on disk, reading samples as playback needs them.
     pub fn from_file(file: std::fs::File) -> Result<Self> {
         let size = file.metadata()?.len();
-        Self::open_source(Box::new(BufReader::new(file)), size)
+        Self::open_source(Box::new(BufReader::new(file)), size, false)
     }
 
     /// Opens a video that may still be downloading: `reader` waits for the
@@ -82,7 +82,7 @@ impl VideoFile {
         let mut reader = BufReader::with_capacity(64 * 1024, reader);
         let end = media_end(&mut reader, size).context("could not read the video")?;
         reader.seek(std::io::SeekFrom::Start(0))?;
-        Self::open_source(Box::new(reader), end)
+        Self::open_source(Box::new(reader), end, true)
     }
 
     /// The end of what playing reads of an MP4 file (of `size` bytes, if
@@ -96,14 +96,20 @@ impl VideoFile {
         self.readiness.clone()
     }
 
-    fn open_source(source: Box<dyn VideoSource>, size: u64) -> Result<Self> {
+    fn open_source(
+        source: Box<dyn VideoSource>,
+        size: u64,
+        compute_readiness: bool,
+    ) -> Result<Self> {
         // The MP4 reader parses whatever a sender put in the file; a panic in
         // it must not take the app down.
-        catch_unwind(AssertUnwindSafe(|| Self::read(source, size)))
-            .map_err(|_| anyhow!("this video file is damaged"))?
+        catch_unwind(AssertUnwindSafe(|| {
+            Self::read(source, size, compute_readiness)
+        }))
+        .map_err(|_| anyhow!("this video file is damaged"))?
     }
 
-    fn read(source: Box<dyn VideoSource>, size: u64) -> Result<Self> {
+    fn read(source: Box<dyn VideoSource>, size: u64, compute_readiness: bool) -> Result<Self> {
         let reader = Mp4Reader::read_header(source, size).map_err(|error| match error {
             // The download failed or stopped, which says nothing about the file.
             mp4::Error::IoError(error) => anyhow!(error).context("could not read the video"),
@@ -166,7 +172,11 @@ impl VideoFile {
             height: u32::from(track.height()),
             duration: table.duration(track.duration()),
         };
-        let readiness = readiness(&reader);
+        let readiness = if compute_readiness {
+            readiness(&reader)
+        } else {
+            Readiness::default()
+        };
         Ok(Self {
             readiness,
             track_id: track.track_id(),
@@ -275,21 +285,21 @@ impl VideoDecoder {
     /// Starts decoding `file` so that the first frame is the one on screen
     /// at `start`.
     pub fn new(file: VideoFile, start: Duration, max_size: (u32, u32)) -> Result<Self> {
-        let mut decoder = Self {
+        let next = file.table.start_for(start);
+        let skip_before = file.table.shown_at(start);
+        Ok(Self {
             file,
             decoder: new_decoder()?,
-            next: 0,
+            next,
             pending: BinaryHeap::new(),
-            skip_before: 0,
+            skip_before,
             min_interval: Duration::ZERO,
             next_picture: Duration::ZERO,
             needs_headers: true,
             flushed: None,
             max_size,
             scratch: Vec::new(),
-        };
-        decoder.seek(start)?;
-        Ok(decoder)
+        })
     }
 
     pub fn info(&self) -> VideoInfo {

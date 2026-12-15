@@ -141,7 +141,7 @@ pub fn init(
             });
         }
     });
-    apply_settings_to_core(&core, &settings::current(cx));
+    apply_settings_to_core(&core, &settings::current(cx), true);
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
     timeline_model::set_date_format(&settings::current(cx).date_format);
@@ -252,15 +252,20 @@ pub fn show_main_window(cx: &mut App) {
 }
 
 /// Settings the core enforces itself, pushed again after every change and to
-/// the core of every account switched to.
-pub(crate) fn apply_settings_to_core(core: &Core, settings: &diddy_core::settings::Settings) {
+/// the core of every account switched to. Only the foreground core checks for
+/// app updates.
+pub(crate) fn apply_settings_to_core(
+    core: &Core,
+    settings: &diddy_core::settings::Settings,
+    foreground: bool,
+) {
     core.set_notifications_enabled(settings.show_notifications);
     core.set_notification_content(settings.notification_content);
     core.set_privacy(
         settings.send_typing_notifications,
         settings.send_read_receipts,
     );
-    core.set_update_checks(settings.check_updates_at_start);
+    core.set_update_checks(foreground && settings.check_updates_at_start);
     core.set_nightly_updates(settings.nightly_updates);
     core.set_update_repository(&settings.update_repository);
     core.set_show_options_rooms(settings.developer_tools);

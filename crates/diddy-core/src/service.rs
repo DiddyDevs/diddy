@@ -123,9 +123,54 @@ impl WeakCore {
     }
 }
 
-struct Inner {
+/// Shared across all accounts of one process so background accounts do not
+/// spin up duplicate multi-threaded Tokio runtimes and thread pools.
+pub(crate) struct SharedRuntime {
     /// `None` only while dropping.
     runtime: Option<Runtime>,
+}
+
+impl SharedRuntime {
+    fn new(workers: Option<usize>) -> Result<Arc<Self>> {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        if let Some(workers) = workers {
+            builder.worker_threads(workers);
+        }
+        let runtime = builder
+            .max_blocking_threads(32)
+            .thread_name("diddy-core")
+            .enable_all()
+            .build()
+            .context("failed to start the Tokio runtime")?;
+        Ok(Arc::new(Self {
+            runtime: Some(runtime),
+        }))
+    }
+
+    fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.runtime
+            .as_ref()
+            .expect("runtime is alive")
+            .spawn(future)
+    }
+}
+
+impl Drop for SharedRuntime {
+    fn drop(&mut self) {
+        // The last `Core` may be dropped inside one of the runtime's own tasks,
+        // where a blocking shutdown would panic.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+struct Inner {
+    runtime: Arc<SharedRuntime>,
     paths: AppPaths,
     events: async_channel::Sender<CoreEvent>,
     active: Mutex<Option<Active>>,
@@ -141,6 +186,10 @@ struct Inner {
     /// on, which ends whatever is still working on an older one.
     oauth_attempt: tokio::sync::watch::Sender<u64>,
     presence: Mutex<PresenceSettings>,
+    /// Serialises network presence/DND publications so a delayed startup task
+    /// cannot race with or overwrite a newer manual choice.
+    presence_publish: Mutex<()>,
+    presence_generation: std::sync::atomic::AtomicU64,
     idle: AtomicBool,
     is_dnd: AtomicBool,
     timelines: timelines::Timelines,
@@ -148,6 +197,9 @@ struct Inner {
     thread_watch: thread_unread::ThreadWatch,
     /// Server counts the thread watcher found out of date.
     stale_counts: room_state::StaleServerCounts,
+    /// Cached DM partners and space children shared across sync and ad-hoc
+    /// room-list rebuilds.
+    room_reads: Mutex<room_state::RoomReads>,
     /// The room state last sent to the UI, see [`room_state::RoomStateEcho`].
     room_state_echo: std::sync::Mutex<room_state::RoomStateEcho>,
     /// Privacy settings; see [`Core::set_privacy`].
@@ -155,6 +207,10 @@ struct Inner {
     public_receipts: AtomicBool,
     /// Read by the update watcher before every check.
     update_checks: Arc<update::Config>,
+    /// Ensures `update::watch` is spawned at most once (lazily if started as a
+    /// background account and later promoted to the foreground), and aborts it
+    /// when this `Core` drops on the shared runtime.
+    update_watcher: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// See [`Core::set_show_options_rooms`].
     show_options_rooms: AtomicBool,
     calls: crate::call::Calls,
@@ -172,14 +228,21 @@ struct Inner {
     clearing_cache: AtomicBool,
     /// The direct chats the user closed, see [`Core::close_dm`].
     closed_dms: closed_dms::ClosedDmCache,
+    /// Counts `SessionChange::TokensRefreshed` notifications seen by
+    /// `watch_session` (which subscribes before startup tasks and sync begin).
+    #[cfg(test)]
+    token_refreshes: tokio::sync::watch::Sender<usize>,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        // The last `Core` may be dropped inside one of the runtime's own tasks,
-        // where a blocking shutdown would panic.
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
+        if let Some(handle) = self
+            .update_watcher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
         }
     }
 }
@@ -220,28 +283,31 @@ impl Core {
     }
 
     /// Like [`Core::new`], with at most `workers` runtime threads (`None`:
-    /// one per CPU core). Accounts that only sync in the background need
-    /// few, see [`crate::accounts::BACKGROUND_WORKERS`].
+    /// one per CPU core).
     pub(crate) fn with_workers(
         paths: AppPaths,
         workers: Option<usize>,
     ) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
         crate::call::install_tls_provider();
-        let mut builder = tokio::runtime::Builder::new_multi_thread();
-        if let Some(workers) = workers {
-            builder.worker_threads(workers);
-        }
-        let runtime = builder
-            .thread_name("diddy-core")
-            .enable_all()
-            .build()
-            .context("failed to start the Tokio runtime")?;
+        let runtime = SharedRuntime::new(workers)?;
+        Ok(Self::with_shared_runtime(paths, runtime, true))
+    }
+
+    /// Creates a `Core` sharing an existing Tokio runtime. Background accounts
+    /// reuse the foreground core's runtime and skip spawning their own update
+    /// watcher until promoted.
+    pub(crate) fn with_shared_runtime(
+        paths: AppPaths,
+        runtime: Arc<SharedRuntime>,
+        watch_updates: bool,
+    ) -> (Self, async_channel::Receiver<CoreEvent>) {
         let (events, receiver) = async_channel::unbounded();
         let update_checks = Arc::new(update::Config::new());
-        runtime.spawn(update::watch(events.clone(), update_checks.clone()));
+        let update_watcher = watch_updates
+            .then(|| runtime.spawn(update::watch(events.clone(), update_checks.clone())));
         let core = Self {
             inner: Arc::new(Inner {
-                runtime: Some(runtime),
+                runtime,
                 paths,
                 events,
                 active: Mutex::new(None),
@@ -252,17 +318,21 @@ impl Core {
                 sso: Mutex::new(None),
                 oauth_attempt: tokio::sync::watch::Sender::new(0),
                 presence: Mutex::new(PresenceSettings::default()),
+                presence_publish: Mutex::new(()),
+                presence_generation: std::sync::atomic::AtomicU64::new(0),
                 idle: AtomicBool::new(false),
                 is_dnd: AtomicBool::new(false),
                 timelines: Default::default(),
                 threads: Default::default(),
                 thread_watch: Default::default(),
                 stale_counts: Default::default(),
+                room_reads: Default::default(),
                 room_state_echo: Default::default(),
                 closed_dms: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
                 update_checks,
+                update_watcher: std::sync::Mutex::new(update_watcher),
                 show_options_rooms: AtomicBool::new(false),
                 calls: Default::default(),
                 members: Default::default(),
@@ -272,15 +342,30 @@ impl Core {
                 profiles: Default::default(),
                 scheduled: Default::default(),
                 clearing_cache: AtomicBool::new(false),
+                #[cfg(test)]
+                token_refreshes: tokio::sync::watch::Sender::new(0),
             }),
         };
-        Ok((core, receiver))
+        (core, receiver)
     }
 
     /// Whether Diddy looks for newer releases. The first look is delayed, so
     /// switching it off right after the start already prevents it.
     pub fn set_update_checks(&self, enabled: bool) {
         self.inner.update_checks.set_enabled(enabled);
+        if enabled {
+            let mut slot = self
+                .inner
+                .update_watcher
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if slot.is_none() {
+                *slot = Some(self.inner.runtime.spawn(update::watch(
+                    self.inner.events.clone(),
+                    self.inner.update_checks.clone(),
+                )));
+            }
+        }
     }
 
     pub fn set_nightly_updates(&self, enabled: bool) {
@@ -448,6 +533,9 @@ impl Core {
             };
             core.persist_presence(&settings).await?;
             *core.inner.presence.lock().await = settings.clone();
+            core.inner
+                .presence_generation
+                .fetch_add(1, Ordering::AcqRel);
             core.inner.idle.store(false, Ordering::Relaxed);
             core.inner
                 .is_dnd
@@ -455,8 +543,10 @@ impl Core {
             // After the flag: the UI re-reads it to start or stop ringing.
             core.emit(CoreEvent::OwnPresence(settings.clone()));
             let client = core.client().await?;
+            let _publish = core.inner.presence_publish.lock().await;
             apply_presence(&client, &settings, presence, true).await?;
             publish_dnd_marker(&client, presence.is_dnd()).await?;
+            drop(_publish);
             // Other Diddy clients read the status from the profile.
             core.mirror_status(presence);
             Ok(())
@@ -468,12 +558,16 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             core.inner.idle.store(idle, Ordering::Relaxed);
+            core.inner
+                .presence_generation
+                .fetch_add(1, Ordering::AcqRel);
             let settings = core.inner.presence.lock().await.clone();
             let effective = settings.effective_presence(idle);
             core.inner
                 .is_dnd
                 .store(effective.is_dnd(), Ordering::Relaxed);
             let client = core.client().await?;
+            let _publish = core.inner.presence_publish.lock().await;
             apply_presence(&client, &settings, effective, true).await
         })
     }
@@ -543,8 +637,7 @@ impl Core {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let runtime = self.inner.runtime.as_ref().expect("runtime is alive");
-        runtime.spawn(future)
+        self.inner.runtime.spawn(future)
     }
 
     pub(crate) fn run<T: Send + 'static>(
@@ -596,7 +689,11 @@ impl Core {
     }
 
     async fn restore_inner(&self) -> Result<bool> {
-        let Some(stored) = session::load(&self.inner.paths.session_file())? else {
+        let session_path = self.inner.paths.session_file();
+        let Some(stored) = tokio::task::spawn_blocking(move || session::load(&session_path))
+            .await
+            .context("loading the session was interrupted")??
+        else {
             return Ok(false);
         };
         self.emit(CoreEvent::Session(SessionState::Restoring));
@@ -613,13 +710,16 @@ impl Core {
             .build()
             .await?;
         // Before restoring: an expired access token is refreshed by the very
-        // first request.
+        // first request, so register both the persistence callback and the
+        // session-change subscription first.
         self.persist_token_refreshes(&client, &stored);
+        let session_changes = client.subscribe_to_session_changes();
         // Matrix and OAuth sessions restore through the same call.
         client
             .restore_session(stored.session.auth_session())
             .await?;
-        self.activate(client, stored).await?;
+        self.activate_with_session_changes(client, stored, session_changes)
+            .await?;
         Ok(true)
     }
 
@@ -701,6 +801,17 @@ impl Core {
     }
 
     async fn activate(&self, client: Client, stored: StoredSession) -> Result<()> {
+        let session_changes = client.subscribe_to_session_changes();
+        self.activate_with_session_changes(client, stored, session_changes)
+            .await
+    }
+
+    async fn activate_with_session_changes(
+        &self,
+        client: Client,
+        stored: StoredSession,
+        session_changes: tokio::sync::broadcast::Receiver<SessionChange>,
+    ) -> Result<()> {
         // Media downloads through the SDK stop at a size cap.
         client
             .set_media_fetcher(crate::media_fetch::CappedMediaFetcher::shared())
@@ -708,18 +819,33 @@ impl Core {
         self.persist_token_refreshes(&client, &stored);
         let settings = self.load_presence().await;
         *self.inner.presence.lock().await = settings.clone();
+        let startup_presence_gen = self
+            .inner
+            .presence_generation
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
         self.inner.idle.store(false, Ordering::Relaxed);
         self.inner
             .is_dnd
             .store(settings.presence.is_dnd(), Ordering::Relaxed);
-        // Presence is optional on many servers; it must never block signing in.
-        if let Err(err) = apply_presence(&client, &settings, settings.presence, true).await {
-            warn!("setting the presence failed: {err:#}");
-        }
-        if let Err(err) = publish_dnd_marker(&client, settings.presence.is_dnd()).await {
-            warn!("publishing the DND marker failed: {err:#}");
+        // Set the SDK's local presence state synchronously (no HTTP request)
+        // before starting sliding sync so saved Invisible/Offline does not
+        // briefly advertise Online.
+        if let Err(err) = apply_presence(&client, &settings, settings.presence, false).await {
+            warn!("setting local presence failed: {err:#}");
         }
         self.emit(CoreEvent::OwnPresence(settings.clone()));
+
+        // Keep the SDK's on-disk SQLite media cache bounded so it does not
+        // grow without limit across sessions.
+        let retention = matrix_sdk::media::MediaRetentionPolicy::empty()
+            .with_max_cache_size(Some(256 * 1024 * 1024))
+            .with_max_file_size(Some(20 * 1024 * 1024))
+            .with_last_access_expiry(Some(Duration::from_secs(30 * 24 * 3600)))
+            .with_cleanup_frequency(Some(Duration::from_secs(24 * 3600)));
+        if let Err(err) = client.media().set_media_retention_policy(retention).await {
+            warn!("setting media retention policy failed: {err:#}");
+        }
 
         let events = self.inner.events.clone();
         client.add_event_handler(move |event: PresenceEvent| {
@@ -779,10 +905,42 @@ impl Core {
             .register(&client, self.inner.events.clone())
             .await;
         self.inner.notification_rules.attach(&client).await;
+        let presence_client = client.clone();
+        let presence_settings = settings;
+        let presence_core = self.downgrade();
         let tasks = vec![
+            self.spawn(async move {
+                let Some(core) = presence_core.upgrade() else {
+                    return;
+                };
+                let _publish = core.inner.presence_publish.lock().await;
+                if core.inner.presence_generation.load(Ordering::Acquire) != startup_presence_gen {
+                    return;
+                }
+                // Presence is optional on many servers; never block sign-in or
+                // initial sync on these two HTTP PUT round-trips.
+                if let Err(err) = apply_presence(
+                    &presence_client,
+                    &presence_settings,
+                    presence_settings.presence,
+                    true,
+                )
+                .await
+                {
+                    warn!("setting the presence failed: {err:#}");
+                }
+                if core.inner.presence_generation.load(Ordering::Acquire) != startup_presence_gen {
+                    return;
+                }
+                if let Err(err) =
+                    publish_dnd_marker(&presence_client, presence_settings.presence.is_dnd()).await
+                {
+                    warn!("publishing the DND marker failed: {err:#}");
+                }
+            }),
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(self.clone().watch_sync(sync.clone())),
-            self.spawn(self.clone().watch_session(client.clone())),
+            self.spawn(self.clone().watch_session(session_changes)),
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
@@ -818,27 +976,27 @@ impl Core {
         // once the event cache has processed a sync response, which is after
         // the response went out as a room update.
         let mut infos = client.room_info_notable_update_receiver();
-        // What was read of rooms that did not change since; every room an
-        // update names is read again.
-        let mut reads = room_state::RoomReads::default();
-        self.emit_room_state_with(&client, &mut reads).await;
+        self.emit_room_state(&client).await;
         loop {
             tokio::select! {
                 update = updates.recv() => match update {
-                    Ok(update) => forget_rooms(&mut reads, update.iter_all_room_ids()),
-                    Err(RecvError::Lagged(_)) => reads.clear(),
+                    Ok(update) => {
+                        let mut reads = self.inner.room_reads.lock().await;
+                        forget_rooms(&mut reads, update.iter_all_room_ids());
+                    }
+                    Err(RecvError::Lagged(_)) => self.inner.room_reads.lock().await.clear(),
                     Err(RecvError::Closed) => break,
                 },
                 info = infos.recv() => match info {
                     Ok(info) => {
                         // Loading the member list sends no room update, only
                         // this; the room's members may have changed.
-                        reads.forget(&info.room_id);
+                        self.inner.room_reads.lock().await.forget(&info.room_id);
                         if !room_state::counts_may_have_changed(info.reasons) {
                             continue;
                         }
                     }
-                    Err(RecvError::Lagged(_)) => reads.clear(),
+                    Err(RecvError::Lagged(_)) => self.inner.room_reads.lock().await.clear(),
                     Err(RecvError::Closed) => break,
                 },
             }
@@ -846,28 +1004,32 @@ impl Core {
             // and the first sync brings hundreds of responses: the room list
             // is rebuilt once for all of them, not once per room.
             tokio::time::sleep(COUNT_UPDATE_DELAY).await;
-            loop {
-                match updates.try_recv() {
-                    Ok(update) => forget_rooms(&mut reads, update.iter_all_room_ids()),
-                    Err(TryRecvError::Lagged(_)) => reads.clear(),
-                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            {
+                let mut reads = self.inner.room_reads.lock().await;
+                loop {
+                    match updates.try_recv() {
+                        Ok(update) => forget_rooms(&mut reads, update.iter_all_room_ids()),
+                        Err(TryRecvError::Lagged(_)) => reads.clear(),
+                        Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    }
+                }
+                loop {
+                    match infos.try_recv() {
+                        Ok(info) => reads.forget(&info.room_id),
+                        Err(TryRecvError::Lagged(_)) => reads.clear(),
+                        Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    }
                 }
             }
-            loop {
-                match infos.try_recv() {
-                    Ok(info) => reads.forget(&info.room_id),
-                    Err(TryRecvError::Lagged(_)) => reads.clear(),
-                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-                }
-            }
-            self.emit_room_state_with(&client, &mut reads).await;
+            self.emit_room_state(&client).await;
         }
     }
 
     /// Spaces first, so the UI never sees rooms that point to unknown spaces.
+    /// Reuses cached DM partners and space children for unchanged rooms.
     pub(crate) async fn emit_room_state(&self, client: &Client) {
-        self.emit_room_state_with(client, &mut room_state::RoomReads::default())
-            .await;
+        let mut reads = self.inner.room_reads.lock().await;
+        self.emit_room_state_with(client, &mut reads).await;
     }
 
     /// [`Self::emit_room_state`], reading again only what `reads` does not
@@ -913,12 +1075,15 @@ impl Core {
 
     /// Reports an expired session. Refreshed tokens are saved by
     /// [`Core::persist_token_refreshes`].
-    async fn watch_session(self, client: Client) {
-        let mut changes = client.subscribe_to_session_changes();
+    async fn watch_session(self, mut changes: tokio::sync::broadcast::Receiver<SessionChange>) {
         loop {
             match changes.recv().await {
                 Ok(SessionChange::UnknownToken(_)) => self.emit(CoreEvent::SessionExpired),
-                Ok(SessionChange::TokensRefreshed) | Err(RecvError::Lagged(_)) => {}
+                Ok(SessionChange::TokensRefreshed) => {
+                    #[cfg(test)]
+                    self.inner.token_refreshes.send_modify(|count| *count += 1);
+                }
+                Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             }
         }
@@ -934,6 +1099,7 @@ impl Core {
         self.inner.threads.close();
         self.inner.thread_watch.clear();
         self.inner.stale_counts.clear();
+        self.inner.room_reads.lock().await.clear();
         self.inner.closed_dms.clear();
         self.inner.members.close();
         self.inner.space_listings.clear();
@@ -943,6 +1109,7 @@ impl Core {
         for task in &active.tasks {
             task.abort();
         }
+        self.reset_call_observation();
         self.reset_encryption();
         self.clear_incoming_calls();
         self.inner.notification_rules.detach();
@@ -1077,12 +1244,25 @@ async fn publish_dnd_marker(client: &Client, is_dnd: bool) -> Result<()> {
     Ok(())
 }
 
+/// Case-insensitive string ordering without heap allocations.
+pub(crate) fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        return a
+            .bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()));
+    }
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
+}
+
 /// Most recent activity first, then by name.
 pub(crate) fn sort_rooms(rooms: &mut [RoomSummary]) {
     rooms.sort_by(|a, b| {
         b.recency
             .cmp(&a.recency)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| cmp_ignore_case(&a.name, &b.name))
     });
 }
 
@@ -1149,5 +1329,13 @@ mod tests {
         sort_rooms(&mut rooms);
         let names: Vec<_> = rooms.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["new", "old", "Alpha", "beta"]);
+    }
+
+    #[test]
+    fn cmp_ignore_case_matches_ascii_and_unicode() {
+        use std::cmp::Ordering;
+        assert_eq!(cmp_ignore_case("Alpha", "alpha"), Ordering::Equal);
+        assert_eq!(cmp_ignore_case("Alpha", "beta"), Ordering::Less);
+        assert_eq!(cmp_ignore_case("Übung", "übung"), Ordering::Equal);
     }
 }

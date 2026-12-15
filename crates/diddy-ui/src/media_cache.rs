@@ -5,9 +5,10 @@
 //! budget with animations ([`crate::media_budget`]). Full-size images load
 //! separately. Each result redraws the views waiting for it ([`crate::waiting`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
 use gpui::{App, AppContext as _, EntityId, Global, Image, ImageFormat, ImageSource, RenderImage};
@@ -48,8 +49,11 @@ pub enum PlayState {
 /// A picture that may move: what GPUI decodes itself, or the frames of an
 /// animated PNG, which it would show still.
 enum Moving {
-    Loading,
-    Ready(ImageSource),
+    Ready {
+        source: ImageSource,
+        bytes: usize,
+        last_used: Instant,
+    },
     /// Not retried this session.
     Failed,
 }
@@ -57,9 +61,21 @@ enum Moving {
 /// What the background decoding of a moving picture found.
 enum Decoded {
     Frames(Vec<Frame>),
-    Bytes(ImageFormat, Vec<u8>),
+    Bytes(ImageFormat, Vec<u8>, usize),
     Unknown,
 }
+
+/// Maximum moving decorations (nameplates/effects) kept in GPU/RAM at once,
+/// bounded by both entry count and decoded pixel bytes so animated PNGs cannot
+/// accumulate gigabytes of frame buffers.
+const MAX_MOVING: usize = 32;
+const MAX_MOVING_BYTES: usize = 64 * 1024 * 1024;
+/// Recently painted decorations stay resident so visible rows never evict each
+/// other into continuous reload loops.
+const MOVING_PROTECT_WINDOW: Duration = Duration::from_secs(2);
+/// Maximum blurhash stand-ins kept in GPU atlas at once; unbounded blurhashes
+/// can permanently pin 4 MiB GPU atlas pages.
+const MAX_BLURS: usize = 128;
 
 #[derive(Default)]
 struct MediaUi {
@@ -67,10 +83,16 @@ struct MediaUi {
     images_waiting: Waiting<Source>,
     previews: HashMap<Source, Entry<RenderImage>>,
     previews_waiting: Waiting<Source>,
-    /// Few and small (nameplates), so kept for the session.
+    /// Completed moving decorations (nameplates/effects), bounded by count and
+    /// decoded bytes.
     moving: HashMap<MediaSourceRef, Moving>,
+    moving_order: VecDeque<MediaSourceRef>,
+    moving_bytes: usize,
+    moving_loading: HashSet<MediaSourceRef>,
     moving_waiting: Waiting<MediaSourceRef>,
+    /// Bounded LRU of decoded blurhash placeholders.
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
+    blur_order: VecDeque<(String, u32, u32)>,
     saves: HashMap<MediaSourceRef, SaveState>,
     plays: HashMap<MediaSourceRef, PlayState>,
     /// Spoilers clicked open this session, by message and source.
@@ -104,7 +126,7 @@ pub fn image(
     ui.images_waiting.wait(key.clone(), view);
     let evicted: Vec<_> = if ui.images.len() >= MAX_IMAGES {
         ui.images
-            .extract_if(|_, entry| matches!(entry, Entry::Ready(_)))
+            .extract_if(|_, entry| matches!(entry, Entry::Ready(_) | Entry::Failed))
             .collect()
     } else {
         Vec::new()
@@ -232,16 +254,26 @@ pub fn moving_image(
     cx: &mut App,
 ) -> Option<ImageSource> {
     let ui = cx.default_global::<MediaUi>();
-    match ui.moving.get(source) {
-        Some(Moving::Ready(image)) => return Some(image.clone()),
-        Some(Moving::Failed) => return None,
-        Some(Moving::Loading) => {
-            ui.moving_waiting.wait(source.clone(), view);
-            return None;
+    let now = Instant::now();
+    match ui.moving.get_mut(source) {
+        Some(Moving::Ready {
+            source: image,
+            last_used,
+            ..
+        }) => {
+            *last_used = now;
+            let image = image.clone();
+            touch_moving(&mut ui.moving_order, source);
+            return Some(image);
         }
+        Some(Moving::Failed) => return None,
         None => {}
     }
-    ui.moving.insert(source.clone(), Moving::Loading);
+    if ui.moving_loading.contains(source) {
+        ui.moving_waiting.wait(source.clone(), view);
+        return None;
+    }
+    ui.moving_loading.insert(source.clone());
     ui.moving_waiting.wait(source.clone(), view);
 
     let request = AppState::global(cx)
@@ -260,19 +292,62 @@ pub fn moving_image(
                 Decoded::Unknown
             }
         };
-        let entry = match decoded {
+        let now = Instant::now();
+        let (entry, incoming_bytes) = match decoded {
             Decoded::Frames(frames) => {
-                Moving::Ready(ImageSource::Render(Arc::new(RenderImage::new(frames))))
+                let bytes: usize = frames.iter().map(|frame| frame.buffer().len()).sum();
+                (
+                    Moving::Ready {
+                        source: ImageSource::Render(Arc::new(RenderImage::new(frames))),
+                        bytes,
+                        last_used: now,
+                    },
+                    bytes,
+                )
             }
-            Decoded::Bytes(format, bytes) => Moving::Ready(ImageSource::Image(Arc::new(
-                Image::from_bytes(format, bytes),
-            ))),
-            Decoded::Unknown => Moving::Failed,
+            Decoded::Bytes(format, bytes, estimated_bytes) => (
+                Moving::Ready {
+                    source: ImageSource::Image(Arc::new(Image::from_bytes(format, bytes))),
+                    bytes: estimated_bytes,
+                    last_used: now,
+                },
+                estimated_bytes,
+            ),
+            Decoded::Unknown => (Moving::Failed, 0),
         };
         cx.update(|cx| {
-            let ui = cx.default_global::<MediaUi>();
-            let redraw = ui.moving_waiting.arrived(&source);
-            ui.moving.insert(source, entry);
+            if let Moving::Ready {
+                source: ImageSource::Image(image),
+                ..
+            } = &entry
+            {
+                image.claim_asset(cx);
+            }
+            let (redraw, evicted) = {
+                let ui = cx.default_global::<MediaUi>();
+                ui.moving_loading.remove(&source);
+                let redraw = ui.moving_waiting.arrived(&source);
+                let mut evicted = evict_moving(
+                    &mut ui.moving,
+                    &mut ui.moving_order,
+                    &mut ui.moving_bytes,
+                    incoming_bytes,
+                    now,
+                );
+                if let Some(Moving::Ready {
+                    source: old, bytes, ..
+                }) = ui.moving.insert(source.clone(), entry)
+                {
+                    ui.moving_bytes = ui.moving_bytes.saturating_sub(bytes);
+                    evicted.push(old);
+                }
+                ui.moving_bytes = ui.moving_bytes.saturating_add(incoming_bytes);
+                touch_moving(&mut ui.moving_order, &source);
+                (redraw, evicted)
+            };
+            for old in evicted {
+                release_moving(old, cx);
+            }
             waiting::redraw(redraw, cx);
         });
     })
@@ -280,13 +355,77 @@ pub fn moving_image(
     None
 }
 
+fn touch_moving(order: &mut VecDeque<MediaSourceRef>, key: &MediaSourceRef) {
+    if let Some(pos) = order.iter().position(|existing| existing == key) {
+        order.remove(pos);
+    }
+    order.push_back(key.clone());
+}
+
+fn evict_moving(
+    entries: &mut HashMap<MediaSourceRef, Moving>,
+    order: &mut VecDeque<MediaSourceRef>,
+    total_bytes: &mut usize,
+    incoming_bytes: usize,
+    now: Instant,
+) -> Vec<ImageSource> {
+    let mut evicted = Vec::new();
+    let mut scanned = 0usize;
+    let max_scan = order.len();
+    while (entries.len() >= MAX_MOVING
+        || total_bytes.saturating_add(incoming_bytes) > MAX_MOVING_BYTES)
+        && scanned < max_scan
+    {
+        let Some(candidate) = order.pop_front() else {
+            break;
+        };
+        scanned += 1;
+        if matches!(
+            entries.get(&candidate),
+            Some(Moving::Ready { last_used, .. })
+                if now.saturating_duration_since(*last_used) < MOVING_PROTECT_WINDOW
+        ) {
+            order.push_back(candidate);
+            continue;
+        }
+        if let Some(Moving::Ready { source, bytes, .. }) = entries.remove(&candidate) {
+            *total_bytes = total_bytes.saturating_sub(bytes);
+            evicted.push(source);
+        }
+    }
+    evicted
+}
+
+fn release_moving(source: ImageSource, cx: &mut App) {
+    match source {
+        ImageSource::Render(image) => cx.drop_image(image, None),
+        ImageSource::Image(image) => image.release_asset(cx),
+        _ => {}
+    }
+}
+
+fn estimate_encoded_moving_bytes(bytes: &[u8]) -> usize {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .map(|(w, h)| (w as usize).saturating_mul(h as usize).saturating_mul(4))
+        .unwrap_or_else(|| bytes.len().saturating_mul(4))
+}
+
 fn decode_moving(bytes: &[u8]) -> Decoded {
     match decodable_format(bytes) {
         Some(ImageFormat::Png) => match crate::apng::frames(bytes, crate::apng::MAX_FRAME_BYTES) {
             Some(frames) => Decoded::Frames(frames),
-            None => Decoded::Bytes(ImageFormat::Png, bytes.to_vec()),
+            None => Decoded::Bytes(
+                ImageFormat::Png,
+                bytes.to_vec(),
+                estimate_encoded_moving_bytes(bytes),
+            ),
         },
-        Some(format) => Decoded::Bytes(format, bytes.to_vec()),
+        Some(format) => {
+            Decoded::Bytes(format, bytes.to_vec(), estimate_encoded_moving_bytes(bytes))
+        }
         None => Decoded::Unknown,
     }
 }
@@ -305,8 +444,16 @@ pub fn blurhash_image(hash: &str, size: (f32, f32), cx: &mut App) -> Option<Arc<
     let width = 32;
     let height = ((width as f32 * size.1 / size.0.max(1.)).round() as u32).clamp(8, 64);
     let key = (hash.to_owned(), width, height);
-    if let Some(cached) = cx.default_global::<MediaUi>().blurs.get(&key) {
-        return cached.clone();
+    {
+        let ui = cx.default_global::<MediaUi>();
+        if let Some(cached) = ui.blurs.get(&key) {
+            let result = cached.clone();
+            if let Some(pos) = ui.blur_order.iter().position(|k| k == &key) {
+                ui.blur_order.remove(pos);
+            }
+            ui.blur_order.push_back(key);
+            return result;
+        }
     }
     let image = blurhash_rgba(hash, width, height).and_then(|mut rgba| {
         // GPUI paints BGRA.
@@ -316,9 +463,23 @@ pub fn blurhash_image(hash: &str, size: (f32, f32), cx: &mut App) -> Option<Arc<
         let buffer = RgbaImage::from_raw(width, height, rgba)?;
         Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
     });
-    cx.default_global::<MediaUi>()
-        .blurs
-        .insert(key, image.clone());
+    let mut evicted = Vec::new();
+    {
+        let ui = cx.default_global::<MediaUi>();
+        while ui.blurs.len() >= MAX_BLURS {
+            let Some(oldest) = ui.blur_order.pop_front() else {
+                break;
+            };
+            if let Some(Some(old)) = ui.blurs.remove(&oldest) {
+                evicted.push(old);
+            }
+        }
+        ui.blur_order.push_back(key.clone());
+        ui.blurs.insert(key, image.clone());
+    }
+    for old in evicted {
+        cx.drop_image(old, None);
+    }
     image
 }
 
@@ -448,4 +609,47 @@ pub fn play_externally(media: &MediaContent, cx: &mut App) {
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evict_moving_enforces_byte_budget_while_protecting_recent_draws() {
+        let mut entries = HashMap::new();
+        let mut order = VecDeque::new();
+        let now = Instant::now();
+        let stale = now - MOVING_PROTECT_WINDOW - Duration::from_secs(1);
+
+        let a = MediaSourceRef::Plain("mxc://example/a".into());
+        let b = MediaSourceRef::Plain("mxc://example/b".into());
+        let dummy = || ImageSource::Image(Arc::new(Image::from_bytes(ImageFormat::Png, vec![])));
+
+        entries.insert(
+            a.clone(),
+            Moving::Ready {
+                source: dummy(),
+                bytes: 40 * 1024 * 1024,
+                last_used: stale,
+            },
+        );
+        order.push_back(a.clone());
+        entries.insert(
+            b.clone(),
+            Moving::Ready {
+                source: dummy(),
+                bytes: 40 * 1024 * 1024,
+                last_used: now,
+            },
+        );
+        order.push_back(b.clone());
+        let mut total = 80 * 1024 * 1024;
+
+        let evicted = evict_moving(&mut entries, &mut order, &mut total, 30 * 1024 * 1024, now);
+        assert_eq!(evicted.len(), 1);
+        assert!(!entries.contains_key(&a));
+        assert!(entries.contains_key(&b));
+        assert_eq!(total, 40 * 1024 * 1024);
+    }
 }

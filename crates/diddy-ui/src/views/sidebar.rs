@@ -1032,12 +1032,22 @@ impl Sidebar {
                     .child(room_options_button(&room.id, menu_open, menu.clone(), cx))
             })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.hovered_room = Some(hovered_id.clone());
+                let changed = if *hovered {
+                    if this.hovered_room.as_ref() == Some(&hovered_id) {
+                        false
+                    } else {
+                        this.hovered_room = Some(hovered_id.clone());
+                        true
+                    }
                 } else if this.hovered_room.as_ref() == Some(&hovered_id) {
                     this.hovered_room = None;
+                    true
+                } else {
+                    false
+                };
+                if changed {
+                    cx.notify();
                 }
-                cx.notify();
             }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();

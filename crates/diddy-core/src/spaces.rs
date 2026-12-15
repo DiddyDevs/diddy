@@ -112,10 +112,7 @@ pub fn build_spaces(raw: Vec<RawSpace>, rooms: &HashSet<String>) -> Vec<SpaceSum
     }
 
     summaries.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.id.cmp(&b.id))
+        crate::service::cmp_ignore_case(&a.name, &b.name).then_with(|| a.id.cmp(&b.id))
     });
     summaries
 }

@@ -1294,6 +1294,15 @@ impl Actor {
         if let Some(task) = self.remote.remove(&(member.to_owned(), kind)) {
             task.abort();
         }
+        if let Some(playback) = &self.playback {
+            match kind {
+                MediaStreamKind::Microphone => playback.mix().remove(member),
+                MediaStreamKind::ScreenShareAudio => {
+                    playback.mix().remove(&pcm::screen_share_queue(member))
+                }
+                _ => {}
+            }
+        }
         let source = match kind {
             MediaStreamKind::Camera => Some(VideoSource::Camera),
             MediaStreamKind::ScreenShare => Some(VideoSource::ScreenShare),

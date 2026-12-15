@@ -1,14 +1,13 @@
-use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
 use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
 
-use crate::synthesis::{self, SOUNDS};
-use crate::track::TrackSource;
+use crate::synthesis;
+use crate::track::{TrackSource, WeakTrack};
 use crate::{
     AppSound, AudioConfig, ClipId, CustomSounds, PcmFeed, Soundboard, TrackHandle, TrackPcm,
 };
@@ -144,26 +143,108 @@ impl Output {
     }
 }
 
+/// Close the OS audio output stream after this much silence so idle sessions
+/// do not keep an audio mixer callback thread awake continuously.
+const IDLE_OUTPUT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Wait before retrying a failed audio output device open so transient device
+/// handoffs recover without spamming warnings on every notification.
+const RETRY_OPEN_COOLDOWN: Duration = Duration::from_secs(5);
+
+struct OutputSlot {
+    output: Option<Output>,
+    last_failure: Option<std::time::Instant>,
+}
+
+impl OutputSlot {
+    fn new() -> Self {
+        Self {
+            output: None,
+            last_failure: None,
+        }
+    }
+
+    fn get_or_open(&mut self) -> Option<&Output> {
+        if self.output.is_none() {
+            let cooling_down = self
+                .last_failure
+                .is_some_and(|at| at.elapsed() < RETRY_OPEN_COOLDOWN);
+            if !cooling_down {
+                match Output::open() {
+                    Some(output) => {
+                        self.output = Some(output);
+                        self.last_failure = None;
+                    }
+                    None => self.last_failure = Some(std::time::Instant::now()),
+                }
+            }
+        }
+        self.output.as_ref()
+    }
+
+    fn close_if_open(&mut self) {
+        self.output = None;
+    }
+}
+
 fn run(commands: Receiver<Command>) {
-    // Keep the stream on this thread. Remember failed opens so later commands stay quiet.
-    let output = OnceCell::new();
+    let mut output = OutputSlot::new();
     let mut config = AudioConfig::default();
     let mut app_sounds = HashMap::<AppSound, Sink>::new();
     let mut preview: Option<(Sink, u8)> = None;
     // Dropping it stops the previous one.
-    let mut _audition: Option<Sink> = None;
+    let mut audition: Option<Sink> = None;
     let mut custom: Option<CustomSounds> = None;
-    let mut sounds: HashMap<AppSound, SamplesBuffer> = SOUNDS
-        .into_iter()
-        .map(|sound| (sound, synthesis::buffer(sound)))
-        .collect();
+    // Built-in and custom app sounds are synthesized / loaded lazily on first
+    // use instead of eagerly at startup.
+    let mut sounds = HashMap::<AppSound, SamplesBuffer>::new();
     // The track of a message; its handle owns the sink, so the older one
     // stops when this is replaced.
-    let mut _track: Option<TrackHandle> = None;
+    let mut track: Option<TrackHandle> = None;
     // A sound being heard before it is imported.
     let mut listening: Option<TrackHandle> = None;
+    // Weak watches on externally owned background video audio handles.
+    let mut backgrounds = Vec::<WeakTrack>::new();
 
-    for command in commands {
+    loop {
+        let command = if output.output.is_some() {
+            match commands.recv_timeout(IDLE_OUTPUT_TIMEOUT) {
+                Ok(command) => command,
+                Err(RecvTimeoutError::Timeout) => {
+                    app_sounds.retain(|_, sink| !sink.empty());
+                    if preview.as_ref().is_some_and(|(sink, _)| sink.empty()) {
+                        preview = None;
+                    }
+                    if audition.as_ref().is_some_and(Sink::empty) {
+                        audition = None;
+                    }
+                    if track.as_ref().is_some_and(TrackHandle::finished) {
+                        track = None;
+                    }
+                    if listening.as_ref().is_some_and(TrackHandle::finished) {
+                        listening = None;
+                    }
+                    backgrounds.retain(WeakTrack::is_active);
+                    if app_sounds.is_empty()
+                        && preview.is_none()
+                        && audition.is_none()
+                        && track.is_none()
+                        && listening.is_none()
+                        && backgrounds.is_empty()
+                    {
+                        output.close_if_open();
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match commands.recv() {
+                Ok(command) => command,
+                Err(_) => break,
+            }
+        };
+
         app_sounds.retain(|_, sink| !sink.empty());
         match command {
             Command::Configure(new_config) => {
@@ -181,9 +262,10 @@ fn run(commands: Receiver<Command>) {
                 if sound.repeats() && app_sounds.contains_key(&sound) {
                     continue;
                 }
-                if let Some(output) = output.get_or_init(Output::open)
-                    && let Some(buffer) = sounds.get(&sound)
-                {
+                if let Some(output) = output.get_or_open() {
+                    let buffer = sounds
+                        .entry(sound)
+                        .or_insert_with(|| sound_buffer(custom.as_ref(), sound));
                     let sink = output.sink(gain(config.volume));
                     if sound.repeats() {
                         sink.append(buffer.clone().repeat_infinite());
@@ -199,16 +281,18 @@ fn run(commands: Receiver<Command>) {
             }
             Command::Audition(sound) => {
                 if config.volume > 0
-                    && let Some(output) = output.get_or_init(Output::open)
-                    && let Some(buffer) = sounds.get(&sound)
+                    && let Some(output) = output.get_or_open()
                 {
+                    let buffer = sounds
+                        .entry(sound)
+                        .or_insert_with(|| sound_buffer(custom.as_ref(), sound));
                     let sink = output.sink(gain(config.volume));
                     sink.append(buffer.clone());
-                    _audition = Some(sink);
+                    audition = Some(sink);
                 }
             }
             Command::PlayClip(soundboard, id) if config.volume > 0 => {
-                let Some(output) = output.get_or_init(Output::open) else {
+                let Some(output) = output.get_or_open() else {
                     continue;
                 };
                 match soundboard.load_clip(id) {
@@ -226,19 +310,17 @@ fn run(commands: Receiver<Command>) {
             }
             Command::PlayClip(_, _) => {}
             Command::CustomSounds(new_custom) => {
-                for sound in SOUNDS {
-                    sounds.insert(sound, sound_buffer(Some(&new_custom), sound));
-                }
                 custom = Some(new_custom);
+                sounds.clear();
             }
             Command::Reload(sound) => {
-                sounds.insert(sound, sound_buffer(custom.as_ref(), sound));
+                sounds.remove(&sound);
             }
             Command::PlayTrack(handle, pcm, start, speed) => {
-                if let Some(old) = _track.take() {
+                if let Some(old) = track.take() {
                     old.stop();
                 }
-                let Some(output) = output.get_or_init(Output::open) else {
+                let Some(output) = output.get_or_open() else {
                     handle.fail();
                     continue;
                 };
@@ -246,14 +328,13 @@ fn run(commands: Receiver<Command>) {
                 sink.set_speed(speed.clamp(0.25, 4.0));
                 sink.append(TrackSource::new(pcm, start));
                 handle.attach(sink);
-                _track = Some(handle);
+                track = Some(handle);
             }
             Command::PlayFeed(handle, feed, start, speed) => {
-                if let Some(old) = _track.take() {
+                if let Some(old) = track.take() {
                     old.stop();
                 }
-                let (Some(output), Some(source)) =
-                    (output.get_or_init(Output::open), feed.source(start))
+                let (Some(output), Some(source)) = (output.get_or_open(), feed.source(start))
                 else {
                     handle.fail();
                     continue;
@@ -262,22 +343,24 @@ fn run(commands: Receiver<Command>) {
                 sink.set_speed(speed.clamp(0.25, 4.0));
                 sink.append(source);
                 handle.attach(sink);
-                _track = Some(handle);
+                track = Some(handle);
             }
             Command::PlayBackground(handle, pcm, start, volume) => {
-                let Some(output) = output.get_or_init(Output::open) else {
+                let Some(output) = output.get_or_open() else {
                     handle.fail();
                     continue;
                 };
                 let sink = output.sink(volume.clamp(0., 1.));
                 sink.append(TrackSource::new(pcm, start));
                 handle.attach(sink);
+                backgrounds.retain(WeakTrack::is_active);
+                backgrounds.push(handle.weak());
             }
             Command::PlayPreview(handle, pcm) => {
                 if let Some(old) = listening.take() {
                     old.stop();
                 }
-                let Some(output) = output.get_or_init(Output::open) else {
+                let Some(output) = output.get_or_open() else {
                     handle.fail();
                     continue;
                 };

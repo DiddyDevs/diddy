@@ -82,7 +82,7 @@ async fn pump(
     let interval = Duration::from_millis(FRAME_INTERVAL_MS);
     let mut last_preview = Instant::now() - interval;
     loop {
-        if last_preview.elapsed() >= interval {
+        if preview.requested() && last_preview.elapsed() >= interval {
             last_preview = Instant::now();
             if let Some(bgra) = convert(&frame.buffer, max_frame_width(VideoSource::Camera)) {
                 preview.publish(bgra);

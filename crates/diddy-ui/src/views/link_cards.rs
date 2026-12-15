@@ -13,7 +13,7 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, ElementId, FontWeight, ImageSource, MouseButton, ObjectFit,
+    AnyElement, App, Context, ElementId, EntityId, FontWeight, ImageSource, MouseButton, ObjectFit,
     SharedString, div, px,
 };
 
@@ -42,7 +42,8 @@ pub(super) fn for_event<V: 'static>(
         .selected_room()
         .is_some_and(|room| room.is_encrypted);
     let enabled = {
-        let settings = crate::settings::store(cx).read(cx).settings().clone();
+        let store = crate::settings::store(cx).read(cx);
+        let settings = store.settings();
         link_preview::previews_enabled(
             encrypted,
             settings.url_preview,
@@ -73,11 +74,12 @@ pub(super) fn for_event<V: 'static>(
     if states.is_empty() {
         return None;
     }
+    let view = Some(cx.entity_id());
     let cards: Vec<AnyElement> = states
         .into_iter()
         .enumerate()
         .map(|(ix, (url, state))| {
-            render_card(&format!("{key}-{ix}"), url, state, width, &theme, cx)
+            render_card(&format!("{key}-{ix}"), url, state, width, &theme, view, cx)
         })
         .collect();
     Some(
@@ -102,6 +104,7 @@ fn render_card(
     state: CardState,
     width: f32,
     theme: &Theme,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
     let id = ElementId::Name(SharedString::from(format!("card-{key}")));
@@ -120,8 +123,8 @@ fn render_card(
             )
             .into_any_element(),
         CardState::Ready(card) => match &*card {
-            LinkCard::Page(preview) => page_card(id, key, url, preview, width, theme, cx),
-            LinkCard::XPost(post) => post_card(id, key, post, width, theme, cx),
+            LinkCard::Page(preview) => page_card(key, url, preview, width, theme, view, cx),
+            LinkCard::XPost(post) => post_card(id, key, post, width, theme, view, cx),
         },
     }
 }
@@ -162,14 +165,15 @@ fn accent(color: Option<&str>, theme: &Theme) -> gpui::Hsla {
 }
 
 fn page_card(
-    id: ElementId,
     key: &str,
     url: &str,
     preview: &LinkPreview,
     width: f32,
     theme: &Theme,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
+    let id = ElementId::Name(SharedString::from(format!("card-{key}")));
     let site = preview
         .site_name
         .clone()
@@ -179,7 +183,7 @@ fn page_card(
     let picture = preview
         .image
         .as_ref()
-        .and_then(|image| link_cache::picture(image, cx))
+        .and_then(|image| link_cache::picture(image, view, cx))
         .map(|picture| {
             let inner = width - PICTURE_INSET;
             let (w, h) = picture_box(picture.size, inner, PICTURE_MAX_HEIGHT);
@@ -295,6 +299,7 @@ fn post_card(
     post: &XPost,
     width: f32,
     theme: &Theme,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
     shell(id, width, theme.primary, theme)
@@ -308,7 +313,14 @@ fn post_card(
                         .text_color(theme.muted_foreground)
                         .child("X"),
                 )
-                .child(post_body(key, &post.post, width - PICTURE_INSET, theme, cx))
+                .child(post_body(
+                    key,
+                    &post.post,
+                    width - PICTURE_INSET,
+                    theme,
+                    view,
+                    cx,
+                ))
                 .when_some(post.quote.as_ref(), |el, quote| {
                     el.child(
                         v_flex()
@@ -329,6 +341,7 @@ fn post_card(
                                 quote,
                                 width - PICTURE_INSET - 26.,
                                 theme,
+                                view,
                                 cx,
                             )),
                     )
@@ -342,6 +355,7 @@ fn post_body(
     post: &XPostContent,
     width: f32,
     theme: &Theme,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
     let link = format!("https://x.com/i/status/{}", post.id);
@@ -349,12 +363,12 @@ fn post_body(
         .media
         .iter()
         .enumerate()
-        .map(|(ix, media)| post_media(&format!("{key}-{ix}"), media, width, theme, cx))
+        .map(|(ix, media)| post_media(&format!("{key}-{ix}"), media, width, theme, view, cx))
         .collect();
     let avatar = post
         .avatar
         .as_ref()
-        .and_then(|url| link_cache::picture(&PreviewImage::Http(url.clone()), cx));
+        .and_then(|url| link_cache::picture(&PreviewImage::Http(url.clone()), view, cx));
     let initial = post
         .author
         .chars()
@@ -462,13 +476,14 @@ fn post_media(
     media: &XPostMedia,
     width: f32,
     theme: &Theme,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
     let (shown, target, video) = crate::link_card_model::post_media_sources(media);
     let state = video.as_ref().map(|m| video_message::shown(m, cx));
     let picture = shown
         .as_ref()
-        .and_then(|image| link_cache::picture(image, cx));
+        .and_then(|image| link_cache::picture(image, view, cx));
     let (w, h) = match &picture {
         Some(picture) => picture_box(picture.size, width, POST_PICTURE_MAX_HEIGHT),
         // The usual shape of a video until its poster arrives.

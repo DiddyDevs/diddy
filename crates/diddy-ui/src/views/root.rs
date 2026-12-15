@@ -31,7 +31,9 @@ pub struct DiddyRoot {
     register: Option<Entity<RegisterView>>,
     reset_password: Option<Entity<ResetPasswordView>>,
     workspace: Entity<Workspace>,
-    settings: Entity<SettingsView>,
+    /// Constructed lazily on first open so startup does not build dozens of
+    /// settings inputs, enumerate all system fonts, or decode app-icon previews.
+    settings: Option<Entity<SettingsView>>,
     settings_open: bool,
     intro: Option<Entity<Intro>>,
     /// The account menu or the "Your connections" dialog.
@@ -96,14 +98,13 @@ impl DiddyRoot {
             cx.observe(&stats, |_, _, cx| cx.notify()).detach();
         }
         let workspace = cx.new(|cx| Workspace::new(window, cx));
-        let settings = Self::new_settings(&workspace, window, cx);
         Self {
             state,
             login,
             register: None,
             reset_password: None,
             workspace,
-            settings,
+            settings: None,
             settings_open: false,
             intro: (!prefs::current(cx).matrix_intro_seen).then(|| Self::intro(window, cx)),
             connections: None,
@@ -188,7 +189,15 @@ impl DiddyRoot {
         self.settings_open = true;
         self.workspace
             .update(cx, |workspace, cx| workspace.set_settings_open(true, cx));
-        self.settings.update(cx, |settings, cx| {
+        let settings = match &self.settings {
+            Some(existing) => existing.clone(),
+            None => {
+                let built = Self::new_settings(&self.workspace, window, cx);
+                self.settings = Some(built.clone());
+                built
+            }
+        };
+        settings.update(cx, |settings, cx| {
             settings.opened(window, cx);
             if let Some(page) = page {
                 settings.show_page(page, window, cx);
@@ -199,8 +208,9 @@ impl DiddyRoot {
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = false;
-        self.settings
-            .update(cx, |settings, cx| settings.stop_recording(cx));
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |settings, cx| settings.stop_recording(cx));
+        }
         self.workspace
             .update(cx, |workspace, cx| workspace.set_settings_open(false, cx));
         cx.notify();
@@ -263,7 +273,7 @@ impl DiddyRoot {
             });
         }
         self.workspace = cx.new(|cx| Workspace::new(window, cx));
-        self.settings = Self::new_settings(&self.workspace, window, cx);
+        self.settings = None;
         self.settings_open = false;
         self.myinstants = None;
     }
@@ -441,7 +451,10 @@ impl Render for DiddyRoot {
             .child(self.backdrop.clone())
             .child(content)
             .children(drag_strip)
-            .when(self.settings_open, |el| el.child(self.settings.clone()))
+            .when_some(
+                self.settings_open.then(|| self.settings.clone()).flatten(),
+                |el, settings| el.child(settings),
+            )
             .when_some(self.connections.clone(), |el, connections| {
                 el.child(connections)
             })

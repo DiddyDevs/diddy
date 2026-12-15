@@ -61,6 +61,11 @@ pub(crate) struct Calls {
     published: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
     /// Why we may not call, per room where we may not.
     blocked: StdMutex<HashMap<OwnedRoomId, &'static str>>,
+    /// Rooms whose call access was last checked under the cached [`JoinPlan`];
+    /// regular message/typing sync updates skip `room.power_levels()` unless
+    /// `m.room.power_levels` or the join plan changed, or the previous read
+    /// failed.
+    checked_access: StdMutex<HashMap<OwnedRoomId, JoinPlan>>,
     /// Each room's current-format observation, while one runs.
     #[cfg(feature = "livekit")]
     call_watchers: StdMutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
@@ -340,27 +345,67 @@ impl Core {
         }
         self.refresh_call_access_batch(restored).await;
         loop {
-            let rooms = match updates.recv().await {
+            let (rooms, recheck_all) = match updates.recv().await {
                 Ok(update) => {
                     // A room we left cannot be calling us any more.
                     for room_id in update.left.keys() {
                         self.dismiss_incoming_call(room_id.as_str());
                         self.forget_room_call(room_id);
                     }
-                    update
+                    let joined: Vec<(Room, bool)> = update
                         .joined
-                        .keys()
-                        .filter_map(|id| client.get_room(id))
-                        .collect()
+                        .iter()
+                        .filter_map(|(id, joined_update)| {
+                            let room = client.get_room(id)?;
+                            let power_levels_changed = crate::room_settings::has_state_type(
+                                &joined_update.state,
+                                &joined_update.timeline.events,
+                                is_power_levels_event,
+                            );
+                            Some((room, power_levels_changed))
+                        })
+                        .collect();
+                    (joined, false)
                 }
-                Err(RecvError::Lagged(_)) => client.joined_rooms(),
+                Err(RecvError::Lagged(_)) => {
+                    self.calls()
+                        .checked_access
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clear();
+                    (
+                        client
+                            .joined_rooms()
+                            .into_iter()
+                            .map(|room| (room, true))
+                            .collect(),
+                        true,
+                    )
+                }
                 Err(RecvError::Closed) => break,
             };
-            for room in &rooms {
-                self.watch_call(room);
-                self.refresh_room_call(room);
+            let mut to_check = Vec::new();
+            for (room, power_levels_changed) in rooms {
+                self.watch_call(&room);
+                let participants_changed = self.refresh_room_call(&room);
+                let plan = self.button_join_plan(&room);
+                let already_checked = !recheck_all
+                    && !power_levels_changed
+                    && !participants_changed
+                    && self
+                        .calls()
+                        .checked_access
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(room.room_id())
+                        == Some(&plan);
+                if !already_checked {
+                    to_check.push(room);
+                }
             }
-            self.refresh_call_access_batch(rooms).await;
+            if !to_check.is_empty() {
+                self.refresh_call_access_batch(to_check).await;
+            }
         }
     }
 
@@ -375,7 +420,8 @@ impl Core {
 
     /// Publishes who is in `room`'s call when that changes, from the format
     /// matrix-sdk reads and the current one the MatrixRTC SDK feeds.
-    fn refresh_room_call(&self, room: &Room) {
+    /// Returns `true` if the published participant set changed.
+    fn refresh_room_call(&self, room: &Room) -> bool {
         let mut participants = room_call_participants(room);
         if let Some(members) = self
             .calls()
@@ -396,7 +442,7 @@ impl Core {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = published.get(room.room_id());
         if previous == Some(&participants) || (previous.is_none() && participants.is_empty()) {
-            return;
+            return false;
         }
         published.insert(room.room_id().to_owned(), participants.clone());
         drop(published);
@@ -405,6 +451,7 @@ impl Core {
             participants,
         }));
         self.follow_legacy_call_members(room);
+        true
     }
 
     /// How a join from the room's call button would go.
@@ -423,8 +470,21 @@ impl Core {
 
     /// Publishes why we may not call in `room`, when that changes.
     async fn refresh_call_access(&self, room: &Room) {
+        let plan = self.button_join_plan(room);
         let levels = room.power_levels().await;
-        let denial = permission_denial(&levels, room.own_user_id(), self.button_join_plan(room));
+        {
+            let mut checked = self
+                .calls()
+                .checked_access
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if levels.is_ok() {
+                checked.insert(room.room_id().to_owned(), plan);
+            } else {
+                checked.remove(room.room_id());
+            }
+        }
+        let denial = permission_denial(&levels, room.own_user_id(), plan);
         {
             let mut blocked = self
                 .calls()
@@ -463,6 +523,11 @@ impl Core {
         {
             watcher.abort();
         }
+        self.calls()
+            .checked_access
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id);
         let was_blocked = self
             .calls()
             .blocked
@@ -503,7 +568,7 @@ impl Core {
     /// Starts the room-call observation over. A new login brings a new client,
     /// so what the last one observed and published is dropped; the watchers
     /// of it are not in the session's task list, so they are stopped here.
-    fn reset_call_observation(&self) {
+    pub(crate) fn reset_call_observation(&self) {
         self.reset_call_watchers();
         let calls = self.calls();
         calls
@@ -518,6 +583,11 @@ impl Core {
             .clear();
         calls
             .blocked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        calls
+            .checked_access
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
@@ -566,10 +636,10 @@ impl Core {
             .get_or_insert_with(|| diddy_call::observe::CallObserver::new(room.client()))
             .clone();
         let room_id = room.room_id().to_owned();
-        let core = self.clone();
+        let core = self.downgrade();
         let room = room.clone();
         let handle = self.spawn(async move {
-            core.watch_room_call(room, observer).await;
+            Core::watch_room_call(core, room, observer).await;
         });
         watchers.insert(room_id, handle);
     }
@@ -584,7 +654,11 @@ impl Core {
     /// leaving the room, rejoining or a new login ends it like the
     /// observation itself.
     #[cfg(feature = "livekit")]
-    async fn watch_room_call(&self, room: Room, observer: diddy_call::observe::CallObserver) {
+    async fn watch_room_call(
+        core: crate::service::WeakCore,
+        room: Room,
+        observer: diddy_call::observe::CallObserver,
+    ) {
         if !Self::wait_for_call_membership(&room).await {
             return;
         }
@@ -592,7 +666,10 @@ impl Core {
         let watch = observer.observe(room.clone(), sender);
         let forward = async {
             while let Ok(members) = receiver.recv().await {
-                self.set_current_members(&room, &members).await;
+                let Some(core) = core.upgrade() else {
+                    break;
+                };
+                core.set_current_members(&room, &members).await;
             }
         };
         let (watched, ()) = tokio::join!(watch, forward);
@@ -651,6 +728,10 @@ impl Core {
 
 /// Bound the pressure on the SQLite pool shared with sync.
 const CALL_ACCESS_CONCURRENCY: usize = 8;
+
+fn is_power_levels_event(event_type: &str) -> bool {
+    event_type == "m.room.power_levels"
+}
 
 /// Skip buffering for single-room updates. No detached tasks can publish a
 /// result after the watcher is dropped on logout.

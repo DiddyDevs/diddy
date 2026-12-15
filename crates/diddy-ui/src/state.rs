@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,17 +56,24 @@ pub struct EventTarget {
     pub seq: u64,
 }
 
+/// Upper bounds for session-wide presence and profile maps so large Matrix
+/// communities cannot grow UI heap memory without limit.
+const MAX_CACHED_PROFILES: usize = 512;
+const MAX_CACHED_PRESENCES: usize = 2048;
+
 pub struct AppState {
     core: Core,
     pub session: SessionState,
     pub sync: SyncState,
     pub rooms: Vec<RoomSummary>,
     pub presences: HashMap<String, UserPresence>,
+    presence_order: VecDeque<String>,
     pub own_presence: PresenceSettings,
     /// Changes only when the member panel may need to regroup people.
     pub(crate) presence_generation: u64,
     /// Profiles loaded so far, by user id.
     pub profiles: HashMap<String, Arc<UserProfile>>,
+    profile_order: VecDeque<String>,
     /// When each profile was last asked for, so rendering does not ask again.
     profile_requests: HashMap<String, Instant>,
     /// Direct-chat partners whose presence has been asked for this session.
@@ -323,9 +330,11 @@ impl AppState {
             sync: SyncState::Idle,
             rooms: Vec::new(),
             presences: HashMap::new(),
+            presence_order: VecDeque::new(),
             presence_generation: 0,
             own_presence: PresenceSettings::default(),
             profiles: HashMap::new(),
+            profile_order: VecDeque::new(),
             profile_requests: HashMap::new(),
             presence_requests: HashSet::new(),
             own_avatar_url: None,
@@ -471,8 +480,7 @@ impl AppState {
         tracing::info!(account = id, "syncing an account in the background");
         let serial = self.take_serial();
         let core = opened.core;
-        crate::apply_settings_to_core(&core, &crate::settings::current(cx));
-        core.set_update_checks(false);
+        crate::apply_settings_to_core(&core, &crate::settings::current(cx), false);
         Self::pump_events(opened.events, serial, cx);
         Self::restore(&core, cx);
         self.background
@@ -496,10 +504,9 @@ impl AppState {
     /// Pushes the settings the cores enforce to every account's core; only
     /// the one on screen checks for updates.
     pub(crate) fn apply_settings_to_cores(&self, settings: &diddy_core::settings::Settings) {
-        crate::apply_settings_to_core(&self.core, settings);
+        crate::apply_settings_to_core(&self.core, settings, true);
         for account in &self.background {
-            crate::apply_settings_to_core(&account.core, settings);
-            account.core.set_update_checks(false);
+            crate::apply_settings_to_core(&account.core, settings, false);
         }
     }
 
@@ -856,6 +863,9 @@ impl AppState {
     /// Asks for a profile unless that happened recently. Cheap enough to call
     /// while rendering; the answer arrives as `CoreEvent::Profile`.
     pub fn ensure_profile(&mut self, user_id: &str, cx: &mut Context<Self>) {
+        if self.profiles.contains_key(user_id) {
+            touch_lru(&mut self.profile_order, user_id);
+        }
         let now = Instant::now();
         if self
             .profile_requests
@@ -1395,8 +1405,10 @@ impl AppState {
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
                     self.presences.clear();
+                    self.presence_order.clear();
                     self.own_presence = PresenceSettings::default();
                     self.profiles.clear();
+                    self.profile_order.clear();
                     self.profile_requests.clear();
                     self.presence_requests.clear();
                     self.own_avatar_url = None;
@@ -1657,13 +1669,26 @@ impl AppState {
                 self.notification_defaults = Some(defaults);
             }
             CoreEvent::Presence(presence) => {
-                let known = self.presences.get(&presence.user_id);
+                let user_id = presence.user_id.clone();
+                let known = self.presences.get(&user_id);
                 if member_group_changed(known.map(|p| p.state), presence.state) {
                     self.presence_generation += 1;
                 }
                 let unchanged =
                     known.is_some_and(|known| presence_shows_the_same(known, &presence));
-                self.presences.insert(presence.user_id.clone(), presence);
+                self.presences.insert(user_id.clone(), presence);
+                touch_lru(&mut self.presence_order, &user_id);
+                if self.presences.len() > MAX_CACHED_PRESENCES {
+                    let protected = self.protected_users(&user_id);
+                    for victim in evict_lru(
+                        &mut self.presences,
+                        &mut self.presence_order,
+                        MAX_CACHED_PRESENCES,
+                        &protected,
+                    ) {
+                        self.presence_requests.remove(&victim);
+                    }
+                }
                 if unchanged {
                     return;
                 }
@@ -1685,7 +1710,19 @@ impl AppState {
                     unchanged &= self.own_avatar_url == profile.avatar_url;
                     self.own_avatar_url = profile.avatar_url.clone();
                 }
-                self.profiles.insert(user_id, profile);
+                self.profiles.insert(user_id.clone(), profile);
+                touch_lru(&mut self.profile_order, &user_id);
+                if self.profiles.len() > MAX_CACHED_PROFILES {
+                    let protected = self.protected_users(&user_id);
+                    for victim in evict_lru(
+                        &mut self.profiles,
+                        &mut self.profile_order,
+                        MAX_CACHED_PROFILES,
+                        &protected,
+                    ) {
+                        self.profile_requests.remove(&victim);
+                    }
+                }
                 if unchanged {
                     return;
                 }
@@ -1706,6 +1743,56 @@ impl AppState {
         }
         cx.notify();
     }
+
+    fn protected_users(&self, newest: &str) -> HashSet<String> {
+        let mut protected = HashSet::new();
+        protected.insert(newest.to_owned());
+        if let Some(own) = self.own_user_id() {
+            protected.insert(own.to_owned());
+        }
+        for room in &self.rooms {
+            if room.is_direct
+                && let Some(dm_user) = &room.dm_user_id
+            {
+                protected.insert(dm_user.clone());
+            }
+        }
+        protected
+    }
+}
+
+fn touch_lru(order: &mut VecDeque<String>, key: &str) {
+    if let Some(pos) = order.iter().position(|existing| existing == key) {
+        order.remove(pos);
+    }
+    order.push_back(key.to_owned());
+}
+
+fn evict_lru<V>(
+    map: &mut HashMap<String, V>,
+    order: &mut VecDeque<String>,
+    limit: usize,
+    protected: &HashSet<String>,
+) -> Vec<String> {
+    let mut evicted = Vec::new();
+    let mut scanned = 0usize;
+    let max_scan = order.len();
+    while map.len() > limit && scanned < max_scan {
+        let Some(candidate) = order.pop_front() else {
+            break;
+        };
+        scanned += 1;
+        if protected.contains(&candidate) {
+            if map.contains_key(&candidate) {
+                order.push_back(candidate);
+            }
+            continue;
+        }
+        if map.remove(&candidate).is_some() {
+            evicted.push(candidate);
+        }
+    }
+    evicted
 }
 
 /// Tells about an incoming call; `account` names an account in the
@@ -1922,5 +2009,28 @@ mod tests {
         assert!(!profile_repeats(Some(&profile("Ava")), &profile("Leo")));
         // The first answer always shows.
         assert!(!profile_repeats(None, &profile("Ava")));
+    }
+
+    #[test]
+    fn evict_lru_preserves_recent_and_protected_users() {
+        let mut map = HashMap::new();
+        let mut order = VecDeque::new();
+        for user in ["@me:e", "@dm:e", "@old:e", "@mid:e", "@new:e"] {
+            map.insert(user.to_owned(), 1u8);
+            touch_lru(&mut order, user);
+        }
+        // Touching @old keeps it ahead of @mid.
+        touch_lru(&mut order, "@old:e");
+        let protected: HashSet<String> = ["@me:e", "@dm:e", "@new:e"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let evicted = evict_lru(&mut map, &mut order, 4, &protected);
+        assert_eq!(evicted, vec!["@mid:e".to_owned()]);
+        assert!(map.contains_key("@me:e"));
+        assert!(map.contains_key("@dm:e"));
+        assert!(map.contains_key("@old:e"));
+        assert!(map.contains_key("@new:e"));
+        assert!(!map.contains_key("@mid:e"));
     }
 }

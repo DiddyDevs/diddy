@@ -1408,6 +1408,9 @@ pub struct ProfileCache {
     last_ticket: u64,
 }
 
+/// Maximum number of user profiles retained in memory per session.
+const MAX_CACHED_PROFILES: usize = 512;
+
 impl ProfileCache {
     /// The cached profile if it is younger than `ttl`.
     pub fn fresh(&self, user_id: &str, now: Instant, ttl: Duration) -> Option<&UserProfile> {
@@ -1417,6 +1420,21 @@ impl ProfileCache {
 
     pub fn insert(&mut self, profile: UserProfile, now: Instant) {
         self.entries.insert(profile.user_id.clone(), (profile, now));
+        if self.entries.len() > MAX_CACHED_PROFILES {
+            self.entries
+                .retain(|_, (_, at)| now.saturating_duration_since(*at) < PROFILE_TTL);
+            while self.entries.len() > MAX_CACHED_PROFILES {
+                let Some(oldest) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, (_, at))| *at)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
+        }
     }
 
     /// Forgets one user, so the next request fetches again.

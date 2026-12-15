@@ -12,7 +12,7 @@ use symphonia::default::{get_codecs, get_probe};
 pub(crate) const MAX_SECONDS: usize = 20;
 
 /// Interleaved normalized PCM. Each frame has one sample per channel.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PcmClip {
     pub sample_rate: u32,
     pub channels: u16,
@@ -75,6 +75,7 @@ fn read(
     let mut spec: Option<SignalSpec> = None;
     let mut samples = Vec::new();
     let mut left_out = false;
+    let mut sample_buf: Option<(SignalSpec, SampleBuffer<f32>)> = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -116,7 +117,16 @@ fn read(
             !too_long || mode == Mode::Cut,
             "clips must be at most {max_seconds} seconds"
         );
-        let mut buffer = SampleBuffer::<f32>::new(audio.frames() as u64, current);
+        let needed_samples = audio.frames() * channels;
+        let buffer = match sample_buf.as_mut() {
+            Some((prev_spec, buf)) if *prev_spec == current && buf.capacity() >= needed_samples => {
+                buf
+            }
+            _ => {
+                let buf = SampleBuffer::<f32>::new(audio.frames() as u64, current);
+                &mut sample_buf.insert((current, buf)).1
+            }
+        };
         buffer.copy_interleaved_ref(audio);
         let kept = buffer.samples().iter().take(room.saturating_mul(channels));
         samples.extend(kept.map(|sample| {

@@ -4,6 +4,7 @@ use rodio::buffer::SamplesBuffer;
 
 use crate::AppSound;
 
+#[cfg(test)]
 pub(crate) const SOUNDS: [AppSound; 23] = [
     AppSound::Message,
     AppSound::Mention,

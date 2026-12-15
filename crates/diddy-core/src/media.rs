@@ -9,16 +9,19 @@ use matrix_sdk::{
     },
 };
 use std::{
-    collections::VecDeque,
-    sync::{Arc, OnceLock},
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex as StdMutex, OnceLock},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 // The SDK already caches downloads on disk. Keep small, frequently reused
 // files in RAM and let a large attachment go with its last reader.
 const CACHE_LIMIT: usize = 4 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 512;
 static CACHE: OnceLock<Mutex<Lru>> = OnceLock::new();
+type InflightResult = Option<std::result::Result<Arc<Vec<u8>>, String>>;
+static INFLIGHT: OnceLock<StdMutex<HashMap<String, watch::Receiver<InflightResult>>>> =
+    OnceLock::new();
 #[derive(Default)]
 struct Lru {
     entries: VecDeque<(String, Arc<Vec<u8>>)>,
@@ -153,27 +156,93 @@ impl Core {
 
     /// Looks `key` up in the cache and downloads `source` on a miss. The cache
     /// lock is not held during the download, so a big file does not stall
-    /// avatars; two requests for the same file may both download it.
+    /// avatars; concurrent requests for the same account and source share one
+    /// download.
     pub(crate) async fn fetch_cached_source(
         &self,
         key: String,
         source: MediaSource,
         format: MediaFormat,
     ) -> Result<Arc<Vec<u8>>> {
+        let scoped_key = format!("{}:{key}", self.account_id());
         let cache = CACHE.get_or_init(|| Mutex::new(Lru::default()));
-        if let Some(bytes) = cache.lock().await.get(&key) {
+        if let Some(bytes) = cache.lock().await.get(&scoped_key) {
             return Ok(bytes);
         }
+
+        let inflight = INFLIGHT.get_or_init(|| StdMutex::new(HashMap::new()));
+        let sender = loop {
+            if let Some(bytes) = cache.lock().await.get(&scoped_key) {
+                return Ok(bytes);
+            }
+            let waiter = {
+                let mut map = inflight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(rx) = map.get(&scoped_key) {
+                    Some(rx.clone())
+                } else {
+                    let (tx, rx) = watch::channel(None);
+                    map.insert(scoped_key.clone(), rx);
+                    break tx;
+                }
+            };
+            if let Some(mut rx) = waiter {
+                let _ = rx.wait_for(Option::is_some).await;
+                if let Some(result) = rx.borrow().clone() {
+                    return result.map_err(|msg| anyhow::anyhow!(msg));
+                }
+                // The leader was cancelled before sending; retry election.
+            }
+        };
+
+        struct Cleanup<'a> {
+            inflight: &'a StdMutex<HashMap<String, watch::Receiver<InflightResult>>>,
+            key: Option<String>,
+        }
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                if let Some(key) = self.key.take() {
+                    self.inflight
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&key);
+                }
+            }
+        }
+        let mut cleanup = Cleanup {
+            inflight,
+            key: Some(scoped_key.clone()),
+        };
+
         let request = MediaRequestParameters { source, format };
-        let bytes = self
-            .client()
-            .await?
-            .media()
-            .get_media_content(&request, true)
-            .await?;
-        let bytes = Arc::new(bytes);
-        cache.lock().await.insert(key, bytes.clone());
-        Ok(bytes)
+        let fetched = match self.client().await {
+            Ok(client) => client
+                .media()
+                .get_media_content(&request, true)
+                .await
+                .map(Arc::new)
+                .map_err(anyhow::Error::from),
+            Err(err) => Err(err),
+        };
+
+        if let Ok(bytes) = &fetched {
+            cache.lock().await.insert(scoped_key.clone(), bytes.clone());
+        }
+        // Remove the registry entry before notifying waiters; `Cleanup::drop`
+        // guarantees removal even if this task is cancelled mid-download.
+        if let Some(key) = cleanup.key.take() {
+            inflight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&key);
+        }
+        let shared = match &fetched {
+            Ok(bytes) => Ok(bytes.clone()),
+            Err(err) => Err(err.to_string()),
+        };
+        let _ = sender.send(Some(shared));
+        fetched
     }
 }
 

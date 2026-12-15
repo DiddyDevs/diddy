@@ -17,9 +17,9 @@ use diddy_core::music_card::{self, MusicCard, MusicService};
 use diddy_core::{MessageCard, PreviewImage};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, DispatchPhase, ElementId, FontWeight, Global, Hsla, ImageSource, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, SharedString, canvas, div, hsla,
-    linear_color_stop, linear_gradient, px, svg,
+    AnyElement, App, DispatchPhase, ElementId, EntityId, FontWeight, Global, Hsla, ImageSource,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, SharedString, canvas,
+    div, hsla, linear_color_stop, linear_gradient, px, svg,
 };
 
 use crate::assets;
@@ -132,11 +132,12 @@ pub(super) fn render(
     card: &MessageCard,
     room_id: Option<&str>,
     max_width: f32,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
     match card {
-        MessageCard::Bot(card) => render_bot_card(key, card, room_id, max_width, cx),
-        MessageCard::Music(card) => render_music_card(key, card, max_width, cx),
+        MessageCard::Bot(card) => render_bot_card(key, card, room_id, max_width, view, cx),
+        MessageCard::Music(card) => render_music_card(key, card, max_width, view, cx),
     }
 }
 
@@ -145,6 +146,7 @@ fn render_bot_card(
     card: &BotCard,
     room_id: Option<&str>,
     max_width: f32,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -152,13 +154,13 @@ fn render_bot_card(
         BotCard::Note(note) => return render_note(key, note, max_width, &theme),
         BotCard::Track(track) => {
             if let Some(controls) = track.controls.as_ref() {
-                return render_player(key, track, controls, room_id, max_width, cx);
+                return render_player(key, track, controls, room_id, max_width, view, cx);
             }
         }
         _ => {}
     }
     let body: Vec<AnyElement> = match card {
-        BotCard::Track(track) => track_body(key, track, room_id, cx),
+        BotCard::Track(track) => track_body(key, track, room_id, view, cx),
         BotCard::Queue(queue) => queue_body(queue, &theme),
         BotCard::Help { groups, note } => {
             let mut parts: Vec<AnyElement> = groups
@@ -360,10 +362,11 @@ fn cover(
     size: f32,
     player: bool,
     theme: &Theme,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
     let picture =
-        thumbnail.and_then(|uri| link_cache::picture(&PreviewImage::Mxc(uri.to_owned()), cx));
+        thumbnail.and_then(|uri| link_cache::picture(&PreviewImage::Mxc(uri.to_owned()), view, cx));
     let tile = div()
         .size(px(size))
         .flex_none()
@@ -427,13 +430,26 @@ fn state_chip(state: TrackState, theme: &Theme) -> AnyElement {
 }
 
 /// The classic track card (bots that send no `controls`).
-fn track_body(key: &str, card: &TrackCard, room_id: Option<&str>, cx: &mut App) -> Vec<AnyElement> {
+fn track_body(
+    key: &str,
+    card: &TrackCard,
+    room_id: Option<&str>,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Vec<AnyElement> {
     let theme = cx.theme().clone();
     let mut parts = vec![
         h_flex()
             .gap(px(12.))
             .min_w_0()
-            .child(cover(card.thumbnail.as_deref(), 64., false, &theme, cx))
+            .child(cover(
+                card.thumbnail.as_deref(),
+                64.,
+                false,
+                &theme,
+                view,
+                cx,
+            ))
             .child(
                 v_flex()
                     .min_w_0()
@@ -656,6 +672,7 @@ fn render_player(
     controls: &PlayerControls,
     room_id: Option<&str>,
     max_width: f32,
+    view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -788,7 +805,14 @@ fn render_player(
             h_flex()
                 .gap(px(12.))
                 .min_w_0()
-                .child(cover(card.thumbnail.as_deref(), 56., true, &theme, cx))
+                .child(cover(
+                    card.thumbnail.as_deref(),
+                    56.,
+                    true,
+                    &theme,
+                    view,
+                    cx,
+                ))
                 .child(
                     v_flex()
                         .min_w_0()
@@ -1262,12 +1286,18 @@ fn render_note(key: &str, note: &bot_card::NoteCard, max_width: f32, theme: &The
 /// A shared song like iMessage's lyrics card: always dark with white text,
 /// the cover darkened behind it; a click opens the song, the round button
 /// plays the preview.
-fn render_music_card(key: &str, card: &MusicCard, max_width: f32, cx: &mut App) -> AnyElement {
+fn render_music_card(
+    key: &str,
+    card: &MusicCard,
+    max_width: f32,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> AnyElement {
     let white = gpui::white();
     let picture = card
         .artwork
         .as_ref()
-        .and_then(|uri| link_cache::picture(&PreviewImage::Mxc(uri.clone()), cx));
+        .and_then(|uri| link_cache::picture(&PreviewImage::Mxc(uri.clone()), view, cx));
     let has_lyrics = !card.lyrics.is_empty();
     let url = card.url.clone();
 

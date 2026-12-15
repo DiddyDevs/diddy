@@ -86,7 +86,8 @@ pub(crate) async fn load(
     let mut raw_spaces = Vec::new();
     let mut rooms = Vec::new();
     let joined = client.joined_rooms();
-    reads.retain(|room_id| joined.iter().any(|room| room.room_id() == room_id));
+    let joined_ids: HashSet<&RoomId> = joined.iter().map(|room| room.room_id()).collect();
+    reads.retain(|room_id| joined_ids.contains(&room_id));
     for room in joined {
         let name = room_name(&room).await;
         if room.is_space() {

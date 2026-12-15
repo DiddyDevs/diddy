@@ -30,6 +30,9 @@ use crate::view::{AudioDevice, AudioDevices, VoiceSettings};
 #[derive(Clone)]
 pub struct Processing {
     module: Arc<Mutex<AudioProcessingModule>>,
+    /// Skip `process_reverse_stream` on the real-time audio output thread
+    /// unless echo cancellation is actually enabled.
+    echo_cancellation: Arc<std::sync::atomic::AtomicBool>,
     /// Microphone frames in a row that could not be processed.
     failures: Arc<AtomicU32>,
 }
@@ -40,8 +43,10 @@ const BROKEN_AFTER: u32 = 100;
 
 impl Processing {
     pub fn new(settings: VoiceSettings) -> Self {
+        let aec = settings.processing().echo_cancellation;
         Self {
             module: Arc::new(Mutex::new(module(settings))),
+            echo_cancellation: Arc::new(std::sync::atomic::AtomicBool::new(aec)),
             failures: Arc::default(),
         }
     }
@@ -53,7 +58,10 @@ impl Processing {
 
     /// Switches what runs on the microphone, for capture and playback alike.
     pub fn configure(&self, settings: VoiceSettings) {
-        *self.module.lock().unwrap_or_else(PoisonError::into_inner) = module(settings);
+        let aec = settings.processing().echo_cancellation;
+        let mut apm = self.module.lock().unwrap_or_else(PoisonError::into_inner);
+        *apm = module(settings);
+        self.echo_cancellation.store(aec, Ordering::Release);
         self.failures.store(0, Ordering::Relaxed);
     }
 
@@ -68,6 +76,9 @@ impl Processing {
     }
 
     fn far_end(&self, frame: &mut [i16]) {
+        if !self.echo_cancellation.load(Ordering::Relaxed) {
+            return;
+        }
         let mut apm = self.module.lock().unwrap_or_else(PoisonError::into_inner);
         if let Err(err) = apm.process_reverse_stream(frame, SAMPLE_RATE as i32, 1) {
             debug!("processing playback audio failed: {err}");
@@ -499,9 +510,15 @@ impl MixSource {
     fn refill(&mut self) {
         let mut mono = [0.0_f32; FRAME_SAMPLES];
         self.mix.lock().mix(&mut mono);
-        // The echo canceller needs to know what the speakers play.
-        let mut reference: Vec<i16> = mono.iter().copied().map(f32_to_i16).collect();
-        self.processing.far_end(&mut reference);
+        // The echo canceller needs to know what the speakers play (skip the
+        // stack conversion + mutex entirely when echo cancellation is off).
+        if self.processing.echo_cancellation.load(Ordering::Relaxed) {
+            let mut reference = [0_i16; FRAME_SAMPLES];
+            for (dst, &sample) in reference.iter_mut().zip(&mono) {
+                *dst = f32_to_i16(sample);
+            }
+            self.processing.far_end(&mut reference);
+        }
         self.buffer.clear();
         self.buffer
             .extend(mono.iter().flat_map(|&sample| [sample, sample]));
