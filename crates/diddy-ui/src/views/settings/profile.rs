@@ -2500,7 +2500,7 @@ impl SettingsView {
 }
 
 fn picked_picture(upload: ImageUpload) -> Result<Picked, String> {
-    let format = images::sniff_format(&upload.data)
+    let format = images::decodable_format(&upload.data)
         .ok_or_else(|| "This picture cannot be shown.".to_owned())?;
     let preview = Arc::new(Image::from_bytes(format, upload.data.clone()));
     Ok(Picked { upload, preview })

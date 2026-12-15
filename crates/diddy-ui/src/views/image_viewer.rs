@@ -77,7 +77,7 @@ impl ImageViewer {
                 // If the viewer closed during the download, skip decoding.
                 let _ = this.update(cx, |this, cx| {
                     let image = bytes.ok().and_then(|bytes| {
-                        let format = crate::images::sniff_format(&bytes)?;
+                        let format = crate::images::decodable_format(&bytes)?;
                         let image =
                             Arc::new(gpui::Image::from_bytes(format, Arc::unwrap_or_clone(bytes)));
                         image.claim_asset(cx);

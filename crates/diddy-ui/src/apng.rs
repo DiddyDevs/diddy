@@ -38,12 +38,16 @@ pub fn is_apng(bytes: &[u8]) -> bool {
 
 /// The frames of an animated PNG in GPUI's BGRA order, or `None` when
 /// `bytes` are not one, cannot be decoded, have a single frame, or their
-/// frames together would take more than `max_bytes`.
+/// frames together would take more than `max_bytes`. That is measured from
+/// the headers before anything is decoded.
 pub fn frames(bytes: &[u8], max_bytes: usize) -> Option<Vec<Frame>> {
-    if !is_apng(bytes) {
+    if !is_apng(bytes) || !fits(bytes, max_bytes) {
         return None;
     }
-    let decoder = PngDecoder::new(Cursor::new(bytes)).ok()?.apng().ok()?;
+    let decoder = PngDecoder::with_limits(Cursor::new(bytes), diddy_core::image_limits::limits())
+        .ok()?
+        .apng()
+        .ok()?;
     let mut frames = Vec::new();
     let mut total = 0usize;
     for frame in decoder.into_frames() {
@@ -59,6 +63,13 @@ pub fn frames(bytes: &[u8], max_bytes: usize) -> Option<Vec<Frame>> {
         frames.push(frame);
     }
     (frames.len() > 1).then_some(frames)
+}
+
+/// Whether all frames of the picture in `bytes`, at canvas size, take at
+/// most `max_bytes`, read from its headers.
+pub(crate) fn fits(bytes: &[u8], max_bytes: usize) -> bool {
+    let budget = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    diddy_core::image_limits::fits(bytes, budget)
 }
 
 #[cfg(test)]

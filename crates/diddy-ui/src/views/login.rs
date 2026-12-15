@@ -13,7 +13,7 @@ use gpui::{
 
 use super::oauth::{BrowserButton, BrowserLogin};
 use super::{auth, oauth};
-use crate::images::sniff_format;
+use crate::images::decodable_format;
 
 use crate::components::{Button, ContextMenu, InputEvent, TextInput, icon, v_flex};
 use crate::icons::Icon;
@@ -244,7 +244,7 @@ impl LoginView {
             let request = core.fetch_login_icon(url.clone());
             cx.spawn(async move |this, cx| {
                 let image = match request.await {
-                    Ok(bytes) => sniff_format(&bytes)
+                    Ok(bytes) => decodable_format(&bytes)
                         .map(|format| Arc::new(Image::from_bytes(format, bytes.to_vec()))),
                     Err(err) => {
                         tracing::debug!("loading the provider logo {url} failed: {err:#}");

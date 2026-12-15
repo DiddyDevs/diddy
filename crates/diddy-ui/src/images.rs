@@ -218,7 +218,7 @@ fn load(
     };
     cx.spawn(async move |cx| {
         let entry = match request.await {
-            Ok(bytes) => match sniff_format(&bytes) {
+            Ok(bytes) => match decodable_format(&bytes) {
                 Some(format) => Entry::Ready(Arc::new(Image::from_bytes(format, bytes.to_vec()))),
                 None => Entry::Failed,
             },
@@ -265,6 +265,16 @@ fn load(
 
 /// Thumbnails are whatever the server produced, so trust the bytes rather
 /// than a content type we do not get.
+/// [`sniff_format`] for bytes that go to GPUI as an [`Image`]: GPUI decodes
+/// them without limits, every frame of an animation included, so a picture
+/// that would take more than [`diddy_core::image_limits::MAX_DECODED_BYTES`]
+/// is refused here like a file that is no picture.
+pub(crate) fn decodable_format(bytes: &[u8]) -> Option<ImageFormat> {
+    let format = sniff_format(bytes)?;
+    diddy_core::image_limits::fits(bytes, diddy_core::image_limits::MAX_DECODED_BYTES)
+        .then_some(format)
+}
+
 pub(crate) fn sniff_format(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(ImageFormat::Png)
