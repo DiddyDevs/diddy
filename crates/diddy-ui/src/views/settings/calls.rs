@@ -192,9 +192,19 @@ impl SettingsView {
                 |v, _, cx| prefs::edit(cx, |s| s.voice_processing = v),
             ),
         ];
-        // Voice processing includes automatic gain, so the switch only shows
-        // while it is off, as in the previous client.
+        // Voice processing includes echo cancellation and automatic gain, so
+        // their switches only show while it is off.
         if !s.voice_processing {
+            rows.push(switch_row(
+                cx,
+                "echo-cancellation",
+                "Echo cancellation",
+                Some(
+                    "Stops others from hearing their own voice back when you use speakers instead of headphones.",
+                ),
+                s.echo_cancellation,
+                |v, _, cx| prefs::edit(cx, |s| s.echo_cancellation = v),
+            ));
             rows.push(switch_row(
                 cx,
                 "auto-mic-volume",

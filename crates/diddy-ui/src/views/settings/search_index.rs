@@ -65,6 +65,7 @@ pub const INDEX: [Entry; 12] = [
             "Calls & Audio",
             "Calls",
             "Noise suppression",
+            "Echo cancellation",
             "Voice processing",
             "Automatic mic volume",
             "Camera",
