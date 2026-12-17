@@ -173,6 +173,20 @@ pub struct CallAudio {
     pub deafened: bool,
 }
 
+/// How hard noise suppression works. Standard comes last because
+/// `#[serde(other)]` has to: unknown values (from a newer version) load as it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoiseSuppressionLevel {
+    /// RNNoise instead of libwebrtc's suppression: also keyboard clicks, music
+    /// and loud room noise.
+    Strong,
+    /// libwebrtc's noise suppression: steady background noise.
+    #[default]
+    #[serde(other)]
+    Standard,
+}
+
 /// The microphone processing chosen in Settings → Calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VoiceSettings {
@@ -185,6 +199,8 @@ pub struct VoiceSettings {
     /// "Noise suppression": background noise is removed, also while voice
     /// processing is off.
     pub noise_suppression: bool,
+    /// "Noise suppression strength", while noise suppression is on.
+    pub noise_suppression_level: NoiseSuppressionLevel,
     /// "Automatic mic volume": a quiet microphone is raised, also while voice
     /// processing is off.
     pub automatic_gain: bool,
@@ -197,6 +213,7 @@ impl Default for VoiceSettings {
             voice_processing: false,
             echo_cancellation: true,
             noise_suppression: true,
+            noise_suppression_level: NoiseSuppressionLevel::Standard,
             automatic_gain: true,
         }
     }
@@ -209,6 +226,8 @@ pub struct ProcessingConfig {
     pub gain_control: bool,
     pub high_pass_filter: bool,
     pub noise_suppression: bool,
+    /// RNNoise runs on the microphone before the processing module.
+    pub denoiser: bool,
 }
 
 impl VoiceSettings {
@@ -216,12 +235,21 @@ impl VoiceSettings {
     /// other switches each add their part while it is off. The high-pass
     /// filter only removes rumble below the voice and always runs.
     pub fn processing(self) -> ProcessingConfig {
+        let suppress = self.suppresses_noise();
+        let strong = suppress && self.noise_suppression_level == NoiseSuppressionLevel::Strong;
         ProcessingConfig {
             echo_cancellation: self.voice_processing || self.echo_cancellation,
             gain_control: self.voice_processing || self.automatic_gain,
             high_pass_filter: true,
-            noise_suppression: self.voice_processing || self.noise_suppression,
+            // Strong replaces libwebrtc's suppression instead of stacking on it.
+            noise_suppression: suppress && !strong,
+            denoiser: strong,
         }
+    }
+
+    /// Whether the strength choice has any effect: while no suppression runs it has none.
+    pub fn suppresses_noise(self) -> bool {
+        self.voice_processing || self.noise_suppression
     }
 }
 
@@ -417,35 +445,39 @@ mod tests {
         assert!(slot.take_latest().is_some());
     }
 
-    #[test]
-    fn voice_processing_turns_on_everything_and_the_switches_add_their_part() {
-        let all = VoiceSettings {
-            voice_processing: true,
+    fn voice(voice_processing: bool, noise_suppression: bool, strong: bool) -> VoiceSettings {
+        VoiceSettings {
+            voice_processing,
             echo_cancellation: false,
-            noise_suppression: false,
+            noise_suppression,
+            noise_suppression_level: if strong {
+                NoiseSuppressionLevel::Strong
+            } else {
+                NoiseSuppressionLevel::Standard
+            },
             automatic_gain: false,
         }
-        .processing();
+    }
+
+    #[test]
+    fn voice_processing_turns_on_everything_and_the_switches_add_their_part() {
+        let all = voice(true, false, false).processing();
         assert!(all.echo_cancellation && all.gain_control && all.noise_suppression);
+        assert!(!all.denoiser);
 
         let defaults = VoiceSettings::default().processing();
         assert!(defaults.echo_cancellation);
         assert!(defaults.noise_suppression && defaults.gain_control);
+        assert!(!defaults.denoiser);
 
-        let none = VoiceSettings {
-            voice_processing: false,
-            echo_cancellation: false,
-            noise_suppression: false,
-            automatic_gain: false,
-        }
-        .processing();
         assert_eq!(
-            none,
+            voice(false, false, false).processing(),
             ProcessingConfig {
                 echo_cancellation: false,
                 gain_control: false,
                 high_pass_filter: true,
                 noise_suppression: false,
+                denoiser: false,
             }
         );
     }
@@ -453,10 +485,8 @@ mod tests {
     #[test]
     fn the_echo_switch_alone_turns_on_only_echo_cancellation() {
         let echo = VoiceSettings {
-            voice_processing: false,
             echo_cancellation: true,
-            noise_suppression: false,
-            automatic_gain: false,
+            ..voice(false, false, false)
         }
         .processing();
         assert_eq!(
@@ -466,7 +496,33 @@ mod tests {
                 gain_control: false,
                 high_pass_filter: true,
                 noise_suppression: false,
+                denoiser: false,
             }
         );
+    }
+
+    #[test]
+    fn strong_suppression_replaces_libwebrtcs_instead_of_stacking_on_it() {
+        for (voice_processing, switch) in [(false, true), (true, false), (true, true)] {
+            let config = voice(voice_processing, switch, true).processing();
+            assert!(config.denoiser, "{voice_processing} {switch}");
+            assert!(!config.noise_suppression, "{voice_processing} {switch}");
+            assert_eq!(config.echo_cancellation, voice_processing);
+        }
+    }
+
+    #[test]
+    fn the_level_does_nothing_while_suppression_is_off() {
+        let config = voice(false, false, true).processing();
+        assert!(!config.denoiser && !config.noise_suppression);
+        assert!(!voice(false, false, true).suppresses_noise());
+        assert!(voice(false, true, false).suppresses_noise());
+        assert!(voice(true, false, false).suppresses_noise());
+    }
+
+    #[test]
+    fn standard_suppression_leaves_the_denoiser_off() {
+        let config = voice(false, true, false).processing();
+        assert!(config.noise_suppression && !config.denoiser);
     }
 }

@@ -74,6 +74,6 @@ pub fn system_audio_supported() -> bool {
 pub use view::{
     AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallMember,
     CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem, MediaDevice,
-    MicProblem, ProcessingConfig, ShareSource, SystemSoundState, VideoFrame, VideoSource,
-    VideoStream, VoiceSettings,
+    MicProblem, NoiseSuppressionLevel, ProcessingConfig, ShareSource, SystemSoundState, VideoFrame,
+    VideoSource, VideoStream, VoiceSettings,
 };

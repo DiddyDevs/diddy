@@ -66,6 +66,7 @@ pub const INDEX: [Entry; 12] = [
             "Calls",
             "Noise suppression",
             "Echo cancellation",
+            "Noise suppression strength",
             "Voice processing",
             "Automatic mic volume",
             "Only verified devices",

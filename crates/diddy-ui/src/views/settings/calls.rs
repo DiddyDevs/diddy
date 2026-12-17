@@ -2,7 +2,7 @@
 //! to an agent and watch together.
 
 use diddy_audio::AppSound;
-use diddy_core::settings::{AgentMute, InputMode};
+use diddy_core::settings::{AgentMute, InputMode, NoiseSuppressionLevel};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, PathPromptOptions, Window, div, px};
 
@@ -204,6 +204,34 @@ impl SettingsView {
                 |v, _, cx| prefs::edit(cx, |s| s.voice_processing = v),
             ),
         ];
+        // The strength only matters while some noise suppression runs.
+        if s.voice().suppresses_noise() {
+            let strong = s.noise_suppression_level == NoiseSuppressionLevel::Strong;
+            let level = segmented(
+                cx,
+                "noise-suppression-level",
+                &["Standard", "Strong"],
+                usize::from(strong),
+                |index, _, cx| {
+                    prefs::edit(cx, |s| {
+                        s.noise_suppression_level = if index == 1 {
+                            NoiseSuppressionLevel::Strong
+                        } else {
+                            NoiseSuppressionLevel::Standard
+                        }
+                    })
+                },
+            );
+            rows.push(row(
+                cx,
+                "Noise suppression strength",
+                Some(
+                    "Strong also removes keyboard clicks, music and loud room noise, but can make your voice sound less natural."
+                        .into(),
+                ),
+                Some(level),
+            ));
+        }
         // Voice processing includes echo cancellation and automatic gain, so
         // their switches only show while it is off.
         if !s.voice_processing {
