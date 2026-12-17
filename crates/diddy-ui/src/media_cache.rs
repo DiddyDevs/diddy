@@ -6,7 +6,7 @@
 //! separately. Each result redraws the views waiting for it ([`crate::waiting`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -563,9 +563,51 @@ pub fn play_state(source: &MediaSourceRef, cx: &mut App) -> Option<PlayState> {
     cx.default_global::<MediaUi>().plays.get(source).cloned()
 }
 
-/// Opens a video in the system's video player: downloads it (decrypting if
-/// needed) into a folder of the system's temporary directory, once per
-/// source, and hands it over. Diddy cannot play videos itself yet (#211).
+const PLAYBACK_DIR_NAME: &str = "video-playback";
+
+/// App-private folder for decrypted files handed to an external player.
+/// Kept in the account's data directory instead of the shared system temp
+/// directory, so it can be reused safely and does not accumulate new copies
+/// on every play.
+fn video_playback_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(PLAYBACK_DIR_NAME)
+}
+
+/// Creates the playback folder and makes sure it cannot be shared with or
+/// replaced by another local user. On Unix, directories that others can
+/// write are narrowed to `0700` or fail when another user owns them.
+fn prepare_playback_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let metadata = std::fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "playback directory is not a real directory",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if metadata.permissions().mode() & 0o777 != 0o700 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
+fn video_file_ready(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+/// Path of the video file inside its private playback directory.
+fn playback_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(name)
+}
+
+/// Opens a video in the system's video player: copies it (decrypting if
+/// needed) into the account's private playback folder, reusing the file
+/// from the previous play, and hands it over. Diddy cannot play videos
+/// itself yet (#211).
 pub fn play_externally(media: &MediaContent, cx: &mut App) {
     let source = media.source.clone();
     let ui = cx.default_global::<MediaUi>();
@@ -574,28 +616,25 @@ pub fn play_externally(media: &MediaContent, cx: &mut App) {
     }
     ui.plays.insert(source.clone(), PlayState::Opening);
     cx.refresh_windows();
-    let path = std::env::temp_dir()
-        .join("diddy-videos")
-        .join(playback_file_name(
-            source.uri(),
-            &media.filename,
-            media.mimetype.as_deref(),
-        ));
+    let name = playback_file_name(source.uri(), &media.filename, media.mimetype.as_deref());
     let core = AppState::global(cx).read(cx).core().clone();
+    let playback_dir = video_playback_dir(&core.data_dir());
     cx.spawn(async move |cx| {
-        let result = async {
-            if !path.is_file() {
+        let result: anyhow::Result<PathBuf> = async {
+            prepare_playback_dir(&playback_dir)?;
+            let path = playback_path(&playback_dir, &name);
+            if !video_file_ready(&path) {
                 // Streamed to disk (#640), and from the media cache when
                 // the video played inside Diddy before.
                 core.save_media(&source, path.clone()).await?;
             }
-            anyhow::Ok(())
+            Ok(path)
         }
         .await;
         cx.update(|cx| {
             let ui = cx.default_global::<MediaUi>();
             match result {
-                Ok(()) => {
+                Ok(path) => {
                     ui.plays.remove(&source);
                     cx.open_with_system(&path);
                 }
@@ -614,6 +653,37 @@ pub fn play_externally(media: &MediaContent, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_video_reuses_private_playback_dir() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = video_playback_dir(data.path());
+        prepare_playback_dir(&dir).unwrap();
+        let name = playback_file_name("mxc://x/a", "Holiday.mp4", Some("video/mp4"));
+        let first = playback_path(&dir, &name);
+        assert_eq!(first.parent(), Some(dir.as_path()));
+        assert!(!video_file_ready(&first));
+        std::fs::write(&first, b"video").unwrap();
+        let second = playback_path(&dir, &name);
+        assert_eq!(first, second);
+        assert!(video_file_ready(&second));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_video_rejects_a_symlinked_playback_directory() {
+        let base = tempfile::tempdir().unwrap();
+        let outside = base.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let dir = video_playback_dir(base.path());
+        std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        assert!(prepare_playback_dir(&dir).is_err());
+    }
 
     #[test]
     fn evict_moving_enforces_byte_budget_while_protecting_recent_draws() {

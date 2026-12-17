@@ -613,33 +613,30 @@ impl Core {
 }
 
 fn copy_to(stream: &MediaStream, path: &Path) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(dir)?;
+    // A fresh private file opened with a random name and O_EXCL: another
+    // local user cannot pre-create a symlink at a predictable `.part` path
+    // and make this truncate one of their files.
+    let mut temp = tempfile::Builder::new()
+        .prefix(".diddy-")
+        .suffix(".part")
+        .tempfile_in(dir)?;
+    io::copy(
+        &mut io::BufReader::with_capacity(256 * 1024, stream.reader()),
+        temp.as_file_mut(),
+    )?;
+    // The hash is checked at the very end of the download.
+    stream.wait_length()?;
+    if let Some(error) = stream.progress().error {
+        bail!("{error}");
     }
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".part");
-    let partial = PathBuf::from(partial);
-    let result = (|| {
-        let mut out = crate::private_file::create(&partial)
-            .with_context(|| format!("could not create {}", partial.display()))?;
-        io::copy(
-            &mut io::BufReader::with_capacity(256 * 1024, stream.reader()),
-            &mut out,
-        )?;
-        // The hash is checked at the very end of the download.
-        stream.wait_length()?;
-        if let Some(error) = stream.progress().error {
-            bail!("{error}");
-        }
-        out.sync_all()?;
-        drop(out);
-        fs::rename(&partial, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    result
+    temp.as_file_mut().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// Writes the file to `file` as it arrives and checks its hash at the end.
@@ -889,11 +886,37 @@ mod tests {
             cipher: Some(cipher.clone()),
         };
         let target = dir.path().join("saved").join("video.mp4");
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            let victim = dir.path().join("victim");
+            fs::write(&victim, b"untouched").unwrap();
+            let mut part = target.as_os_str().to_owned();
+            part.push(".part");
+            std::os::unix::fs::symlink(&victim, PathBuf::from(part)).unwrap();
+        }
         copy_to(&stream(None), &target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), plain);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(fs::read(dir.path().join("victim")).unwrap(), b"untouched");
+            assert_eq!(
+                target.metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let mut symlink = target.as_os_str().to_owned();
+            symlink.push(".part");
+            fs::remove_file(PathBuf::from(symlink)).unwrap();
+        }
         let failed = dir.path().join("failed.mp4");
         assert!(copy_to(&stream(Some("hash".into())), &failed).is_err());
         assert!(!failed.exists());
-        assert!(!dir.path().join("failed.mp4.part").exists());
+        let leftovers: Vec<_> = fs::read_dir(dir.path().join("saved"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 }
