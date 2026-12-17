@@ -93,6 +93,8 @@ mod video_model;
 mod video_player;
 pub mod views;
 mod waiting;
+mod watch_together;
+mod watch_together_model;
 mod window_bounds;
 mod withdraw_model;
 
@@ -168,6 +170,7 @@ pub fn init(
     system_hotkeys::init(system_key, cx);
     push_to_talk::init(cx);
     agent_voice::init(cx);
+    watch_together::init(cx);
     soundboard_hotkeys::init(cx);
     soundboard_sync::init(cx);
     settings_sync::init(cx);
