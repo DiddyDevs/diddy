@@ -70,7 +70,7 @@ enum Dialog {
     ChangeKey,
     DisableRecovery,
     ResetIdentity,
-    /// "Logout", with whatever signing out would cost.
+    /// "Log Out", with whatever signing out would cost.
     Logout,
 }
 
@@ -128,8 +128,16 @@ impl SecurityCenter {
         });
         for input in [&key_input, &passphrase_input, &password_input] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.submit(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => this.submit(window, cx),
+                    // As the step's close button: the dialog leaves Escape in
+                    // a field to the field's owner.
+                    InputEvent::PressEscape
+                        if this.dialog.is_some() && !this.inline_recovery && !this.busy =>
+                    {
+                        this.back(window, cx)
+                    }
+                    _ => {}
                 }
             })
             .detach();
@@ -277,6 +285,12 @@ impl SecurityCenter {
             .ok();
         })
         .detach();
+    }
+
+    /// Whether one of the dialogs is open (Escape belongs to it, not to the
+    /// settings sheet behind it).
+    pub fn has_dialog(&self) -> bool {
+        self.dialog.is_some()
     }
 
     /// Closes the logout dialog, unless it is signing out. Whether there was
@@ -1065,7 +1079,9 @@ impl SecurityCenter {
         } else {
             "Your recovery key"
         };
+        // Shown only once: no key may close it by accident.
         Modal::new("show-key", title)
+            .ignore_keys()
             .child(self.muted(
                 cx,
                 "Store this key somewhere safe, like a password manager. It is shown only once \
@@ -1174,7 +1190,7 @@ impl SecurityCenter {
         let failed = self.error.is_some();
         let busy = self.busy;
         let mut alert =
-            Alert::new("logout", "Logout").text("You\u{2019}re about to log out. Are you sure?");
+            Alert::new("logout", "Log Out").text("You\u{2019}re about to log out. Are you sure?");
         if let Some(notice) = &notice {
             alert = alert.child(
                 v_flex()
@@ -1205,13 +1221,10 @@ impl SecurityCenter {
             );
         }
         alert = alert.button(
-            Button::new(
-                "logout-confirm",
-                if failed { "Try Again" } else { "Logout" },
-            )
-            .danger()
-            .loading(busy)
-            .on_click(cx.listener(|this, _, _, cx| this.sign_out(false, cx))),
+            Button::new("logout-confirm", if failed { "Retry" } else { "Log Out" })
+                .danger()
+                .loading(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.sign_out(false, cx))),
         );
         if failed {
             alert = alert.button(
@@ -1281,8 +1294,11 @@ impl SecurityCenter {
         match &flow.stage {
             VerificationStage::Incoming => {
                 let accept_id = flow_id.clone();
+                // Pops up unasked: a key meant for the composer must not
+                // accept it.
                 modal =
                     modal
+                        .click_to_confirm()
                         .child(div().child(text.lead))
                         .children(note)
                         .footer(cancel("Decline", cx))
@@ -1333,6 +1349,7 @@ impl SecurityCenter {
             VerificationStage::QrScanned => {
                 let confirm_id = flow_id.clone();
                 modal = modal
+                    .click_to_confirm()
                     .child(div().child(text.lead))
                     .footer(cancel("Cancel", cx))
                     .footer(
@@ -1351,6 +1368,7 @@ impl SecurityCenter {
                 // The user compares and confirms; nothing here confirms a
                 // match on its own.
                 modal = modal
+                    .click_to_confirm()
                     .child(div().child(text.lead))
                     .child(if emojis.is_empty() {
                         decimal_row(*decimals, &theme)

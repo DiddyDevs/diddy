@@ -16,6 +16,7 @@ use super::{BarMenu, CallView, press_microphone, press_sound, run_command};
 use crate::call_state;
 use crate::components::{h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::planned_ui::SHOW_PLANNED_FEATURES;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
 /// Windows narrower than this drop the hairlines and the word "Leave".
@@ -475,23 +476,27 @@ impl CallView {
                     .child(sound)
                     .child(video)
                     .child(share)
-                    .child(self.stub_button(
-                        "bar-phone",
-                        Icon::Phone,
-                        "Use Phone as Camera & Mic",
-                        cx,
-                        |core| core.start_call_companion(),
-                    ))
+                    .when(SHOW_PLANNED_FEATURES, |el| {
+                        el.child(self.stub_button(
+                            "bar-phone",
+                            Icon::Phone,
+                            "Use Phone as Camera & Mic",
+                            cx,
+                            |core| core.start_call_companion(),
+                        ))
+                    })
                     .when(!compact, |el| el.child(divider(&theme)))
                     .child(self.reactions_button(call_state::own_hand_raised(session), cx))
                     .child(self.soundboard_button(cx))
-                    .child(self.stub_button(
-                        "bar-watch",
-                        Icon::Play,
-                        "Watch together",
-                        cx,
-                        |core| core.start_watch_together(String::new()),
-                    ))
+                    .when(SHOW_PLANNED_FEATURES, |el| {
+                        el.child(self.stub_button(
+                            "bar-watch",
+                            Icon::Play,
+                            "Watch together",
+                            cx,
+                            |core| core.start_watch_together(String::new()),
+                        ))
+                    })
                     .child(self.chat_button(chat_open, cx))
                     .child(more)
                     .when(!compact, |el| el.child(divider(&theme)))
@@ -630,24 +635,26 @@ impl CallView {
                                 }
                             })),
                         )
-                        .child(
-                            menu_row(
-                                "reaction-thumbs-up",
-                                None,
-                                "\u{1f44d} Thumbs up",
-                                false,
-                                false,
-                                cx,
+                        .when(SHOW_PLANNED_FEATURES, |el| {
+                            el.child(
+                                menu_row(
+                                    "reaction-thumbs-up",
+                                    None,
+                                    "\u{1f44d} Thumbs up",
+                                    false,
+                                    false,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.close_menu(cx);
+                                        run_command(&state, cx, |core| {
+                                            core.send_call_reaction("\u{1f44d}".to_owned())
+                                        });
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.close_menu(cx);
-                                    run_command(&state, cx, |core| {
-                                        core.send_call_reaction("\u{1f44d}".to_owned())
-                                    });
-                                },
-                            )),
-                        ),
+                        }),
                 )
             }
             BarMenu::More => popover(

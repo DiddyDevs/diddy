@@ -173,7 +173,11 @@ impl SettingsView {
         h_flex()
             .w_full()
             .gap(px(8.))
-            .child(div().flex_1().child(kit::field(cx, input)))
+            .child(
+                div()
+                    .flex_1()
+                    .child(kit::field_with(cx, self.chat.custom_date.clone(), input)),
+            )
             .child(save.h(px(40.)))
             .into_any_element()
     }

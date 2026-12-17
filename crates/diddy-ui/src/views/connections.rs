@@ -329,7 +329,7 @@ impl ConnectionsView {
                             )
                             .children(unread.map(|unread| {
                                 unread_badge(
-                                    Some(unread.notifications.to_string().into()),
+                                    Some(crate::rail::badge_label(unread.notifications).into()),
                                     unread.highlights > 0,
                                     &theme,
                                 )
@@ -356,17 +356,23 @@ fn menu_hint(profile: &ConnectionProfile) -> String {
     }
 }
 
+/// The "Local test server" shortcut is for development: debug builds and
+/// the developer tools only.
+pub fn shows_local_test_server(debug_build: bool, developer_tools: bool) -> bool {
+    debug_build || developer_tools
+}
+
 /// The second line of a row, as in the previous client's list.
 pub fn row_hint(profile: &ConnectionProfile) -> String {
     if profile.current {
         return "This account".to_owned();
     }
     let mut hint = if profile.original {
-        "Your existing login".to_owned()
+        "Your existing login"
     } else {
-        let short = profile.id.get(..6).unwrap_or(&profile.id);
-        format!("Separate login · {short}")
-    };
+        "Separate login"
+    }
+    .to_owned();
     if !profile.signed_in {
         hint.push_str(" · not signed in");
     }
@@ -386,6 +392,10 @@ impl Render for ConnectionsView {
             .map(|profile| self.render_row(profile, cx).into_any_element())
             .collect();
         let can_add = !self.busy && !self.server.read(cx).value().trim().is_empty();
+        let local_test_server = shows_local_test_server(
+            cfg!(debug_assertions),
+            crate::settings::current(cx).developer_tools,
+        );
         let form = v_flex()
             .gap_2()
             .child(
@@ -410,16 +420,18 @@ impl Render for ConnectionsView {
                         .disabled(!can_add)
                         .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
                     )
-                    .child(
-                        Button::new("connection-local", "Local test server")
-                            .secondary()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.server.update(cx, |input, cx| {
-                                    input.set_value(LOCAL_TEST_SERVER, window, cx)
-                                });
-                            })),
-                    ),
+                    .when(local_test_server, |row| {
+                        row.child(
+                            Button::new("connection-local", "Local test server")
+                                .secondary()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.server.update(cx, |input, cx| {
+                                        input.set_value(LOCAL_TEST_SERVER, window, cx)
+                                    });
+                                })),
+                        )
+                    }),
             );
         Modal::new("connections", "Your connections")
             .width(px(520.))
@@ -502,7 +514,14 @@ mod tests {
         );
         assert_eq!(
             row_hint(&profile("0123456789abcdef", false, false, false)),
-            "Separate login · 012345 · not signed in"
+            "Separate login · not signed in"
         );
+    }
+
+    #[test]
+    fn the_local_test_server_is_for_development() {
+        assert!(shows_local_test_server(true, false));
+        assert!(shows_local_test_server(false, true));
+        assert!(!shows_local_test_server(false, false));
     }
 }

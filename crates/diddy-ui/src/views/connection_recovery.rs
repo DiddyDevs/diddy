@@ -1,6 +1,6 @@
 //! The card that replaces the app while the homeserver cannot be reached or
 //! the first sync stalls, as the previous client's `ConnectionRecovery`:
-//! what is wrong, the server, and "Try again", "Connect another server" and
+//! what is wrong, the server, and "Retry", "Connect another server" and
 //! "Continue with the data you have". Once the sync has run, a lost
 //! connection only shows the strip across the top (see `sync_banner`).
 
@@ -81,7 +81,7 @@ impl Recovery {
         }
     }
 
-    /// "Try again": the sync is asked afresh and gets its time again.
+    /// "Retry": the sync is asked afresh and gets its time again.
     pub fn retry(&mut self, now: Instant) {
         self.since = now;
         self.dismissed = false;
@@ -217,13 +217,7 @@ pub fn render(
             h_flex()
                 .flex_wrap()
                 .gap(px(10.))
-                .child(pill(
-                    cx,
-                    "recovery-retry",
-                    "Try again",
-                    Look::Primary,
-                    on_retry,
-                ))
+                .child(pill(cx, "recovery-retry", "Retry", Look::Primary, on_retry))
                 .child(pill(
                     cx,
                     "recovery-connections",

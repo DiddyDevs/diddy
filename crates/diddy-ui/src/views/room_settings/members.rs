@@ -279,7 +279,7 @@ impl RoomSettingsDialog {
                     let retry = kit::button(
                         cx,
                         "room-members-retry",
-                        "Try again",
+                        "Retry",
                         Tone::Secondary,
                         cx.listener(|this, _, _, cx| this.load_members(cx)),
                     );

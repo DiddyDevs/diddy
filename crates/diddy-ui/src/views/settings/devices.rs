@@ -459,12 +459,12 @@ impl SettingsView {
             .as_ref()
             .is_some_and(|input| input.read(cx).value().is_empty());
         let logout = if page.deleting || needs_password {
-            disabled_button(cx, "devices-sign-out", "Logout", Tone::Critical)
+            disabled_button(cx, "devices-sign-out", "Log Out", Tone::Critical)
         } else {
             button(
                 cx,
                 "devices-sign-out",
-                "Logout",
+                "Log Out",
                 Tone::Critical,
                 cx.listener(|this, _, window, cx| this.sign_out_selected_devices(window, cx)),
             )
@@ -618,7 +618,7 @@ impl SettingsView {
             let logout = pill(
                 cx,
                 ("device-logout", index),
-                "Logout",
+                "Log Out",
                 Tone::Secondary,
                 cx.listener(|this, _, _, cx| {
                     this.confirm_logout_from_devices(cx);

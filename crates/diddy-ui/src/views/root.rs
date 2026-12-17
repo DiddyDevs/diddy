@@ -139,7 +139,7 @@ impl DiddyRoot {
         .detach();
     }
 
-    /// "Try again" of the connection card.
+    /// "Retry" of the connection card.
     fn retry_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recovery.retry(Instant::now());
         self.schedule_recovery_check(window, cx);

@@ -31,13 +31,16 @@ use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, 
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
-    Available, ComposerMode, index_of_event, is_for_me, last_editable, message_text, newest_reply,
-    outgoing_text, thread_panel_reply_count, thread_reply_count_label,
+    Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, index_of_event,
+    is_for_me, last_editable, message_text, newest_reply, outgoing_text, thread_panel_reply_count,
+    thread_reply_count_label,
 };
 use crate::rich_text::{Mention, RichText};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
-use crate::timeline_model::{self as model, RowChange, apply_diff, is_group_start, neighbours};
+use crate::timeline_model::{
+    self as model, LoadFailure, RowChange, apply_diff, is_group_start, neighbours,
+};
 
 const OVERDRAW: Pixels = px(400.);
 const AVATAR_SIZE: Pixels = px(28.);
@@ -62,10 +65,18 @@ pub struct ThreadPanel {
     paginating: bool,
     reached_start: bool,
     pagination_failed: bool,
+    /// Why the thread did not open; shown with Retry.
+    load_error: Option<String>,
     at_bottom: bool,
     last_read_event: Option<String>,
     composer: Entity<TextInput>,
     mode: ComposerMode,
+    /// What was typed before Edit took the composer, given back after it.
+    draft_before_edit: Option<String>,
+    /// The mentions of the message being edited, kept by the edit.
+    edit_mentions: Vec<diddy_core::Mention>,
+    /// Why the last edit failed, above the composer until the next send.
+    error: Option<SharedString>,
     permissions: RoomPermissions,
     /// Power tags, bots and via servers of the room.
     senders: RoomSenders,
@@ -168,15 +179,7 @@ impl ThreadPanel {
                 .ok();
         });
 
-        let request = core.open_thread(room_id.clone(), root_event_id.clone());
-        cx.spawn(async move |_, _| {
-            if let Err(err) = request.await {
-                tracing::warn!("opening the thread failed: {err:#}");
-            }
-        })
-        .detach();
-
-        let panel = Self {
+        let mut panel = Self {
             core,
             room_id,
             root_event_id,
@@ -186,10 +189,14 @@ impl ThreadPanel {
             paginating: false,
             reached_start: false,
             pagination_failed: false,
+            load_error: None,
             at_bottom: true,
             last_read_event: None,
             composer,
             mode: ComposerMode::Send,
+            draft_before_edit: None,
+            edit_mentions: Vec::new(),
+            error: None,
             permissions,
             senders: RoomSenders::default(),
             menu: None,
@@ -209,7 +216,40 @@ impl ThreadPanel {
         })
         .detach();
         panel.load_senders(cx);
+        panel.open(cx);
         panel
+    }
+
+    /// Opens the thread's timeline; a failure shows with Retry.
+    fn open(&mut self, cx: &mut Context<Self>) {
+        self.load_error = None;
+        let request = self
+            .core
+            .open_thread(self.room_id.clone(), self.root_event_id.clone());
+        cx.spawn(async move |this, cx| {
+            let Err(err) = request.await else {
+                return;
+            };
+            tracing::warn!("opening the thread failed: {err:#}");
+            this.update(cx, |this, cx| {
+                if !this.loaded {
+                    this.load_error = Some(format!("{err:#}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn retry_load(&mut self, cx: &mut Context<Self>) {
+        if self.load_error.is_some() {
+            self.open(cx);
+        } else if self.pagination_failed {
+            self.pagination_failed = false;
+            self.paginate(cx);
+        }
+        cx.notify();
     }
 
     fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
@@ -412,12 +452,15 @@ impl ThreadPanel {
             }
             return;
         };
+        let markdown = crate::settings::current(cx).markdown_formatting;
+        let body = emoji::replace_shortcodes(&text);
         let message = Outgoing {
-            body: emoji::replace_shortcodes(&text),
-            plain: !crate::settings::current(cx).markdown_formatting,
+            body: body.clone(),
+            plain: !markdown,
             ..Outgoing::default()
         };
         let (room, root) = (self.room_id.clone(), self.root_event_id.clone());
+        self.error = None;
         match self.mode.clone() {
             ComposerMode::Send => {
                 Self::detach(cx, self.core.send_in_thread(room, root, message), "sending");
@@ -427,15 +470,30 @@ impl ThreadPanel {
                 self.core.send_reply(room, Some(root), event_id, message),
                 "sending the reply",
             ),
-            ComposerMode::Edit { event_id, .. } => Self::detach(
-                cx,
-                self.core.edit_message(room, Some(root), event_id, message),
-                "editing the message",
-            ),
+            ComposerMode::Edit { event_id, original } => {
+                let mentions = std::mem::take(&mut self.edit_mentions);
+                let message = edit_outgoing(body, mentions.clone(), markdown);
+                let request = self
+                    .core
+                    .edit_message(room, Some(root), event_id.clone(), message);
+                let mode = ComposerMode::Edit { event_id, original };
+                cx.spawn_in(window, async move |this, cx| {
+                    let Err(err) = request.await else {
+                        return;
+                    };
+                    tracing::warn!("editing the message failed: {err:#}");
+                    this.update_in(cx, |this, window, cx| {
+                        this.edit_failed(mode, value, mentions, &err, window, cx)
+                    })
+                    .ok();
+                })
+                .detach();
+            }
         }
         self.mode = ComposerMode::Send;
+        let draft = self.draft_before_edit.take().unwrap_or_default();
         self.composer
-            .update(cx, |input, cx| input.set_value("", window, cx));
+            .update(cx, |input, cx| input.set_value(&draft, window, cx));
         self.list.set_follow_mode(FollowMode::Tail);
         self.at_bottom = true;
         cx.notify();
@@ -451,10 +509,40 @@ impl ThreadPanel {
         }
     }
 
+    /// A failed edit comes back into the composer with its error, unless
+    /// the composer is busy with something else by now (then only the error).
+    fn edit_failed(
+        &mut self,
+        mode: ComposerMode,
+        text: String,
+        mentions: Vec<diddy_core::Mention>,
+        err: &anyhow::Error,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = Some(edit_failed_text(&format!("{err:#}")).into());
+        if self.mode.is_send() {
+            let draft = self.composer.read(cx).value().to_owned();
+            self.draft_before_edit = (!draft.is_empty()).then_some(draft);
+            self.mode = mode;
+            self.edit_mentions = mentions;
+            self.composer
+                .update(cx, |input, cx| input.set_value(&text, window, cx));
+        }
+        cx.notify();
+    }
+
     fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(mode), Some(text)) = (ComposerMode::edit(event), message_text(event)) else {
             return;
         };
+        // What was being typed waits until the edit is done.
+        if self.mode.is_send() {
+            let draft = self.composer.read(cx).value().to_owned();
+            self.draft_before_edit = (!draft.is_empty()).then_some(draft);
+        }
+        self.edit_mentions = edit_mentions(event);
+        self.error = None;
         self.mode = mode;
         self.composer
             .update(cx, |input, cx| input.set_value(&text, window, cx));
@@ -475,10 +563,13 @@ impl ThreadPanel {
             return;
         }
         if matches!(self.mode, ComposerMode::Edit { .. }) {
+            let draft = self.draft_before_edit.take().unwrap_or_default();
             self.composer
-                .update(cx, |input, cx| input.set_value("", window, cx));
+                .update(cx, |input, cx| input.set_value(&draft, window, cx));
+            self.edit_mentions.clear();
         }
         self.mode = ComposerMode::Send;
+        self.error = None;
         cx.notify();
     }
 
@@ -920,7 +1011,28 @@ impl Render for ThreadPanel {
             cx.processor(|this, ix, _window, cx| this.render_row(ix, cx)),
         )
         .size_full();
-        let busy = self.paginating || !self.loaded;
+        let failure = if !self.loaded && self.load_error.is_some() {
+            Some(LoadFailure::Open)
+        } else if self.pagination_failed && !self.reached_start && !self.paginating {
+            Some(LoadFailure::History)
+        } else {
+            None
+        };
+        let busy = failure.is_none() && (self.paginating || !self.loaded);
+        let failure = failure.map(|failure| {
+            let view = cx.weak_entity();
+            timeline::load_failure_notice(
+                "thread-load-failed",
+                model::load_failure_text(failure, true),
+                self.load_error
+                    .clone()
+                    .filter(|_| failure == LoadFailure::Open),
+                move |_, cx| {
+                    view.update(cx, |this, cx| this.retry_load(cx)).ok();
+                },
+                cx,
+            )
+        });
 
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = Available::for_event(&event, self.permissions, true);
@@ -1062,9 +1174,18 @@ impl Render for ThreadPanel {
                                         .child(Spinner::new().size(px(16.))),
                                 ),
                         )
-                    }),
+                    })
+                    .children(failure),
             )
             .children(mode_bar)
+            .children(self.error.clone().map(|error| {
+                div()
+                    .px_3()
+                    .pt_2()
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(theme.danger)
+                    .child(error)
+            }))
             .child(div().p_3().child(self.composer.clone()))
             .children(menu)
             .children(picker)

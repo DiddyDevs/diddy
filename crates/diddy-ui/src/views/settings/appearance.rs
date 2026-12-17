@@ -26,6 +26,7 @@ use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::custom_theme_model::{all_themes, from_hsl, theme_def, to_hsl};
 use crate::emoji_font_model;
 use crate::icons::Icon;
+use crate::planned_ui::SHOW_PLANNED_FEATURES;
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _};
 use crate::theme_choice_model::{
@@ -431,16 +432,14 @@ impl SettingsView {
             }),
         );
         let error = self.appearance.error.clone();
-        let mut rows = vec![
-            row(
-                cx,
-                "Language",
-                Some(
-                    "Language of the Diddy interface. Messages and names stay as they are.".into(),
-                ),
-                Some(select),
-            ),
-            row(
+        let mut rows = vec![row(
+            cx,
+            "Language",
+            Some("Language of the Diddy interface. Messages and names stay as they are.".into()),
+            Some(select),
+        )];
+        if SHOW_PLANNED_FEATURES {
+            rows.push(row(
                 cx,
                 "Translate Diddy",
                 Some("Export a file with every text, translate it and load it here.".into()),
@@ -451,8 +450,8 @@ impl SettingsView {
                         .child(load)
                         .into_any_element(),
                 ),
-            ),
-        ];
+            ));
+        }
         if let Some(error) = error {
             rows.push(
                 div()

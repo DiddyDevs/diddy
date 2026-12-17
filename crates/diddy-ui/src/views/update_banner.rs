@@ -32,14 +32,18 @@ enum Phase {
 impl Updates {
     /// Shows a release unless the user skipped that version. While one is being
     /// installed, a newer announcement waits for the next hourly check.
+    ///
+    /// `requested` is a check the user asked for ("Check now"): it shows the
+    /// release even if it was skipped or its card closed.
     pub(crate) fn announce(
         &mut self,
         version: String,
         notes_url: String,
         asset: Option<UpdateAsset>,
         skipped: &str,
+        requested: bool,
     ) {
-        if is_skipped_update(&version, skipped) {
+        if !requested && is_skipped_update(&version, skipped) {
             return;
         }
         if let Some(notice) = &mut self.0 {
@@ -48,6 +52,9 @@ impl Updates {
             }
             if notice.version == version {
                 notice.asset = asset;
+                if requested && matches!(notice.phase, Phase::Dismissed) {
+                    notice.phase = Phase::Available;
+                }
                 return;
             }
         }
@@ -103,10 +110,28 @@ fn action_label(phase: &Phase, has_asset: bool) -> Option<&'static str> {
     }
 }
 
-/// The ✕ skips the version while it is only offered; once installed it just
-/// closes the card.
+/// "Skip this version" is offered while the version is only offered; the ✕
+/// closes the card for this session only.
 fn skips_version(phase: &Phase) -> bool {
     matches!(phase, Phase::Available | Phase::Failed)
+}
+
+/// Closes the card, for this session or, with `skip`, for good: the version
+/// is not announced again (Settings → About → "Check now" still finds it).
+fn dismiss(state: &Entity<AppState>, skip: bool, cx: &mut App) {
+    let skipped = state.update(cx, |state, cx| {
+        let notice = state.updates.0.as_mut()?;
+        if matches!(notice.phase, Phase::Downloading) {
+            return None;
+        }
+        let skipped = (skip && skips_version(&notice.phase)).then(|| notice.version.clone());
+        notice.phase = Phase::Dismissed;
+        cx.notify();
+        skipped
+    });
+    if let Some(version) = skipped {
+        prefs::edit(cx, |s| s.skipped_update_version = version);
+    }
 }
 
 pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
@@ -154,9 +179,17 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .child("Release notes")
             .on_click(move |_, _, cx| cx.open_url(&url))
     });
+    let skip = skips_version(&notice.phase).then(|| {
+        let state = state.clone();
+        div()
+            .id("skip-update")
+            .cursor_pointer()
+            .text_color(theme.link)
+            .child("Skip this version")
+            .on_click(move |_, _, cx| dismiss(&state, true, cx))
+    });
     let dismiss = {
         let state = state.clone();
-        let skips = skips_version(&notice.phase);
         div()
             .id("dismiss-update")
             .flex_none()
@@ -167,25 +200,9 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .rounded_full()
             .cursor_pointer()
             .hover(|style| style.bg(theme.ghost_hover))
-            .tooltip(move |_, cx| {
-                Tooltip::text(if skips { "Skip this version" } else { "Close" }, cx)
-            })
+            .tooltip(|_, cx| Tooltip::text("Close", cx))
             .child(icon(Icon::Cross, px(16.)))
-            .on_click(move |_, _, cx| {
-                let skipped = state.update(cx, |state, cx| {
-                    let notice = state.updates.0.as_mut()?;
-                    if matches!(notice.phase, Phase::Downloading) {
-                        return None;
-                    }
-                    let skipped = skips_version(&notice.phase).then(|| notice.version.clone());
-                    notice.phase = Phase::Dismissed;
-                    cx.notify();
-                    skipped
-                });
-                if let Some(version) = skipped {
-                    prefs::edit(cx, |s| s.skipped_update_version = version);
-                }
-            })
+            .on_click(move |_, _, cx| dismiss(&state, false, cx))
     };
     Some(
         // Bottom right, over the app, as in the previous client.
@@ -223,7 +240,8 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(words.detail)
-                            .children(release_notes),
+                            .children(release_notes)
+                            .children(skip),
                     ),
             )
             .children(pill)
@@ -316,18 +334,37 @@ mod tests {
     #[test]
     fn a_skipped_version_is_not_announced_again() {
         let mut updates = Updates::default();
-        updates.announce("1.5.1".into(), "url".into(), None, "1.5.1");
+        updates.announce("1.5.1".into(), "url".into(), None, "1.5.1", false);
         assert!(updates.0.is_none());
-        updates.announce("1.5.2".into(), "url".into(), None, "1.5.1");
+        updates.announce("1.5.2".into(), "url".into(), None, "1.5.1", false);
         assert_eq!(updates.0.as_ref().unwrap().version, "1.5.2");
+    }
+
+    #[test]
+    fn check_now_shows_a_skipped_or_closed_version() {
+        let mut updates = Updates::default();
+        updates.announce("1.5.1".into(), "url".into(), None, "1.5.1", true);
+        assert_eq!(updates.0.as_ref().unwrap().version, "1.5.1");
+        updates.0.as_mut().unwrap().phase = Phase::Dismissed;
+        // The hourly check leaves a closed card closed for the session.
+        updates.announce("1.5.1".into(), "url".into(), None, "", false);
+        assert!(matches!(
+            updates.0.as_ref().unwrap().phase,
+            Phase::Dismissed
+        ));
+        updates.announce("1.5.1".into(), "url".into(), None, "", true);
+        assert!(matches!(
+            updates.0.as_ref().unwrap().phase,
+            Phase::Available
+        ));
     }
 
     #[test]
     fn a_running_install_is_not_replaced() {
         let mut updates = Updates::default();
-        updates.announce("1.5.1".into(), "url".into(), None, "");
+        updates.announce("1.5.1".into(), "url".into(), None, "", false);
         updates.0.as_mut().unwrap().phase = Phase::Downloading;
-        updates.announce("1.5.2".into(), "url".into(), None, "");
+        updates.announce("1.5.2".into(), "url".into(), None, "", false);
         assert_eq!(updates.0.as_ref().unwrap().version, "1.5.1");
     }
 }

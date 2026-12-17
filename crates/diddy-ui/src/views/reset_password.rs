@@ -310,7 +310,7 @@ impl ResetPasswordView {
             .gap(px(16.))
             .child("Password has been reset successfully. Please login with your new password.")
             .child(
-                Button::new("reset-password-login", "Login")
+                Button::new("reset-password-login", "Log In")
                     .primary()
                     .large()
                     .on_click(cx.listener(|this, _, _, cx| this.leave(true, cx))),
@@ -354,7 +354,7 @@ impl Render for ResetPasswordView {
                     .text_size(px(13.))
                     .child("Remember your password?")
                     .child(
-                        account_link("reset-password-back", "Login", self.busy)
+                        account_link("reset-password-back", "Log In", self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.leave(true, cx))),
                     ),
             );

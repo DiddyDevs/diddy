@@ -16,6 +16,7 @@ use super::kit::{
 use crate::audio::Audio;
 use crate::components::{h_flex, icon};
 use crate::icons::Icon;
+use crate::planned_ui::SHOW_PLANNED_FEATURES;
 use crate::settings as prefs;
 use crate::soundboard_hotkeys_model::hotkey_from_press;
 use crate::theme::ActiveTheme as _;
@@ -491,7 +492,7 @@ impl SettingsView {
                 ),
             ],
         );
-        vec![
+        let mut sections = vec![
             calls,
             push_to_talk,
             soundboard,
@@ -500,8 +501,11 @@ impl SettingsView {
             sounds_calls,
             sounds_controls,
             agent,
-            watch,
-        ]
+        ];
+        if SHOW_PLANNED_FEATURES {
+            sections.push(watch);
+        }
+        sections
     }
 
     /// Takes the next key press as the hotkey being recorded. Returns whether

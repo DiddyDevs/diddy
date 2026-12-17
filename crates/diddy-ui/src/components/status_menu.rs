@@ -355,7 +355,7 @@ impl StatusMenu {
                 )
                 .children(unread.map(|unread| {
                     unread_badge(
-                        Some(unread.notifications.to_string().into()),
+                        Some(crate::rail::badge_label(unread.notifications).into()),
                         unread.highlights > 0,
                         theme,
                     )

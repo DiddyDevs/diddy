@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use diddy_core::{
-    CoreEvent, EventContent, EventItem, ItemKind, Outgoing, PAGINATION_BATCH, RoomPermissions,
-    RoomSenders, SendState, TimelineFilter, TimelineItem, TimelineUpdate, is_pinned,
+    CoreEvent, EventContent, EventItem, ItemKind, PAGINATION_BATCH, RoomPermissions, RoomSenders,
+    SendState, TimelineFilter, TimelineItem, TimelineUpdate, is_pinned,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -34,8 +34,8 @@ use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use crate::media_model::IMAGE_MAX;
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
-    Available, ComposerMode, index_of_event, is_for_me, last_editable, message_text, outgoing_text,
-    thread_root_quote,
+    Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, index_of_event,
+    is_for_me, last_editable, message_text, outgoing_text, thread_root_quote,
 };
 
 use super::message_body::{Bodies, mention_context, message_body};
@@ -48,8 +48,8 @@ use crate::rich_text::{MentionContext, RichText};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
-    self as model, RowChange, apply_diff, is_group_start, jump_offset, neighbours, typing_parts,
-    typing_visible, unread_chips_visible, wants_newer_page,
+    self as model, LoadFailure, RowChange, apply_diff, is_group_start, jump_offset, neighbours,
+    typing_parts, typing_visible, unread_chips_visible, wants_newer_page,
 };
 
 mod cover;
@@ -78,6 +78,10 @@ struct InlineEdit {
     input: Entity<TextInput>,
     /// The edit is on its way; the editor stays until it arrived.
     saving: bool,
+    /// The message's mentions, kept by the edit.
+    mentions: Vec<diddy_core::Mention>,
+    /// Why the last save failed; the text stays in the editor.
+    error: Option<SharedString>,
     _subscription: Subscription,
 }
 
@@ -107,6 +111,9 @@ pub struct TimelineView {
     /// Set after a failed pagination so we do not retry in a tight loop; the
     /// next scroll clears it.
     pagination_failed: bool,
+    /// Why the room's messages did not open; shown with Retry instead of a
+    /// spinner that never ends.
+    load_error: Option<String>,
     at_bottom: bool,
     /// Event the room was last marked as read up to.
     last_read_event: Option<String>,
@@ -230,6 +237,7 @@ impl TimelineView {
             highlight_seq: 0,
             handled_target,
             pagination_failed: false,
+            load_error: None,
             at_bottom: true,
             last_read_event: None,
             typing: Vec::new(),
@@ -488,8 +496,41 @@ impl TimelineView {
         self.paginating_forwards = false;
         self.reached_start = false;
         self.pagination_failed = false;
-        let request = self.state.read(cx).core().open_room(room_id);
-        detach_logged(cx, request, "going back to the live timeline");
+        self.open_live(room_id, cx);
+    }
+
+    /// Opens the live timeline of `room_id`; a failure shows with Retry.
+    fn open_live(&mut self, room_id: String, cx: &mut Context<Self>) {
+        self.load_error = None;
+        let request = self.state.read(cx).core().open_room(room_id.clone());
+        cx.spawn(async move |this, cx| {
+            let Err(err) = request.await else {
+                return;
+            };
+            tracing::warn!("opening the room failed: {err:#}");
+            this.update(cx, |this, cx| {
+                if this.is_current(&room_id) && !this.loaded {
+                    this.load_error = Some(format!("{err:#}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Retry on a failed load: opens the room again, or asks for older
+    /// messages again.
+    fn retry_load(&mut self, cx: &mut Context<Self>) {
+        if self.load_error.is_some() {
+            if let Some(room_id) = self.room_id.clone() {
+                self.open_live(room_id, cx);
+            }
+        } else if self.pagination_failed {
+            self.pagination_failed = false;
+            self.paginate(cx);
+        }
+        cx.notify();
     }
 
     fn on_message_action(
@@ -624,7 +665,12 @@ impl TimelineView {
                     }
                 }
                 InputEvent::PressEscape => this.cancel_edit(cx),
-                InputEvent::Change => this.remeasure_edited(cx),
+                InputEvent::Change => {
+                    if let Some(edit) = this.editing.as_mut() {
+                        edit.error = None;
+                    }
+                    this.remeasure_edited(cx)
+                }
                 _ => {}
             },
         );
@@ -634,6 +680,8 @@ impl TimelineView {
             original,
             input,
             saving: false,
+            mentions: edit_mentions(event),
+            error: None,
             _subscription: subscription,
         });
         self.menu = None;
@@ -689,14 +737,17 @@ impl TimelineView {
             return;
         };
         edit.saving = true;
+        edit.error = None;
+        let markdown = crate::settings::current(cx).markdown_formatting;
         let request = self.state.read(cx).core().edit_message(
             room_id,
             None,
             event_id.clone(),
-            Outgoing {
-                body: emoji::replace_shortcodes(&text),
-                ..Outgoing::default()
-            },
+            edit_outgoing(
+                emoji::replace_shortcodes(&text),
+                edit.mentions.clone(),
+                markdown,
+            ),
         );
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
@@ -712,7 +763,8 @@ impl TimelineView {
                         tracing::warn!("editing the message failed: {err:#}");
                         if let Some(edit) = this.editing.as_mut().filter(|_| ours) {
                             edit.saving = false;
-                            cx.notify();
+                            edit.error = Some(edit_failed_text(&format!("{err:#}")).into());
+                            this.remeasure_edited(cx);
                         }
                     }
                 }
@@ -824,6 +876,14 @@ impl TimelineView {
             .border_color(theme.surface_variant_line)
             .bg(theme.surface_variant)
             .child(div().px(px(12.)).pt(px(8.)).child(edit.input.clone()))
+            .children(edit.error.clone().map(|error| {
+                div()
+                    .px(px(12.))
+                    .pt(px(4.))
+                    .text_size(px(font_size::CAPTION))
+                    .text_color(theme.danger)
+                    .child(error)
+            }))
             .child(
                 h_flex()
                     .p(px(8.))
@@ -945,6 +1005,7 @@ impl TimelineView {
         self.jump_target = None;
         self.highlight = None;
         self.pagination_failed = false;
+        self.load_error = None;
         self.at_bottom = true;
         self.last_read_event = None;
         self.typing.clear();
@@ -978,7 +1039,7 @@ impl TimelineView {
                     self.handled_target = target.seq;
                     self.load_around(target.event_id, cx);
                 }
-                None => detach_logged(cx, core.open_room(new.clone()), "opening the room"),
+                None => self.open_live(new.clone(), cx),
             }
             self.load_permissions(new, cx);
         }
@@ -1713,6 +1774,61 @@ fn italic_line(text: String, color: gpui::Hsla) -> AnyElement {
 }
 
 /// Runs a core command to completion and logs a failure.
+/// "Could not load …" with the reason and Retry, floating at the top of a
+/// timeline (the room's or a thread's) where loading failed.
+pub(super) fn load_failure_notice(
+    id: &'static str,
+    text: &'static str,
+    detail: Option<String>,
+    on_retry: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .absolute()
+        .top_2()
+        .left_0()
+        .right_0()
+        .px(px(12.))
+        .justify_center()
+        .child(
+            h_flex()
+                .max_w_full()
+                .gap(px(10.))
+                .py(px(6.))
+                .pl(px(14.))
+                .pr(px(6.))
+                .rounded(px(18.))
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .shadow(theme.shadow_2())
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(font_size::BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(text),
+                        )
+                        .children(detail.map(|detail| {
+                            div()
+                                .text_size(px(font_size::CAPTION))
+                                .text_color(theme.muted_foreground)
+                                .line_clamp(2)
+                                .child(detail)
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("{id}-retry")), "Retry")
+                        .secondary()
+                        .on_click(move |_, window, cx| on_retry(window, cx)),
+                ),
+        )
+        .into_any_element()
+}
+
 fn detach_logged<T: Send + 'static>(
     cx: &mut Context<TimelineView>,
     request: impl Future<Output = anyhow::Result<T>> + Send + 'static,
@@ -1736,7 +1852,29 @@ impl Render for TimelineView {
         )
         .size_full();
 
-        let busy = self.paginating || (!self.loaded && self.room_id.is_some());
+        let failure = if !self.loaded && self.load_error.is_some() {
+            Some(LoadFailure::Open)
+        } else if self.pagination_failed && !self.reached_start && !self.paginating {
+            Some(LoadFailure::History)
+        } else {
+            None
+        };
+        let busy =
+            failure.is_none() && (self.paginating || (!self.loaded && self.room_id.is_some()));
+        let failure = failure.map(|failure| {
+            let view = cx.weak_entity();
+            load_failure_notice(
+                "timeline-load-failed",
+                model::load_failure_text(failure, false),
+                self.load_error
+                    .clone()
+                    .filter(|_| failure == LoadFailure::Open),
+                move |_, cx| {
+                    view.update(cx, |this, cx| this.retry_load(cx)).ok();
+                },
+                cx,
+            )
+        });
         let typing = typing_visible(&self.typing, self.typing_dismissed.as_deref())
             .then(|| typing_parts(&self.typing))
             .flatten()
@@ -1868,6 +2006,7 @@ impl Render for TimelineView {
                                 ),
                         )
                     })
+                    .children(failure)
                     .when(unread_chips, |el| {
                         el.child(
                             h_flex()

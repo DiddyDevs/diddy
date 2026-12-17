@@ -8,14 +8,14 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Div, ElementId, FontWeight, Hsla, ParentElement, Pixels,
-    SharedString, Stateful, Styled, Window, canvas, div, fill, point, px, size, svg,
+    AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, ParentElement,
+    Pixels, SharedString, Stateful, Styled, Window, canvas, div, fill, point, px, size, svg,
 };
 
 use super::connections::OpenConnectionsMenu;
 use super::titlebar;
 use crate::assets::LOGO_MARK;
-use crate::components::{Glyph, Spinner, h_flex, icon, v_flex};
+use crate::components::{FieldFrame, Glyph, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{self, ActiveTheme as _};
 
@@ -282,7 +282,7 @@ fn footer(cx: &App) -> Div {
 }
 
 /// A label above a control, 4 px apart (folds field groups).
-pub fn field(label: impl Into<SharedString>, control: Div) -> Div {
+pub fn field(label: impl Into<SharedString>, control: impl IntoElement) -> Div {
     let label: SharedString = label.into();
     v_flex()
         .gap(px(4.))
@@ -296,19 +296,20 @@ pub fn field(label: impl Into<SharedString>, control: Div) -> Div {
 }
 
 /// The grey row the previous client's inputs sit in: 48 px high, 10 px
-/// radius, no border. `trailing` is the icon button at its right end.
-pub fn input_row(cx: &App, input: impl IntoElement, trailing: Option<AnyElement>) -> Div {
+/// radius, a 1 px border that takes the focus ring colour while the field
+/// has the focus. `trailing` is the icon button at its right end.
+pub fn input_row(cx: &App, input: Entity<TextInput>, trailing: Option<AnyElement>) -> FieldFrame {
     let theme = cx.theme();
     let mut row = h_flex()
         .h(px(48.))
         .rounded(theme::radius::CONTROL)
         .bg(theme.input_background)
         .overflow_hidden()
-        .child(div().flex_1().child(input));
+        .child(div().flex_1().child(input.clone()));
     if let Some(trailing) = trailing {
         row = row.child(trailing);
     }
-    row
+    FieldFrame::new(input, row)
 }
 
 /// The icon button at the right end of an [`input_row`]: filled like the row,
@@ -335,7 +336,7 @@ pub fn row_button(
         .on_click(move |event, window, cx| on_click(event, window, cx))
 }
 
-/// The page heading ("Login", "Create an account"): 22 px semibold.
+/// The page heading ("Log In", "Create an account"): 22 px semibold.
 pub fn heading(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     div()
@@ -360,7 +361,7 @@ pub fn or_divider(cx: &App) -> Div {
         .child(div().flex_1().h(px(1.)).bg(theme.card_line))
 }
 
-/// A small text link in `color` ("Forget Password?", "Log in").
+/// A small text link in `color` ("Forgot Password?", "Log In").
 pub fn text_link(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,

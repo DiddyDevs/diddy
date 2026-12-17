@@ -350,6 +350,10 @@ impl RoomSettingsDialog {
         Some(
             Modal::new("room-upgrade-dialog", dialog_title(is_space))
                 .width(px(440.))
+                .on_escape(cx.listener(|this, _, _, cx| {
+                    this.upgrade.close_dialog();
+                    cx.notify();
+                }))
                 .child(body)
                 .footer(cancel)
                 .footer(confirm)

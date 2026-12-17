@@ -743,6 +743,26 @@ impl TypingNotifier {
     }
 }
 
+/// What failed to load in a timeline (the room's or a thread's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadFailure {
+    /// The messages did not open at all.
+    Open,
+    /// Older messages did not come.
+    History,
+}
+
+/// The line shown, with a Retry button, where loading failed instead of a
+/// spinner that never ends or a scroll that just stops.
+pub fn load_failure_text(failure: LoadFailure, thread: bool) -> &'static str {
+    match (failure, thread) {
+        (LoadFailure::Open, false) => "Could not load this room.",
+        (LoadFailure::Open, true) => "Could not load this thread.",
+        (LoadFailure::History, false) => "Could not load older messages.",
+        (LoadFailure::History, true) => "Could not load older replies.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1473,5 +1493,21 @@ mod tests {
             [("!a".to_string(), false), ("!b".to_string(), true)]
         );
         assert_eq!(notifier.room(), Some("!b"));
+    }
+
+    #[test]
+    fn load_failures_say_what_did_not_load() {
+        assert_eq!(
+            load_failure_text(LoadFailure::Open, false),
+            "Could not load this room."
+        );
+        assert_eq!(
+            load_failure_text(LoadFailure::History, true),
+            "Could not load older replies."
+        );
+        assert_ne!(
+            load_failure_text(LoadFailure::Open, true),
+            load_failure_text(LoadFailure::History, true)
+        );
     }
 }

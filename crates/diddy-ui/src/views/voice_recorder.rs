@@ -54,13 +54,18 @@ pub struct VoiceRecorderButton {
 
 impl EventEmitter<VoiceEvent> for VoiceRecorderButton {}
 
-/// The clip to send for a recording, or `None` for one too short to be meant.
-pub fn clip_from_recording(recording: VoiceRecording) -> Option<VoiceClip> {
+/// Why a recording is not sent: shown under the composer, so a click on
+/// Send that sends nothing says so.
+pub const TOO_SHORT: &str = "The recording was too short to send. Record a little longer.";
+
+/// The clip to send for a recording, or [`TOO_SHORT`] for one too short to
+/// be meant.
+pub fn clip_from_recording(recording: VoiceRecording) -> Result<VoiceClip, &'static str> {
     let duration_ms = u64::try_from(recording.duration.as_millis()).unwrap_or(u64::MAX);
     if duration_ms < VOICE_MIN_MS || recording.bytes.is_empty() {
-        return None;
+        return Err(TOO_SHORT);
     }
-    Some(VoiceClip {
+    Ok(VoiceClip {
         waveform: waveform_from_levels(&recording.levels, WAVEFORM_BINS),
         bytes: recording.bytes,
         mime_type: recording.mime_type,
@@ -152,6 +157,11 @@ impl VoiceRecorderButton {
         .detach();
     }
 
+    /// Whether a recording is starting or running, for Escape to discard.
+    pub fn is_recording(&self) -> bool {
+        matches!(self.phase, Phase::Starting | Phase::Recording(_))
+    }
+
     /// Discards the recording, if any.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if matches!(self.phase, Phase::Idle) {
@@ -196,11 +206,10 @@ impl VoiceRecorderButton {
                 }
                 this.phase = Phase::Idle;
                 match result {
-                    Ok(recording) => {
-                        if let Some(clip) = clip_from_recording(recording) {
-                            cx.emit(VoiceEvent::Recorded { room_id, clip });
-                        }
-                    }
+                    Ok(recording) => match clip_from_recording(recording) {
+                        Ok(clip) => cx.emit(VoiceEvent::Recorded { room_id, clip }),
+                        Err(why) => cx.emit(VoiceEvent::Failed(why.to_owned())),
+                    },
                     Err(err) => cx.emit(VoiceEvent::Failed(format!("{err:#}"))),
                 }
                 cx.notify();
@@ -338,7 +347,10 @@ mod tests {
 
     #[test]
     fn short_slips_are_not_sent() {
-        assert_eq!(clip_from_recording(recording(VOICE_MIN_MS - 1)), None);
+        assert_eq!(
+            clip_from_recording(recording(VOICE_MIN_MS - 1)),
+            Err(TOO_SHORT)
+        );
     }
 
     #[test]

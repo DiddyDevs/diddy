@@ -7,11 +7,16 @@ use std::time::Duration;
 
 /// Most toasts on screen at once.
 pub const TOAST_MAX: usize = 3;
-/// How long a toast stays while the pointer is not on the stack.
+/// How long a short toast stays while the pointer is not on the stack.
 pub const TOAST_DURATION: Duration = Duration::from_secs(5);
+/// The longest a toast stays, however long its text.
+pub const TOAST_MAX_DURATION: Duration = Duration::from_secs(12);
 /// Width of a toast card.
 pub const TOAST_WIDTH: f32 = 360.;
-pub const TOAST_HEIGHT: f32 = 64.;
+/// Room for the title and two lines of text.
+pub const TOAST_HEIGHT: f32 = 80.;
+/// Lines of the text before it is cut with an ellipsis.
+pub const TOAST_BODY_LINES: usize = 2;
 pub const TOAST_GAP: f32 = 8.;
 /// How far each toast behind the front one peeks out below it.
 pub const TOAST_PEEK: f32 = 8.;
@@ -36,6 +41,14 @@ pub fn diddy_room_joined(space_name: &str) -> (String, String) {
         )
     };
     ("Joined the Diddy room".to_owned(), body)
+}
+
+/// How long a toast with this text stays: two seconds plus the time to read
+/// it at about 15 characters a second, from [`TOAST_DURATION`] to
+/// [`TOAST_MAX_DURATION`].
+pub fn toast_duration(title: &str, body: &str) -> Duration {
+    let chars = (title.chars().count() + body.chars().count()) as u64;
+    Duration::from_millis(2_000 + chars * 1_000 / 15).clamp(TOAST_DURATION, TOAST_MAX_DURATION)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,11 +209,28 @@ mod tests {
 
     #[test]
     fn hovering_fans_the_stack_out() {
-        assert_eq!(placement(2, true).y, 144.);
+        assert_eq!(placement(2, true).y, 176.);
         assert_eq!(placement(2, true).scale, 1.);
         assert_eq!(stack_height(0, false), 0.);
-        assert_eq!(stack_height(1, false), 64.);
-        assert_eq!(stack_height(3, false), 80.);
-        assert_eq!(stack_height(3, true), 3. * 72. - 8.);
+        assert_eq!(stack_height(1, false), 80.);
+        assert_eq!(stack_height(3, false), 96.);
+        assert_eq!(stack_height(3, true), 3. * 88. - 8.);
+    }
+
+    #[test]
+    fn longer_toasts_stay_longer_up_to_a_limit() {
+        assert_eq!(toast_duration("Alice", "hi"), TOAST_DURATION);
+        let (title, body) = diddy_room_joined("Friends");
+        let long = toast_duration(&title, &body);
+        assert!(
+            long > TOAST_DURATION && long < TOAST_MAX_DURATION,
+            "{long:?}"
+        );
+        assert_eq!(toast_duration("", &"x".repeat(1_000)), TOAST_MAX_DURATION);
+        // Characters, not bytes.
+        assert_eq!(
+            toast_duration("", &"ä".repeat(60)),
+            toast_duration("", &"a".repeat(60))
+        );
     }
 }

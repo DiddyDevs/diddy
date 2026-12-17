@@ -18,7 +18,8 @@ use gpui::{
 
 use super::user_menu::user_menu;
 use crate::components::{
-    Avatar, ContextMenu, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, icon_20, v_flex,
+    Avatar, Button, ContextMenu, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, icon_20,
+    v_flex,
 };
 use crate::icons::Icon;
 use crate::membership_model::{
@@ -182,6 +183,13 @@ impl MemberPanel {
         if self.selected.as_deref() == Some(user_id) {
             self.set_open_profile(None, cx);
         }
+    }
+
+    /// Asks for the member list again after it failed to load.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.core.open_members(self.room_id.clone());
+        cx.notify();
     }
 
     fn apply(&mut self, result: &Result<RoomMembers, String>, cx: &mut Context<Self>) {
@@ -726,12 +734,17 @@ impl Render for MemberPanel {
             )
             .children(search)
             .children(self.error.clone().map(|error| {
-                div()
+                v_flex()
                     .px_3()
                     .py_2()
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .child(error)
+                    .gap_2()
+                    .items_start()
+                    .child(div().text_sm().text_color(theme.danger).child(error))
+                    .child(
+                        Button::new("member-retry", "Retry")
+                            .secondary()
+                            .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                    )
             }))
             .children(incomplete.then(|| {
                 note("The server could not be reached; this list may be incomplete.".into())

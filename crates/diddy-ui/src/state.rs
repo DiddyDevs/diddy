@@ -21,7 +21,7 @@ use crate::desktop;
 use crate::idle;
 use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::search_model::SearchScope;
-use crate::toast_model::{self, TOAST_DURATION, Toast};
+use crate::toast_model::{self, Toast};
 use crate::views::update_banner::Updates;
 use crate::withdraw_model::{self, About, Notified};
 
@@ -1251,13 +1251,15 @@ impl AppState {
     }
 
     /// Shows `toast` in front of the others and closes it after
-    /// [`TOAST_DURATION`], unless the pointer is on the stack by then.
+    /// [`toast_model::toast_duration`], unless the pointer is on the stack
+    /// by then.
     fn push_toast(&mut self, mut toast: Toast, cx: &mut Context<Self>) {
         self.next_toast_stamp += 1;
         toast.stamp = self.next_toast_stamp;
         let (key, stamp) = (toast.key.clone(), toast.stamp);
+        let duration = toast_model::toast_duration(&toast.title, &toast.body);
         self.toasts = toast_model::upsert(&self.toasts, toast);
-        self.expire_toast_later(key, stamp, TOAST_DURATION, cx);
+        self.expire_toast_later(key, stamp, duration, cx);
         cx.notify();
     }
 
@@ -1657,7 +1659,8 @@ impl AppState {
                 asset,
             } => {
                 let skipped = crate::settings::current(cx).skipped_update_version;
-                self.updates.announce(version, notes_url, asset, &skipped);
+                self.updates
+                    .announce(version, notes_url, asset, &skipped, false);
             }
             CoreEvent::OwnPresence(settings) => {
                 if member_group_changed(Some(self.own_presence.presence), settings.presence) {

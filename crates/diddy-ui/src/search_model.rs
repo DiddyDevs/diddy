@@ -10,6 +10,12 @@ use diddy_core::{
 
 use crate::rail::{self, ListEntry, RailSelection, Unread};
 
+/// Whether Escape in a search page's field clears the search instead of
+/// leaving the page: while something is typed or a search is shown.
+pub fn escape_clears(typed: &str, searched: &str) -> bool {
+    !typed.is_empty() || !searched.is_empty()
+}
+
 /// The key that opens the quick switcher, as the header field shows it.
 pub fn shortcut_label(mac: bool) -> &'static str {
     if mac { "⌘K" } else { "Ctrl K" }
@@ -689,6 +695,14 @@ mod tests {
     use diddy_core::NotificationLevel;
 
     use super::*;
+
+    #[test]
+    fn escape_clears_a_search_before_it_leaves_the_page() {
+        assert!(escape_clears("cats", ""));
+        assert!(escape_clears("", "cats"));
+        assert!(escape_clears(" ", ""));
+        assert!(!escape_clears("", ""));
+    }
 
     fn room(id: &str, name: &str) -> RoomSummary {
         RoomSummary {

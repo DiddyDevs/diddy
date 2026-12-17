@@ -227,7 +227,7 @@ impl QuickSearch {
             }))
             .children((item.unread.notifications > 0).then(|| {
                 unread_badge(
-                    Some(item.unread.notifications.to_string().into()),
+                    Some(crate::rail::badge_label(item.unread.notifications).into()),
                     item.unread.highlights > 0,
                     theme,
                 )

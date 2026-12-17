@@ -271,7 +271,7 @@ impl Render for ThreadList {
                             .child(format!("Could not load the threads: {error}")),
                     )
                     .child(
-                        Button::new("threads-retry", "Try again")
+                        Button::new("threads-retry", "Retry")
                             .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                     )
                     .into_any_element(),

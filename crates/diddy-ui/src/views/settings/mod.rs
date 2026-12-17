@@ -1,6 +1,6 @@
 //! Settings, shown as a modal over the main window (see `DiddyRoot`), laid
 //! out like the previous client's settings window: a navigation column with
-//! a search field, grouped page links and "Logout", and the page on the right
+//! a search field, grouped page links and "Log Out", and the page on the right
 //! under a breadcrumb header. An overlay instead of a second window keeps one
 //! window to theme and to close.
 
@@ -338,10 +338,14 @@ impl SettingsView {
         match key {
             // The dialogs close before the settings do.
             "escape" if self.about.report.is_some() => self.close_report(cx),
+            "escape" if self.about.confirm_clear_cache => self.close_clear_cache(cx),
             "escape"
                 if self
                     .security
                     .update(cx, |security, cx| security.cancel_logout(cx)) => {}
+            // Another dialog of the security centre has the key itself; one
+            // that reaches the sheet must not close it under the dialog.
+            "escape" if self.security.read(cx).has_dialog() => {}
             "escape" if self.page == Page::Calls && self.soundboard.cancel_edit() => cx.notify(),
             "escape" => self.close(cx),
             // "/" jumps to the search field, unless something else is being typed in.
@@ -487,7 +491,7 @@ impl SettingsView {
                             .text_color(theme.danger)
                             .hover(|el| el.bg(theme.list_hover))
                             .child(icon(Icon::Power, px(16.)))
-                            .child(div().text_size(fs(13.)).child("Logout"))
+                            .child(div().text_size(fs(13.)).child("Log Out"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.security
                                     .update(cx, |security, cx| security.request_logout(cx));
@@ -659,5 +663,6 @@ impl Render for SettingsView {
             // Dialogs of the security centre (verification, recovery) opened from the pages.
             .when(!self.appearance_only, |el| el.child(self.security.clone()))
             .children(self.report_dialog(cx))
+            .children(self.clear_cache_dialog(cx))
     }
 }

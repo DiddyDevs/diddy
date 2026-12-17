@@ -12,7 +12,7 @@ use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
-use crate::toast_model::{self, TOAST_HEIGHT, TOAST_WIDTH};
+use crate::toast_model::{self, TOAST_BODY_LINES, TOAST_HEIGHT, TOAST_WIDTH};
 
 pub struct ToastHost {
     state: Entity<AppState>,
@@ -112,8 +112,9 @@ impl Render for ToastHost {
                             )
                             .child(
                                 div()
-                                    .truncate()
+                                    .line_clamp(TOAST_BODY_LINES)
                                     .text_size(px(13.))
+                                    .line_height(px(17.))
                                     .text_color(theme.muted_foreground)
                                     .child(toast.body.clone()),
                             ),

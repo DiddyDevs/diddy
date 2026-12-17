@@ -1,14 +1,14 @@
 //! Replies, edits, deletions and the thread panel as seen from the
 //! workspace, which owns the room composer and the dialogs.
 
-use diddy_core::{EventItem, Outgoing, RoomPermissions};
+use diddy_core::{EventItem, RoomPermissions};
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, FontWeight, Window, div};
 
 use super::Workspace;
 use crate::components::{Alert, Button, InputEvent, TextInput, v_flex};
 use crate::emoji;
-use crate::message_model::{ComposerMode, outgoing_text};
+use crate::message_model::{ComposerMode, edit_failed_text, edit_outgoing, outgoing_text};
 use crate::theme::ActiveTheme as _;
 use crate::views::media_message::OpenViewer;
 use crate::views::message_actions::{self as bars, MessageIntent};
@@ -247,20 +247,32 @@ impl Workspace {
                 "sending the reply",
             ),
             // No slash commands: an edit does not change what kind of message it is.
-            ComposerMode::Edit { event_id, .. } => (
-                core.edit_message(
-                    room_id,
+            ComposerMode::Edit { event_id, original } => {
+                let request = core.edit_message(
+                    room_id.clone(),
                     None,
-                    event_id,
-                    Outgoing {
-                        body,
-                        mentions,
-                        plain: !markdown,
-                        ..Outgoing::default()
-                    },
-                ),
-                "editing the message",
-            ),
+                    event_id.clone(),
+                    edit_outgoing(body, mentions.clone(), markdown),
+                );
+                let mode = ComposerMode::Edit { event_id, original };
+                cx.spawn_in(window, async move |this, cx| {
+                    let Err(err) = request.await else {
+                        return;
+                    };
+                    tracing::warn!("editing the message failed: {err:#}");
+                    this.update_in(cx, |this, window, cx| {
+                        this.edit_failed(&room_id, mode, value, mentions, &err, window, cx)
+                    })
+                    .ok();
+                })
+                .detach();
+                self.message_ui.mode = ComposerMode::Send;
+                self.composer
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.stop_typing(cx);
+                cx.notify();
+                return true;
+            }
             ComposerMode::Send => return false,
         };
         self.message_ui.mode = ComposerMode::Send;
@@ -277,6 +289,33 @@ impl Workspace {
         .detach();
         cx.notify();
         true
+    }
+
+    /// A failed edit comes back into the composer with its error, unless the
+    /// composer is busy with something else (or another room) by now: then
+    /// only the error shows.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_failed(
+        &mut self,
+        room_id: &str,
+        mode: ComposerMode,
+        text: String,
+        mentions: Vec<diddy_core::Mention>,
+        err: &anyhow::Error,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let idle = self.message_ui.mode.is_send()
+            && self.message_ui.room.as_deref() == Some(room_id)
+            && self.composer.read(cx).value().is_empty();
+        if idle {
+            self.message_ui.mode = mode;
+            self.composer
+                .update(cx, |input, cx| input.set_value(&text, window, cx));
+            self.mentions = mentions;
+        }
+        self.notice = Some(edit_failed_text(&format!("{err:#}")).into());
+        cx.notify();
     }
 
     fn ask_delete(

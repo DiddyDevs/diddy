@@ -8,7 +8,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Entity, FontWeight, SharedString, Window, div, px, rgb};
 
 use super::call::join_call;
-use crate::call_state::{CallPrefs, incoming_text};
+use crate::call_state::{ANSWER_ENDS_CALL, CallPrefs, answer_joins, incoming_text};
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
@@ -43,6 +43,12 @@ fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement
     // Buttons need an id of their own per row.
     let id = |action: &str| SharedString::from(format!("{action}-call-{}", call.room_id));
     let (title, subtitle) = incoming_text(call);
+    let joins = answer_joins(state.read(cx).calls.active_room(), &call.room_id);
+    let subtitle = if joins {
+        subtitle
+    } else {
+        ANSWER_ENDS_CALL.to_owned()
+    };
     let ring = call.kind == IncomingCallKind::Ring;
 
     let circle = |id: SharedString, color: u32, tip: &'static str| {
@@ -61,16 +67,23 @@ fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement
             .active(|el| el.opacity(0.8))
             .tooltip(move |_: &mut Window, cx| Tooltip::text(tip, cx))
     };
-    let answer = circle(id("join"), GREEN, "Answer")
-        .child(icon(Icon::Phone, px(22.)).filled(true))
-        .on_click({
-            let state = state.clone();
-            let room_id = call.room_id.clone();
-            move |_, _, cx| {
-                state.update(cx, |state, cx| state.reveal_room(room_id.clone(), cx));
+    // In another call, the room's prescreen asks before that call ends.
+    let answer = circle(
+        id("join"),
+        GREEN,
+        if joins { "Answer" } else { "Open the call" },
+    )
+    .child(icon(Icon::Phone, px(22.)).filled(true))
+    .on_click({
+        let state = state.clone();
+        let room_id = call.room_id.clone();
+        move |_, _, cx| {
+            state.update(cx, |state, cx| state.reveal_room(room_id.clone(), cx));
+            if joins {
                 join_call(&state, room_id.clone(), CallPrefs::ANSWER, cx);
             }
-        });
+        }
+    });
     let reject = if ring {
         circle(id("decline"), RED, "Reject")
             .child(icon(Icon::PhoneDown, px(22.)).filled(true))

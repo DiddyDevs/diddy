@@ -8,8 +8,8 @@ use std::rc::Rc;
 use diddy_core::LeftRoomSummary;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, ClipboardItem, ElementId, Entity, MouseButton, Pixels, Point, canvas, div,
-    point, px,
+    AnyElement, Bounds, ClipboardItem, ElementId, Entity, FontWeight, MouseButton, Pixels, Point,
+    canvas, div, point, px,
 };
 
 use super::Sidebar;
@@ -21,7 +21,7 @@ use crate::rail_tiles;
 use crate::settings as prefs;
 use crate::space_auto_join::SpaceAutoJoin;
 use crate::space_order;
-use crate::theme::{ActiveTheme as _, radius};
+use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu::{self, RoomMenu};
 
@@ -466,7 +466,7 @@ impl Sidebar {
             .flex_none()
             .child(self.category_header(
                 "left-rooms".into(),
-                format!("Left rooms ({})", left.len()).into(),
+                format!("Left Rooms ({})", left.len()).into(),
                 folded,
                 0.,
                 &theme,
@@ -480,18 +480,25 @@ impl Sidebar {
         rows
     }
 
+    /// A left room, in the shape of a room row: Rejoin on the row, Forget
+    /// in its menu (right-click), as it cannot be undone.
     fn render_left_room(&self, room: &LeftRoomSummary, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let for_menu = room.clone();
         let room_id = room.room_id.clone();
-        let name = room.name.clone();
+        let hover = theme.list_hover;
         h_flex()
             .id(ElementId::Name(format!("left-{}", room.room_id).into()))
-            .px_2()
-            .py_1()
-            .gap_2()
-            .rounded_md()
-            .hover(|el| el.bg(theme.list_hover))
+            .h(px(36.))
+            .flex_none()
+            .pl(px(8.))
+            .pr(px(4.))
+            .gap(px(8.))
+            .rounded(radius::ROW)
+            .text_size(px(font_size::BODY))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.foreground.opacity(0.65))
+            .hover(move |el| el.bg(hover))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -503,27 +510,18 @@ impl Sidebar {
                     .image(room.avatar_url.clone())
                     .size(px(24.)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(room.name.clone()),
-            )
-            .child(
-                Button::new(
-                    ElementId::Name(format!("forget-{}", room.room_id).into()),
-                    "Forget",
+            .child(div().flex_1().min_w_0().truncate().child(room.name.clone()))
+            // A banned user cannot come back; Forget stays in the menu.
+            .when(!room.banned, |el| {
+                el.child(
+                    Button::new(
+                        ElementId::Name(format!("rejoin-{}", room.room_id).into()),
+                        "Rejoin",
+                    )
+                    .soft()
+                    .on_click(cx.listener(move |this, _, _, cx| this.rejoin(room_id.clone(), cx))),
                 )
-                .ghost()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.membership.dialogs.update(cx, |dialogs, cx| {
-                        dialogs.open_forget(room_id.clone(), name.clone(), cx)
-                    });
-                })),
-            )
+            })
             .into_any_element()
     }
 

@@ -1,7 +1,8 @@
 //! The "Welcome to Diddy" guide a new account sees over Home, like the
 //! previous client's `DiddyOnboarding`: four steps with Skip, Back,
-//! Next/Finish and step dots. Finishing, skipping or Escape remember it per
-//! account in `onboarding.json`, so it shows once.
+//! Next/Finish and step dots. Finishing or skipping remember it per
+//! account in `onboarding.json`, so it shows once; Escape only closes it
+//! until the next start.
 //!
 //! The second step lists the Diddy rooms of the joined spaces. It only shows
 //! their state: Diddy joins them by itself in the background (see
@@ -149,6 +150,12 @@ pub(crate) fn shows_guide(state: Option<&Onboarding>) -> bool {
     state.is_some_and(|state| !state.done)
 }
 
+/// Whether the guide is on screen: not done, and not closed with Escape in
+/// this session (only Skip and Finish keep it away for good).
+pub(crate) fn guide_visible(state: Option<&Onboarding>, closed_for_session: bool) -> bool {
+    shows_guide(state) && !closed_for_session
+}
+
 /// The title of the room list on the guide's second step.
 pub(crate) const JOIN_TITLE: &str = "Join a Diddy server";
 
@@ -201,6 +208,8 @@ pub struct OnboardingGuide {
     saving: bool,
     /// "Saved." or why saving failed, under the editor.
     saved: Option<String>,
+    /// Escape closed the guide until the next start or account switch.
+    closed_for_session: bool,
 }
 
 impl OnboardingGuide {
@@ -249,6 +258,7 @@ impl OnboardingGuide {
             loading_mine: false,
             saving: false,
             saved: None,
+            closed_for_session: false,
         };
         guide.sync_account(window, cx);
         guide
@@ -338,6 +348,7 @@ impl OnboardingGuide {
         self.space_ids = space_ids;
         self.mine = None;
         self.saved = None;
+        self.closed_for_session = false;
         cx.notify();
         if user_id.is_none() {
             return;
@@ -368,7 +379,7 @@ impl OnboardingGuide {
         .detach();
     }
 
-    /// Skip, Finish and Escape: the guide does not come back by itself.
+    /// Skip and Finish: the guide does not come back by itself.
     fn finish(&mut self, cx: &mut Context<Self>) {
         let Some(onboarding) = self.onboarding.as_mut() else {
             return;
@@ -680,7 +691,7 @@ impl OnboardingGuide {
     /// Whether the guide is read, not done and has the screen to itself: the
     /// Matrix introduction and verification come first.
     fn may_show(&self, cx: &Context<Self>) -> bool {
-        if !shows_guide(self.onboarding.as_ref()) {
+        if !guide_visible(self.onboarding.as_ref(), self.closed_for_session) {
             return false;
         }
         let blockers = GuideBlockers {
@@ -691,10 +702,12 @@ impl OnboardingGuide {
         blockers.allows_guide(self.ready_at.map(|at| at.elapsed()).unwrap_or_default())
     }
 
-    /// Escape: finishes the guide.
+    /// Escape: closes the guide for this session; it comes back at the next
+    /// start until Skip or Finish.
     fn escape(&mut self, cx: &mut Context<Self>) {
         if shows_guide(self.onboarding.as_ref()) {
-            self.finish(cx);
+            self.closed_for_session = true;
+            cx.notify();
         }
     }
 
@@ -951,6 +964,9 @@ mod tests {
         assert!(shows_guide(Some(&Onboarding::default())));
         let done = Onboarding { done: true };
         assert!(!shows_guide(Some(&done)));
+        assert!(guide_visible(Some(&Onboarding::default()), false));
+        assert!(!guide_visible(Some(&Onboarding::default()), true));
+        assert!(!guide_visible(Some(&done), false));
     }
 
     fn diddy_room(room_id: &str, space_id: &str, joined: bool) -> DiddyRoom {

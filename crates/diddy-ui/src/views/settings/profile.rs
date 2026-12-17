@@ -2391,7 +2391,7 @@ impl SettingsView {
                 let retry = button(
                     cx,
                     "profile-retry",
-                    "Try again",
+                    "Retry",
                     Tone::Secondary,
                     cx.listener(|this, _, window, cx| {
                         this.profile.stored = None;

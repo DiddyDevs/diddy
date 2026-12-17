@@ -4,6 +4,7 @@ use gpui::prelude::*;
 use gpui::{Anchor, Context, Entity, FontWeight, MouseButton, Pixels, Point, Window, div, px};
 
 use super::widgets::popover;
+use crate::call_state;
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
@@ -32,6 +33,11 @@ impl CallHeaderButton {
 
     fn start_menu(&self, position: Point<Pixels>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
+        let elsewhere = {
+            let state = self.state.read(cx);
+            let room_id = state.selected_room.as_deref().unwrap_or_default();
+            !call_state::answer_joins(state.calls.active_room(), room_id)
+        };
         let button = |id: &'static str, glyph: Icon, label: &'static str, solid: bool| {
             let (bg, fg) = if solid {
                 (theme.success, theme.primary_foreground)
@@ -88,6 +94,14 @@ impl CallHeaderButton {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Start Call"),
                 )
+                .when(elsewhere, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(font_size::CAPTION))
+                            .text_color(theme.warning)
+                            .child(call_state::START_ENDS_CALL),
+                    )
+                })
                 .child(
                     button("start-voice", Icon::Phone, "Voice", false)
                         .on_click(cx.listener(|this, _, _, cx| this.start(false, cx))),
@@ -142,9 +156,17 @@ impl Render for CallHeaderButton {
                         this.menu = Some(position);
                         cx.notify();
                     }))
+                    // A right-click opens the same menu: ringing everybody
+                    // takes a deliberate choice.
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, _, _, cx| this.start(true, cx)),
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            let mut position = event.position;
+                            position.x += px(75.);
+                            position.y += px(16.);
+                            this.menu = Some(position);
+                            cx.notify();
+                        }),
                     )
             })
             .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))

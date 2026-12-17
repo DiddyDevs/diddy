@@ -328,11 +328,7 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<
         return;
     }
     let mut client: Option<Client> = None;
-    let strategy = InstallStrategy::detect(
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        std::env::var_os("APPIMAGE").map(PathBuf::from),
-    );
+    let strategy = this_install();
     let mut checks = time::interval_at(Instant::now() + FIRST_CHECK_DELAY, CHECK_INTERVAL);
     checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -378,6 +374,28 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<
             }
         }
     }
+}
+
+/// How this copy of Diddy installs an update.
+fn this_install() -> InstallStrategy {
+    InstallStrategy::detect(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::var_os("APPIMAGE").map(PathBuf::from),
+    )
+}
+
+/// Looks for a newer release once, right away, whether or not the hourly
+/// checks are on: "Check now" in the settings. The update, if there is one.
+pub(crate) async fn check_now(config: &Config) -> Result<Option<CoreEvent>> {
+    let client = http_client()?;
+    let repository = config.repository();
+    let channel = config.channel();
+    let releases = releases(&client, &repository)
+        .await
+        .map_err(|error| anyhow::anyhow!("Could not reach GitHub: {}", error.without_url()))?;
+    Ok(highest_release(&releases, channel)
+        .and_then(|release| release.update_for(VERSION, &this_install(), &repository, channel)))
 }
 
 async fn releases(client: &Client, repository: &str) -> reqwest::Result<Vec<Release>> {
