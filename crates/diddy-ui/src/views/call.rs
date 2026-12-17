@@ -32,6 +32,8 @@ mod prescreen;
 mod soundboard;
 mod stage;
 mod stream_view;
+mod watch;
+mod watch_dialog;
 mod widgets;
 
 pub use header::CallHeaderButton;
@@ -195,6 +197,8 @@ pub(super) enum BarMenu {
     Share,
     Reactions,
     More,
+    /// The list of qualities of the player's quality button.
+    WatchQuality,
 }
 
 /// The view of a room's call, in the place of its timeline.
@@ -216,6 +220,8 @@ pub struct CallView {
     pub(super) all_members: bool,
     /// The last message of a planned feature, above the bar.
     pub(super) notice: Option<SharedString>,
+    /// "Paste a YouTube link", while open (#89).
+    pub(super) watch_dialog: Option<Entity<watch_dialog::WatchLinkDialog>>,
     /// The microphone problem the user has said "OK" to.
     pub(super) dismissed_mic_problem: Option<MicProblem>,
     /// The right-click menu of a person on the stage: where it was opened,
@@ -282,6 +288,7 @@ impl CallView {
             stream: stream_view::StreamView::new(cx.focus_handle()),
             all_members: false,
             notice: None,
+            watch_dialog: None,
             dismissed_mic_problem: None,
             preview_hidden: false,
             user_menu: None,
@@ -479,6 +486,9 @@ impl Render for CallView {
             self.close_menu(cx);
         }
         if !on_stage {
+            // The player is part of the stage.
+            crate::watch_together::hide_player(cx);
+            self.watch_dialog = None;
             self.leave_stream_full_screen(window);
             self.stream.show(None);
         }
@@ -496,6 +506,7 @@ impl Render for CallView {
             .text_color(theme.foreground)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.open_menu(cx))
+            .children(self.watch_dialog.clone())
             .children(self.participant_menu(cx))
     }
 }

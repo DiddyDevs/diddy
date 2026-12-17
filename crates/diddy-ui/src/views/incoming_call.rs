@@ -25,6 +25,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     if calls.is_empty() {
         return None;
     }
+    crate::watch_together::cover();
     Some(
         v_flex()
             .absolute()
