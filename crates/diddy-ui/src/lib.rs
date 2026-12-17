@@ -49,6 +49,7 @@ pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
 mod pdf_model;
 mod pdf_render;
+mod planned_ui;
 mod preview_shrink;
 pub mod profile_card_model;
 pub mod profile_editor_model;

@@ -778,6 +778,20 @@ pub fn incoming_text(call: &IncomingCall) -> (String, String) {
     }
 }
 
+/// Whether "Answer" on the incoming call banner of `room_id` joins right
+/// away. While we are in another call it only opens the room, whose prescreen
+/// warns that joining ends that call: one click must not drop the call we
+/// are in.
+pub fn answer_joins(active_room: Option<&str>, room_id: &str) -> bool {
+    active_room.is_none_or(|active| active == room_id)
+}
+
+/// The banner's subtitle while answering would end the call we are in.
+pub const ANSWER_ENDS_CALL: &str = "Answering ends your current call";
+
+/// The line of the header's Start Call menu while we are in another call.
+pub const START_ENDS_CALL: &str = "Starting a call here ends your current one.";
+
 /// Title and body of the system notification, worded like message ones.
 pub fn incoming_notification(call: &IncomingCall) -> (String, String) {
     let title = match &call.room_name {
@@ -1070,6 +1084,13 @@ mod tests {
             incoming_text(&group),
             ("Design".into(), "Alice is calling".into())
         );
+    }
+
+    #[test]
+    fn answering_never_drops_another_call_on_one_click() {
+        assert!(answer_joins(None, "!b:x"));
+        assert!(answer_joins(Some("!b:x"), "!b:x"));
+        assert!(!answer_joins(Some("!a:x"), "!b:x"));
     }
 
     #[test]

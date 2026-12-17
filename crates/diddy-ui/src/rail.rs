@@ -610,6 +610,16 @@ pub fn unread_for(
     unread
 }
 
+/// The number on an unread badge: capped at "99+", so a busy room's pill
+/// keeps its size in the room list and does not cover a rail tile.
+pub fn badge_label(count: u64) -> String {
+    if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    }
+}
+
 /// Every invite counts like a mention, on the Inbox's "Invites" row only. As
 /// in Cinny, invites are not part of the unread total in the title and tray.
 pub fn invite_badge(invites: usize) -> Unread {
@@ -826,6 +836,16 @@ pub fn highlighted_room<'a>(selected: Option<&'a str>, page: Option<&Page>) -> O
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn badges_stop_counting_at_99() {
+        assert_eq!(badge_label(0), "0");
+        assert_eq!(badge_label(7), "7");
+        assert_eq!(badge_label(99), "99");
+        assert_eq!(badge_label(100), "99+");
+        assert_eq!(badge_label(1500), "99+");
+    }
+
     use diddy_core::EncryptionStatus;
 
     #[test]

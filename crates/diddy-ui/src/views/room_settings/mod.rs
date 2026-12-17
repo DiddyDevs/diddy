@@ -13,6 +13,8 @@ mod pages;
 mod permissions;
 mod upgrade;
 
+use std::collections::VecDeque;
+
 use diddy_core::{CoreEvent, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch};
 use gpui::prelude::*;
 use gpui::{
@@ -22,9 +24,12 @@ use gpui::{
 
 use self::pages::{Page, RoomKind, partner_name, sheet_label, shown_page, visible_pages};
 use super::settings::kit::{self, fs};
-use crate::components::{Avatar, Spinner, h_flex, icon, v_flex};
+use crate::components::{Alert, Avatar, Button, Spinner, h_flex, icon, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
+
+/// What to do once the server took a change.
+type ChangeDone = Box<dyn FnOnce(&mut RoomSettingsDialog) + 'static>;
 
 /// The other person of a direct chat, shown where a room has its profile.
 pub(super) struct Partner {
@@ -47,6 +52,12 @@ pub struct RoomSettingsDialog {
     focus: FocusHandle,
     /// The change being sent; one at a time.
     busy: Option<RoomSetting>,
+    /// Changes made while another was being sent, sent after it in order
+    /// (rather than dropped).
+    queued: VecDeque<(RoomChange, ChangeDone)>,
+    /// Closing waits for "Discard Changes?" while permission edits are not
+    /// applied.
+    confirm_discard: bool,
     /// Why the last change failed.
     error: Option<SharedString>,
     developer: developer::Developer,
@@ -104,6 +115,8 @@ impl RoomSettingsDialog {
             page: Page::General,
             focus,
             busy: None,
+            queued: VecDeque::new(),
+            confirm_discard: false,
             error: None,
             developer,
             packs,
@@ -149,11 +162,18 @@ impl RoomSettingsDialog {
         cx: &mut Context<Self>,
     ) {
         if self.busy.is_some() {
+            self.queued.push_back((change, Box::new(done)));
             return;
         }
+        self.error = None;
+        self.send_change(change, Box::new(done), cx);
+    }
+
+    /// Sends one change, then the next queued one. A failure stays shown
+    /// while the queued changes go on.
+    fn send_change(&mut self, change: RoomChange, done: ChangeDone, cx: &mut Context<Self>) {
         let setting = change.setting();
         self.busy = Some(setting);
-        self.error = None;
         let request = self
             .state
             .read(cx)
@@ -169,6 +189,9 @@ impl RoomSettingsDialog {
                         this.general.change_failed(setting);
                         this.error = Some(format!("{err:#}").into());
                     }
+                }
+                if let Some((change, done)) = this.queued.pop_front() {
+                    this.send_change(change, done, cx);
                 }
                 cx.notify();
             })
@@ -192,8 +215,48 @@ impl RoomSettingsDialog {
         }
     }
 
+    /// Closes the sheet, or asks first while permission edits are not
+    /// applied: a stray Escape or click beside the sheet must not lose them.
     fn close(&mut self, cx: &mut Context<Self>) {
+        if self.permissions.pending.is_empty() {
+            cx.emit(RoomSettingsEvent::Close);
+        } else {
+            self.confirm_discard = true;
+            cx.notify();
+        }
+    }
+
+    fn keep_editing(&mut self, cx: &mut Context<Self>) {
+        self.confirm_discard = false;
+        cx.notify();
+    }
+
+    fn discard_and_close(&mut self, cx: &mut Context<Self>) {
+        self.confirm_discard = false;
+        self.permissions.pending.clear();
         cx.emit(RoomSettingsEvent::Close);
+    }
+
+    /// "Discard Changes?" over the sheet.
+    fn discard_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.confirm_discard {
+            return None;
+        }
+        Some(
+            Alert::new("room-settings-discard", "Discard Changes?")
+                .text("Your permission changes are not applied yet.")
+                .button(
+                    Button::new("room-settings-discard-confirm", "Discard")
+                        .danger()
+                        .on_click(cx.listener(|this, _, _, cx| this.discard_and_close(cx))),
+                )
+                .button(
+                    Button::new("room-settings-keep", "Keep Editing")
+                        .secondary()
+                        .on_click(cx.listener(|this, _, _, cx| this.keep_editing(cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -211,7 +274,9 @@ impl RoomSettingsDialog {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let in_field = !self.focus.is_focused(window);
         if event.keystroke.key == "escape" {
-            if self.upgrade.is_open() {
+            if self.confirm_discard {
+                self.keep_editing(cx);
+            } else if self.upgrade.is_open() {
                 // The version picker closes before anything else.
                 self.upgrade.close_dialog();
                 cx.notify();
@@ -476,9 +541,8 @@ impl Render for RoomSettingsDialog {
                 .child(kit::error_line(cx, error))
         });
 
-        let apply_bar = (page_shown == Page::Permissions)
-            .then(|| self.apply_bar(cx))
-            .flatten();
+        // On every page, so edits that are not applied yet are not forgotten.
+        let apply_bar = self.apply_bar(cx);
 
         let panel = h_flex()
             .absolute()
@@ -534,6 +598,7 @@ impl Render for RoomSettingsDialog {
             .child(panel)
             .children(self.encryption_dialog(cx))
             .children(self.upgrade_dialog(cx))
+            .children(self.discard_dialog(cx))
             .children(viewer)
     }
 }

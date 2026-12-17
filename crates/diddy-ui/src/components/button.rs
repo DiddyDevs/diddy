@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -41,7 +42,7 @@ fn sheet_variant(variant: ButtonVariant) -> ButtonVariant {
     }
 }
 
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub(super) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct Button {
@@ -170,8 +171,20 @@ impl Button {
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Box::new(handler));
+        self.on_click = Some(Rc::new(handler));
         self
+    }
+
+    pub(super) fn variant(&self) -> ButtonVariant {
+        self.variant
+    }
+
+    /// What a press does, unless the button is disabled or busy: for a
+    /// dialog that presses it on Enter or Escape.
+    pub(super) fn press_handler(&self) -> Option<ClickHandler> {
+        self.on_click
+            .clone()
+            .filter(|_| !self.loading && !self.disabled)
     }
 }
 

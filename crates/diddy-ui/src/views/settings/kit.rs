@@ -9,11 +9,11 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, MouseButton, Rems, SharedString,
-    Window, deferred, div, px, rems, rgb,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Hsla, MouseButton, Rems,
+    SharedString, Window, deferred, div, px, rems, rgb,
 };
 
-use crate::components::{h_flex, icon, v_flex};
+use crate::components::{FieldFrame, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme};
 
@@ -325,7 +325,7 @@ pub fn button(
     button_sized(cx, id, label, tone, false, true, on_click)
 }
 
-/// A 24 px pill, as the "Edit" and "Logout" buttons of a device row.
+/// A 24 px pill, as the "Edit" and "Log Out" buttons of a device row.
 pub fn pill(
     cx: &App,
     id: impl Into<ElementId>,
@@ -594,9 +594,15 @@ pub fn select(
 }
 
 /// A text field in a settings row: a filled box with the input inside.
-pub fn field(cx: &App, input: impl IntoElement) -> AnyElement {
+pub fn field(cx: &App, input: Entity<TextInput>) -> AnyElement {
+    field_with(cx, input.clone(), input)
+}
+
+/// A field row around `content`, whose border follows the focus of `input`
+/// (which `content` holds, next to its buttons).
+pub fn field_with(cx: &App, input: Entity<TextInput>, content: impl IntoElement) -> AnyElement {
     let theme = cx.theme();
-    h_flex()
+    let row = h_flex()
         .w_full()
         .h(px(40.))
         .px(px(12.))
@@ -604,8 +610,8 @@ pub fn field(cx: &App, input: impl IntoElement) -> AnyElement {
         .overflow_hidden()
         .bg(theme.secondary)
         .text_size(fs(13.))
-        .child(input)
-        .into_any_element()
+        .child(content);
+    FieldFrame::new(input, row).into_any_element()
 }
 
 /// An outline icon button of 32 px with a tinted square, as the expand

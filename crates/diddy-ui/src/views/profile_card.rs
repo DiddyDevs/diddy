@@ -209,7 +209,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
         .when_some(parts.on_avatar, |el, on_avatar| {
             el.cursor_pointer()
                 .hover(|el| el.opacity(0.9))
-                .tooltip(|_, cx| Tooltip::text("View full profile", cx))
+                .tooltip(|_, cx| Tooltip::text("View Full Profile", cx))
                 .on_click(move |_, window, cx| on_avatar(window, cx))
         });
     let name_size = if parts.large {
@@ -367,7 +367,7 @@ fn accent_of(profile: Option<&UserProfile>) -> Option<(Hsla, Hsla)> {
 
 pub enum ProfileCardEvent {
     Close,
-    /// "Edit profile" on the own card.
+    /// "Edit Profile" on the own card.
     Edit,
     /// "Explore Community" of the server chip.
     ExploreServer(String),
@@ -807,7 +807,7 @@ impl ProfileCard {
                 .hover(move |el| el.opacity(0.9))
         };
         if own {
-            return solid("profile-edit", Icon::Pencil, "Edit profile", false)
+            return solid("profile-edit", Icon::Pencil, "Edit Profile", false)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileCardEvent::Edit)))
                 .into_any_element();
         }
@@ -815,7 +815,7 @@ impl ProfileCard {
         let call_tip = if in_call {
             "Leaves your current call"
         } else {
-            "Call privately"
+            "Call Privately"
         };
         h_flex()
             .gap_2()

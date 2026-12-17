@@ -3,7 +3,8 @@
 //! "Noise suppression"), as in the previous client.
 
 use super::Page;
-use super::search_index::INDEX;
+use super::search_index::{INDEX, page_shown, title_shown};
+use crate::planned_ui::SHOW_PLANNED_FEATURES;
 
 /// Lower-cases, strips accents and splits into words made of letters, digits,
 /// `@` and `#`.
@@ -60,6 +61,9 @@ pub fn text_matches(text: &str, query: &str) -> bool {
 /// Whether the page shows up for `query`: by its name, keywords or the title
 /// of any of its settings.
 pub fn page_matches(page: Page, query: &str) -> bool {
+    if !page_shown(page, SHOW_PLANNED_FEATURES) {
+        return false;
+    }
     if words(query).is_empty() {
         return true;
     }
@@ -67,7 +71,10 @@ pub fn page_matches(page: Page, query: &str) -> bool {
         return text_matches(page.name(), query);
     };
     text_matches(&format!("{} {}", page.name(), entry.keywords), query)
-        || entry.titles.iter().any(|title| text_matches(title, query))
+        || entry
+            .titles
+            .iter()
+            .any(|title| title_shown(title, SHOW_PLANNED_FEATURES) && text_matches(title, query))
 }
 
 /// The settings of the page that match, shown under its name (at most three).
@@ -83,7 +90,11 @@ pub fn matching_titles(page: Page, query: &str) -> Vec<&'static str> {
                 .titles
                 .iter()
                 .copied()
-                .filter(|title| *title != page.name() && text_matches(title, query))
+                .filter(|title| {
+                    *title != page.name()
+                        && title_shown(title, SHOW_PLANNED_FEATURES)
+                        && text_matches(title, query)
+                })
                 .take(3)
                 .collect()
         })

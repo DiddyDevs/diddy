@@ -372,6 +372,14 @@ impl Core {
         }
     }
 
+    /// Looks for a newer release right away, also while the hourly checks
+    /// are off. The [`CoreEvent::UpdateAvailable`] of the update, if any; it
+    /// is not sent as an event.
+    pub fn check_for_update_now(&self) -> CoreFuture<Option<CoreEvent>> {
+        let config = self.inner.update_checks.clone();
+        self.run(async move { update::check_now(&config).await })
+    }
+
     pub fn set_update_channel(&self, channel: crate::UpdateChannel) {
         self.inner.update_checks.set_channel(channel);
     }

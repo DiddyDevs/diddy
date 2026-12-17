@@ -200,7 +200,7 @@ impl Sidebar {
                     .text_color(gpui::black())
                     .text_size(px(font_size::CAPTION2))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(count.to_string())
+                    .child(rail::badge_label(count as u64))
             }));
         self.rail_tile(
             Tile {

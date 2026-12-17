@@ -29,6 +29,7 @@ use crate::explore_model::{
     results_title, room_type_label,
 };
 use crate::icons::Icon;
+use crate::search_model::escape_clears;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
@@ -126,11 +127,22 @@ impl ExploreView {
         })
         .detach();
         let term = cx.new(|cx| TextInput::new(window, cx).placeholder("Search for keyword"));
-        cx.subscribe(&term, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter { .. } => this.search(cx),
-            InputEvent::PressEscape => this.state.update(cx, |state, cx| state.close_page(cx)),
-            _ => {}
-        })
+        cx.subscribe_in(
+            &term,
+            window,
+            |this, term, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.search(cx),
+                InputEvent::PressEscape => {
+                    let typed = term.read(cx).value();
+                    if escape_clears(typed, &this.page.query().term) {
+                        this.clear_search(window, cx);
+                    } else {
+                        this.state.update(cx, |state, cx| state.close_page(cx));
+                    }
+                }
+                _ => {}
+            },
+        )
         .detach();
         let mut view = Self {
             state,

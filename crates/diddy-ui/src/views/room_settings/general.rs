@@ -643,6 +643,10 @@ impl RoomSettingsDialog {
         Some(
             Modal::new("room-encrypt-dialog", "Enable Encryption")
                 .width(px(400.))
+                .on_escape(cx.listener(|this, _, _, cx| {
+                    this.general.confirm_encryption = false;
+                    cx.notify();
+                }))
                 .child(
                     v_flex()
                         .gap(px(8.))

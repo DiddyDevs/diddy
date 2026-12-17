@@ -215,6 +215,10 @@ impl Workspace {
                 InputEvent::PressUp if this.autocomplete.is_some() => {
                     this.move_autocomplete(-1, cx)
                 }
+                // Escape discards a voice message being recorded.
+                InputEvent::PressEscape if this.voice.read(cx).is_recording() => {
+                    this.voice.update(cx, |voice, cx| voice.cancel(cx))
+                }
                 InputEvent::PressEscape if this.autocomplete.is_some() => {
                     this.close_autocomplete(cx)
                 }

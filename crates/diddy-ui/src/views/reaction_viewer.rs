@@ -12,7 +12,7 @@ use gpui::{
 
 use super::message_actions::reaction_key_element;
 use crate::avatar_motion_model::AvatarPlace;
-use crate::components::{Avatar, h_flex, icon, v_flex};
+use crate::components::{Avatar, close_on_escape, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::message_model::{reaction_viewer_title, viewer_people, viewer_selection};
 use crate::theme::{ActiveTheme as _, radius};
@@ -57,7 +57,7 @@ pub struct ViewerHandlers {
 pub fn render(
     viewer: &ReactionViewer,
     handlers: &ViewerHandlers,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -204,10 +204,17 @@ pub fn render(
                 ),
         );
 
+    let escape = handlers.close.clone();
+    let backdrop = close_on_escape(
+        div().id("reaction-viewer-backdrop"),
+        &ElementId::Name("reaction-viewer-backdrop".into()),
+        move |window, cx| escape(window, cx),
+        window,
+        cx,
+    );
     deferred(
         anchored().position(point(px(0.), px(0.))).child(
-            div()
-                .id("reaction-viewer-backdrop")
+            backdrop
                 .w(viewport.width)
                 .h(viewport.height)
                 .flex()

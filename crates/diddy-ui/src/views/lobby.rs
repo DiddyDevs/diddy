@@ -21,7 +21,8 @@ use gpui::{
 };
 
 use super::sidebar::Sidebar;
-use crate::components::{h_flex, v_flex};
+use crate::components::{Tooltip, h_flex, icon, v_flex};
+use crate::icons::Icon;
 use crate::lobby_model::{changed_spaces, joined_children};
 use crate::rail::RailSelection;
 use crate::space_model::{
@@ -287,13 +288,29 @@ impl Render for LobbyView {
             .h_full()
             .child(self.render_header(cx))
             .children(self.error.clone().map(|error| {
-                div()
+                h_flex()
                     .flex_none()
                     .px_4()
                     .py_2()
+                    .gap_2()
+                    .items_start()
                     .text_size(px(font_size::BODY))
                     .text_color(theme.danger)
-                    .child(error)
+                    .child(div().flex_1().min_w_0().child(error))
+                    .child(
+                        div()
+                            .id("lobby-error-dismiss")
+                            .flex_none()
+                            .cursor_pointer()
+                            .text_color(theme.muted_foreground)
+                            .hover(|el| el.text_color(theme.foreground))
+                            .tooltip(|_, cx| Tooltip::text("Dismiss", cx))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            }))
+                            .child(icon(Icon::Cross, px(14.))),
+                    )
             }))
             .child(
                 v_flex()

@@ -2,10 +2,12 @@
 //! from GPUI so it can be unit-tested.
 
 use diddy_core::{
-    EventContent, EventItem, ItemKind, MessageStyle, ReactionGroup, ReplyPreview, ReplyState,
-    RoomPermissions, SendState, TimelineItem, UserRef, can_delete_message, media_summary,
-    strip_reply_fallback,
+    EventContent, EventItem, ItemKind, Mention, MessageStyle, Outgoing, ReactionGroup,
+    ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem, UserRef,
+    can_delete_message, media_summary, strip_reply_fallback,
 };
+
+use crate::rich_text::{self, Block, InlineRun, LinkTarget};
 
 /// Offered in the hover bar of every message.
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -155,6 +157,82 @@ pub fn message_text(event: &EventItem) -> Option<String> {
         EventContent::State(content) => Some(content.to_plain()),
         _ => None,
     }
+}
+
+/// The mentions of a message about to be edited, each with the text it
+/// stands on ("Alice" of a pill), so the edit keeps them as links and pings
+/// whoever it still names. Only a formatted message has them.
+pub fn edit_mentions(event: &EventItem) -> Vec<Mention> {
+    match &event.content {
+        EventContent::Message {
+            formatted_html: Some(html),
+            ..
+        } => mentions_in_html(html),
+        _ => Vec::new(),
+    }
+}
+
+fn mentions_in_html(html: &str) -> Vec<Mention> {
+    fn runs_of(runs: &[InlineRun], out: &mut Vec<Mention>) {
+        let mut current: Option<Mention> = None;
+        for run in runs {
+            let target = match &run.link {
+                Some(LinkTarget::Mention(rich_text::Mention::User(id)))
+                | Some(LinkTarget::Mention(rich_text::Mention::Room(id))) => Some(id),
+                _ => None,
+            };
+            match (target, current.as_mut()) {
+                // A pill styled in parts is one mention.
+                (Some(id), Some(mention)) if mention.target == *id => {
+                    mention.label.push_str(&run.text)
+                }
+                (Some(id), _) => {
+                    out.extend(current.take());
+                    current = Some(Mention {
+                        label: run.text.clone(),
+                        target: id.clone(),
+                    });
+                }
+                (None, _) => out.extend(current.take()),
+            }
+        }
+        out.extend(current);
+    }
+    fn blocks_of(block: &Block, out: &mut Vec<Mention>) {
+        match block {
+            Block::Paragraph(runs) | Block::Heading { content: runs, .. } => runs_of(runs, out),
+            Block::Table(rows) => rows.iter().flatten().for_each(|cell| runs_of(cell, out)),
+            Block::BlockQuote(blocks) => blocks.iter().for_each(|b| blocks_of(b, out)),
+            Block::List { items, .. } => items.iter().flatten().for_each(|b| blocks_of(b, out)),
+            Block::CodeBlock { .. } | Block::HorizontalRule => {}
+        }
+    }
+    let mut out = Vec::new();
+    for block in &rich_text::from_html(html).blocks {
+        blocks_of(block, &mut out);
+    }
+    out.retain(|mention| !mention.label.trim().is_empty());
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|mention| seen.insert((mention.label.clone(), mention.target.clone())));
+    out
+}
+
+/// What an edit sends, wherever it was typed (in place, in the composer or
+/// in a thread): the kept mentions, and Markdown only when the setting is on,
+/// as for a new message.
+pub fn edit_outgoing(body: String, mentions: Vec<Mention>, markdown: bool) -> Outgoing {
+    Outgoing {
+        body,
+        mentions,
+        plain: !markdown,
+        ..Outgoing::default()
+    }
+}
+
+/// The line under an editor whose edit did not go through; the text stays
+/// in the editor.
+pub fn edit_failed_text(error: &str) -> String {
+    format!("Could not save the edit: {error}")
 }
 
 /// What stands for a message where it is quoted: its text, or for a file its
@@ -356,11 +434,7 @@ pub fn thread_reply_count_label(replies: u32) -> String {
 
 /// What a thread's unread badge says; `None` for a plain dot.
 pub fn thread_unread_count_label(count: u64) -> Option<String> {
-    match count {
-        0 => None,
-        1..=99 => Some(count.to_string()),
-        _ => Some("99+".to_owned()),
-    }
+    (count > 0).then(|| crate::rail::badge_label(count))
 }
 
 /// The trimmed text to send, or `None` if there is nothing to send. An edit
@@ -419,6 +493,38 @@ pub fn is_for_me(event: &EventItem, own_user: Option<&str>, pills_me: bool) -> b
 mod tests {
     use super::*;
     use diddy_core::{MessageRelations, SendState, ThreadSummary, UserRef};
+
+    #[test]
+    fn an_edit_keeps_mentions_and_the_markdown_setting() {
+        let mentions = mentions_in_html(
+            "<p><a href='https://matrix.to/#/@alice:x'>Alice</a>: see \
+             <a href='https://matrix.to/#/!r:x'>General</a> and \
+             <a href='https://example.org'>this</a>, \
+             <a href='https://matrix.to/#/@alice:x'>Alice</a></p>",
+        );
+        assert_eq!(
+            mentions,
+            [
+                Mention {
+                    label: "Alice".into(),
+                    target: "@alice:x".into()
+                },
+                Mention {
+                    label: "General".into(),
+                    target: "!r:x".into()
+                },
+            ]
+        );
+        assert!(mentions_in_html("<p>no pills</p>").is_empty());
+        let outgoing = edit_outgoing("Alice: fixed".into(), mentions.clone(), false);
+        assert!(outgoing.plain);
+        assert_eq!(outgoing.mentions, mentions);
+        assert!(!edit_outgoing("x".into(), Vec::new(), true).plain);
+        assert_eq!(
+            edit_failed_text("offline"),
+            "Could not save the edit: offline"
+        );
+    }
 
     fn event(id: &str, own: bool, editable: bool) -> TimelineItem {
         TimelineItem {

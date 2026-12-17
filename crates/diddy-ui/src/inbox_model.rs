@@ -350,6 +350,43 @@ pub fn spam_count_title(count: usize) -> String {
     format!("{count} Spam Invites")
 }
 
+/// A bulk action of the Public or Spam tab of the invites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BulkAction {
+    Decline,
+    Report,
+    Block,
+}
+
+/// The confirmation of a bulk action on `count` invites (or, for Block,
+/// senders): title, text and the confirming button.
+pub fn bulk_confirmation(action: BulkAction, count: usize) -> (String, &'static str, &'static str) {
+    let plural = |one: &str, many: &str| {
+        if count == 1 {
+            one.to_owned()
+        } else {
+            many.to_owned()
+        }
+    };
+    match action {
+        BulkAction::Decline => (
+            format!("Decline {count} {}?", plural("Invite", "Invites")),
+            "Every invite in this list is declined. This cannot be undone.",
+            "Decline All",
+        ),
+        BulkAction::Report => (
+            format!("Report {count} {}?", plural("Invite", "Invites")),
+            "Every room in this list is reported to your homeserver's admins as spam.",
+            "Report All",
+        ),
+        BulkAction::Block => (
+            format!("Block {count} {}?", plural("Person", "People")),
+            "You no longer see their messages and invites. You can unblock them in Settings → Account.",
+            "Block All",
+        ),
+    }
+}
+
 /// The senders of `invites`, once each, in order.
 pub fn senders<'a>(invites: &[&'a InviteSummary]) -> Vec<&'a str> {
     let mut seen = HashSet::new();
@@ -574,6 +611,17 @@ mod tests {
         assert_eq!(invite_from(&space), "From: Unknown");
         assert_eq!(invite_reason("hi"), "Reason: hi");
         assert_eq!(spam_count_title(3), "3 Spam Invites");
+        assert_eq!(
+            bulk_confirmation(BulkAction::Decline, 3).0,
+            "Decline 3 Invites?"
+        );
+        assert_eq!(
+            bulk_confirmation(BulkAction::Report, 1).0,
+            "Report 1 Invite?"
+        );
+        assert_eq!(bulk_confirmation(BulkAction::Block, 1).0, "Block 1 Person?");
+        assert_eq!(bulk_confirmation(BulkAction::Block, 4).0, "Block 4 People?");
+        assert_eq!(bulk_confirmation(BulkAction::Block, 4).2, "Block All");
         for group in InviteGroup::ALL {
             assert!(group.empty_text().0.contains(group.label()));
         }

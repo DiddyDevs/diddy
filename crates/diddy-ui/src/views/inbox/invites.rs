@@ -8,13 +8,16 @@ use std::collections::{HashMap, HashSet};
 
 use diddy_core::{InviteDetails, InviteSummary};
 use gpui::prelude::*;
-use gpui::{AnyElement, ElementId, Entity, FontWeight, Hsla, SharedString, Window, div, px};
+use gpui::{
+    AnyElement, App, ElementId, Entity, FontWeight, Hsla, SharedString, Window, anchored, deferred,
+    div, point, px,
+};
 
-use crate::components::{Avatar, Button, h_flex, icon, v_flex};
+use crate::components::{Alert, Avatar, Button, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::inbox_model::{
-    InviteGroup, SPAM_REPORT_REASON, SPAM_WARNING, invite_badges, invite_from, invite_reason,
-    invites_in, senders, senders_to_block, spam_count_title,
+    InviteGroup, SPAM_REPORT_REASON, SPAM_WARNING, bulk_confirmation, invite_badges, invite_from,
+    invite_reason, invites_in, senders, senders_to_block, spam_count_title,
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
@@ -23,13 +26,8 @@ use crate::views::page_kit::{
     Tone, card, chip, field_label, hero, note, page_body, page_column, page_header, section_title,
 };
 
-/// A bulk action of the Public or Spam tab, while it runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Bulk {
-    Decline,
-    Report,
-    Block,
-}
+// A bulk action of the Public or Spam tab.
+use crate::inbox_model::BulkAction as Bulk;
 
 pub struct InvitesView {
     state: Entity<AppState>,
@@ -43,7 +41,10 @@ pub struct InvitesView {
     busy: HashSet<String>,
     /// Why accepting or declining an invite failed.
     errors: HashMap<String, String>,
+    /// The bulk action that runs.
     bulk: Option<Bulk>,
+    /// The bulk action that waits for its confirmation.
+    confirm_bulk: Option<Bulk>,
     bulk_error: Option<String>,
     /// "Report All" went through; the button goes away, as in the previous
     /// client.
@@ -69,6 +70,7 @@ impl InvitesView {
             busy: HashSet::new(),
             errors: HashMap::new(),
             bulk: None,
+            confirm_bulk: None,
             bulk_error: None,
             reported: false,
             show_spam: false,
@@ -184,26 +186,83 @@ impl InvitesView {
         cx.notify();
     }
 
+    /// The rooms of the open tab's invites and their senders not blocked yet.
+    fn bulk_targets(&self, cx: &App) -> (Vec<String>, Vec<String>) {
+        let state = self.state.read(cx);
+        let invites = invites_in(self.filter, &state.invites, &self.details);
+        let rooms: Vec<String> = invites
+            .iter()
+            .map(|invite| invite.room_id.clone())
+            .collect();
+        let ignored = self.ignored.clone().unwrap_or_default();
+        let blocked: Vec<String> = senders_to_block(&invites, &ignored)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        (rooms, blocked)
+    }
+
+    /// Asks before a bulk action: one click must not decline or block a
+    /// whole list.
+    fn ask_bulk(&mut self, bulk: Bulk, cx: &mut Context<Self>) {
+        if self.bulk.is_none() {
+            self.confirm_bulk = Some(bulk);
+            cx.notify();
+        }
+    }
+
+    fn cancel_bulk(&mut self, cx: &mut Context<Self>) {
+        self.confirm_bulk = None;
+        cx.notify();
+    }
+
+    /// The confirmation of the asked bulk action, over the whole window.
+    fn render_bulk_confirmation(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let bulk = self.confirm_bulk?;
+        let (rooms, blocked) = self.bulk_targets(cx);
+        let count = if bulk == Bulk::Block {
+            blocked.len()
+        } else {
+            rooms.len()
+        };
+        let (title, text, action) = bulk_confirmation(bulk, count);
+        let alert = Alert::new("invites-bulk-confirm", title)
+            .text(text)
+            .button(
+                Button::new("invites-bulk-confirm-button", action)
+                    .danger()
+                    .on_click(cx.listener(move |this, _, _, cx| this.run_bulk(bulk, cx))),
+            )
+            .button(
+                Button::new("invites-bulk-cancel", "Cancel")
+                    .secondary()
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_bulk(cx))),
+            );
+        let size = window.viewport_size();
+        Some(
+            deferred(
+                anchored()
+                    .position(point(px(0.), px(0.)))
+                    .child(div().relative().w(size.width).h(size.height).child(alert)),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
     /// Runs `bulk` for every invite of the open tab, one after the other as
     /// the previous client does, and keeps the first failure to show.
     fn run_bulk(&mut self, bulk: Bulk, cx: &mut Context<Self>) {
+        self.confirm_bulk = None;
         if self.bulk.is_some() {
+            cx.notify();
             return;
         }
-        let (rooms, blocked) = {
-            let state = self.state.read(cx);
-            let invites = invites_in(self.filter, &state.invites, &self.details);
-            let rooms: Vec<String> = invites
-                .iter()
-                .map(|invite| invite.room_id.clone())
-                .collect();
-            let ignored = self.ignored.clone().unwrap_or_default();
-            let blocked: Vec<String> = senders_to_block(&invites, &ignored)
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            (rooms, blocked)
-        };
+        let (rooms, blocked) = self.bulk_targets(cx);
         self.bulk = Some(bulk);
         self.bulk_error = None;
         let core = self.state.read(cx).core().clone();
@@ -419,7 +478,7 @@ impl InvitesView {
         let button = Button::new(id, label)
             .loading(self.bulk == Some(bulk))
             .disabled(self.bulk.is_some())
-            .on_click(cx.listener(move |this, _, _, cx| this.run_bulk(bulk, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.ask_bulk(bulk, cx)));
         if danger {
             button.danger()
         } else {
@@ -591,7 +650,7 @@ fn count_badge(count: usize, fill: Hsla, text: Hsla) -> AnyElement {
 }
 
 impl Render for InvitesView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let invites = self.state.read(cx).invites.clone();
         let shown = invites_in(self.filter, &invites, &self.details);
@@ -605,5 +664,6 @@ impl Render for InvitesView {
             .h_full()
             .child(page_header(Icon::Mail, "Invites", cx))
             .child(page_body("invites-body").child(column))
+            .children(self.render_bulk_confirmation(window, cx))
     }
 }

@@ -306,6 +306,12 @@ impl SettingsView {
         Some(
             Modal::new("diagnostic-report", "Save diagnostic report")
                 .width(px(560.))
+                .on_escape({
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| this.close_report(cx)).ok();
+                    }
+                })
                 .child(
                     div()
                         .text_size(fs(12.))

@@ -13,7 +13,7 @@ use gpui::{
 
 use super::SettingsView;
 use super::kit::{self, Tone, card, error_line, fs, hint, pill, row, section, switch_row};
-use crate::components::{InputEvent, TextInput, h_flex, v_flex};
+use crate::components::{Alert, Button, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -35,6 +35,51 @@ pub struct AboutState {
     playback_cache: Option<u64>,
     /// The playback cache is being deleted.
     clearing_playback: bool,
+    /// Why the playback cache could not be cleared, under its row.
+    playback_error: Option<SharedString>,
+    /// "Clear Cache & Reload" asks before it deletes anything.
+    pub(super) confirm_clear_cache: bool,
+    /// The account's cache is being cleared.
+    clearing_cache: bool,
+    /// Why the cache could not be cleared, under its row.
+    cache_error: Option<SharedString>,
+    /// "Check Now" under "Updates".
+    update_check: UpdateCheck,
+}
+
+/// Where "Check Now" is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpdateCheck {
+    Idle,
+    Checking,
+    UpToDate,
+    Found(String),
+    Failed(String),
+}
+
+/// The line under "Check Now": what the last check found, or that a skipped
+/// version shows up again with it.
+fn update_check_text(check: &UpdateCheck, skipped: &str) -> String {
+    match check {
+        UpdateCheck::Idle if !skipped.trim().is_empty() => format!(
+            "You skipped Diddy {}. Checking now shows it again.",
+            skipped.trim().trim_start_matches('v')
+        ),
+        UpdateCheck::Idle => "Look for a newer version right away.".into(),
+        UpdateCheck::Checking => "Checking…".into(),
+        UpdateCheck::UpToDate => "Diddy is up to date.".into(),
+        UpdateCheck::Found(version) => format!("Diddy {version} is available."),
+        UpdateCheck::Failed(error) => format!("Could not check for updates. {error}"),
+    }
+}
+
+/// The label of the "Clear Cache & Reload" button.
+fn clear_cache_label(clearing: bool) -> &'static str {
+    if clearing {
+        "Clearing…"
+    } else {
+        "Clear Cache"
+    }
 }
 
 impl AboutState {
@@ -64,6 +109,11 @@ impl AboutState {
             repository,
             playback_cache: None,
             clearing_playback: false,
+            playback_error: None,
+            confirm_clear_cache: false,
+            clearing_cache: false,
+            cache_error: None,
+            update_check: UpdateCheck::Idle,
         };
         state.show_saved_repository(window, cx);
         state
@@ -75,6 +125,12 @@ impl AboutState {
         self.notice = None;
         self.report = None;
         self.copied = None;
+        self.playback_error = None;
+        self.confirm_clear_cache = false;
+        self.cache_error = None;
+        if self.update_check != UpdateCheck::Checking {
+            self.update_check = UpdateCheck::Idle;
+        }
         self.show_saved_repository(window, cx);
     }
 
@@ -101,6 +157,17 @@ impl AboutState {
         self.repository
             .update(cx, |input, cx| input.set_value(saved, window, cx));
     }
+}
+
+/// An error under the row that caused it, or nothing.
+fn inline_error(cx: &gpui::App, error: Option<SharedString>) -> Option<AnyElement> {
+    error.map(|error| {
+        div()
+            .px(px(16.))
+            .py(px(10.))
+            .child(error_line(cx, error))
+            .into_any_element()
+    })
 }
 
 /// What to store for a typed update repository: `None` while it is not a valid
@@ -169,16 +236,104 @@ impl SettingsView {
             return;
         }
         self.about.clearing_playback = true;
-        self.about.error = None;
+        self.about.playback_error = None;
         let request = self.state.read(cx).core().clear_playback_cache();
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.about.clearing_playback = false;
-                this.about.error = result.err().map(|e| {
+                this.about.playback_error = result.err().map(|e| {
                     format!("The playback cache could not be cleared completely: {e:#}").into()
                 });
                 this.about.refresh_playback_cache(&this.state, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Clears the account's cache once "Clear Cache & Reload" is confirmed.
+    fn clear_cache(&mut self, cx: &mut Context<Self>) {
+        self.about.confirm_clear_cache = false;
+        if self.about.clearing_cache {
+            return;
+        }
+        self.about.clearing_cache = true;
+        self.about.cache_error = None;
+        let request = self.state.read(cx).core().clear_cache();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.about.clearing_cache = false;
+                this.about.cache_error = result
+                    .err()
+                    .map(|e| format!("The cache could not be cleared: {e:#}").into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn close_clear_cache(&mut self, cx: &mut Context<Self>) {
+        self.about.confirm_clear_cache = false;
+        cx.notify();
+    }
+
+    /// The confirmation of "Clear Cache & Reload", over the settings.
+    pub(super) fn clear_cache_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.about.confirm_clear_cache {
+            return None;
+        }
+        Some(
+            Alert::new("clear-cache-confirm", "Clear Cache & Reload?")
+                .text(
+                    "Diddy deletes this account's cached rooms and messages and syncs again, \
+                     which can take a while. You stay signed in and keep your encryption keys.",
+                )
+                .button(
+                    Button::new("clear-cache-confirm-button", "Clear Cache")
+                        .danger()
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx))),
+                )
+                .button(
+                    Button::new("clear-cache-cancel", "Cancel")
+                        .secondary()
+                        .on_click(cx.listener(|this, _, _, cx| this.close_clear_cache(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Looks for a newer release now, also a skipped one.
+    fn check_for_update_now(&mut self, cx: &mut Context<Self>) {
+        if self.about.update_check == UpdateCheck::Checking {
+            return;
+        }
+        self.about.update_check = UpdateCheck::Checking;
+        let request = self.state.read(cx).core().check_for_update_now();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.about.update_check = match result {
+                    Ok(Some(diddy_core::CoreEvent::UpdateAvailable {
+                        version,
+                        notes_url,
+                        asset,
+                    })) => {
+                        let found = UpdateCheck::Found(version.clone());
+                        this.state.update(cx, |state, cx| {
+                            state.updates.announce(version, notes_url, asset, "", true);
+                            cx.notify();
+                        });
+                        found
+                    }
+                    Ok(_) => UpdateCheck::UpToDate,
+                    Err(error) => UpdateCheck::Failed(format!("{error:#}")),
+                };
                 cx.notify();
             })
             .ok();
@@ -267,37 +422,42 @@ impl SettingsView {
             "Options",
             vec![card(
                 cx,
-                vec![
-                    row(
+                [
+                    Some(row(
                         cx,
                         "Clear Cache & Reload",
                         Some(CLEAR_CACHE_TEXT.into()),
-                        Some(
-                            pill(cx, "clear-cache", "Clear Cache", Tone::Secondary, {
-                                let view = view.clone();
-                                move |_, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        let request = this.state.read(cx).core().clear_cache();
-                                        cx.spawn(async move |this, cx| {
-                                            let result = request.await;
-                                            this.update(cx, |this, cx| {
-                                                this.about.error =
-                                                    result.err().map(|e| format!("{e:#}").into());
+                        Some({
+                            let clearing = self.about.clearing_cache;
+                            let clear = pill(
+                                cx,
+                                "clear-cache",
+                                clear_cache_label(clearing),
+                                Tone::Secondary,
+                                {
+                                    let view = view.clone();
+                                    move |_, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            if !this.about.clearing_cache {
+                                                this.about.confirm_clear_cache = true;
                                                 cx.notify();
-                                            })
-                                            .ok();
+                                            }
                                         })
-                                        .detach();
-                                    })
-                                    .ok();
-                                }
-                            })
+                                        .ok();
+                                    }
+                                },
+                            )
                             .h(px(32.))
-                            .px(px(16.))
-                            .into_any_element(),
-                        ),
-                    ),
-                    row(
+                            .px(px(16.));
+                            if clearing {
+                                clear.opacity(0.5).cursor_default().into_any_element()
+                            } else {
+                                clear.into_any_element()
+                            }
+                        }),
+                    )),
+                    inline_error(cx, self.about.cache_error.clone()),
+                    Some(row(
                         cx,
                         "Clear playback cache",
                         Some(playback_cache_text(self.about.playback_cache).into()),
@@ -323,8 +483,9 @@ impl SettingsView {
                                 clear.into_any_element()
                             }
                         }),
-                    ),
-                    row(
+                    )),
+                    inline_error(cx, self.about.playback_error.clone()),
+                    Some(row(
                         cx,
                         "Open-source licenses",
                         Some(
@@ -339,8 +500,11 @@ impl SettingsView {
                             .px(px(16.))
                             .into_any_element(),
                         ),
-                    ),
-                ],
+                    )),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             )],
         );
         let typed = self.about.repository.read(cx).value().to_string();
@@ -406,6 +570,37 @@ impl SettingsView {
                             Some("Look for a newer version while Diddy runs."),
                             s.check_updates_at_start,
                             |v, _, cx| prefs::edit(cx, |s| s.check_updates_at_start = v),
+                        ),
+                        row(
+                            cx,
+                            "Check Now",
+                            Some(
+                                update_check_text(
+                                    &self.about.update_check,
+                                    &s.skipped_update_version,
+                                )
+                                .into(),
+                            ),
+                            Some({
+                                let checking = self.about.update_check == UpdateCheck::Checking;
+                                let check =
+                                    pill(cx, "update-check-now", "Check Now", Tone::Secondary, {
+                                        let view = view.clone();
+                                        move |_, _, cx| {
+                                            view.update(cx, |this, cx| {
+                                                this.check_for_update_now(cx)
+                                            })
+                                            .ok();
+                                        }
+                                    })
+                                    .h(px(32.))
+                                    .px(px(16.));
+                                if checking {
+                                    check.opacity(0.5).cursor_default().into_any_element()
+                                } else {
+                                    check.into_any_element()
+                                }
+                            }),
                         ),
                         row(
                             cx,
@@ -673,5 +868,32 @@ mod tests {
         assert!(CLEAR_CACHE_TEXT.contains("this account's cached data"));
         assert!(CLEAR_CACHE_TEXT.contains("stay signed in"));
         assert!(CLEAR_CACHE_TEXT.contains("encryption keys"));
+    }
+
+    #[test]
+    fn check_now_says_what_it_found() {
+        assert_eq!(
+            update_check_text(&UpdateCheck::Idle, ""),
+            "Look for a newer version right away."
+        );
+        assert_eq!(
+            update_check_text(&UpdateCheck::Idle, "v1.6.0"),
+            "You skipped Diddy 1.6.0. Checking now shows it again."
+        );
+        assert_eq!(
+            update_check_text(&UpdateCheck::UpToDate, "1.6.0"),
+            "Diddy is up to date."
+        );
+        assert_eq!(
+            update_check_text(&UpdateCheck::Found("1.6.1".into()), ""),
+            "Diddy 1.6.1 is available."
+        );
+        assert!(update_check_text(&UpdateCheck::Failed("offline".into()), "").ends_with("offline"));
+    }
+
+    #[test]
+    fn clearing_the_cache_shows_on_its_button() {
+        assert_eq!(clear_cache_label(false), "Clear Cache");
+        assert_eq!(clear_cache_label(true), "Clearing…");
     }
 }

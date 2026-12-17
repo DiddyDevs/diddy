@@ -374,6 +374,7 @@ impl ProfileCard {
                     .on_click(cx.listener(|this, _, _, cx| this.confirm_moderation(cx)));
                 Modal::new("profile-moderation", confirm_title(action, &name))
                     .width(px(400.))
+                    .on_escape(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
                     .child(div().child(confirm_text(action, &name, space)))
                     .child(reason.clone())
                     .children(
@@ -389,6 +390,7 @@ impl ProfileCard {
                 let (title, text, button) = change.confirmation()?;
                 Modal::new("profile-power", title)
                     .width(px(400.))
+                    .on_escape(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
                     .child(div().child(text))
                     .footer(cancel(cx))
                     .footer(
@@ -451,6 +453,7 @@ impl ProfileCard {
                 });
                 Modal::new("profile-invite", format!("Invite {name}"))
                     .width(px(400.))
+                    .on_escape(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
                     .child(
                         v_flex()
                             .id("profile-invite-rooms")

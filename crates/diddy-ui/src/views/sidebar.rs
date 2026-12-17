@@ -579,22 +579,32 @@ impl Sidebar {
                     ),
             )
             .children(self.notice.clone().map(|notice| {
-                div()
+                h_flex()
                     .id("list-notice")
                     .mx(px(8.))
                     .mt(px(8.))
-                    .px(px(12.))
-                    .py(px(8.))
+                    .pl(px(12.))
+                    .pr(px(6.))
+                    .py(px(6.))
+                    .gap(px(6.))
+                    .items_start()
                     .rounded(radius::CONTROL)
                     .bg(theme.primary_container)
                     .text_color(theme.primary_on_container)
                     .text_size(px(font_size::CAPTION))
                     .cursor_pointer()
+                    .tooltip(|_, cx| Tooltip::text("Dismiss", cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.notice = None;
                         cx.notify();
                     }))
-                    .child(notice)
+                    .child(div().flex_1().min_w_0().py(px(2.)).child(notice))
+                    .child(
+                        div()
+                            .flex_none()
+                            .mt(px(2.))
+                            .child(icon(Icon::Cross, px(14.))),
+                    )
             }))
             .child(body)
     }
@@ -1513,6 +1523,6 @@ fn room_options_button(
 }
 
 fn room_badge(unread: Unread, theme: &Theme) -> impl IntoElement + use<'_> {
-    let count = unread.notifications.to_string();
+    let count = rail::badge_label(unread.notifications);
     components::unread_badge(Some(count.into()), unread.highlights > 0, theme)
 }

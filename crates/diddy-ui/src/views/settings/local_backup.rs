@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::SettingsView;
-use super::kit::{Tone, button, card, error_line, field, fs, row_with, section};
+use super::kit::{Tone, button, card, error_line, field_with, fs, row_with, section};
 use crate::components::{InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::ActiveTheme as _;
@@ -424,8 +424,9 @@ fn password_field(
                 cx.notify();
             }
         }));
-    field(
+    field_with(
         cx,
+        input.clone(),
         h_flex()
             .w_full()
             .gap(px(4.))

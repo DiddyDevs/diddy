@@ -24,8 +24,8 @@ use crate::icons::Icon;
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::search_model::{
     ENCRYPTED_NOTE, NO_ROOMS_TEXT, SearchFilter, SearchList, SearchRequest, SearchScope,
-    SearchStatus, base_label, match_ranges, no_results_text, order_label, results_title,
-    room_choices, rooms_to_search,
+    SearchStatus, base_label, escape_clears, match_ranges, no_results_text, order_label,
+    results_title, room_choices, rooms_to_search,
 };
 use crate::sender_model::sender_color;
 use crate::settings;
@@ -65,11 +65,21 @@ impl MessageSearchView {
             SearchFilter::for_scope(&scope, &state.rail, &state.rooms, &state.spaces)
         };
         let term = cx.new(|cx| TextInput::new(window, cx).placeholder("Search for keyword"));
-        cx.subscribe(&term, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter { .. } => this.search(cx),
-            InputEvent::PressEscape => this.state.update(cx, |state, cx| state.close_page(cx)),
-            _ => {}
-        })
+        cx.subscribe_in(
+            &term,
+            window,
+            |this, term, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.search(cx),
+                InputEvent::PressEscape => {
+                    if escape_clears(term.read(cx).value(), this.list.term()) {
+                        this.clear(window, cx);
+                    } else {
+                        this.state.update(cx, |state, cx| state.close_page(cx));
+                    }
+                }
+                _ => {}
+            },
+        )
         .detach();
         term.focus_handle(cx).focus(window, cx);
         Self {

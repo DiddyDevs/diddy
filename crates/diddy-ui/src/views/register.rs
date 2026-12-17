@@ -797,7 +797,7 @@ impl Render for RegisterView {
                         .text_color(theme.primary)
                         .when(disabled, |el| el.opacity(0.5))
                         .when(!disabled, |el| el.cursor_pointer())
-                        .child("Log in")
+                        .child("Log In")
                         .on_click(
                             cx.listener(|this, _, window, cx| this.leave_step(true, window, cx)),
                         )

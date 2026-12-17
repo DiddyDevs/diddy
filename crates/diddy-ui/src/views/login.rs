@@ -107,17 +107,18 @@ pub(super) trait ServerPicker: Sized + 'static {
         );
         auth::field(
             "Homeserver",
-            auth::input_row(
-                cx,
-                self.server_input().clone(),
-                Some(chevron.into_any_element()),
-            )
-            .relative()
-            .child(
-                canvas(move |bounds, _, _| recorded.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            ),
+            div()
+                .relative()
+                .child(auth::input_row(
+                    cx,
+                    self.server_input().clone(),
+                    Some(chevron.into_any_element()),
+                ))
+                .child(
+                    canvas(move |bounds, _, _| recorded.set(bounds), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                ),
         )
     }
 
@@ -483,7 +484,7 @@ impl LoginView {
         );
         let link = auth::text_link(
             "forget-password",
-            "Forget Password?",
+            "Forgot Password?",
             theme.link,
             cx.listener(|this, _, _, cx| {
                 if this.busy || this.waiting_for_browser {
@@ -590,7 +591,7 @@ impl Render for LoginView {
         fields = fields.child(self.username_field(cx));
         fields = fields.child(self.password_field(cx));
         fields = fields.child(
-            Button::new("login", "Login")
+            Button::new("login", "Log In")
                 .primary()
                 .large()
                 .loading(self.busy)
@@ -605,7 +606,7 @@ impl Render for LoginView {
 
         let mut form = v_flex()
             .gap(px(20.))
-            .child(auth::heading("Login"))
+            .child(auth::heading("Log In"))
             .child(fields);
         if let Some(browser) = browser {
             // The divider only between the password form and the browser.
