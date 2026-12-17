@@ -50,6 +50,13 @@ pub fn browser_session_to_open<'a>(
 /// The devices in the call, `(user id, device id)`, own device included (the backend wants it),
 /// in a fixed order so that an unchanged call compares equal. People whose device is not known
 /// (yet) cannot get messages and are left out.
+/// The player page as the browser opens it. The marker makes the page ask for a click before
+/// the video starts: browsers block sound from a tab nobody has clicked in, while the embedded
+/// webview is allowed to play on its own.
+pub fn browser_url(player_url: &str) -> String {
+    format!("{player_url}#browser")
+}
+
 pub fn call_devices(participants: &[CallParticipant]) -> Vec<(String, String)> {
     let mut devices: Vec<_> = participants
         .iter()
@@ -202,6 +209,14 @@ pub fn webview_visible(shown: PlayerShown) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browser_gets_the_click_gate() {
+        assert_eq!(
+            browser_url("http://127.0.0.1:4000/abc/"),
+            "http://127.0.0.1:4000/abc/#browser"
+        );
+    }
     use diddy_core::watch_together::{Playback, SharedWatch};
 
     fn shared(state: Playback) -> SharedWatch {

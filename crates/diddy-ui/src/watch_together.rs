@@ -36,9 +36,21 @@ mod embed;
 /// elements are built, and read when the player area is painted.
 static COVERED: AtomicBool = AtomicBool::new(false);
 
+/// The player area was painted in this frame (see [`end_frame`]).
+static PLACED: AtomicBool = AtomicBool::new(false);
+
 /// The workspace calls this first thing in every frame.
 pub(crate) fn begin_frame() {
     COVERED.store(false, Ordering::Relaxed);
+    PLACED.store(false, Ordering::Relaxed);
+}
+
+/// Painted after everything else of the workspace: a frame without the player area takes the
+/// webview off the screen, whatever removed the area (a view that forgot [`hide_player`]).
+pub(crate) fn end_frame(cx: &mut App) {
+    if !PLACED.load(Ordering::Relaxed) {
+        hide_player(cx);
+    }
 }
 
 /// Marks that an overlay is drawn over the window in this frame.
@@ -172,7 +184,7 @@ fn changed(cx: &mut App) {
             browser_session_to_open(presentation, visible.as_deref(), call.opened.as_deref())
                 .map(str::to_owned)?;
         call.opened = Some(open);
-        Some(call.handle.player_url().to_owned())
+        Some(model::browser_url(call.handle.player_url()))
     });
     if let Some(url) = url {
         cx.open_url(&url);
@@ -227,7 +239,7 @@ pub(crate) fn reopen(cx: &App) {
 /// The page with the player in the default browser.
 pub(crate) fn open_player(cx: &App) {
     if let Some(call) = cx.try_global::<Watch>().and_then(|w| w.call.as_ref()) {
-        cx.open_url(call.handle.player_url());
+        cx.open_url(&model::browser_url(call.handle.player_url()));
     }
 }
 
@@ -257,6 +269,7 @@ pub(crate) fn set_quality(quality: QualityChoice, cx: &mut App) {
 /// Called while the player area is painted: puts the webview over it, or takes it off the
 /// screen while something covers it (see [`cover`]).
 pub(crate) fn place(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    PLACED.store(true, Ordering::Relaxed);
     let rect = webview_rect(
         bounds.origin.x.into(),
         bounds.origin.y.into(),

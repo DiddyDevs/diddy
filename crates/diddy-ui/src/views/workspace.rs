@@ -1282,6 +1282,15 @@ impl Render for Workspace {
             // Over everything, like the previous client's guide; the settings
             // it opens cover it until they close.
             .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
+            // Painted last: hides Watch together's webview when no player area was painted.
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    |_, _, _, cx| crate::watch_together::end_frame(cx),
+                )
+                .absolute()
+                .size_0(),
+            )
     }
 }
 

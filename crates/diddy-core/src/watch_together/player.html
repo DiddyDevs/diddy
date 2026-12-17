@@ -17,6 +17,9 @@
     background: rgba(13, 13, 15, 0.92); }
   #error[hidden] { display: none; }
   #error a { color: #fff; text-decoration: underline; }
+  #gate { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(13, 13, 15, 0.85); cursor: pointer; font-size: 18px; }
+  #gate[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -25,6 +28,7 @@
     allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
     referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 </div>
+<div id="gate" role="button" tabindex="0" hidden>Click to start watching together</div>
 <div id="error" role="alert" hidden>
   <div id="error-text"></div>
   <a id="error-link" href="about:blank" target="_blank" rel="noreferrer noopener">Open on YouTube</a>
@@ -44,6 +48,19 @@ const errorBox = document.getElementById("error");
 const errorText = document.getElementById("error-text");
 const errorLink = document.getElementById("error-link");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// In a browser tab (opened with #browser) the video may only start with sound after a click in
+// the page; until then a gate covers it. Diddy's next check starts the video once it can.
+const gate = document.getElementById("gate");
+let activated = location.hash !== "#browser";
+function openGate() {
+  activated = true;
+  gate.hidden = true;
+}
+gate.addEventListener("click", openGate);
+gate.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" || event.key === " ") openGate();
+});
 
 // --- the frame -------------------------------------------------------------------------------
 let heard = false;
@@ -81,6 +98,7 @@ function run(command) {
       errorBox.hidden = true;
       frame.hidden = false;
       frame.src = command.embed_url;
+      gate.hidden = activated;
       break;
     case "unload":
       clearTimeout(handshake);
@@ -88,6 +106,7 @@ function run(command) {
       frame.hidden = true;
       frame.src = "about:blank";
       errorBox.hidden = true;
+      gate.hidden = true;
       break;
     case "post":
       if (frame.contentWindow) frame.contentWindow.postMessage(command.message, POST_ORIGIN);
