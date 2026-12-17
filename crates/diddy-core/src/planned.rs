@@ -32,9 +32,6 @@ pub mod issue {
     pub const CALL_REACTIONS: u32 = 87;
     /// Voices are in (the call menu sets them); screen shares have no sound yet.
     pub const CALL_VOLUMES: u32 = 88;
-    /// The backend is in (`watch_together`); the call bar button and the settings hint are
-    /// still the stub of the previous step.
-    pub const WATCH_TOGETHER: u32 = 89;
     pub const CALL_COMPANION: u32 = 90;
     /// Settings that are stored but not applied yet.
     pub const STORED_SETTINGS: u32 = 112;
