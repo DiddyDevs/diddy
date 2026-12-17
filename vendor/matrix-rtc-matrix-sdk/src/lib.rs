@@ -14,4 +14,7 @@
 mod rtc_requests;
 pub mod sdk;
 
-pub use sdk::{SdkMatrixBackend, TimelineIngest, timeline_ingest_from_raw};
+pub use sdk::{
+    MediaKeyTrust, SdkMatrixBackend, TimelineIngest, media_key_trust, set_media_key_trust,
+    timeline_ingest_from_raw,
+};

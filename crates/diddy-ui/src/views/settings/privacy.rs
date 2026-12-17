@@ -79,6 +79,15 @@ pub fn sound_download_value(automatic: bool) -> String {
     }
 }
 
+/// Which devices get our call media keys.
+pub fn call_keys_value(verified_only: bool) -> String {
+    if verified_only {
+        "Only verified devices".to_owned()
+    } else {
+        "Every device of the people in the call".to_owned()
+    }
+}
+
 /// The overview for `settings`.
 pub fn items(settings: &Settings) -> Vec<Item> {
     vec![
@@ -116,6 +125,14 @@ pub fn items(settings: &Settings) -> Vec<Item> {
             scope: scope_of(settings, "notification_content"),
             detail: "What system and in-app notifications show. The lock screen and the notification centre belong to this device.",
             page: Page::Notifications,
+        },
+        Item {
+            id: "privacy-call-keys",
+            title: "Call encryption keys",
+            value: call_keys_value(settings.call_verified_devices_only),
+            scope: scope_of(settings, "call_verified_devices_only"),
+            detail: "In an encrypted room, calls are end-to-end encrypted: each device in the call sends its key to the others, encrypted for each device, and the call server only passes on what it cannot read. By default the people in the call get your key on all their devices and you take theirs, verified or not, as in Element; \"Only verified devices\" limits that to devices their owner verified.",
+            page: Page::Calls,
         },
         Item {
             id: "privacy-sounds",
@@ -264,6 +281,7 @@ mod tests {
                 "privacy-link-previews",
                 "privacy-activity",
                 "privacy-notifications",
+                "privacy-call-keys",
                 "privacy-sounds",
                 "privacy-updates",
                 "privacy-diagnostics",
@@ -281,6 +299,10 @@ mod tests {
         };
         assert_eq!(value(&defaults, "privacy-notifications"), "Full preview");
         assert_eq!(value(&defaults, "privacy-sounds"), "Only when you ask");
+        assert_eq!(
+            value(&defaults, "privacy-call-keys"),
+            "Every device of the people in the call"
+        );
 
         let private = Settings {
             url_preview: false,
@@ -290,6 +312,7 @@ mod tests {
             show_notifications: false,
             notification_content: NotificationContent::Minimal,
             soundboard_auto_download: true,
+            call_verified_devices_only: true,
             ..Settings::default()
         };
         let items = items(&private);
@@ -299,6 +322,7 @@ mod tests {
             "Typing status: not sent · Read receipts: private"
         );
         assert_eq!(value(&items, "privacy-updates"), "Off");
+        assert_eq!(value(&items, "privacy-call-keys"), "Only verified devices");
         assert_eq!(
             value(&items, "privacy-sounds"),
             "Synced sounds are downloaded automatically"
@@ -341,6 +365,7 @@ mod tests {
             "send_typing_notifications",
             "notification_content",
             "soundboard_auto_download",
+            "call_verified_devices_only",
             "check_updates_at_start",
         ] {
             assert_eq!(

@@ -218,6 +218,8 @@ pub struct CallView {
     pub(super) notice: Option<SharedString>,
     /// The microphone problem the user has said "OK" to.
     pub(super) dismissed_mic_problem: Option<MicProblem>,
+    /// The user said "OK" to the hint that this device is not verified.
+    pub(super) dismissed_unverified_hint: bool,
     /// The right-click menu of a person on the stage: where it was opened,
     /// who, their call member ID and whether it was opened on their screen
     /// share's tile.
@@ -283,6 +285,7 @@ impl CallView {
             all_members: false,
             notice: None,
             dismissed_mic_problem: None,
+            dismissed_unverified_hint: false,
             preview_hidden: false,
             user_menu: None,
             volumes: HashMap::new(),

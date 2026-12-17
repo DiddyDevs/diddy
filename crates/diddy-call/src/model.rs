@@ -12,12 +12,13 @@ use matrix_rtc_call::{
     CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, ReactionError,
     RingConfig,
 };
-use matrix_rtc_call_sdk::Participant;
+use matrix_rtc_call_sdk::{Participant, UnableToDecrypt};
+use matrix_rtc_core::KeyRejection;
 use matrix_rtc_transport::{ConnectionState, MediaConstraints, MediaStreamKind, VideoDetail};
 
 use crate::view::{
-    CALL_DECLINED, CONNECTION_LOST, CallParticipant, CallSessionView, CallStatus, SystemSoundState,
-    VideoStream,
+    CALL_DECLINED, CONNECTION_LOST, CallParticipant, CallSessionView, CallStatus, KeyProblem,
+    SystemSoundState, VideoStream,
 };
 
 /// State that lives in the adapter, not in the SDK.
@@ -132,8 +133,66 @@ pub fn participant(participant: &Participant, speaking: bool) -> CallParticipant
         camera_on: stream(participant, MediaStreamKind::Camera) == Some(false),
         screen_sharing: stream(participant, MediaStreamKind::ScreenShare) == Some(false),
         hand_raised: participant.hand_raised_at_ms.is_some(),
-        undecryptable: participant.unable_to_decrypt.is_some(),
+        key_problem: None,
     }
+}
+
+/// Why we cannot hear or see `participant` in an encrypted call, if we
+/// cannot. `keyed`: a key of theirs was taken; `refused`: why the last key
+/// for them was turned down; `verified_only`: calls only exchange keys with
+/// verified devices (Settings → Calls).
+///
+/// A refusal only counts while no key of theirs works: anybody can send a key
+/// that claims to be for somebody else, and it must not mark a member whose
+/// own key arrived.
+pub fn key_problem(
+    participant: &Participant,
+    keyed: bool,
+    refused: Option<&KeyRejection>,
+    verified_only: bool,
+) -> Option<KeyProblem> {
+    if participant.is_local || keyed && participant.unable_to_decrypt.is_none() {
+        return None;
+    }
+    if let Some(reason) = refused {
+        return Some(match reason {
+            KeyRejection::SenderNotConfirmed if verified_only => KeyProblem::NotVerified,
+            KeyRejection::SenderNotConfirmed => KeyProblem::NotTrusted,
+            _ => KeyProblem::Refused,
+        });
+    }
+    // No key yet and none refused: still within the time a key takes to
+    // arrive, until the SDK reports that their media does not decrypt.
+    Some(match participant.unable_to_decrypt.as_ref()? {
+        UnableToDecrypt::NotEncrypted => KeyProblem::NotEncrypted,
+        UnableToDecrypt::MissingKey | UnableToDecrypt::BadKey => KeyProblem::Undecryptable,
+    })
+}
+
+/// What to tell the user up front about call keys: with only verified devices
+/// allowed, nobody can take our key while this device is not verified.
+/// `own_device_verified` is `None` while the client does not know yet.
+pub fn key_trust_notice(
+    verified_only: bool,
+    own_device_verified: Option<bool>,
+) -> Option<&'static str> {
+    (verified_only && own_device_verified == Some(false)).then_some(
+        "This device is not verified, so nobody in the call can hear or see you: calls only \
+         exchange keys with verified devices. Verify this device, or turn off \"Only verified \
+         devices\" in Settings \u{2192} Calls.",
+    )
+}
+
+/// Whether to hint that this device is not verified although the call works:
+/// it takes keys from unverified devices, but people who only accept verified
+/// ones cannot hear or see us. With only verified devices allowed,
+/// [`key_trust_notice`] says more.
+pub fn unverified_device_hint(
+    encrypted: bool,
+    verified_only: bool,
+    own_device_verified: Option<bool>,
+) -> bool {
+    encrypted && !verified_only && own_device_verified == Some(false)
 }
 
 /// The roster ordered for display: us first, then by user ID so tiles do not
@@ -215,10 +274,32 @@ pub struct SessionInputs<'a> {
     pub speaking: &'a HashSet<String>,
     pub video: Vec<VideoStream>,
     pub encrypted: bool,
+    /// The members a key of whom was taken.
+    pub keyed: &'a HashSet<String>,
+    /// Why the last key for each member was refused, while it stands.
+    pub refused: &'a HashMap<String, KeyRejection>,
+    /// Calls only exchange keys with verified devices.
+    pub verified_only: bool,
 }
 
 pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
     let mut participants = roster(inputs.participants, inputs.speaking);
+    if inputs.encrypted {
+        for row in &mut participants {
+            if let Some(member) = inputs
+                .participants
+                .iter()
+                .find(|p| p.member_id == row.member_id)
+            {
+                row.key_problem = key_problem(
+                    member,
+                    inputs.keyed.contains(&row.member_id),
+                    inputs.refused.get(&row.member_id),
+                    inputs.verified_only,
+                );
+            }
+        }
+    }
     if let Some(ours) = participants.iter_mut().find(|p| p.is_local) {
         ours.camera_on = own_media_on(ours.camera_on, inputs.capturing.camera);
         ours.screen_sharing = own_media_on(ours.screen_sharing, inputs.capturing.screen);
@@ -239,6 +320,7 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
         notice: None,
         mic_problem: None,
         missing_keys: 0,
+        unverified_device: false,
         ping_ms: None,
     }
 }
@@ -501,6 +583,112 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_key_says_why_and_a_late_one_says_nothing_yet() {
+        let them = member("b", "@b:x", false, &[]);
+        let not_confirmed = KeyRejection::SenderNotConfirmed;
+        let mismatch = KeyRejection::DeviceMismatch {
+            expected: "DEV".to_owned(),
+            actual: Some("OTHER".to_owned()),
+        };
+
+        // Within the time a key takes: nothing to say.
+        assert_eq!(key_problem(&them, false, None, false), None);
+        // Refused for trust: which setting refused it decides the wording.
+        assert_eq!(
+            key_problem(&them, false, Some(&not_confirmed), true),
+            Some(KeyProblem::NotVerified)
+        );
+        assert_eq!(
+            key_problem(&them, false, Some(&not_confirmed), false),
+            Some(KeyProblem::NotTrusted)
+        );
+        assert_eq!(
+            key_problem(&them, false, Some(&mismatch), false),
+            Some(KeyProblem::Refused)
+        );
+        assert_eq!(
+            key_problem(&them, false, Some(&KeyRejection::Cleartext), true),
+            Some(KeyProblem::Refused)
+        );
+        // A key of theirs works: a refused one claiming to be theirs is
+        // somebody else's problem.
+        assert_eq!(key_problem(&them, true, Some(&not_confirmed), true), None);
+
+        let mut late = them.clone();
+        late.unable_to_decrypt = Some(UnableToDecrypt::MissingKey);
+        assert_eq!(
+            key_problem(&late, false, None, false),
+            Some(KeyProblem::Undecryptable)
+        );
+        // Keyed, but what they send does not decrypt.
+        late.unable_to_decrypt = Some(UnableToDecrypt::BadKey);
+        assert_eq!(
+            key_problem(&late, true, Some(&not_confirmed), false),
+            Some(KeyProblem::NotTrusted)
+        );
+        late.unable_to_decrypt = Some(UnableToDecrypt::NotEncrypted);
+        assert_eq!(
+            key_problem(&late, true, None, false),
+            Some(KeyProblem::NotEncrypted)
+        );
+
+        // Never about ourselves.
+        let mut ours = member("me", "@me:x", true, &[]);
+        ours.unable_to_decrypt = Some(UnableToDecrypt::MissingKey);
+        assert_eq!(key_problem(&ours, false, Some(&not_confirmed), true), None);
+    }
+
+    #[test]
+    fn the_rows_of_an_encrypted_call_carry_their_key_problems() {
+        let call = [
+            member("me", "@me:x", true, &[]),
+            member("b", "@b:x", false, &[]),
+        ];
+        let refused = HashMap::from([("b".to_owned(), KeyRejection::SenderNotConfirmed)]);
+        let (local, none) = (LocalFlags::default(), HashSet::new());
+        let status = RtcStatus::Connecting;
+        let inputs = |encrypted| SessionInputs {
+            room_id: "!r:x",
+            status: &status,
+            local: &local,
+            capturing: Capturing::default(),
+            participants: &call,
+            speaking: &none,
+            video: Vec::new(),
+            encrypted,
+            keyed: &none,
+            refused: &refused,
+            verified_only: true,
+        };
+        let view = session_view(inputs(true));
+        let problems: Vec<_> = view.participants.iter().map(|p| p.key_problem).collect();
+        assert_eq!(problems, [None, Some(KeyProblem::NotVerified)]);
+        // An unencrypted call has no keys to miss.
+        let view = session_view(inputs(false));
+        assert!(view.participants.iter().all(|p| p.key_problem.is_none()));
+    }
+
+    #[test]
+    fn an_unverified_device_is_told_up_front_when_only_verified_ones_get_keys() {
+        assert!(key_trust_notice(true, Some(false)).is_some());
+        assert_eq!(key_trust_notice(true, Some(true)), None);
+        // Not known yet: no alarm that may be false.
+        assert_eq!(key_trust_notice(true, None), None);
+        assert_eq!(key_trust_notice(false, Some(false)), None);
+    }
+
+    #[test]
+    fn an_unverified_device_is_hinted_at_when_the_call_works_anyway() {
+        assert!(unverified_device_hint(true, false, Some(false)));
+        // The strict mode has its own, louder notice.
+        assert!(!unverified_device_hint(true, true, Some(false)));
+        assert!(!unverified_device_hint(true, false, Some(true)));
+        assert!(!unverified_device_hint(true, false, None));
+        // No keys in an unencrypted call.
+        assert!(!unverified_device_hint(false, false, Some(false)));
+    }
+
+    #[test]
     fn session_view_reports_our_own_flags() {
         let ours = member(
             "me",
@@ -526,6 +714,9 @@ mod tests {
             speaking: &HashSet::new(),
             video: Vec::new(),
             encrypted: true,
+            keyed: &HashSet::new(),
+            refused: &HashMap::new(),
+            verified_only: false,
         });
         assert!(view.muted && view.screen_sharing && !view.camera_on && view.encrypted);
         assert_eq!(view.participants.len(), 1);
@@ -551,6 +742,9 @@ mod tests {
             speaking: &HashSet::new(),
             video: Vec::new(),
             encrypted: true,
+            keyed: &HashSet::new(),
+            refused: &HashMap::new(),
+            verified_only: false,
         });
         assert!(!view.screen_sharing && !view.camera_on);
         let row = view.participants.first().expect("our row");
@@ -582,6 +776,9 @@ mod tests {
             speaking: &HashSet::new(),
             video: Vec::new(),
             encrypted: true,
+            keyed: &HashSet::new(),
+            refused: &HashMap::new(),
+            verified_only: false,
         });
         assert!(view.participants.first().expect("a row").screen_sharing);
     }

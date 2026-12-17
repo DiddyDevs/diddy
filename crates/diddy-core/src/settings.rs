@@ -424,6 +424,11 @@ pub struct Settings {
     /// A screen share sends what the computer plays too, without Diddy's own
     /// sound.
     pub share_system_sound: bool,
+    /// Exchange call media keys only with devices their owner verified, and
+    /// only while this one is verified (MSC4153). Off by default: keys go to
+    /// and are taken from every device of the people in the call, as in
+    /// Element Web and Element Call, so calls with an unverified device work.
+    pub call_verified_devices_only: bool,
     pub input_mode: InputMode,
     /// Push-to-talk key as `ctrl+shift+space`; empty while none is set.
     pub push_to_talk_key: String,
@@ -538,6 +543,7 @@ impl Default for Settings {
             voice_processing: false,
             automatic_mic_volume: true,
             share_system_sound: true,
+            call_verified_devices_only: false,
             input_mode: InputMode::default(),
             push_to_talk_key: String::new(),
             push_to_talk_release_ms: 250,
@@ -793,6 +799,16 @@ mod tests {
         let saved: Settings = serde_json::from_str(r#"{"agent_voice_detect":true}"#).unwrap();
         assert!(!saved.agent_voice_enabled);
         assert!(!Settings::default().agent_voice_enabled);
+    }
+
+    #[test]
+    fn calls_exchange_keys_with_unverified_devices_unless_turned_off() {
+        assert!(!Settings::default().call_verified_devices_only);
+        // Settings saved before the switch existed take the default.
+        let saved: Settings = serde_json::from_str(r#"{"share_system_sound":false}"#).unwrap();
+        assert!(!saved.call_verified_devices_only);
+        let on: Settings = serde_json::from_str(r#"{"call_verified_devices_only":true}"#).unwrap();
+        assert!(on.call_verified_devices_only);
     }
 
     #[test]

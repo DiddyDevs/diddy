@@ -423,8 +423,32 @@ impl CallView {
                 )
                 .into_any_element()
             });
+        let unverified_hint =
+            call_state::unverified_device_hint(session, self.dismissed_unverified_hint).map(
+                |text| {
+                    toast(text.into(), false)
+                        .child(
+                            div()
+                                .id("unverified-ok")
+                                .flex_none()
+                                .px(px(8.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .text_color(theme.primary)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .hover(|el| el.bg(theme.list_hover))
+                                .child("OK")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dismissed_unverified_hint = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element()
+                },
+            );
         let toasts = [
             mic_hint,
+            unverified_hint,
             call_state::system_sound_line(&session.system_sound)
                 .map(|(line, warning)| toast(line.into(), warning).into_any_element()),
             self.notice.clone().map(|notice| {

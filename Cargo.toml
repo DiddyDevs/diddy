@@ -48,6 +48,9 @@ matrix-rtc-call-sdk = { git = "https://github.com/element-hq/matrix-rust-rtc", r
 matrix-rtc-call = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
 matrix-rtc-core = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
 matrix-rtc-transport = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
+# The matrix-rust-sdk host of the above, patched below; named directly only for
+# the call media key setting (`set_media_key_trust`).
+matrix-rtc-matrix-sdk = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 async-channel = "2"
@@ -98,8 +101,9 @@ incremental = false
 opt-level = 0
 
 # Diddy's copy of the RTC SDK's matrix-rust-sdk host, with the dead man's switch
-# of the spec-current call format that upstream still leaves out (#38): see the
-# "Diddy:" comments in vendor/matrix-rtc-matrix-sdk/src/sdk.rs. Taken from the
+# of the spec-current call format that upstream still leaves out (#38), and call
+# media keys exchanged with unverified devices unless the user asks for verified
+# ones only (#737): see the "Diddy:" comments in vendor/matrix-rtc-matrix-sdk/src/sdk.rs. Taken from the
 # matrix-rust-rtc rev pinned above; when that pin moves, copy the crate again
 # from the new rev and re-apply those changes, or drop this patch once upstream
 # sends the delayed sticky leave itself.

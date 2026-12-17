@@ -147,6 +147,18 @@ const CONTROLS: [SoundRow; 11] = [
     },
 ];
 
+/// The switch for MSC4153's strict key exchange in calls.
+pub const VERIFIED_ONLY_TITLE: &str = "Only verified devices";
+
+/// What "Only verified devices" does, depending on whether it is `on`.
+pub fn verified_only_description(on: bool) -> &'static str {
+    if on {
+        "Call keys are exchanged only with devices their owner verified, and only while this device is verified. People on other devices, and everybody while this device is not verified, cannot hear or see you, nor you them; the call says whose key was refused. Applies to the next call you join."
+    } else {
+        "Off: like Element, call keys are exchanged with every device of the people in the call, verified or not, so calls with an old or freshly signed-in device work. Still refused: people you verified whose identity changed since. Applies to the next call you join."
+    }
+}
+
 /// Delays of "Release delay", in ms.
 const DELAYS: [u16; 5] = [0, 100, 200, 300, 500];
 
@@ -204,6 +216,14 @@ impl SettingsView {
                 |v, _, cx| prefs::edit(cx, |s| s.automatic_mic_volume = v),
             ));
         }
+        rows.push(switch_row(
+            cx,
+            "call-verified-devices-only",
+            VERIFIED_ONLY_TITLE,
+            Some(verified_only_description(s.call_verified_devices_only)),
+            s.call_verified_devices_only,
+            |v, _, cx| prefs::edit(cx, |s| s.call_verified_devices_only = v),
+        ));
         rows.push(self.devices.clone().into_any_element());
         rows.push(row(
             cx,
@@ -812,6 +832,16 @@ fn sound_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_key_switch_says_what_each_position_means() {
+        assert!(verified_only_description(true).contains("only with devices their owner verified"));
+        assert!(verified_only_description(false).contains("verified or not"));
+        assert!(verified_only_description(false).contains("identity changed"));
+        for on in [true, false] {
+            assert!(verified_only_description(on).ends_with("Applies to the next call you join."));
+        }
+    }
 
     #[test]
     fn descriptions_name_the_own_sound_or_the_error() {

@@ -1965,6 +1965,7 @@ dependencies = [
  "matrix-rtc-call",
  "matrix-rtc-call-sdk",
  "matrix-rtc-core",
+ "matrix-rtc-matrix-sdk",
  "matrix-rtc-transport",
  "matrix-sdk 0.20.0",
  "objc2 0.6.5",

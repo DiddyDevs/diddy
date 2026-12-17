@@ -10,8 +10,18 @@
 //! or "nobody hears me":
 //! - the homeserver advertises a LiveKit transport (`/_matrix/client/v1/rtc/transports`
 //!   or `rtc_foci` in `.well-known`) and supports MSC4195 `get_token`;
-//! - the device is cross-signed: media keys are accepted only from verified
-//!   devices (MSC4153), both ways;
+//! - the media keys reach the others and theirs reach us. By default they go
+//!   to and are taken from every device of the call's members that can be
+//!   attributed, as in Element Web and Element Call, whether or not it is
+//!   verified; refused are cleartext keys, keys from another device than the
+//!   one in the call, and users we verified whose identity changed since or
+//!   who joined from a device they did not sign. "Only verified devices" in
+//!   Settings → Calls restricts this to cross-signed devices, and only while
+//!   this one is cross-signed itself (MSC4153). The call says whose key was
+//!   refused (tile and lock), and while this device is not verified it says
+//!   so: with the setting on nobody can hear us, without it only people who
+//!   accept verified devices alone cannot. The policy lives in the vendored
+//!   `matrix-rtc-matrix-sdk` (`MediaKeyTrust`);
 //! - sliding sync delivers sticky events (`matrix-sdk-ui/unstable-msc4354`),
 //!   which carry the current-format memberships.
 
@@ -77,6 +87,9 @@ pub(crate) struct Calls {
     voice: StdMutex<VoiceSettings>,
     /// The switch "Share system sound" of the share menu.
     share_system_sound: AtomicBool,
+    /// Settings → Calls → "Only verified devices": media keys are exchanged
+    /// only with cross-signed devices (MSC4153).
+    verified_devices_only: AtomicBool,
     pub(crate) incoming: IncomingCalls,
 }
 
@@ -276,6 +289,14 @@ impl Core {
         {
             tracing::debug!("changing the system sound failed: {err:#}");
         }
+    }
+
+    /// Whether calls exchange media keys only with verified devices
+    /// (Settings → Calls). Applies to the calls joined afterwards.
+    pub fn set_call_verified_devices_only(&self, on: bool) {
+        self.calls()
+            .verified_devices_only
+            .store(on, Ordering::Relaxed);
     }
 
     /// Switches the microphone, now and for later calls (`None`: default).
@@ -935,6 +956,10 @@ impl Core {
                         audio,
                         voice,
                         share_system_sound: self.calls().share_system_sound.load(Ordering::Relaxed),
+                        verified_devices_only: self
+                            .calls()
+                            .verified_devices_only
+                            .load(Ordering::Relaxed),
                     },
                     call_events,
                 )

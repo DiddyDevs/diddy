@@ -17,7 +17,8 @@ use matrix_rtc_call_sdk::{
     CallEvent as SdkEvent, LiveKitCall, LiveKitCallError, LiveKitCallOptions, SdkMatrixBackend,
 };
 use matrix_rtc_core::compat::MembershipFormat;
-use matrix_rtc_core::{RoomOptions, SlotEncryption, SlotState};
+use matrix_rtc_core::{KeyRejection, RoomOptions, SlotEncryption, SlotState};
+use matrix_rtc_matrix_sdk::MediaKeyTrust;
 use matrix_rtc_transport::{I420Buffer, MediaStreamKind, PublishOptions};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -85,6 +86,10 @@ pub struct JoinOptions {
     pub voice: VoiceSettings,
     /// Send what the computer plays along with a screen share.
     pub share_system_sound: bool,
+    /// Exchange media keys only with devices cross-signed by their owner, and
+    /// only while this one is (MSC4153). Off: with every device of the call's
+    /// members, as Element Web and Element Call do.
+    pub verified_devices_only: bool,
 }
 
 enum Command {
@@ -316,6 +321,22 @@ pub async fn join(
     ))));
 
     ensure_slot(&room, format).await?;
+    // Read by the backend whenever a key is sent or received; set before the
+    // first one.
+    matrix_rtc_matrix_sdk::set_media_key_trust(if options.verified_devices_only {
+        MediaKeyTrust::VerifiedOnly
+    } else {
+        MediaKeyTrust::AllDevices
+    });
+    let own_device_verified = match room.client().encryption().verification_state().get() {
+        matrix_sdk::encryption::VerificationState::Verified => Some(true),
+        matrix_sdk::encryption::VerificationState::Unverified => Some(false),
+        matrix_sdk::encryption::VerificationState::Unknown => None,
+    };
+    let key_notice = model::key_trust_notice(options.verified_devices_only, own_device_verified);
+    if let Some(notice) = key_notice {
+        warn!("{notice}");
+    }
     let call = LiveKitCall::join(
         &room,
         LiveKitCallOptions {
@@ -395,10 +416,18 @@ pub async fn join(
             deafened: options.audio.deafened,
         },
         notice,
+        key_notice,
         speaking: HashSet::new(),
         lingering: model::Lingering::default(),
         encrypted,
         keyed: HashSet::new(),
+        refused: HashMap::new(),
+        verified_only: options.verified_devices_only,
+        unverified_device: model::unverified_device_hint(
+            encrypted,
+            options.verified_devices_only,
+            own_device_verified,
+        ),
         ping_ms: None,
         ping: None,
         processing,
@@ -449,6 +478,7 @@ fn connecting_view(room_id: &str, audio: CallAudio) -> CallSessionView {
         notice: None,
         mic_problem: None,
         missing_keys: 0,
+        unverified_device: false,
         ping_ms: None,
     }
 }
@@ -561,6 +591,8 @@ struct Actor {
     agent: CallAudio,
     local: LocalFlags,
     notice: Option<String>,
+    /// Why nobody can take our media key, while that holds for the call.
+    key_notice: Option<&'static str>,
     speaking: HashSet<String>,
     /// Remote members without a media connection, to leave out once gone.
     lingering: model::Lingering,
@@ -568,6 +600,13 @@ struct Actor {
     encrypted: bool,
     /// The members whose media key has reached us.
     keyed: HashSet<String>,
+    /// Why the last media key for each member was refused, until one of
+    /// theirs is taken.
+    refused: HashMap<String, KeyRejection>,
+    /// Media keys are only exchanged with verified devices.
+    verified_only: bool,
+    /// See [`CallSessionView::unverified_device`].
+    unverified_device: bool,
     /// The last measured round trip to the call server.
     ping_ms: Option<u32>,
     /// A measurement under way.
@@ -1141,7 +1180,13 @@ impl Actor {
                     .collect();
             }
             SdkEvent::KeyImported { member_id, .. } => {
+                self.refused.remove(&member_id);
                 self.keyed.insert(member_id);
+            }
+            SdkEvent::KeyDiscarded {
+                member_id, reason, ..
+            } => {
+                self.refused.insert(member_id, reason);
             }
             SdkEvent::StreamStarted { member_id, kind } => {
                 self.start_receiving(&member_id, kind);
@@ -1368,6 +1413,9 @@ impl Actor {
             speaking: &self.speaking,
             video,
             encrypted: self.encrypted,
+            keyed: &self.keyed,
+            refused: &self.refused,
+            verified_only: self.verified_only,
         });
         view.camera_on = self.camera.is_some();
         view.mic_problem = self.mic_problem();
@@ -1383,6 +1431,7 @@ impl Actor {
             view.missing_keys = model::missing_keys(&participants, &self.keyed);
         }
         view.ping_ms = self.ping_ms;
+        view.unverified_device = self.unverified_device;
         if let Some(local) = view.participants.iter_mut().find(|p| p.is_local) {
             local.camera_on = view.camera_on;
             // The track is unmuted while a clip plays; our microphone is not.
@@ -1393,7 +1442,8 @@ impl Actor {
             .camera_notice
             .or(self.screen_notice)
             .map(str::to_owned)
-            .or_else(|| self.notice.clone());
+            .or_else(|| self.notice.clone())
+            .or_else(|| self.key_notice.map(str::to_owned));
         Some(view)
     }
 

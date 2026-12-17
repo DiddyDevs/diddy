@@ -10,6 +10,7 @@
 //! those for every backend. Requires the `matrix-sdk` feature.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -23,7 +24,7 @@ use matrix_sdk::deserialized_responses::{
     AlgorithmInfo, DeviceLinkProblem, EncryptionInfo, RawAnySyncOrStrippedState, VerificationLevel,
     VerificationState,
 };
-use matrix_sdk::encryption::identities::Device;
+use matrix_sdk::encryption::identities::{Device, UserIdentity};
 use matrix_sdk::event_handler::EventHandlerDropGuard;
 use matrix_sdk::room::{IncludeRelations, RelationsOptions};
 use matrix_sdk::ruma;
@@ -39,11 +40,13 @@ use matrix_sdk::ruma::events::{
     MessageLikeEventType, StateEventType, TimelineEventType,
 };
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{DeviceId, EventId, OwnedEventId, OwnedUserId, RoomId, UInt, UserId};
+use matrix_sdk::ruma::{
+    DeviceId, EventId, OwnedDeviceId, OwnedEventId, OwnedUserId, RoomId, UInt, UserId,
+};
 use matrix_sdk::{Client, Room, RoomMemberships};
 
 use crate::rtc_requests;
-use matrix_sdk_base::crypto::{CollectStrategy, OlmError};
+use matrix_sdk_base::crypto::{CollectStrategy, OlmError, SessionRecipientCollectionError};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
@@ -60,6 +63,155 @@ use tokio::task::JoinHandle;
 // duration in the body, so the delayed leave replaces the sticky membership
 // when it fires (spec 038 R13). See `send_delayed_sticky_event`.
 
+/// Diddy: whose media keys a call takes and which devices get ours.
+///
+/// Upstream hard-codes [`MediaKeyTrust::VerifiedOnly`]. That makes a call
+/// silently mute whenever either side's device is not cross-signed: an old
+/// Element Call client, a fresh login, anyone who skipped verification. Element
+/// Web and Element Call exchange call keys with such devices by default, so
+/// Diddy does too and keeps the strict mode as a setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MediaKeyTrust {
+    /// Every device of the call's members that we can attribute, whether or
+    /// not it is cross-signed, and whether or not ours is. Still refused: users
+    /// we verified whose identity changed since, and devices of verified users
+    /// that their owner did not sign (matrix-sdk's
+    /// [`CollectStrategy::ErrorOnVerifiedUserProblem`], applied both ways).
+    #[default]
+    AllDevices,
+    /// MSC4153: only devices cross-signed by their owner, and only while this
+    /// device is cross-signed itself.
+    VerifiedOnly,
+}
+
+impl MediaKeyTrust {
+    /// How matrix-sdk picks the recipients of our media key.
+    pub fn collect_strategy(self) -> CollectStrategy {
+        match self {
+            Self::AllDevices => CollectStrategy::ErrorOnVerifiedUserProblem,
+            Self::VerifiedOnly => CollectStrategy::IdentityBasedStrategy,
+        }
+    }
+}
+
+/// Diddy: the process-wide [`MediaKeyTrust`]. Global rather than per backend
+/// because `LiveKitCall::join` builds its backend itself; the app has one
+/// setting for every account and one call at a time.
+static VERIFIED_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Diddy: sets whose media keys calls take and which devices get ours, from
+/// the next key sent or received on.
+pub fn set_media_key_trust(trust: MediaKeyTrust) {
+    VERIFIED_ONLY.store(trust == MediaKeyTrust::VerifiedOnly, Ordering::Relaxed);
+}
+
+/// Diddy: the current [`MediaKeyTrust`].
+pub fn media_key_trust() -> MediaKeyTrust {
+    if VERIFIED_ONLY.load(Ordering::Relaxed) {
+        MediaKeyTrust::VerifiedOnly
+    } else {
+        MediaKeyTrust::AllDevices
+    }
+}
+
+/// Diddy: whether a media key from a device in `state` is taken under `trust`,
+/// which is what the backend reports to the core as `sender_confirmed` (the
+/// core keeps refusing unconfirmed senders, and cleartext and mismatched
+/// devices whatever this says).
+///
+/// `owner_verified`: we verified the device's owner, so an unsigned device of
+/// theirs is suspicious (a stolen password) rather than merely unverified.
+fn key_sender_confirmed(
+    trust: MediaKeyTrust,
+    state: &VerificationState,
+    owner_verified: bool,
+) -> bool {
+    match state {
+        VerificationState::Verified => true,
+        VerificationState::Unverified(level) => match level {
+            // Cross-signed by an owner we have not verified: what MSC4153 asks.
+            VerificationLevel::UnverifiedIdentity => true,
+            // We verified them, and their identity changed since; refused in
+            // both modes, as the sending side refuses them.
+            VerificationLevel::VerificationViolation => false,
+            VerificationLevel::UnsignedDevice => {
+                trust == MediaKeyTrust::AllDevices && !owner_verified
+            }
+            // No device to attribute the message to, or a sender that does not
+            // own it.
+            VerificationLevel::None(_) | VerificationLevel::MismatchedSender => false,
+        },
+    }
+}
+
+/// Diddy: the [`VerificationState`] the SDK would have reported for a device
+/// looked up after the fact.
+fn device_verification_state(
+    verified: bool,
+    cross_signed: bool,
+    owner_changed_identity: bool,
+) -> VerificationState {
+    if owner_changed_identity {
+        VerificationState::Unverified(VerificationLevel::VerificationViolation)
+    } else if verified {
+        VerificationState::Verified
+    } else if cross_signed {
+        VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
+    } else {
+        VerificationState::Unverified(VerificationLevel::UnsignedDevice)
+    }
+}
+
+/// Diddy: the recipients a refused collection blames, so that the rest of the
+/// batch can still get the key: `(user, None)` stands for all of the user's
+/// devices. `None` when the refusal is about this device or account (not
+/// cross-signed, as [`MediaKeyTrust::VerifiedOnly`] requires), which no change
+/// of recipients fixes.
+fn blamed_recipients(
+    error: &SessionRecipientCollectionError,
+) -> Option<Vec<(OwnedUserId, Option<OwnedDeviceId>)>> {
+    match error {
+        SessionRecipientCollectionError::VerifiedUserHasUnsignedDevice(devices) => Some(
+            devices
+                .iter()
+                .flat_map(|(user, devices)| {
+                    devices
+                        .iter()
+                        .map(move |device| (user.clone(), Some(device.clone())))
+                })
+                .collect(),
+        ),
+        SessionRecipientCollectionError::VerifiedUserChangedIdentity(users) => {
+            Some(users.iter().map(|user| (user.clone(), None)).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Diddy: whether `blamed` names the device `user`/`device`.
+fn is_blamed(
+    blamed: &[(OwnedUserId, Option<OwnedDeviceId>)],
+    user: &UserId,
+    device: &DeviceId,
+) -> bool {
+    blamed.iter().any(|(blamed_user, blamed_device)| {
+        blamed_user == user && blamed_device.as_deref().is_none_or(|d| d == device)
+    })
+}
+
+/// The collection error inside an SDK error, if that is what it is.
+fn recipient_collection_error(
+    error: &matrix_sdk::Error,
+) -> Option<&SessionRecipientCollectionError> {
+    match error {
+        matrix_sdk::Error::OlmError(olm) => match &**olm {
+            OlmError::SessionRecipientCollectionError(error) => Some(error),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// An SDK error that may carry the server's standard error body.
 trait ClientApiError: std::fmt::Display {
     fn client_api_error(&self) -> Option<&ruma::api::error::Error>;
@@ -75,12 +227,14 @@ impl ClientApiError for matrix_sdk::Error {
         self.as_client_api_error()
     }
 
-    /// MSC4153: our own device unsigned, or a verified peer's identity changed.
-    /// Hit by an encrypted to-device send and by a room event's key share alike
-    /// (the sticky membership included).
+    /// The key-sharing strategy refused the recipients: our own device not
+    /// cross-signed under [`MediaKeyTrust::VerifiedOnly`], or a verified peer's
+    /// identity changed. Possible for an encrypted to-device send and for a
+    /// room event's key share alike (the sticky membership included), though
+    /// Diddy's clients share room keys with matrix-sdk's default
+    /// `CollectStrategy::AllDevices`, which never refuses.
     fn refused_by_crypto(&self) -> bool {
-        matches!(self, matrix_sdk::Error::OlmError(olm)
-            if matches!(**olm, OlmError::SessionRecipientCollectionError(_)))
+        recipient_collection_error(self).is_some()
     }
 }
 
@@ -267,6 +421,9 @@ impl SdkMatrixBackend {
 /// MSC4153 asks whether the sending device is cross-signed, not whether we
 /// trust its owner: an unverified *identity* still signs its own devices.
 /// States that leave the device unattributable count as not cross-signed.
+///
+/// Diddy: used for room events, whose `sender_confirmed` the core does not
+/// read; media keys arrive to-device and go through [`to_device_encryption`].
 fn event_encryption(info: Option<&EncryptionInfo>) -> EventEncryption {
     let Some(info) = info else {
         return EventEncryption::Cleartext;
@@ -305,11 +462,47 @@ async fn sender_trust_pending(client: &Client, info: &EncryptionInfo) -> bool {
     }
 }
 
-/// [`event_encryption`] for a device looked up after the fact.
-fn device_encryption(device: &Device) -> EventEncryption {
+/// Diddy: [`event_encryption`] for a to-device message, the carrier of media
+/// keys, with `sender_confirmed` under the current [`MediaKeyTrust`]
+/// ([`key_sender_confirmed`]) instead of "cross-signed".
+async fn to_device_encryption(client: &Client, info: &EncryptionInfo) -> EventEncryption {
+    let unsigned = matches!(
+        info.verification_state,
+        VerificationState::Unverified(VerificationLevel::UnsignedDevice)
+    );
+    let owner_verified = unsigned
+        && client
+            .encryption()
+            .get_user_identity(&info.sender)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|owner| owner.is_verified());
+    EventEncryption::Encrypted {
+        sender_device_id: info.sender_device.as_ref().map(|d| d.to_string()),
+        sender_confirmed: Some(key_sender_confirmed(
+            media_key_trust(),
+            &info.verification_state,
+            owner_verified,
+        )),
+    }
+}
+
+/// [`to_device_encryption`] for a device looked up after the fact.
+fn device_encryption(device: &Device, owner: Option<&UserIdentity>) -> EventEncryption {
+    let state = device_verification_state(
+        device.is_verified(),
+        device.is_cross_signed_by_owner(),
+        owner.is_some_and(UserIdentity::has_verification_violation),
+    );
+    let owner_verified = owner.is_some_and(UserIdentity::is_verified);
     EventEncryption::Encrypted {
         sender_device_id: Some(device.device_id().to_string()),
-        sender_confirmed: Some(device.is_verified() || device.is_cross_signed_by_owner()),
+        sender_confirmed: Some(key_sender_confirmed(
+            media_key_trust(),
+            &state,
+            owner_verified,
+        )),
     }
 }
 
@@ -326,7 +519,7 @@ async fn resolve_to_device_encryption(client: &Client, info: &EncryptionInfo) ->
         curve25519_public_key_base64: sender_key,
     } = &info.algorithm_info
     else {
-        return event_encryption(Some(info));
+        return to_device_encryption(client, info).await;
     };
     let encryption = client.encryption();
     if let Err(error) = encryption.request_user_identity(&info.sender).await {
@@ -335,19 +528,27 @@ async fn resolve_to_device_encryption(client: &Client, info: &EncryptionInfo) ->
              it as decrypted",
             info.sender,
         );
-        return event_encryption(Some(info));
+        return to_device_encryption(client, info).await;
     }
-    match encryption.get_user_devices(&info.sender).await {
-        Ok(devices) => devices
-            .devices()
-            .find(|device| {
+    let owner = encryption
+        .get_user_identity(&info.sender)
+        .await
+        .ok()
+        .flatten();
+    let device = encryption
+        .get_user_devices(&info.sender)
+        .await
+        .ok()
+        .and_then(|devices| {
+            devices.devices().find(|device| {
                 device
                     .curve25519_key()
                     .is_some_and(|key| key.to_base64() == *sender_key)
             })
-            .map(|device| device_encryption(&device))
-            .unwrap_or_else(|| event_encryption(Some(info))),
-        Err(_) => event_encryption(Some(info)),
+        });
+    match device {
+        Some(device) => device_encryption(&device, owner.as_ref()),
+        None => to_device_encryption(client, info).await,
     }
 }
 
@@ -539,18 +740,61 @@ impl MatrixBackend for SdkMatrixBackend {
 
         let raw: Raw<AnyToDeviceEventContent> =
             Raw::new(&content).map_err(local_error)?.cast_unchecked();
-        let failures = encryption
+        // Diddy: the strategy follows the media key setting (`MediaKeyTrust`).
+        let strategy = media_key_trust().collect_strategy();
+        let mut deliveries = unknown;
+        let failures = match encryption
             .encrypt_and_send_raw_to_device(
                 devices.iter().collect(),
                 &message_type,
-                raw,
-                // MSC4153: refuse to hand keys to unverified identities.
-                CollectStrategy::IdentityBasedStrategy,
+                raw.clone(),
+                strategy.clone(),
             )
             .await
-            .map_err(command_error)?;
+        {
+            Ok(failures) => failures,
+            Err(error) => {
+                // Diddy: a refusal that blames some recipients (a verified
+                // user's identity changed) costs only them the key; the rest
+                // of the batch is sent again without them. A refusal that
+                // blames nobody, or everybody, stays the batch's error.
+                let blamed = recipient_collection_error(&error).and_then(blamed_recipients);
+                let Some(blamed) = blamed.filter(|blamed| {
+                    devices
+                        .iter()
+                        .any(|d| !is_blamed(blamed, d.user_id(), d.device_id()))
+                }) else {
+                    return Err(command_error(error));
+                };
+                let (refused, rest): (Vec<_>, Vec<_>) = devices
+                    .into_iter()
+                    .partition(|d| is_blamed(&blamed, d.user_id(), d.device_id()));
+                log::warn!(
+                    "to-device {message_type}: not sending the key to {} device(s): {error}",
+                    refused.len(),
+                );
+                deliveries.extend(refused.iter().map(|device| {
+                    ToDeviceDelivery::failed(
+                        ToDeviceRecipient::new(
+                            device.user_id().as_str(),
+                            device.device_id().as_str(),
+                        ),
+                        error.to_string(),
+                    )
+                }));
+                devices = rest;
+                encryption
+                    .encrypt_and_send_raw_to_device(
+                        devices.iter().collect(),
+                        &message_type,
+                        raw,
+                        strategy,
+                    )
+                    .await
+                    .map_err(command_error)?
+            }
+        };
 
-        let mut deliveries = unknown;
         for device in &devices {
             let recipient =
                 ToDeviceRecipient::new(device.user_id().as_str(), device.device_id().as_str());
@@ -558,7 +802,9 @@ impl MatrixBackend for SdkMatrixBackend {
                 .iter()
                 .any(|(user, dev)| user == device.user_id() && dev == device.device_id());
             deliveries.push(if failed {
-                ToDeviceDelivery::failed(recipient, "the homeserver did not accept the message")
+                // Withheld by the strategy, no Olm session, or the homeserver
+                // refused the request: the SDK does not say which.
+                ToDeviceDelivery::failed(recipient, "the key could not be delivered to this device")
             } else {
                 ToDeviceDelivery::sent(recipient)
             });
@@ -704,7 +950,8 @@ impl MatrixBackend for SdkMatrixBackend {
                                 deliver(resolve_to_device_encryption(&client, &info).await)
                             });
                         }
-                        info => deliver(event_encryption(info.as_ref())),
+                        Some(info) => deliver(to_device_encryption(&client, &info).await),
+                        None => deliver(EventEncryption::Cleartext),
                     }
                 }
             },
@@ -1199,6 +1446,120 @@ mod tests {
         assert!(command_error(refused).is_permanent());
 
         assert!(!command_error(matrix_sdk::Error::InsufficientData).is_permanent());
+    }
+
+    #[test]
+    fn media_keys_go_to_unverified_devices_unless_only_verified_ones_are_wanted() {
+        assert_eq!(MediaKeyTrust::default(), MediaKeyTrust::AllDevices);
+        assert!(matches!(
+            MediaKeyTrust::AllDevices.collect_strategy(),
+            CollectStrategy::ErrorOnVerifiedUserProblem
+        ));
+        assert!(matches!(
+            MediaKeyTrust::VerifiedOnly.collect_strategy(),
+            CollectStrategy::IdentityBasedStrategy
+        ));
+    }
+
+    #[test]
+    fn whose_media_keys_are_taken() {
+        use MediaKeyTrust::{AllDevices, VerifiedOnly};
+        let unverified = |level| VerificationState::Unverified(level);
+        let unsigned = unverified(VerificationLevel::UnsignedDevice);
+
+        for trust in [AllDevices, VerifiedOnly] {
+            // Cross-signed devices, whether or not we verified the owner.
+            assert!(key_sender_confirmed(
+                trust,
+                &VerificationState::Verified,
+                true
+            ));
+            assert!(key_sender_confirmed(
+                trust,
+                &unverified(VerificationLevel::UnverifiedIdentity),
+                false
+            ));
+            // Never: an identity that changed since we verified it, a device
+            // we cannot attribute, a sender that does not own the device, and
+            // an unsigned device of a user we verified.
+            assert!(!key_sender_confirmed(
+                trust,
+                &unverified(VerificationLevel::VerificationViolation),
+                false
+            ));
+            for problem in [
+                DeviceLinkProblem::MissingDevice,
+                DeviceLinkProblem::InsecureSource,
+            ] {
+                assert!(!key_sender_confirmed(
+                    trust,
+                    &unverified(VerificationLevel::None(problem)),
+                    false
+                ));
+            }
+            assert!(!key_sender_confirmed(
+                trust,
+                &unverified(VerificationLevel::MismatchedSender),
+                false
+            ));
+            assert!(!key_sender_confirmed(trust, &unsigned, true));
+        }
+
+        // The one difference: an unsigned device of someone we did not verify.
+        assert!(key_sender_confirmed(AllDevices, &unsigned, false));
+        assert!(!key_sender_confirmed(VerifiedOnly, &unsigned, false));
+    }
+
+    #[test]
+    fn a_device_looked_up_later_gets_the_state_the_sdk_would_have_reported() {
+        assert_eq!(
+            device_verification_state(true, true, true),
+            VerificationState::Unverified(VerificationLevel::VerificationViolation)
+        );
+        assert_eq!(
+            device_verification_state(true, true, false),
+            VerificationState::Verified
+        );
+        assert_eq!(
+            device_verification_state(false, true, false),
+            VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
+        );
+        assert_eq!(
+            device_verification_state(false, false, false),
+            VerificationState::Unverified(VerificationLevel::UnsignedDevice)
+        );
+    }
+
+    #[test]
+    fn a_refusal_that_blames_recipients_leaves_the_others_their_key() {
+        let alice = OwnedUserId::try_from("@alice:example.org").unwrap();
+        let bob = OwnedUserId::try_from("@bob:example.org").unwrap();
+        let carol = OwnedUserId::try_from("@carol:example.org").unwrap();
+        let device = |id: &str| OwnedDeviceId::from(id);
+
+        let changed =
+            SessionRecipientCollectionError::VerifiedUserChangedIdentity(vec![alice.clone()]);
+        let blamed = blamed_recipients(&changed).unwrap();
+        assert!(is_blamed(&blamed, &alice, &device("A1")));
+        assert!(is_blamed(&blamed, &alice, &device("A2")));
+        assert!(!is_blamed(&blamed, &bob, &device("A1")));
+
+        let unsigned = SessionRecipientCollectionError::VerifiedUserHasUnsignedDevice(
+            [(bob.clone(), vec![device("B2")])].into_iter().collect(),
+        );
+        let blamed = blamed_recipients(&unsigned).unwrap();
+        assert!(is_blamed(&blamed, &bob, &device("B2")));
+        assert!(!is_blamed(&blamed, &bob, &device("B1")));
+        assert!(!is_blamed(&blamed, &carol, &device("B2")));
+
+        // About this device or account: no recipient is to blame.
+        assert!(
+            blamed_recipients(&SessionRecipientCollectionError::SendingFromUnverifiedDevice)
+                .is_none()
+        );
+        assert!(
+            blamed_recipients(&SessionRecipientCollectionError::CrossSigningNotSetup).is_none()
+        );
     }
 
     #[test]

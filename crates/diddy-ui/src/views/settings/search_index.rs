@@ -60,13 +60,14 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Calls,
-        keywords: "call voice audio sound microphone quiet loud gain agc agent dictation watch together video camera webcam ptt push to talk voice activity hold key soundboard clip myinstants download automatically not downloaded",
+        keywords: "call voice audio sound microphone encryption keys verified unverified verification cross-signing msc4153 trust quiet loud gain agc agent dictation watch together video camera webcam ptt push to talk voice activity hold key soundboard clip myinstants download automatically not downloaded",
         titles: &[
             "Calls & Audio",
             "Calls",
             "Noise suppression",
             "Voice processing",
             "Automatic mic volume",
+            "Only verified devices",
             "Camera",
             "Volumes of people",
             "Push to talk",

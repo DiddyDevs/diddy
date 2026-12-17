@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use diddy_core::{
     CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallSessionView, CallStatus,
-    IncomingCall, IncomingCallKind, MicProblem, SystemSoundState,
+    IncomingCall, IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
 };
 
 use crate::audio::AppSound;
@@ -700,14 +700,38 @@ pub enum CallLock {
     Encrypted,
     /// Encrypted, but the keys of this many people's devices are still missing.
     KeysMissing(usize),
+    /// Encrypted, and the keys of this many devices were refused; `why` is
+    /// the first one's reason.
+    KeysRefused { count: usize, why: KeyProblem },
 }
 
 impl CallLock {
     pub fn of(session: &CallSessionView) -> Self {
+        let refusals = || {
+            session
+                .participants
+                .iter()
+                .filter_map(|p| p.key_problem)
+                .filter(|problem| problem.is_refusal())
+        };
         match (session.encrypted, session.missing_keys) {
             (false, _) => Self::NotEncrypted,
-            (true, 0) => Self::Encrypted,
-            (true, missing) => Self::KeysMissing(missing),
+            (true, missing) => match refusals().next() {
+                Some(why) => Self::KeysRefused {
+                    count: refusals().count(),
+                    why,
+                },
+                None if missing == 0 => Self::Encrypted,
+                None => Self::KeysMissing(missing),
+            },
+        }
+    }
+
+    /// How many devices the lock counts, if any.
+    pub fn count(self) -> Option<usize> {
+        match self {
+            Self::NotEncrypted | Self::Encrypted => None,
+            Self::KeysMissing(count) | Self::KeysRefused { count, .. } => Some(count),
         }
     }
 
@@ -716,6 +740,7 @@ impl CallLock {
             Self::NotEncrypted => "Not encrypted",
             Self::Encrypted => "End-to-end encrypted",
             Self::KeysMissing(_) => "Encrypted, keys missing",
+            Self::KeysRefused { .. } => "Encrypted, keys refused",
         }
     }
 
@@ -734,6 +759,66 @@ impl CallLock {
                 "{ONLY} Waiting for the keys of {count} devices; until they arrive you cannot \
                  hear or see them."
             ),
+            Self::KeysRefused { count: 1, why } => {
+                format!(
+                    "{ONLY} The key of 1 device was refused. {}",
+                    key_problem_explanation(why)
+                )
+            }
+            Self::KeysRefused { count, why } => format!(
+                "{ONLY} The keys of {count} devices were refused. {}",
+                key_problem_explanation(why)
+            ),
+        }
+    }
+}
+
+/// The hint that this device is not verified, while the call works anyway
+/// and the user has not said "OK" to it.
+pub fn unverified_device_hint(session: &CallSessionView, dismissed: bool) -> Option<&'static str> {
+    (session.unverified_device && !dismissed).then_some(
+        "This device is not verified. Most people in the call can hear and see you, but not \
+         those who accept only verified devices or who verified you before. Verify it in \
+         Settings \u{2192} Devices.",
+    )
+}
+
+/// What a person's tile says after their name when we cannot hear or see
+/// them.
+pub fn key_problem_label(problem: KeyProblem) -> &'static str {
+    match problem {
+        KeyProblem::Undecryptable => "No key",
+        KeyProblem::NotEncrypted => "Not encrypted",
+        KeyProblem::NotVerified => "Not verified",
+        KeyProblem::NotTrusted => "Not trusted",
+        KeyProblem::Refused => "Key refused",
+    }
+}
+
+/// Why we cannot hear or see someone, and what helps.
+pub fn key_problem_explanation(problem: KeyProblem) -> &'static str {
+    match problem {
+        KeyProblem::Undecryptable => {
+            "Their key has not reached this device, or it does not decrypt what they send. It \
+             usually arrives within seconds; if not, they can leave and join again."
+        }
+        KeyProblem::NotEncrypted => {
+            "They send unencrypted audio or video into this encrypted call, so it is not played."
+        }
+        KeyProblem::NotVerified => {
+            "Their device is not verified, and \"Only verified devices\" is on in Settings \
+             \u{2192} Calls: you cannot hear or see each other. Ask them to verify their device, \
+             or turn the setting off and join again."
+        }
+        KeyProblem::NotTrusted => {
+            "Their key was refused: you verified this person, but their identity changed since \
+             or they joined from a device they did not verify, or this device could not tell \
+             which of their devices sent it. Check who they are and verify them again; if they \
+             just signed in, they can leave and join again."
+        }
+        KeyProblem::Refused => {
+            "Their key failed the checks (it was not encrypted, or came from another device than \
+             the one in the call) and was refused."
         }
     }
 }
@@ -827,6 +912,7 @@ mod tests {
             notice: None,
             mic_problem: None,
             missing_keys: 0,
+            unverified_device: false,
             ping_ms: None,
         }
     }
@@ -1139,7 +1225,7 @@ mod tests {
             camera_on: false,
             screen_sharing: false,
             hand_raised: false,
-            undecryptable: false,
+            key_problem: None,
         }
     }
 
@@ -1316,7 +1402,7 @@ mod tests {
             camera_on: false,
             screen_sharing,
             hand_raised: false,
-            undecryptable: false,
+            key_problem: None,
         };
         let mut call = session("!r:x", CallStatus::Connected);
         call.participants = vec![
@@ -1346,6 +1432,83 @@ mod tests {
         assert_eq!(CallLock::of(&call), CallLock::KeysMissing(2));
         call.encrypted = false;
         assert_eq!(CallLock::of(&call), CallLock::NotEncrypted);
+    }
+
+    #[test]
+    fn a_refused_key_turns_the_lock_and_says_why() {
+        let mut call = session("!r:x", CallStatus::Connected);
+        let mut bob = person("@b:x", false);
+        bob.key_problem = Some(KeyProblem::Undecryptable);
+        call.participants = vec![person("@a:x", true), bob.clone()];
+        call.missing_keys = 1;
+        // Not arrived yet is not refused.
+        assert_eq!(CallLock::of(&call), CallLock::KeysMissing(1));
+
+        bob.key_problem = Some(KeyProblem::NotVerified);
+        let mut cat = person("@c:x", false);
+        cat.key_problem = Some(KeyProblem::NotTrusted);
+        call.participants = vec![person("@a:x", true), bob, cat];
+        call.missing_keys = 2;
+        let lock = CallLock::of(&call);
+        assert_eq!(
+            lock,
+            CallLock::KeysRefused {
+                count: 2,
+                why: KeyProblem::NotVerified
+            }
+        );
+        assert_eq!(lock.count(), Some(2));
+        assert_eq!(lock.title(), "Encrypted, keys refused");
+        assert!(
+            lock.explanation()
+                .contains("The keys of 2 devices were refused.")
+        );
+        assert!(lock.explanation().contains("Only verified devices"));
+
+        call.encrypted = false;
+        assert_eq!(CallLock::of(&call), CallLock::NotEncrypted);
+    }
+
+    #[test]
+    fn an_unverified_device_is_hinted_at_until_dismissed() {
+        let mut call = session("!r:x", CallStatus::Connected);
+        assert_eq!(unverified_device_hint(&call, false), None);
+        call.unverified_device = true;
+        assert!(
+            unverified_device_hint(&call, false)
+                .is_some_and(|hint| hint.contains("Settings \u{2192} Devices"))
+        );
+        assert_eq!(unverified_device_hint(&call, true), None);
+    }
+
+    #[test]
+    fn every_key_problem_has_a_label_and_an_explanation() {
+        for problem in [
+            KeyProblem::Undecryptable,
+            KeyProblem::NotEncrypted,
+            KeyProblem::NotVerified,
+            KeyProblem::NotTrusted,
+            KeyProblem::Refused,
+        ] {
+            assert!(!key_problem_label(problem).is_empty());
+            assert!(key_problem_explanation(problem).ends_with('.'));
+        }
+        assert_eq!(key_problem_label(KeyProblem::NotVerified), "Not verified");
+        assert!(
+            key_problem_explanation(KeyProblem::NotVerified).contains("Settings \u{2192} Calls")
+        );
+        assert_eq!(
+            CallLock::KeysRefused {
+                count: 1,
+                why: KeyProblem::Refused
+            }
+            .explanation(),
+            format!(
+                "Only the devices in this call can hear and see it. The key of 1 device was \
+                 refused. {}",
+                key_problem_explanation(KeyProblem::Refused)
+            )
+        );
     }
 
     #[test]
