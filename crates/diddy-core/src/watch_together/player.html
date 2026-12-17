@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Watch together</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d0d0f; color: #f2f2f2;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #frame { border: 0; background: #000; width: min(100vw, calc(100vh * 16 / 9));
+    height: min(100vh, calc(100vw * 9 / 16)); }
+  #frame[hidden] { display: none; }
+  #error { position: fixed; left: 0; right: 0; bottom: 0; padding: 16px 20px; display: flex;
+    flex-direction: column; gap: 6px; align-items: center; text-align: center;
+    background: rgba(13, 13, 15, 0.92); }
+  #error[hidden] { display: none; }
+  #error a { color: #fff; text-decoration: underline; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <iframe id="frame" hidden title="YouTube video player"
+    allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+    referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+</div>
+<div id="error" role="alert" hidden>
+  <div id="error-text"></div>
+  <a id="error-link" href="about:blank" target="_blank" rel="noreferrer noopener">Open on YouTube</a>
+</div>
+<script>
+"use strict";
+// A dumb pipe between the YouTube IFrame API and Diddy: every decision is made in Rust.
+// Diddy -> page: long-poll GET poll[?after=N] -> {"next": N, "commands": [...]}.
+// Page -> Diddy: POST report {"reports": [{"kind": "message", "data": "<iframe message>"}]}.
+const BASE = location.pathname.replace(/[^/]*$/, "");
+const EMBED_ORIGINS = ["https://www.youtube-nocookie.com", "https://www.youtube.com", "https://youtube.com"];
+const POST_ORIGIN = EMBED_ORIGINS[0];
+// Must equal LISTENING_MESSAGE in youtube.rs.
+const LISTENING = '{"event":"listening","id":1,"channel":"widget"}';
+const frame = document.getElementById("frame");
+const errorBox = document.getElementById("error");
+const errorText = document.getElementById("error-text");
+const errorLink = document.getElementById("error-link");
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// --- the frame -------------------------------------------------------------------------------
+let heard = false;
+let accepting = false;
+let handshake = 0;
+
+function listen(tries) {
+  clearTimeout(handshake);
+  if (heard || tries >= 60 || frame.hidden) return;
+  if (frame.contentWindow) frame.contentWindow.postMessage(LISTENING, POST_ORIGIN);
+  handshake = setTimeout(() => listen(tries + 1), 250);
+}
+
+frame.addEventListener("load", () => {
+  // Only the new document counts, not what the previous video had still posted.
+  accepting = !frame.hidden;
+  heard = false;
+  listen(0);
+});
+
+window.addEventListener("message", (event) => {
+  if (!accepting || event.source !== frame.contentWindow || !EMBED_ORIGINS.includes(event.origin)) return;
+  if (typeof event.data !== "string" || event.data.length > 100000) return;
+  heard = true;
+  outbox.push({ kind: "message", data: event.data });
+  flush();
+});
+
+function run(command) {
+  switch (command.cmd) {
+    case "load":
+      heard = false;
+      accepting = false;
+      errorLink.href = command.watch_url;
+      errorBox.hidden = true;
+      frame.hidden = false;
+      frame.src = command.embed_url;
+      break;
+    case "unload":
+      clearTimeout(handshake);
+      accepting = false;
+      frame.hidden = true;
+      frame.src = "about:blank";
+      errorBox.hidden = true;
+      break;
+    case "post":
+      if (frame.contentWindow) frame.contentWindow.postMessage(command.message, POST_ORIGIN);
+      break;
+    case "error":
+      errorText.textContent = command.text;
+      errorBox.hidden = false;
+      break;
+    case "clear_error":
+      errorBox.hidden = true;
+      break;
+  }
+}
+
+// --- Diddy -> page ---------------------------------------------------------------------------
+async function poll() {
+  let after = null;
+  for (;;) {
+    try {
+      const response = await fetch(BASE + "poll" + (after === null ? "" : "?after=" + after), {
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error(String(response.status));
+      const body = await response.json();
+      after = body.next;
+      body.commands.forEach(run);
+    } catch (error) {
+      await sleep(1000);
+    }
+  }
+}
+
+// --- page -> Diddy: in order, one request at a time -------------------------------------------
+const outbox = [];
+let sending = false;
+
+async function flush() {
+  if (sending) return;
+  sending = true;
+  while (outbox.length > 0) {
+    const reports = outbox.splice(0, outbox.length);
+    try {
+      await fetch(BASE + "report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reports }),
+      });
+    } catch (error) {
+      await sleep(1000);
+    }
+  }
+  sending = false;
+}
+
+poll();
+</script>
+</body>
+</html>

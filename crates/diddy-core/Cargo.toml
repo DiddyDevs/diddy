@@ -24,7 +24,8 @@ matrix-rtc-call.workspace = true
 # livekit (ring) and matrix-sdk (aws-lc-rs) put two rustls providers in the tree,
 # so one has to be installed explicitly before the first TLS connection.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
-matrix-sdk.workspace = true
+# Encrypting a to-device message for chosen devices (watch together).
+matrix-sdk = { workspace = true, features = ["experimental-send-custom-to-device"] }
 matrix-sdk-base.workspace = true
 matrix-sdk-ui.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process"] }
@@ -38,6 +39,11 @@ rand.workspace = true
 tracing.workspace = true
 unicode-segmentation.workspace = true
 keyring.workspace = true
+# The local player server (watch together): the versions diddy-web uses.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 semver = "1"
 sha2 = "0.11"

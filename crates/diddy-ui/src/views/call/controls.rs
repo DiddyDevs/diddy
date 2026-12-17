@@ -494,7 +494,14 @@ impl CallView {
                             Icon::Play,
                             "Watch together",
                             cx,
-                            |core| core.start_watch_together(String::new()),
+                            |_| {
+                                Box::pin(async {
+                                    Err(diddy_core::not_implemented(
+                                        "Watch together",
+                                        diddy_core::planned::issue::WATCH_TOGETHER,
+                                    ))
+                                })
+                            },
                         ))
                     })
                     .child(self.chat_button(chat_open, cx))
