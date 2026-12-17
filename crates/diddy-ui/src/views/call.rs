@@ -93,7 +93,7 @@ pub(super) fn run_command(
 }
 
 /// The microphone button of the call we are in.
-pub(super) fn press_microphone(state: &Entity<AppState>, cx: &mut App) {
+pub(crate) fn press_microphone(state: &Entity<AppState>, cx: &mut App) {
     press_audio(state, cx, CallUiState::press_microphone);
 }
 

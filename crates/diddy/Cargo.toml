@@ -20,6 +20,11 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
+[features]
+# The remote-control and audio-metering hook for automated call tests, see
+# TEST_CONTROL.md. Off by default; the packaging metadata below builds without it.
+test-control = ["diddy-ui/test-control"]
+
 [[bin]]
 name = "diddy"
 path = "src/main.rs"

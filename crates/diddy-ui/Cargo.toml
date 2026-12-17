@@ -11,6 +11,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The remote-control and audio-metering hook for automated call tests (see
+# crates/diddy/TEST_CONTROL.md). Off by default and never in release builds.
+test-control = ["diddy-core/test-control"]
+
 [dependencies]
 diddy-audio.workspace = true
 diddy-core.workspace = true

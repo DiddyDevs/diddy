@@ -16,6 +16,8 @@
 //! No GPUI and no `matrix-sdk` types in the public data types.
 
 pub mod event_types;
+#[cfg(feature = "test-control")]
+pub mod meter;
 pub mod model;
 pub mod pcm;
 pub mod share_quality;
@@ -23,6 +25,8 @@ pub mod share_quality;
 mod share_watch;
 #[cfg(any(feature = "livekit", test))]
 mod soundboard;
+#[cfg(feature = "test-control")]
+mod test_wav;
 pub mod video;
 pub mod view;
 

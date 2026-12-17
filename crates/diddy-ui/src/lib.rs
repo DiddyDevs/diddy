@@ -81,6 +81,8 @@ pub mod startup_stats;
 pub mod state;
 pub mod state_rows_model;
 mod system_hotkeys;
+#[cfg(feature = "test-control")]
+mod test_control;
 pub mod theme;
 mod theme_choice_model;
 mod theme_data;
@@ -172,6 +174,8 @@ pub fn init(
     soundboard_sync::init(cx);
     settings_sync::init(cx);
     leave_call_on_quit(cx);
+    #[cfg(feature = "test-control")]
+    test_control::init(cx);
 }
 
 /// A key the system reports while Diddy is in the background.

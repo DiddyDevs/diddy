@@ -335,6 +335,8 @@ pub async fn join(
     let encrypted = call.session().room().e2ee_manager().enabled();
     let processing = Processing::new(options.voice);
     let mut notice = None;
+    #[cfg(feature = "test-control")]
+    tokio::spawn(crate::meter::log_while_in_call(crate::meter::begin_call()));
 
     // Microphone: publish the track first, then feed it from the device.
     let mic = call
@@ -1249,9 +1251,15 @@ impl Actor {
                 } else {
                     member.to_owned()
                 };
+                // Meter point (b): the decoded frames of this track, after E2EE
+                // decryption. Its existence tells that the track is subscribed.
+                #[cfg(feature = "test-control")]
+                let meter = crate::meter::remote(&queue);
                 let task = tokio::spawn(async move {
                     let mut resampler = None;
                     while let Some(frame) = frames.next().await {
+                        #[cfg(feature = "test-control")]
+                        meter.record_i16(&frame.data);
                         let resampler =
                             resampler.get_or_insert_with(|| audio::resampler_for(&frame));
                         mix.push(&queue, &frame, resampler);
@@ -1293,6 +1301,14 @@ impl Actor {
     fn stop_receiving(&mut self, member: &str, kind: MediaStreamKind) {
         if let Some(task) = self.remote.remove(&(member.to_owned(), kind)) {
             task.abort();
+        }
+        #[cfg(feature = "test-control")]
+        match kind {
+            MediaStreamKind::Microphone => crate::meter::remove_remote(member),
+            MediaStreamKind::ScreenShareAudio => {
+                crate::meter::remove_remote(&pcm::screen_share_queue(member));
+            }
+            _ => {}
         }
         if let Some(playback) = &self.playback {
             match kind {
@@ -1415,6 +1431,8 @@ impl Actor {
             task.abort();
         }
         self.video.clear();
+        #[cfg(feature = "test-control")]
+        crate::meter::end_call();
         // Stop the devices before the network goes away.
         self.capture = None;
         self.playback = None;
