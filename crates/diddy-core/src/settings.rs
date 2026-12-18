@@ -12,6 +12,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+pub use diddy_call::NoiseSuppressionLevel;
 use diddy_call::VoiceSettings;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -421,6 +422,8 @@ pub struct Settings {
     pub noise_suppression: bool,
     /// Echo cancellation on its own, also while voice processing is off.
     pub echo_cancellation: bool,
+    /// How hard noise suppression works: libwebrtc's, or RNNoise.
+    pub noise_suppression_level: NoiseSuppressionLevel,
     pub voice_processing: bool,
     pub automatic_mic_volume: bool,
     /// A screen share sends what the computer plays too, without Diddy's own
@@ -543,6 +546,7 @@ impl Default for Settings {
             sound_volume: 100,
             noise_suppression: true,
             echo_cancellation: true,
+            noise_suppression_level: NoiseSuppressionLevel::default(),
             voice_processing: false,
             automatic_mic_volume: true,
             share_system_sound: true,
@@ -580,6 +584,7 @@ impl Settings {
             voice_processing: self.voice_processing,
             echo_cancellation: self.echo_cancellation,
             noise_suppression: self.noise_suppression,
+            noise_suppression_level: self.noise_suppression_level,
             automatic_gain: self.automatic_mic_volume,
         }
     }
@@ -845,6 +850,7 @@ mod tests {
         settings.voice_processing = true;
         settings.noise_suppression = false;
         settings.echo_cancellation = false;
+        settings.noise_suppression_level = NoiseSuppressionLevel::Strong;
         settings.automatic_mic_volume = false;
         assert_eq!(
             settings.voice(),
@@ -852,6 +858,7 @@ mod tests {
                 voice_processing: true,
                 echo_cancellation: false,
                 noise_suppression: false,
+                noise_suppression_level: NoiseSuppressionLevel::Strong,
                 automatic_gain: false,
             }
         );
@@ -865,6 +872,27 @@ mod tests {
         assert!(old.voice().processing().echo_cancellation);
         let off: Settings = serde_json::from_str(r#"{"echo_cancellation":false}"#).unwrap();
         assert!(!off.echo_cancellation);
+    }
+
+    #[test]
+    fn the_noise_suppression_level_defaults_to_standard_and_survives_unknown_values() {
+        let old: Settings = serde_json::from_str(r#"{"noise_suppression":true}"#).unwrap();
+        assert_eq!(old.noise_suppression_level, NoiseSuppressionLevel::Standard);
+        let strong: Settings =
+            serde_json::from_str(r#"{"noise_suppression_level":"strong"}"#).unwrap();
+        assert_eq!(
+            strong.noise_suppression_level,
+            NoiseSuppressionLevel::Strong
+        );
+        let newer: Settings =
+            serde_json::from_str(r#"{"noise_suppression_level":"extreme"}"#).unwrap();
+        assert_eq!(
+            newer.noise_suppression_level,
+            NoiseSuppressionLevel::Standard
+        );
+        let round: Settings =
+            serde_json::from_str(&serde_json::to_string(&strong).unwrap()).unwrap();
+        assert_eq!(round.noise_suppression_level, NoiseSuppressionLevel::Strong);
     }
 
     #[test]

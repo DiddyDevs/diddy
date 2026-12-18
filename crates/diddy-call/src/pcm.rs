@@ -24,6 +24,23 @@ pub fn i16_to_f32(sample: i16) -> f32 {
     f32::from(sample) / f32::from(i16::MAX)
 }
 
+/// Widens 16-bit samples to floats in the same range (not -1..1), which is what
+/// RNNoise takes. Stops at the shorter slice.
+pub fn i16_to_pcm_f32(samples: &[i16], out: &mut [f32]) {
+    for (out, &sample) in out.iter_mut().zip(samples) {
+        *out = f32::from(sample);
+    }
+}
+
+/// The way back from [`i16_to_pcm_f32`]: rounds and clamps to the 16-bit range.
+pub fn pcm_f32_to_i16(samples: &[f32], out: &mut [i16]) {
+    for (out, &sample) in out.iter_mut().zip(samples) {
+        *out = sample
+            .round()
+            .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+    }
+}
+
 /// The playback queue of `member`'s shared sound, apart from their voice. A
 /// member ID never contains a zero byte.
 pub fn screen_share_queue(member: &str) -> String {
@@ -204,6 +221,19 @@ pub fn clamp_volume(volume: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rnnoise_samples_keep_the_i16_range_and_are_clamped_on_the_way_back() {
+        let mut floats = [0.0; 4];
+        i16_to_pcm_f32(&[i16::MIN, -1, 0, i16::MAX], &mut floats);
+        assert_eq!(floats, [-32768.0, -1.0, 0.0, 32767.0]);
+        let mut back = [0i16; 5];
+        pcm_f32_to_i16(&[-40000.0, -0.4, 0.6, 32766.6, 1e9], &mut back);
+        assert_eq!(back, [i16::MIN, 0, 1, i16::MAX, i16::MAX]);
+        let mut round = [0i16; 4];
+        pcm_f32_to_i16(&floats, &mut round);
+        assert_eq!(round, [i16::MIN, -1, 0, i16::MAX]);
+    }
 
     #[test]
     fn a_shared_sound_has_its_own_volume_beside_the_voice() {

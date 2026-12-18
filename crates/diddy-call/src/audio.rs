@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use anyhow::{Context, Result, anyhow, bail};
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use matrix_rtc_transport::AudioFrame;
+use nnnoiseless::DenoiseState;
 use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
 use rodio::{OutputStreamBuilder, Source};
@@ -29,12 +30,51 @@ use crate::view::{AudioDevice, AudioDevices, VoiceSettings};
 /// it has to subtract).
 #[derive(Clone)]
 pub struct Processing {
-    module: Arc<Mutex<AudioProcessingModule>>,
+    chain: Arc<Mutex<Chain>>,
     /// Skip `process_reverse_stream` on the real-time audio output thread
     /// unless echo cancellation is actually enabled.
     echo_cancellation: Arc<std::sync::atomic::AtomicBool>,
     /// Microphone frames in a row that could not be processed.
     failures: Arc<AtomicU32>,
+}
+
+/// What runs on the microphone: RNNoise (when "Strong" is chosen), then libwebrtc's module.
+///
+/// RNNoise runs first because the module does echo cancellation and noise
+/// suppression in one pass, so there is no place between them. The echo is still
+/// removed afterwards: the denoiser only keeps speech-like sound, and the module
+/// subtracts what the speakers played from it.
+struct Chain {
+    apm: AudioProcessingModule,
+    /// Created when "Strong" is switched on, never on the audio thread's frames.
+    denoiser: Option<Box<DenoiseState<'static>>>,
+    /// RNNoise works on floats in the range of 16-bit samples.
+    input: [f32; FRAME_SAMPLES],
+    output: [f32; FRAME_SAMPLES],
+}
+
+impl Chain {
+    fn new(settings: VoiceSettings) -> Self {
+        Self {
+            apm: module(settings),
+            denoiser: settings.processing().denoiser.then(DenoiseState::new),
+            input: [0.0; FRAME_SAMPLES],
+            output: [0.0; FRAME_SAMPLES],
+        }
+    }
+
+    /// RNNoise on one frame, in place. Frames of another length are left alone.
+    fn denoise(&mut self, frame: &mut [i16]) {
+        let Some(denoiser) = self.denoiser.as_mut() else {
+            return;
+        };
+        if frame.len() != FRAME_SAMPLES {
+            return;
+        }
+        pcm::i16_to_pcm_f32(frame, &mut self.input);
+        denoiser.process_frame(&mut self.output, &self.input);
+        pcm::pcm_f32_to_i16(&self.output, frame);
+    }
 }
 
 /// So many failures in a row (a second of sound) and the processing counts as
@@ -45,7 +85,7 @@ impl Processing {
     pub fn new(settings: VoiceSettings) -> Self {
         let aec = settings.processing().echo_cancellation;
         Self {
-            module: Arc::new(Mutex::new(module(settings))),
+            chain: Arc::new(Mutex::new(Chain::new(settings))),
             echo_cancellation: Arc::new(std::sync::atomic::AtomicBool::new(aec)),
             failures: Arc::default(),
         }
@@ -59,15 +99,17 @@ impl Processing {
     /// Switches what runs on the microphone, for capture and playback alike.
     pub fn configure(&self, settings: VoiceSettings) {
         let aec = settings.processing().echo_cancellation;
-        let mut apm = self.module.lock().unwrap_or_else(PoisonError::into_inner);
-        *apm = module(settings);
+        let mut chain = self.chain.lock().unwrap_or_else(PoisonError::into_inner);
+        // A fresh state when it is turned on, so no old sound leaks into the first frames.
+        *chain = Chain::new(settings);
         self.echo_cancellation.store(aec, Ordering::Release);
         self.failures.store(0, Ordering::Relaxed);
     }
 
     fn near_end(&self, frame: &mut [i16]) {
-        let mut apm = self.module.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(err) = apm.process_stream(frame, SAMPLE_RATE as i32, 1) {
+        let mut chain = self.chain.lock().unwrap_or_else(PoisonError::into_inner);
+        chain.denoise(frame);
+        if let Err(err) = chain.apm.process_stream(frame, SAMPLE_RATE as i32, 1) {
             debug!("processing microphone audio failed: {err}");
             self.failures.fetch_add(1, Ordering::Relaxed);
         } else {
@@ -79,8 +121,11 @@ impl Processing {
         if !self.echo_cancellation.load(Ordering::Relaxed) {
             return;
         }
-        let mut apm = self.module.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(err) = apm.process_reverse_stream(frame, SAMPLE_RATE as i32, 1) {
+        let mut chain = self.chain.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(err) = chain
+            .apm
+            .process_reverse_stream(frame, SAMPLE_RATE as i32, 1)
+        {
             debug!("processing playback audio failed: {err}");
         }
     }
@@ -647,6 +692,47 @@ pub fn resampler_for(frame: &AudioFrame) -> Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::NoiseSuppressionLevel;
+
+    fn strong() -> VoiceSettings {
+        VoiceSettings {
+            noise_suppression_level: NoiseSuppressionLevel::Strong,
+            ..VoiceSettings::default()
+        }
+    }
+
+    #[test]
+    fn the_denoiser_runs_over_frames_and_keeps_them_in_range() {
+        let processing = Processing::new(strong());
+        let mut frame = [0i16; FRAME_SAMPLES];
+        for n in 0..20 {
+            for (i, sample) in frame.iter_mut().enumerate() {
+                // A loud tone with clipping amplitude plus a click every frame.
+                let t = (n * FRAME_SAMPLES + i) as f32 / SAMPLE_RATE as f32;
+                let tone = (t * 440.0 * std::f32::consts::TAU).sin() * 40_000.0;
+                *sample = tone.clamp(-32768.0, 32767.0) as i16;
+            }
+            frame[100] = i16::MAX;
+            processing.near_end(&mut frame);
+        }
+        assert!(!processing.failing());
+        // The loud tone is not speech: RNNoise takes most of it away.
+        let level = |frame: &[i16]| frame.iter().map(|&s| i64::from(s).abs()).sum::<i64>();
+        assert!(level(&frame) < FRAME_SAMPLES as i64 * 32_767);
+    }
+
+    #[test]
+    fn the_denoiser_is_only_there_while_strong_is_on() {
+        let processing = Processing::new(VoiceSettings::default());
+        assert!(processing.chain.lock().unwrap().denoiser.is_none());
+        processing.configure(strong());
+        assert!(processing.chain.lock().unwrap().denoiser.is_some());
+        processing.configure(VoiceSettings {
+            noise_suppression: false,
+            ..strong()
+        });
+        assert!(processing.chain.lock().unwrap().denoiser.is_none());
+    }
 
     /// The WAV stand-in delivers real-time 10 ms frames of the file, looped.
     #[cfg(feature = "test-control")]

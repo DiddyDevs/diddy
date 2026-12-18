@@ -33,6 +33,7 @@ livekit = [
     "dep:matrix-sdk",
     "dep:rodio",
     "dep:livekit",
+    "dep:nnnoiseless",
     "dep:futures-util",
     "dep:anyhow",
     "dep:tracing",
@@ -52,6 +53,7 @@ livekit = [
 
 [dependencies]
 matrix-rtc-call-sdk.workspace = true
+serde.workspace = true
 matrix-rtc-call.workspace = true
 matrix-rtc-core.workspace = true
 matrix-rtc-transport.workspace = true
@@ -65,6 +67,9 @@ futures-util = { workspace = true, optional = true, features = ["std"] }
 # Microphone capture and playback of the other participants (the SDK hands over
 # PCM and leaves the devices to us). `rodio` re-exports the `cpal` it uses.
 rodio = { version = "0.21.1", default-features = false, features = ["playback"], optional = true }
+# RNNoise in pure Rust (no C build, so it is the same on Linux, macOS and Windows): the
+# "Strong" noise suppression. Without default features: those only add its command line tool.
+nnnoiseless = { version = "0.5.2", default-features = false, optional = true }
 # Same crate and TLS features as the SDK's own dependency, so there is exactly one
 # copy; we use it for libwebrtc's echo canceller and desktop capturer.
 livekit = { version = "0.9.7", features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "glib-main-loop"], optional = true }
