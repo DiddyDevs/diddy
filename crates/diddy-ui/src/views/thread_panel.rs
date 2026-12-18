@@ -59,6 +59,7 @@ pub struct ThreadPanel {
     core: Core,
     room_id: String,
     root_event_id: String,
+    at_edge: bool,
     items: Vec<TimelineItem>,
     list: ListState,
     loaded: bool,
@@ -107,6 +108,16 @@ impl Drop for ThreadPanel {
 }
 
 impl ThreadPanel {
+    /// Whether the panel is the card's right edge, so its header rounds the
+    /// card's top right corner. Set by the workspace on each render. A change
+    /// notifies, so the cached view redraws with it.
+    pub fn set_at_edge(&mut self, at_edge: bool, cx: &mut Context<Self>) {
+        if self.at_edge != at_edge {
+            self.at_edge = at_edge;
+            cx.notify();
+        }
+    }
+
     pub fn new(
         room_id: String,
         root_event_id: String,
@@ -183,6 +194,7 @@ impl ThreadPanel {
             core,
             room_id,
             root_event_id,
+            at_edge: false,
             items: Vec::new(),
             list,
             loaded: false,
@@ -1149,6 +1161,7 @@ impl Render for ThreadPanel {
                         .ok();
                 },
                 &theme,
+                self.at_edge,
             ))
             .child(
                 div()

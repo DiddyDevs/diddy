@@ -1401,6 +1401,8 @@ impl Render for Sidebar {
             .w(px(LIST_WIDTH))
             .h_full()
             .flex_none()
+            // Leftmost child of the card: its fill must follow the card's corner.
+            .rounded_l(radius::CARD_INNER)
             .bg(theme.side_panel)
             .text_color(theme.sidebar_foreground)
             .child(if self.state.read(cx).page == Some(Page::Explore) {

@@ -561,6 +561,7 @@ impl Workspace {
         room: &diddy_core::RoomSummary,
         wide: bool,
         compact_search: bool,
+        at_edge: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -607,6 +608,8 @@ impl Workspace {
             .pl(px(16.))
             .pr(px(8.))
             .gap(px(12.))
+            // The card's top right corner, when the room is its right edge.
+            .when(at_edge, |el| el.rounded_tr(radius::CARD_INNER))
             // `--diddy-material`, as in the previous client.
             .bg(theme.material)
             .border_b_1()
@@ -974,6 +977,7 @@ impl Workspace {
     fn render_room(
         &self,
         layout: header::RoomLayout,
+        at_edge: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -989,7 +993,7 @@ impl Workspace {
         };
         let wide = header::members_fit(window.viewport_size().width.into());
         let header = self
-            .render_header(&room, wide, layout.compact_search, cx)
+            .render_header(&room, wide, layout.compact_search, at_edge, cx)
             .into_any_element();
         // The room's messages: the timeline and what is typed under it (the
         // composer holds the reply bar and the staged files).
@@ -1036,6 +1040,7 @@ impl Workspace {
                         .right_0()
                         .top_0()
                         .max_w_full()
+                        .rounded_r(radius::CARD_INNER)
                         .bg(theme.card)
                         .occlude()
                 })
@@ -1149,6 +1154,29 @@ impl Render for Workspace {
         let layout = header::room_layout(width, state.show_members, thread.is_some(), chat);
         // A lobby has the members drawer beside it, like a room.
         let on_lobby = matches!(self.state.read(cx).page, Some(Page::Lobby(_)));
+        let members = if page.is_some() {
+            on_lobby
+        } else {
+            members_fit
+        }
+        .then(|| self.member_panel())
+        .flatten();
+        // The card's children are clipped to a rectangle, so the one at its
+        // right edge rounds its own corners (see `header::right_edge`).
+        let thread_shown = page.is_none() && thread.is_some();
+        let edge = header::right_edge(
+            members.is_some(),
+            thread_shown,
+            thread_shown && layout.overlay_thread,
+        );
+        let thread_at_edge = edge == header::RightEdge::Thread;
+        let room_at_edge = edge == header::RightEdge::Content && page.is_none();
+        if let Some(panel) = self.thread_panel() {
+            panel.update(cx, |panel, cx| panel.set_at_edge(thread_at_edge, cx));
+        }
+        if let Some(list) = self.thread_list() {
+            list.update(cx, |list, cx| list.set_at_edge(thread_at_edge, cx));
+        }
         v_flex()
             .size_full()
             .relative()
@@ -1200,11 +1228,9 @@ impl Render for Workspace {
                             .relative()
                             .child(super::sidebar::cached(&self.sidebar))
                             .map(|row| match page {
-                                Some(page) => row
-                                    .child(page)
-                                    .children(on_lobby.then(|| self.member_panel()).flatten()),
+                                Some(page) => row.child(page).children(members),
                                 None => row
-                                    .child(self.render_room(layout, window, cx))
+                                    .child(self.render_room(layout, room_at_edge, window, cx))
                                     .children(thread.map(|panel| {
                                         if layout.overlay_thread {
                                             div()
@@ -1212,6 +1238,7 @@ impl Render for Workspace {
                                                 .top_0()
                                                 .right_0()
                                                 .h_full()
+                                                .rounded_r(radius::CARD_INNER)
                                                 .bg(theme.card)
                                                 .occlude()
                                                 .child(panel)
@@ -1222,7 +1249,7 @@ impl Render for Workspace {
                                     }))
                                     // Like the previous client, only a wide
                                     // window has room for the members.
-                                    .children(members_fit.then(|| self.member_panel()).flatten()),
+                                    .children(members),
                             }),
                     ),
             )

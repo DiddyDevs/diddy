@@ -119,6 +119,29 @@ pub(super) struct RoomLayout {
     pub compact_search: bool,
 }
 
+/// The child of the workspace card that touches its right edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RightEdge {
+    Members,
+    Thread,
+    Content,
+}
+
+/// Which child is last in the card's row. GPUI clips the card to a rectangle,
+/// so that child rounds its own right corners. The members drawer is always
+/// last when shown; a floating thread panel sits on the card's edge over it.
+pub(super) fn right_edge(members: bool, thread: bool, overlay_thread: bool) -> RightEdge {
+    if overlay_thread {
+        RightEdge::Thread
+    } else if members {
+        RightEdge::Members
+    } else if thread {
+        RightEdge::Thread
+    } else {
+        RightEdge::Content
+    }
+}
+
 pub(super) fn room_layout(width: f32, members: bool, thread: bool, chat: bool) -> RoomLayout {
     let mut spare = width - crate::window_bounds::MIN_SIZE.0 as f32;
     if members && members_fit(width) {
@@ -447,5 +470,16 @@ mod tests {
     fn members_button_says_what_a_click_does() {
         assert_eq!(members_tooltip(false), "Show Members");
         assert_eq!(members_tooltip(true), "Hide Members");
+    }
+
+    #[test]
+    fn the_last_drawer_in_the_card_touches_its_right_edge() {
+        assert_eq!(right_edge(false, false, false), RightEdge::Content);
+        assert_eq!(right_edge(false, true, false), RightEdge::Thread);
+        assert_eq!(right_edge(true, false, false), RightEdge::Members);
+        // The members drawer comes after an inline thread panel.
+        assert_eq!(right_edge(true, true, false), RightEdge::Members);
+        // A floating thread panel sits on the edge whatever is behind it.
+        assert_eq!(right_edge(true, true, true), RightEdge::Thread);
     }
 }

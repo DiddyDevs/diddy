@@ -52,6 +52,9 @@ pub mod radius {
 
     /// Cards and dialogs.
     pub const CARD: Pixels = px(18.);
+    /// The card's radius inside its 1 px border: what the card's edge children
+    /// round their corners with, so the corners stay concentric.
+    pub const CARD_INNER: Pixels = px(17.);
     /// Panels.
     pub const PANEL: Pixels = px(16.);
     /// List rows and rail buttons.
