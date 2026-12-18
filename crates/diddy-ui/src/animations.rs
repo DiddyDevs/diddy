@@ -165,16 +165,21 @@ pub fn current_frame<V: 'static>(animation: &Animation, cx: &mut Context<V>) -> 
 
 /// Renders `cx`'s view again after `wait`, once for all its moving pictures.
 fn wake_in<V: 'static>(wait: Duration, cx: &mut Context<V>) {
+    wake_view(cx.entity_id(), wait, cx);
+}
+
+/// Renders `view` again after `wait`, once for all its moving pictures: a
+/// sooner request replaces a later one that is still pending.
+pub(crate) fn wake_view(view: EntityId, wait: Duration, cx: &mut App) {
     let deadline = Instant::now() + wait;
-    let view = cx.entity_id();
     let wakes = &mut cx.default_global::<Animations>().wakes;
     if wakes.get(&view).is_some_and(|pending| *pending <= deadline) {
         return;
     }
     wakes.insert(view, deadline);
-    cx.spawn(async move |this, cx| {
+    cx.spawn(async move |cx| {
         cx.background_executor().timer(wait).await;
-        this.update(cx, |_, cx| {
+        cx.update(|cx| {
             let wakes = &mut cx.default_global::<Animations>().wakes;
             // A sooner wake replaced this one and renders instead.
             if wakes.get(&view) != Some(&deadline) {
@@ -184,10 +189,9 @@ fn wake_in<V: 'static>(wait: Duration, cx: &mut Context<V>) {
             // Like GPUI: no motion while the app is in the background. Its
             // windows render again when one becomes active.
             if cx.active_window().is_some() {
-                cx.notify();
+                cx.notify(view);
             }
-        })
-        .ok();
+        });
     })
     .detach();
 }
@@ -196,13 +200,31 @@ fn wake_in<V: 'static>(wait: Duration, cx: &mut Context<V>) {
 /// has a single frame, is not a GIF, WebP or PNG, or its frames would take
 /// more than `crate::apng::MAX_FRAME_BYTES`.
 fn decode(bytes: &[u8]) -> Option<(Vec<Frame>, Vec<u32>)> {
+    let mut frames = decode_frames(bytes)?;
+    let delays = frames
+        .iter()
+        .map(|frame| {
+            let (numer, denom) = frame.delay().numer_denom_ms();
+            played_delay(numer.checked_div(denom).unwrap_or(0))
+        })
+        .collect();
+    // Several animations can be on screen at once. Preserve all frames
+    // and their timing, scaling only the inline copy of large animations.
+    fit_frames(&mut frames, 12 * 1024 * 1024);
+    Some((frames, delays))
+}
+
+/// The BGRA frames of a GIF, animated WebP or animated PNG, with their own
+/// delays. `None` for a still picture, another format, or frames that would
+/// take more than `crate::apng::MAX_FRAME_BYTES`.
+pub(crate) fn decode_frames(bytes: &[u8]) -> Option<Vec<Frame>> {
     let format = sniff_format(bytes)?;
     // Measured from the headers before decoding, so a picture that claims
     // huge frames or thousands of them is shown still instead.
     if !crate::apng::fits(bytes, crate::apng::MAX_FRAME_BYTES) {
         return None;
     }
-    let mut frames = match format {
+    let frames = match format {
         ImageFormat::Gif => {
             let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
             decoder
@@ -224,23 +246,10 @@ fn decode(bytes: &[u8]) -> Option<(Vec<Frame>, Vec<u32>)> {
         ImageFormat::Png => crate::apng::frames(bytes, crate::apng::MAX_FRAME_BYTES)?,
         _ => return None,
     };
-    if frames.len() < 2 {
-        return None;
-    }
-    let delays = frames
-        .iter()
-        .map(|frame| {
-            let (numer, denom) = frame.delay().numer_denom_ms();
-            played_delay(numer.checked_div(denom).unwrap_or(0))
-        })
-        .collect();
-    // Several animations can be on screen at once. Preserve all frames
-    // and their timing, scaling only the inline copy of large animations.
-    fit_frames(&mut frames, 12 * 1024 * 1024);
-    Some((frames, delays))
+    (frames.len() >= 2).then_some(frames)
 }
 
-fn fit_frames(frames: &mut [Frame], limit: usize) {
+pub(crate) fn fit_frames(frames: &mut [Frame], limit: usize) {
     let bytes: usize = frames
         .iter()
         .map(|frame| frame.buffer().as_raw().len())

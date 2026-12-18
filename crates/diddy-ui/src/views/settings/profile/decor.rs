@@ -289,6 +289,7 @@ impl SettingsView {
                 "nameplate-position-picture",
                 source,
                 Some(current),
+                px(0.),
                 cx,
             ))
             .on_mouse_down(

@@ -72,6 +72,9 @@ const MAX_MOVING: usize = 32;
 const MAX_MOVING_BYTES: usize = 64 * 1024 * 1024;
 /// Recently painted decorations stay resident so visible rows never evict each
 /// other into continuous reload loops.
+/// The most one moving picture's frames may take: well under
+/// [`MAX_MOVING_BYTES`], so one picture does not push out all the others.
+const MOVING_FRAME_BUDGET: usize = 24 * 1024 * 1024;
 const MOVING_PROTECT_WINDOW: Duration = Duration::from_secs(2);
 /// Maximum blurhash stand-ins kept in GPU atlas at once; unbounded blurhashes
 /// can permanently pin 4 MiB GPU atlas pages.
@@ -355,6 +358,15 @@ pub fn moving_image(
     None
 }
 
+/// Whether the whole file of `source` could not be loaded or is not a
+/// picture to play, so the caller should show a still instead.
+pub fn moving_failed(source: &MediaSourceRef, cx: &mut App) -> bool {
+    matches!(
+        cx.default_global::<MediaUi>().moving.get(source),
+        Some(Moving::Failed)
+    )
+}
+
 fn touch_moving(order: &mut VecDeque<MediaSourceRef>, key: &MediaSourceRef) {
     if let Some(pos) = order.iter().position(|existing| existing == key) {
         order.remove(pos);
@@ -414,20 +426,21 @@ fn estimate_encoded_moving_bytes(bytes: &[u8]) -> usize {
 }
 
 fn decode_moving(bytes: &[u8]) -> Decoded {
-    match decodable_format(bytes) {
-        Some(ImageFormat::Png) => match crate::apng::frames(bytes, crate::apng::MAX_FRAME_BYTES) {
-            Some(frames) => Decoded::Frames(frames),
-            None => Decoded::Bytes(
-                ImageFormat::Png,
-                bytes.to_vec(),
-                estimate_encoded_moving_bytes(bytes),
-            ),
-        },
-        Some(format) => {
-            Decoded::Bytes(format, bytes.to_vec(), estimate_encoded_moving_bytes(bytes))
-        }
-        None => Decoded::Unknown,
+    let Some(format) = decodable_format(bytes) else {
+        return Decoded::Unknown;
+    };
+    // Every moving picture is split into frames here, off the UI thread:
+    // the views that draw it (`positioned_image`) pace and round it
+    // themselves, which GPUI's `img` cannot.
+    if let Some(mut frames) = crate::animations::decode_frames(bytes) {
+        crate::animations::fit_frames(&mut frames, MOVING_FRAME_BUDGET);
+        return Decoded::Frames(frames);
     }
+    if diddy_core::image_limits::measure(bytes).is_some_and(|picture| picture.frames > 1) {
+        // An animation too big to play: the caller shows a still instead.
+        return Decoded::Unknown;
+    }
+    Decoded::Bytes(format, bytes.to_vec(), estimate_encoded_moving_bytes(bytes))
 }
 
 /// Whether loading the picture failed for good, e.g. because it is an SVG.
