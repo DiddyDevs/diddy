@@ -24,6 +24,7 @@ use gpui::{
 
 use self::pages::{Page, RoomKind, partner_name, sheet_label, shown_page, visible_pages};
 use super::settings::kit::{self, fs};
+use super::titlebar;
 use crate::components::{Alert, Avatar, Button, Spinner, h_flex, icon, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -546,7 +547,7 @@ impl Render for RoomSettingsDialog {
 
         let panel = h_flex()
             .absolute()
-            .top(px(16.))
+            .top(px(titlebar::top_below_row(16.)))
             .left(px(16.))
             .right(px(16.))
             .bottom(px(16.))
@@ -595,6 +596,9 @@ impl Render for RoomSettingsDialog {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
+            // The top strip drags the window on macOS. Occluding it keeps a press
+            // there from reaching the backdrop, which closes the sheet.
+            .children(titlebar::row(None, cx).map(|row| row.absolute().top_0().left_0().occlude()))
             .child(panel)
             .children(self.encryption_dialog(cx))
             .children(self.upgrade_dialog(cx))

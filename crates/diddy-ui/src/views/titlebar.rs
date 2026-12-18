@@ -44,6 +44,19 @@ pub(crate) fn row_height() -> f32 {
     inset(OVERLAY)
 }
 
+/// The top of a card or sheet: `margin` from the window's top edge, or the
+/// overlay row's height where the row covers that edge, so the content is not
+/// under the traffic lights or the drag strip.
+fn clear_of_row(row: f32, margin: f32) -> f32 {
+    row.max(margin)
+}
+
+/// How far down from the window's top edge a card or sheet starts, see
+/// [`clear_of_row`].
+pub(crate) fn top_below_row(margin: f32) -> f32 {
+    clear_of_row(row_height(), margin)
+}
+
 /// Dragging starts on a press; a double click zooms or minimises as the system
 /// is set up to.
 fn is_double_click(click_count: usize) -> bool {
@@ -89,6 +102,12 @@ mod tests {
     fn the_row_exists_only_with_an_overlay_title_bar() {
         assert_eq!(inset(true), 44.);
         assert_eq!(inset(false), 0.);
+    }
+
+    #[test]
+    fn cards_clear_the_overlay_row_and_keep_their_margin_without_it() {
+        assert_eq!(clear_of_row(44., 16.), 44.);
+        assert_eq!(clear_of_row(0., 16.), 16.);
     }
 
     #[test]
