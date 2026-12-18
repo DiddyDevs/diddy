@@ -648,6 +648,8 @@ impl Render for MemberPanel {
             .w(PANEL_WIDTH)
             .h_full()
             .flex_none()
+            // Rightmost child of the card: its fill must follow the card's corner.
+            .rounded_r(radius::CARD_INNER)
             .bg(theme.side_panel)
             .child(
                 h_flex()

@@ -34,6 +34,7 @@ pub struct ThreadList {
     core: Core,
     state: Entity<AppState>,
     room_id: String,
+    at_edge: bool,
 }
 
 impl EventEmitter<ThreadListEvent> for ThreadList {}
@@ -47,6 +48,17 @@ impl ThreadList {
             core,
             state,
             room_id,
+            at_edge: false,
+        }
+    }
+
+    /// Whether the panel is the card's right edge, so its header rounds the
+    /// card's top right corner. Set by the workspace on each render. A change
+    /// notifies, so the cached view redraws with it.
+    pub fn set_at_edge(&mut self, at_edge: bool, cx: &mut Context<Self>) {
+        if self.at_edge != at_edge {
+            self.at_edge = at_edge;
+            cx.notify();
         }
     }
 
@@ -106,6 +118,7 @@ pub fn drawer_header(
     title: &'static str,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     theme: &Theme,
+    at_edge: bool,
 ) -> impl IntoElement {
     let hover = theme.list_hover;
     h_flex()
@@ -114,6 +127,7 @@ pub fn drawer_header(
         .pl(px(16.))
         .pr(px(8.))
         .gap(px(8.))
+        .when(at_edge, |el| el.rounded_tr(radius::CARD_INNER))
         .bg(theme.background.opacity(0.78))
         .border_b_1()
         .border_color(theme.border)
@@ -284,7 +298,7 @@ impl Render for ThreadList {
             .flex_none()
             .border_l_1()
             .border_color(theme.border)
-            .child(drawer_header("Threads", close, &theme))
+            .child(drawer_header("Threads", close, &theme, self.at_edge))
             .child(body)
             .children(footer)
     }
