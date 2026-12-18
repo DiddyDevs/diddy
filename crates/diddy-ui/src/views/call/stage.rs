@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::theme::img;
-use diddy_core::{CallSessionView, CallStatus, UserRef, VideoSource};
+use diddy_core::{CallSessionView, CallStatus, KeyProblem, UserRef, VideoSource};
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, BoxShadow, ClickEvent, CursorStyle, DispatchPhase,
@@ -40,6 +40,8 @@ struct Tile {
     /// Label under a person's name, e.g. while ringing.
     waiting: bool,
     dictating: bool,
+    /// Why we cannot hear or see the person (#737).
+    key_problem: Option<KeyProblem>,
     /// The text of a screen share we do not watch yet.
     offer: Option<String>,
 }
@@ -211,6 +213,7 @@ impl CallView {
                 hand_raised: participant.hand_raised,
                 image,
                 waiting: false,
+                key_problem: participant.key_problem,
                 offer: None,
             });
         }
@@ -222,6 +225,7 @@ impl CallView {
                 user_id: stream.user_id.clone(),
                 name: "Your screen".into(),
                 dictating: false,
+                key_problem: None,
                 avatar_url: None,
                 speaking: false,
                 muted: false,
@@ -243,6 +247,7 @@ impl CallView {
                 key: format!("s:{}", share.member_id),
                 share: true,
                 dictating: false,
+                key_problem: None,
                 user_id: share.user_id,
                 name: call_state::share_label(&person.name),
                 avatar_url: None,
@@ -279,6 +284,7 @@ impl CallView {
                 image: None,
                 waiting: true,
                 dictating: false,
+                key_problem: None,
                 offer: None,
             });
         }
@@ -674,6 +680,16 @@ impl CallView {
             .when(!controls_hidden, |el| {
                 el.child(
                     h_flex()
+                        .id(gpui::SharedString::from(format!("tag-{key}")))
+                        .when_some(tile.key_problem, |el, problem| {
+                            el.tooltip(move |_, cx| {
+                                Tooltip::explained(
+                                    call_state::key_problem_label(problem),
+                                    call_state::key_problem_explanation(problem),
+                                    cx,
+                                )
+                            })
+                        })
                         .absolute()
                         .left(px(if small { 8. } else { 10. }))
                         .bottom(px(if small { 8. } else { 10. }))
@@ -715,6 +731,12 @@ impl CallView {
                         })
                         .child(div().min_w_0().truncate().child(if tile.waiting {
                             format!("{} \u{b7} Calling\u{2026}", tile.name)
+                        } else if let Some(problem) = tile.key_problem {
+                            format!(
+                                "{} \u{b7} {}",
+                                tile.name,
+                                call_state::key_problem_label(problem)
+                            )
                         } else if tile.dictating {
                             format!("{} · Talking to an agent", tile.name)
                         } else {

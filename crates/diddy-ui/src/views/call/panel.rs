@@ -53,13 +53,15 @@ fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + u
 }
 
 /// Whether the call is encrypted and everyone's key is there; orange with the
-/// number of missing keys.
+/// number of missing keys, red with the number of refused ones.
 fn encryption_lock(session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
     let lock = CallLock::of(session);
-    let (glyph, color, missing) = match lock {
-        CallLock::NotEncrypted => (Icon::Warning, theme.foreground.opacity(0.6), None),
-        CallLock::Encrypted => (Icon::Lock, theme.success, None),
-        CallLock::KeysMissing(count) => (Icon::Lock, theme.warning, Some(count)),
+    let missing = lock.count();
+    let (glyph, color) = match lock {
+        CallLock::NotEncrypted => (Icon::Warning, theme.foreground.opacity(0.6)),
+        CallLock::Encrypted => (Icon::Lock, theme.success),
+        CallLock::KeysMissing(_) => (Icon::Lock, theme.warning),
+        CallLock::KeysRefused { .. } => (Icon::Lock, theme.danger),
     };
     h_flex()
         .id("call-panel-lock")

@@ -115,9 +115,39 @@ pub struct CallParticipant {
     pub camera_on: bool,
     pub screen_sharing: bool,
     pub hand_raised: bool,
-    /// Their media arrives but cannot be decrypted (their key has not reached
-    /// us yet): the tile shows the avatar instead of video.
-    pub undecryptable: bool,
+    /// Why we cannot hear or see them, if we cannot: the tile says so and
+    /// shows the avatar instead of video.
+    pub key_problem: Option<KeyProblem>,
+}
+
+/// Why we cannot hear or see a participant of an encrypted call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProblem {
+    /// Their media does not decrypt: their key has not reached us, or it
+    /// does not fit what they send.
+    Undecryptable,
+    /// They send unencrypted media into an encrypted call, which is not
+    /// played.
+    NotEncrypted,
+    /// Their key arrived and was refused because their device is not
+    /// verified, while calls only exchange keys with verified devices
+    /// (Settings → Calls).
+    NotVerified,
+    /// Their key arrived and was refused although unverified devices are
+    /// accepted: we verified them, and their identity changed since or they
+    /// joined from a device they did not verify.
+    NotTrusted,
+    /// Their key arrived and failed the other checks: sent in cleartext, or by
+    /// another device than the one in the call.
+    Refused,
+}
+
+impl KeyProblem {
+    /// Their key arrived and we turned it down, as opposed to one that is
+    /// missing or does not work.
+    pub fn is_refusal(self) -> bool {
+        matches!(self, Self::NotVerified | Self::NotTrusted | Self::Refused)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -266,6 +296,10 @@ pub struct CallSessionView {
     /// In an encrypted call, how many of the others we cannot hear or see
     /// because their key has not arrived.
     pub missing_keys: usize,
+    /// This device is not verified, in an encrypted call that takes keys from
+    /// unverified devices: the call works, but people who only accept verified
+    /// devices, or who verified us, cannot hear or see us.
+    pub unverified_device: bool,
     /// The round trip to the call server, once measured.
     pub ping_ms: Option<u32>,
 }

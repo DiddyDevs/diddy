@@ -101,7 +101,7 @@ mod tests {
             camera_on: false,
             screen_sharing: false,
             hand_raised: false,
-            undecryptable: false,
+            key_problem: None,
         }
     }
 
@@ -121,6 +121,7 @@ mod tests {
             notice: None,
             mic_problem: None,
             missing_keys: 0,
+            unverified_device: false,
             ping_ms: None,
         }
     }
