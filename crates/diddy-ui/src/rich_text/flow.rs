@@ -14,6 +14,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::parse::{InlineImage, InlineRun, LinkTarget, Mention};
+use super::select::{Edit, normalize};
 
 /// A no-break space as wide as a thin space. A chip, a pill or a spoiler gets one
 /// on each side as its padding, so its neighbours do not touch the border.
@@ -540,6 +541,39 @@ impl Builder<'_> {
     }
 }
 
+/// What to change in the flow's text to copy it as plain text: the padding of
+/// pills, chips and spoilers goes, so does text that is still hidden by a
+/// spoiler and the small notes such as "(edited)", and a custom emoji is
+/// replaced by its alt text.
+pub fn copy_edits(flow: &Flow) -> Vec<Edit> {
+    let pad = PAD.len_utf8();
+    let nothing = |range: Range<usize>| Edit {
+        range,
+        with: String::new(),
+    };
+    let mut edits = Vec::new();
+    for span in &flow.boxes {
+        edits.push(nothing(span.range.start..span.range.start + pad));
+        edits.push(nothing(span.range.end - pad..span.range.end));
+    }
+    edits.extend(
+        flow.parts
+            .iter()
+            .filter(|part| part.look.hidden)
+            .map(|part| nothing(part.range.clone())),
+    );
+    for slot in &flow.slots {
+        edits.push(Edit {
+            range: slot.range.clone(),
+            with: match slot.content {
+                SlotContent::Emoticon(_) => slot.alt.clone(),
+                SlotContent::Note(_) => String::new(),
+            },
+        });
+    }
+    normalize(edits)
+}
+
 /// Whether a link is one to hand to the system browser.
 pub fn is_web_link(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
@@ -849,6 +883,54 @@ mod tests {
         assert!(shown.parts.iter().all(|part| !part.look.hidden));
         assert!(shown.targets.is_empty(), "nothing left to click");
         assert_eq!(shown.boxes.len(), 1, "the box stays after the reveal");
+    }
+
+    fn copied(flow: &Flow) -> String {
+        crate::rich_text::select::extract(&flow.text, &copy_edits(flow), 0..flow.text.len())
+    }
+
+    #[test]
+    fn copying_gives_the_text_as_it_reads() {
+        let mentions = MentionContext {
+            label: Some(Rc::new(|_: &Mention| Some("Ava Lovelace".to_owned()))),
+            ..MentionContext::default()
+        };
+        let runs = runs_of(
+            "<p>hi <a href=\"https://matrix.to/#/@ava:x\">@ava:x</a>, see \
+             <a href=\"https://example.org\">the <b>docs</b></a> and <code>a+b</code> \
+             <span data-mx-spoiler>secret</span> <img data-mx-emoticon src=\"mxc://x/y\" alt=\":smile:\"></p>",
+        );
+        let hidden = flow_with(&runs, &mentions, &[]);
+        // Mentions as their label, links as their text, chips without padding,
+        // spoilers left out while hidden.
+        assert_eq!(
+            copied(&hidden),
+            "hi @Ava Lovelace, see the docs and a+b  :smile:"
+        );
+        let shown = flow_with(&runs, &mentions, &[0]);
+        assert_eq!(
+            copied(&shown),
+            "hi @Ava Lovelace, see the docs and a+b secret :smile:"
+        );
+    }
+
+    #[test]
+    fn a_copied_note_is_left_out() {
+        let note = InlineRun {
+            text: " (edited)".to_owned(),
+            style: crate::rich_text::RunStyle {
+                muted: true,
+                ..Default::default()
+            },
+            link: None,
+            image: None,
+        };
+        let mut runs = runs_of("<p>text</p>");
+        runs.push(note);
+        assert_eq!(
+            copied(&flow_with(&runs, &MentionContext::default(), &[])),
+            "text"
+        );
     }
 
     #[test]

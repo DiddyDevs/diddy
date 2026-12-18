@@ -11,7 +11,10 @@ use gpui::{AnyElement, Context, EventEmitter, div, px};
 
 use super::message_actions::MessageIntent;
 use crate::message_model::{body_source, sender_name_in};
-use crate::rich_text::{EDITED_NOTE, Mention, MentionContext, RichText, rich_text_element_in};
+use crate::rich_text::{
+    ClearSelection, CopySelection, EDITED_NOTE, Mention, MentionContext, RichText,
+    SELECTION_CONTEXT, clear_active, copy_active, rich_text_element_in,
+};
 use crate::state::AppState;
 use crate::theme::Theme;
 
@@ -140,6 +143,22 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         rich.clone()
     };
     div()
+        // The text takes the focus when it is selected, so that the copy and
+        // escape keys reach it.
+        .key_context(SELECTION_CONTEXT)
+        .track_focus(&rich.selection().focus_handle(cx))
+        .on_action(|_: &CopySelection, _, cx| {
+            if !copy_active(cx) {
+                cx.propagate();
+            }
+        })
+        .on_action(|_: &ClearSelection, window, cx| {
+            if clear_active(cx) {
+                window.refresh();
+            } else {
+                cx.propagate();
+            }
+        })
         .when(rich.emoji_only(), |el| {
             el.text_size(px(JUMBO_EMOJI_SIZE))
                 .line_height(px(JUMBO_LINE_HEIGHT))

@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui::prelude::*;
 use gpui::{
@@ -18,11 +21,13 @@ use crate::media_cache;
 use crate::theme::Theme;
 
 use super::code::{self, Token};
+use super::code_text::CodeText;
 use super::flow::{self, MentionContext};
 use super::inline::{Env, InlineFlow, Palette};
 use super::parse::{
     Block, Document, InlineImage, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
 };
+use super::selectable::SelectionHandle;
 
 /// The note after an edited message's text.
 pub const EDITED_NOTE: &str = " (edited)";
@@ -33,6 +38,8 @@ pub struct RichText {
     document: Document,
     revealed_spoilers: Rc<RefCell<HashSet<String>>>,
     code: Rc<RefCell<CodeState>>,
+    /// Which text of the message can be selected, and where.
+    selection: SelectionHandle,
 }
 
 /// What code blocks remember between frames, by block scope.
@@ -52,6 +59,7 @@ impl RichText {
             document: from_html(html),
             revealed_spoilers: Rc::default(),
             code: Rc::default(),
+            selection: SelectionHandle::default(),
         }
     }
     pub fn from_plain(text: &str) -> Self {
@@ -59,8 +67,14 @@ impl RichText {
             document: from_plain(text),
             revealed_spoilers: Rc::default(),
             code: Rc::default(),
+            selection: SelectionHandle::default(),
         }
     }
+    /// The selection of the text, shared by clones.
+    pub fn selection(&self) -> &SelectionHandle {
+        &self.selection
+    }
+
     pub fn emoji_only(&self) -> bool {
         self.document.emoji_only
     }
@@ -156,8 +170,10 @@ pub fn rich_text_element_in(
             mentions,
             on_mention: Rc::new(on_mention),
             revealed: rich_text.revealed_spoilers.clone(),
+            selection: rich_text.selection.clone(),
         },
         code: rich_text.code.clone(),
+        units: Cell::new(0),
     };
     column(&rich_text.document.blocks, &ctx, &[])
 }
@@ -168,6 +184,14 @@ struct Ctx<'a> {
     palette: Palette,
     env: Env,
     code: Rc<RefCell<CodeState>>,
+    /// The text units drawn so far, which numbers the next one in document order.
+    units: Cell<usize>,
+}
+
+impl Ctx<'_> {
+    fn next_unit(&self) -> usize {
+        self.units.replace(self.units.get() + 1)
+    }
 }
 
 /// The space the previous client puts above and below a block (`MarginSpaced`):
@@ -414,9 +438,17 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
         .iter()
         .map(|(range, token)| (range.clone(), token_style(*token, theme)))
         .collect();
-    let content = StyledText::new(code_text)
+    let styled = StyledText::new(code_text.clone())
         .with_font_family_overrides(vec![(0..len, SharedString::from(crate::assets::MONO_FONT))])
         .with_highlights(highlights);
+    let content = CodeText::new(
+        ElementId::Name(format!("code-text-{key}").into()),
+        styled,
+        code_text,
+        ctx.env.selection.clone(),
+        ctx.next_unit(),
+        theme.selection,
+    );
 
     div()
         .flex()
@@ -554,6 +586,7 @@ fn flow_element(runs: &[InlineRun], ctx: &Ctx, scope: String, piece: usize) -> g
         runs.to_vec(),
         ctx.palette,
         ctx.env.clone(),
+        ctx.next_unit(),
     )
     .into_any_element()
 }

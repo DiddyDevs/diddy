@@ -40,6 +40,8 @@ pub enum MessageAction {
     Edit,
     Delete,
     Copy,
+    /// Copy the part of the text that is selected.
+    CopySelection,
     /// Pin the message (`true`) or unpin it (`false`).
     Pin(bool),
     /// Scroll to the replied-to message with this event id, if it is loaded.
