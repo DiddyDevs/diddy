@@ -98,6 +98,7 @@ pub mod user_pack;
 pub mod visible_text;
 pub mod voice;
 mod voice_room;
+pub mod watch_together;
 pub mod window_state;
 
 pub use accounts::ConnectionProfile;

@@ -144,6 +144,7 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
     if matches!(notice.phase, Phase::Dismissed) {
         return None;
     }
+    crate::watch_together::cover();
     let theme = cx.theme();
     let words = wording(&notice.phase, &notice.version, env!("CARGO_PKG_VERSION"));
     let pill = action_label(&notice.phase, notice.asset.is_some()).map(|label| {

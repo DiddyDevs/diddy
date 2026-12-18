@@ -157,6 +157,14 @@ impl SharedRuntime {
             .expect("runtime is alive")
             .spawn(future)
     }
+
+    fn handle(&self) -> tokio::runtime::Handle {
+        self.runtime
+            .as_ref()
+            .expect("runtime is alive")
+            .handle()
+            .clone()
+    }
 }
 
 impl Drop for SharedRuntime {
@@ -688,6 +696,11 @@ impl Core {
         F::Output: Send + 'static,
     {
         self.inner.runtime.spawn(future)
+    }
+
+    /// For things that must bind a socket before they can run a task (the player server).
+    pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.inner.runtime.handle()
     }
 
     pub(crate) fn run<T: Send + 'static>(

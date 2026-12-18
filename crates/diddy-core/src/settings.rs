@@ -18,6 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::membership::MemberSort;
 use crate::update::UpdateChannel;
+use crate::watch_together::youtube::QualityChoice;
 
 /// The previous client's "Page Zoom": between 75 % and 150 %.
 pub const FONT_SCALE_MIN: u16 = 75;
@@ -460,6 +461,12 @@ pub struct Settings {
     pub soundboard_auto_download: bool,
     /// Watch together: skip sponsor segments.
     pub watch_together_sponsorblock: bool,
+    /// Watch together: this device's volume of the video, in percent.
+    #[serde(deserialize_with = "deserialize_volume")]
+    pub watch_together_volume: u8,
+    pub watch_together_muted: bool,
+    /// Asked of YouTube; it may pick another quality.
+    pub watch_together_quality: QualityChoice,
     pub call_devices: CallDevicePreferences,
 
     // Spaces
@@ -564,6 +571,9 @@ impl Default for Settings {
             soundboard_hotkeys_background: false,
             soundboard_auto_download: false,
             watch_together_sponsorblock: false,
+            watch_together_volume: 80,
+            watch_together_muted: false,
+            watch_together_quality: QualityChoice::Auto,
             call_devices: CallDevicePreferences::default(),
             auto_join_spaces: Default::default(),
             explore_servers: Vec::new(),
@@ -1110,6 +1120,25 @@ mod tests {
             let settings: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(settings.sound_volume, volume);
         }
+    }
+
+    #[test]
+    fn watch_together_choices_load_clamped_and_default_when_missing() {
+        let old: Settings =
+            serde_json::from_str(r#"{"watch_together_sponsorblock":true}"#).unwrap();
+        assert_eq!(old.watch_together_volume, 80);
+        assert!(!old.watch_together_muted);
+        assert_eq!(old.watch_together_quality, QualityChoice::Auto);
+        let stored: Settings = serde_json::from_str(
+            r#"{"watch_together_volume":400,"watch_together_muted":true,"watch_together_quality":"hd720"}"#,
+        )
+        .unwrap();
+        assert_eq!(stored.watch_together_volume, 100);
+        assert!(stored.watch_together_muted);
+        assert_eq!(stored.watch_together_quality, QualityChoice::Hd720);
+        let future: Settings =
+            serde_json::from_str(r#"{"watch_together_quality":"hd4320"}"#).unwrap();
+        assert_eq!(future.watch_together_quality, QualityChoice::Auto);
     }
 
     #[test]

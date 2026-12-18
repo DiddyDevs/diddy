@@ -1027,12 +1027,14 @@ impl CallView {
                 )
                 .into_any_element()
         };
+        let watch = self.watch_panel(window, cx);
         v_flex()
             .flex_1()
             .min_h_0()
             .when(!ringing_alone, |el| {
                 el.child(self.roster(&session, &theme, cx))
             })
+            .children(watch)
             .child(
                 div()
                     .flex_1()

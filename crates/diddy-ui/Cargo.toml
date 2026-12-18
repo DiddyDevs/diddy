@@ -58,3 +58,10 @@ global-hotkey = "0.11"
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+
+# Watch together (#89): the YouTube player page in a child webview of the call view. Only where
+# the system provides a webview without extra libraries (WebView2 on Windows, WKWebView on
+# macOS); on Linux it would be WebKitGTK, so the player opens in the browser there. Without the
+# default features nothing of GTK is built on any platform.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+wry = { version = "0.58", default-features = false }

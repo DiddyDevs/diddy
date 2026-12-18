@@ -342,7 +342,7 @@ pub fn card_layout_json(settings: &CardLayoutSettings) -> Option<Value> {
     if !big.is_empty() {
         out.insert("big".into(), Value::Object(big));
     }
-    (!out.is_empty()).then(|| Value::Object(out))
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
 impl DiddyProfile {
