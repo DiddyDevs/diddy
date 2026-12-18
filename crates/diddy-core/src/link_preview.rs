@@ -7,7 +7,7 @@
 //! (`plugins/linkEmbeds.ts`, `plugins/xPost.ts`, `src-tauri/src/link_preview.rs`).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use anyhow::{Result, bail};
 use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
 use matrix_sdk::ruma::UInt;
 use reqwest::Url;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
 
 use crate::service::{Core, CoreFuture};
@@ -169,10 +170,7 @@ pub fn is_public_host(host: &str) -> bool {
         return false;
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => public_v4(v4),
-            IpAddr::V6(v6) => public_v6(v6),
-        };
+        return is_public_ip(ip);
     }
     if !host.contains('.') {
         return false;
@@ -189,8 +187,18 @@ pub fn is_public_host(host: &str) -> bool {
     !LOCAL.iter().any(|suffix| host.ends_with(suffix))
 }
 
+/// Whether an IP address is globally routable, not local, private or
+/// otherwise special. Both the literal check at URL parse time and DNS
+/// results before connecting use this.
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => public_v4(v4),
+        IpAddr::V6(v6) => public_v6(v6),
+    }
+}
+
 fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
+    let [a, b, c, ..] = ip.octets();
     !(ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
@@ -199,17 +207,89 @@ fn public_v4(ip: Ipv4Addr) -> bool {
         || ip.is_broadcast()
         || a == 0
         || a >= 224
-        || (a == 100 && (64..=127).contains(&b)))
+        || (a == 100 && (64..=127).contains(&b))
+        // IETF protocol assignments, documentation, benchmarking.
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113))
 }
 
 fn public_v6(ip: Ipv6Addr) -> bool {
-    let first = ip.segments()[0];
+    let segments = ip.segments();
+    let first = segments[0];
     !(ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
         || ip.to_ipv4_mapped().is_some()
+        // IPv4-compatible addresses (deprecated, `::a.b.c.d`).
+        || segments[..6].iter().all(|&segment| segment == 0)
         || (first & 0xfe00) == 0xfc00
-        || (first & 0xffc0) == 0xfe80)
+        || (first & 0xffc0) == 0xfe80
+        || (first & 0xffc0) == 0xfec0
+        // Transition mechanisms that route to an embedded IPv4/IPv6 address.
+        || (first == 0x2001 && segments[1] == 0x0000)
+        || (first == 0x2001 && segments[1] == 0x0002)
+        || first == 0x2002
+        || (first == 0x0064 && segments[1] == 0xff9b)
+        // Documentation, discard, benchmarking.
+        || (first == 0x2001 && segments[1] == 0x0db8)
+        || (first == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0))
+}
+
+/// Accepts only a non-empty set of globally routable addresses, and clears
+/// IPv6 scope identifiers so the kernel cannot bind a link-local interface.
+fn checked_public_addrs(
+    addrs: impl IntoIterator<Item = SocketAddr>,
+) -> Result<Vec<SocketAddr>, String> {
+    let addrs: Vec<_> = addrs
+        .into_iter()
+        .map(|addr| SocketAddr::new(addr.ip(), addr.port()))
+        .collect();
+    if addrs.is_empty() {
+        return Err("host resolved to no address".to_owned());
+    }
+    if let Some(addr) = addrs.iter().find(|addr| !is_public_ip(addr.ip())) {
+        return Err(format!(
+            "host resolved to a non-public address {}",
+            addr.ip()
+        ));
+    }
+    Ok(addrs)
+}
+
+/// DNS resolver used by the preview client: resolve through the system
+/// resolver, reject the whole answer if any address is non-public, and hand
+/// reqwest only the checked addresses to connect to. DNS rebinding after the
+/// check therefore cannot swap in a local address.
+struct PublicDnsResolver;
+
+impl Resolve for PublicDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let host_ref = host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim_end_matches('.');
+            if !is_public_host(host_ref) {
+                return Err("refusing to resolve a non-public host".into());
+            }
+            let lookup_host = if let Ok(ip) = host_ref.parse::<IpAddr>() {
+                vec![SocketAddr::new(ip, 0)]
+            } else {
+                let resolved = tokio::net::lookup_host(format!("{host_ref}:0"))
+                    .await
+                    .map_err(|err| Box::new(err) as Box<dyn std::error::Error + Send + Sync>)?;
+                resolved.collect()
+            };
+            let addrs = checked_public_addrs(lookup_host).map_err(
+                |message| -> Box<dyn std::error::Error + Send + Sync> { message.into() },
+            )?;
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
 }
 
 /// Whether the app may read this link by itself.
@@ -766,6 +846,7 @@ fn web_client() -> Result<&'static reqwest::Client> {
             "Mozilla/5.0 (compatible; Diddy/1.0; +https://github.com/DiddyDevs/diddy) facebookexternalhit/1.1",
         )
         .timeout(PAGE_TIMEOUT)
+        .dns_resolver(PublicDnsResolver)
         // Redirects must stay on public hosts too.
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() < MAX_REDIRECTS && allowed_url(attempt.url()) {
@@ -1082,6 +1163,9 @@ mod tests {
             "169.254.0.1",
             "100.64.0.1",
             "0.0.0.0",
+            "192.0.2.1",
+            "198.18.0.1",
+            "203.0.113.1",
             "[::1]",
             "[fd00::1]",
             "[fe80::1]",
@@ -1090,9 +1174,53 @@ mod tests {
         ] {
             assert!(!is_public_host(host), "{host}");
         }
+        for host in [
+            "192.0.2.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "192.0.0.1",
+        ] {
+            assert!(!is_public_host(host), "{host}");
+        }
+        for host in [
+            "::ffff:127.0.0.1",
+            "::127.0.0.1",
+            "64:ff9b::808:808",
+            "64:ff9b::172.16.0.1",
+            "2002::1",
+            "fe80::1",
+            "fec1::1",
+            "2001:db8::1",
+        ] {
+            assert!(!is_public_ip(host.parse::<IpAddr>().unwrap()), "{host}");
+        }
         assert!(is_fetchable_link("https://example.com/x"));
         assert!(!is_fetchable_link("https://localhost/x"));
         assert!(!is_fetchable_link("ftp://example.com/x"));
+    }
+
+    #[test]
+    fn resolved_addresses_are_checked_as_a_whole() {
+        // Every answer must be public: a mixed answer is refused instead of
+        // using the public entry while another entry is local.
+        let mixed = checked_public_addrs([
+            SocketAddr::from(([8, 8, 8, 8], 0)),
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+        ])
+        .unwrap_err();
+        assert!(mixed.to_string().contains("non-public"));
+        assert!(checked_public_addrs([]).is_err());
+        assert!(checked_public_addrs([SocketAddr::from(([127, 0, 0, 1], 0))]).is_err());
+        // IPv6 metadata (flow information, scope) is cleared before connecting.
+        let public_v6 =
+            std::net::SocketAddrV6::new("2001:4860:4860::8888".parse().unwrap(), 0, 0x1234, 0);
+        let public = checked_public_addrs([SocketAddr::V6(public_v6)]).unwrap();
+        let SocketAddr::V6(addrs) = public[0] else {
+            unreachable!();
+        };
+        assert_eq!(addrs.flowinfo(), 0);
+        assert_eq!(addrs.port(), 0);
     }
 
     #[test]
