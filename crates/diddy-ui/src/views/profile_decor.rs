@@ -15,8 +15,8 @@ use diddy_core::{FetchFormat, MediaSourceRef, UserProfile};
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, Hsla, ImageSource,
-    ObjectFit, Pixels, SharedString, div, ease_in_out, linear_color_stop, linear_gradient, px,
-    relative, rgb, rgba,
+    ObjectFit, Pixels, Rgba, SharedString, div, ease_in_out, linear_color_stop, linear_gradient,
+    px, relative, rgb, rgba,
 };
 
 use crate::assets::{VINE_CORNER, VINE_CORNER_FLIPPED};
@@ -55,10 +55,111 @@ fn picture(mxc: &str, animate: bool, cx: &mut App) -> Option<ImageSource> {
     if animate {
         // The whole file: a server's thumbnail of a GIF stands still, and
         // an animated PNG needs its frames split out to move.
-        media_cache::moving_image(&MediaSourceRef::Plain(mxc.to_owned()), None, cx)
+        let source = MediaSourceRef::Plain(mxc.to_owned());
+        media_cache::moving_image(&source, None, cx).or_else(|| {
+            // Too big to play, or not a picture we decode ourselves: the
+            // server's still thumbnail beats an empty row.
+            media_cache::moving_failed(&source, cx)
+                .then(|| images::banner(mxc, None, cx).map(ImageSource::from))
+                .flatten()
+        })
     } else {
         images::banner(mxc, None, cx).map(ImageSource::from)
     }
+}
+
+/// One piece of the nameplate gradient, a share of the row's width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GradientPiece {
+    /// Share of the row's width, 0..=1.
+    share: f32,
+    /// Where on the whole gradient (0 first colour, 0.5 second, 1 third) the
+    /// piece starts and ends.
+    from: f32,
+    to: f32,
+}
+
+/// The pieces that show the part `from`..`to` (positions on the whole
+/// gradient) in a row: GPUI gradients have two stops, so the middle colour
+/// splits the row into two pieces, each with its own two-stop gradient. A
+/// window that does not reach the middle colour is one piece.
+fn gradient_pieces(from: f32, to: f32) -> Vec<GradientPiece> {
+    let (from, to) = (from.clamp(0., 1.), to.clamp(0., 1.));
+    let span = (to - from).max(f32::EPSILON);
+    if to <= 0.5 || from >= 0.5 {
+        return vec![GradientPiece {
+            share: 1.,
+            from,
+            to,
+        }];
+    }
+    let left = (0.5 - from) / span;
+    vec![
+        GradientPiece {
+            share: left,
+            from,
+            to: 0.5,
+        },
+        GradientPiece {
+            share: 1. - left,
+            from: 0.5,
+            to,
+        },
+    ]
+}
+
+/// The part of the gradient a row shows `delta` of the way through a
+/// there-and-back flow (all of it while standing still).
+fn gradient_window(flow: Option<f32>) -> (f32, f32) {
+    match flow {
+        None => (0., 1.),
+        Some(delta) => {
+            let start = flow_offset(delta) / FLOW_WIDTH;
+            (start, start + 1. / FLOW_WIDTH)
+        }
+    }
+}
+
+/// The colour at `at` (0..=1) of a gradient through three colours.
+fn colour_at(stops: [Hsla; 3], at: f32) -> Hsla {
+    let (a, b, t) = if at <= 0.5 {
+        (stops[0], stops[1], at * 2.)
+    } else {
+        (stops[1], stops[2], (at - 0.5) * 2.)
+    };
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    Hsla::from(Rgba {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+        a: mix(a.a, b.a),
+    })
+}
+
+/// The gradient of a nameplate as pieces side by side, rounded where they
+/// meet the row's corners (clipping to a rectangle does not round them).
+fn gradient_row(stops: [Hsla; 3], flow: Option<f32>, rounding: Pixels) -> Div {
+    let (from, to) = gradient_window(flow);
+    let pieces = gradient_pieces(from, to);
+    let last = pieces.len() - 1;
+    h_flex()
+        .absolute()
+        .inset_0()
+        .children(pieces.into_iter().enumerate().map(|(ix, piece)| {
+            div()
+                .h_full()
+                .w(relative(piece.share))
+                .when(ix == 0, |el| el.rounded_tl(rounding).rounded_bl(rounding))
+                .when(ix == last, |el| {
+                    el.rounded_tr(rounding).rounded_br(rounding)
+                })
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(colour_at(stops, piece.from), 0.),
+                    linear_color_stop(colour_at(stops, piece.to), 1.),
+                ))
+        }))
 }
 
 /// Width of the flowing gradient layer, relative to the row.
@@ -81,7 +182,9 @@ fn flow_offset(delta: f32) -> f32 {
 
 /// The nameplate behind a row, filling it. Put it first in a `.relative()`
 /// row with `.overflow_hidden()`; `surface` is the colour the row sits on,
-/// which keeps the name on the left readable.
+/// which keeps the name on the left readable. GPUI clips to rectangles
+/// only, so every layer, the picture included, gets the row's `rounding`
+/// itself.
 pub fn nameplate_backdrop(
     layers: &NameplateLayers,
     surface: Hsla,
@@ -90,43 +193,29 @@ pub fn nameplate_backdrop(
 ) -> AnyElement {
     let colours: Option<AnyElement> = match &layers.background {
         Some(NameplateBackground::Gradient(stops)) => {
-            let [a, b, c] = stops.map(|stop| parse_color(stop).unwrap_or(surface));
-            // GPUI gradients have two stops: two halves make the three.
-            let gradient = h_flex()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .child(div().flex_1().h_full().bg(linear_gradient(
-                    90.,
-                    linear_color_stop(a, 0.),
-                    linear_color_stop(b, 1.),
-                )))
-                .child(div().flex_1().h_full().bg(linear_gradient(
-                    90.,
-                    linear_color_stop(b, 0.),
-                    linear_color_stop(c, 1.),
-                )));
+            let colours = stops.map(|stop| parse_color(stop).unwrap_or(surface));
             Some(if layers.flow {
                 // The previous client's flowing gradient: a layer 220 % wide
                 // that slides back and forth over the row.
                 let id = ElementId::Name(format!("nameplate-flow-{}", stops.join("")).into());
-                gradient
-                    .w(relative(FLOW_WIDTH))
+                h_flex()
+                    .absolute()
+                    .inset_0()
                     .with_animation(
                         id,
                         Animation::new(FLOW_PERIOD * 2).repeat().with_max_fps(30.),
-                        |layer, delta| layer.left(relative(-flow_offset(delta))),
+                        move |row, delta| row.child(gradient_row(colours, Some(delta), rounding)),
                     )
                     .into_any_element()
             } else {
-                gradient.right_0().into_any_element()
+                gradient_row(colours, None, rounding).into_any_element()
             })
         }
         Some(NameplateBackground::Wash(color)) => parse_color(color).map(|color| {
             h_flex()
                 .absolute()
                 .inset_0()
+                .rounded(rounding)
                 .bg(color.opacity(0.45))
                 .into_any_element()
         }),
@@ -143,17 +232,24 @@ pub fn nameplate_backdrop(
                 ElementId::Name(format!("nameplate-{mxc}").into()),
                 source,
                 layers.image_pos,
+                rounding,
                 cx,
             )
         });
     let (fade, veil) = match layers.fit {
         // In from the right: the name keeps the plain row colour.
         NameplateFit::Fade => (
-            Some(div().absolute().inset_0().bg(linear_gradient(
-                90.,
-                linear_color_stop(surface, 0.),
-                linear_color_stop(surface.opacity(0.), 1.),
-            ))),
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(rounding)
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(surface, 0.),
+                        linear_color_stop(surface.opacity(0.), 1.),
+                    )),
+            ),
             0.18,
         ),
         NameplateFit::Full => (None, 0.58),
@@ -166,7 +262,13 @@ pub fn nameplate_backdrop(
         .children(colours)
         .children(media)
         .children(fade)
-        .child(div().absolute().inset_0().bg(surface.opacity(veil)))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(rounding)
+                .bg(surface.opacity(veil)),
+        )
         .into_any_element()
 }
 
@@ -659,6 +761,66 @@ fn effect_layer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_still_gradient_is_two_halves_meeting_at_the_middle_colour() {
+        assert_eq!(gradient_window(None), (0., 1.));
+        let pieces = gradient_pieces(0., 1.);
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(
+            (pieces[0].share, pieces[0].from, pieces[0].to),
+            (0.5, 0., 0.5)
+        );
+        assert_eq!(
+            (pieces[1].share, pieces[1].from, pieces[1].to),
+            (0.5, 0.5, 1.)
+        );
+    }
+
+    #[test]
+    fn a_flowing_window_shows_one_piece_or_splits_at_the_middle_colour() {
+        // At the start of the flow the row shows the first 1/2.2 of the layer.
+        let (from, to) = gradient_window(Some(0.));
+        assert_eq!(from, 0.);
+        assert!((to - 1. / FLOW_WIDTH).abs() < 0.0001);
+        // That is only the first half (first to middle colour).
+        assert_eq!(gradient_pieces(from, to).len(), 1);
+        // On the way it splits at the middle colour.
+        let (from, to) = gradient_window(Some(0.25));
+        let pieces = gradient_pieces(from, to);
+        assert_eq!(pieces.len(), 2);
+        assert!((pieces[0].share + pieces[1].share - 1.).abs() < 0.0001);
+        // At the far end it only shows the last colours.
+        let (from, to) = gradient_window(Some(0.5));
+        let pieces = gradient_pieces(from, to);
+        assert_eq!(pieces.len(), 1);
+        assert!((to - 1.).abs() < 0.001 && pieces[0].from > 0.5);
+        // A window inside one half is a single piece.
+        assert_eq!(gradient_pieces(0.1, 0.4).len(), 1);
+        assert_eq!(gradient_pieces(0.6, 0.9).len(), 1);
+        // One that starts at the middle colour too.
+        assert_eq!(gradient_pieces(0.5, 0.9).len(), 1);
+    }
+
+    #[test]
+    fn the_pieces_of_every_window_fill_the_row() {
+        for step in 0..=20 {
+            let (from, to) = gradient_window(Some(step as f32 / 20.));
+            let share: f32 = gradient_pieces(from, to).iter().map(|p| p.share).sum();
+            assert!((share - 1.).abs() < 0.0001, "{step}: {share}");
+        }
+    }
+
+    #[test]
+    fn the_gradient_runs_through_its_three_colours() {
+        let stops = [rgb(0xff0000), rgb(0x00ff00), rgb(0x0000ff)].map(Hsla::from);
+        let at = |t| colour_at(stops, t).to_rgb();
+        assert!((at(0.).r - 1.).abs() < 0.01 && at(0.).g < 0.01);
+        assert!((at(0.5).g - 1.).abs() < 0.01 && at(0.5).r < 0.01);
+        assert!((at(1.).b - 1.).abs() < 0.01);
+        // Halfway between the first two.
+        assert!((at(0.25).r - 0.5).abs() < 0.02 && (at(0.25).g - 0.5).abs() < 0.02);
+    }
 
     #[test]
     fn the_flowing_gradient_goes_there_and_back() {

@@ -40,6 +40,18 @@ pub fn frame_at(delays_ms: &[u32], elapsed_ms: u64) -> (usize, u64) {
     (0, u64::from(delays_ms[0]))
 }
 
+/// The frame of a picture whose frames the file delays by `raw_delays_ms`
+/// that shows `elapsed_ms` after a shared start, and how many milliseconds
+/// until the next render. A single frame stands still: no next render.
+pub fn playing_frame(raw_delays_ms: &[u32], elapsed_ms: u64) -> (usize, Option<u64>) {
+    if raw_delays_ms.len() < 2 {
+        return (0, None);
+    }
+    let played: Vec<u32> = raw_delays_ms.iter().map(|&d| played_delay(d)).collect();
+    let (ix, wait) = frame_at(&played, elapsed_ms);
+    (ix, (wait != u64::MAX).then_some(wait))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +96,15 @@ mod tests {
             renders += 1;
         }
         assert_eq!(renders, 20);
+    }
+
+    #[test]
+    fn a_playing_picture_uses_played_delays_and_a_still_one_never_wakes() {
+        // 0 ms plays as 100 ms.
+        assert_eq!(playing_frame(&[0, 50], 99), (0, Some(1)));
+        assert_eq!(playing_frame(&[0, 50], 100), (1, Some(50)));
+        assert_eq!(playing_frame(&[0, 50], 150), (0, Some(100)));
+        assert_eq!(playing_frame(&[40], 5000), (0, None));
+        assert_eq!(playing_frame(&[], 5000), (0, None));
     }
 }

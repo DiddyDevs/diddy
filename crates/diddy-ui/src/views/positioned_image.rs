@@ -1,40 +1,46 @@
 //! A picture that fills its parent with a focal point and zoom (`imagePos`,
-//! #599): GPUI's `object_fit` has no position, so this element lays the
-//! picture out itself, at the rectangle `image_pos_model::placement` gives
-//! for the box it gets, clipped to that box. Put it in a `.relative()`
-//! parent; it fills it like `.absolute().inset_0()`.
+//! #599) and rounded corners: GPUI's `object_fit` has no position, and its
+//! `overflow_hidden` clips to a rectangle only, so this element paints the
+//! picture itself, at the rectangle `image_pos_model::placement` gives for
+//! the box it gets, with the corner radii on the part that shows. It also
+//! plays a moving picture at its own pace (`animation_model`): the view that
+//! shows it renders again only when the frame shown is over. Put it in a
+//! `.relative()` parent; it fills it like `.absolute().inset_0()`.
 
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use diddy_core::profile::ImagePos;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, ElementId, GlobalElementId, Image,
-    ImageSource, InspectorElementId, LayoutId, ObjectFit, Pixels, Position, Style, Window, point,
+    AnyElement, App, Bounds, Corners, ElementId, GlobalElementId, Image, ImageSource,
+    InspectorElementId, LayoutId, ObjectFit, Pixels, Position, RenderImage, Style, Window, point,
     px, relative, size,
 };
 
-use crate::image_pos_model::placement;
-use crate::theme::img;
+use crate::animation_model::playing_frame;
+use crate::animations::wake_view;
+use crate::image_pos_model::{clamped_radius, placement};
+use crate::theme::{img, monochrome_pictures};
 
 /// The picture `source` over its whole parent, showing the part `pos`
-/// asks for. Falls back to a plain centred cover while its size is unknown.
+/// asks for, with corners of `rounding`. Falls back to a plain centred
+/// cover while the picture cannot be read.
 pub fn positioned_image(
     id: impl Into<ElementId>,
     source: ImageSource,
     pos: Option<ImagePos>,
+    rounding: Pixels,
     cx: &mut App,
 ) -> AnyElement {
     let id = id.into();
-    match natural_size(&source, cx) {
-        Some(natural) if pos.is_some() => PositionedImage {
-            id,
-            source,
-            natural,
+    match decoded(&source, cx) {
+        Some(data) if data.frame_count() > 0 => PositionedImage {
+            data,
             pos,
-            child: None,
+            rounding,
         }
         .into_any_element(),
         // GPUI only steps through the frames of a picture that has an id.
@@ -43,9 +49,52 @@ pub fn positioned_image(
             .absolute()
             .inset_0()
             .size_full()
+            .rounded(rounding)
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
     }
+}
+
+/// The decoded pictures of encoded sources, by GPUI image id. Few and small:
+/// moving pictures arrive decoded already.
+#[derive(Default)]
+struct Decoded(HashMap<u64, Option<Arc<RenderImage>>>);
+
+impl gpui::Global for Decoded {}
+
+/// More pictures than this are forgotten (and dropped from GPUI's atlas).
+const MAX_DECODED: usize = 16;
+
+/// The frames of `source`, if it is a picture this element can paint.
+fn decoded(source: &ImageSource, cx: &mut App) -> Option<Arc<RenderImage>> {
+    match source {
+        ImageSource::Render(data) => Some(data.clone()),
+        ImageSource::Image(image) => {
+            if let Some(known) = cx.default_global::<Decoded>().0.get(&image.id) {
+                return known.clone();
+            }
+            let data = image.to_image_data(cx.svg_renderer()).ok();
+            let cache = cx.default_global::<Decoded>();
+            let dropped: Vec<_> = if cache.0.len() >= MAX_DECODED {
+                cache.0.drain().filter_map(|(_, data)| data).collect()
+            } else {
+                Vec::new()
+            };
+            cache.0.insert(image.id, data.clone());
+            for data in dropped {
+                cx.drop_image(data, None);
+            }
+            data
+        }
+        _ => None,
+    }
+}
+
+/// Where the shared clock of all moving pictures started: pictures that show
+/// the same file stay in step.
+fn clock() -> Instant {
+    static START: OnceLock<Instant> = OnceLock::new();
+    *START.get_or_init(Instant::now)
 }
 
 /// Sizes read from the headers of encoded pictures, by GPUI image id.
@@ -81,11 +130,9 @@ fn header_size(image: &Arc<Image>) -> Option<(f32, f32)> {
 }
 
 struct PositionedImage {
-    id: ElementId,
-    source: ImageSource,
-    natural: (f32, f32),
+    data: Arc<RenderImage>,
     pos: Option<ImagePos>,
-    child: Option<AnyElement>,
+    rounding: Pixels,
 }
 
 impl Element for PositionedImage {
@@ -121,34 +168,11 @@ impl Element for PositionedImage {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        _: Bounds<Pixels>,
         _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
+        _: &mut Window,
+        _: &mut App,
     ) {
-        let rect = placement(
-            (f32::from(bounds.size.width), f32::from(bounds.size.height)),
-            self.natural,
-            self.pos,
-        );
-        let mut child = img(self.source.clone())
-            .id(self.id.clone())
-            .w(px(rect.width))
-            .h(px(rect.height))
-            .object_fit(ObjectFit::Fill)
-            .into_any_element();
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            child.prepaint_as_root(
-                bounds.origin + point(px(rect.x), px(rect.y)),
-                size(
-                    AvailableSpace::Definite(px(rect.width)),
-                    AvailableSpace::Definite(px(rect.height)),
-                ),
-                window,
-                cx,
-            );
-        });
-        self.child = Some(child);
     }
 
     fn paint(
@@ -161,10 +185,49 @@ impl Element for PositionedImage {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(child) = &mut self.child {
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                child.paint(window, cx);
-            });
+        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let first = self.data.size(0);
+        let rect = placement(
+            (width, height),
+            (first.width.0 as f32, first.height.0 as f32),
+            self.pos,
+        );
+        let drawn = Bounds {
+            origin: bounds.origin + point(px(rect.x), px(rect.y)),
+            size: size(px(rect.width), px(rect.height)),
+        };
+        let radius = px(clamped_radius(f32::from(self.rounding), width, height));
+        let frame = self.frame(window, cx);
+        window
+            .paint_image(
+                bounds,
+                drawn,
+                Corners::all(radius),
+                self.data.clone(),
+                frame,
+                monochrome_pictures(),
+            )
+            .ok();
+    }
+}
+
+impl PositionedImage {
+    /// The frame to paint now. A moving picture asks for the view to render
+    /// again when that frame is over, unless it should stand still: while no
+    /// window of the app is active, or with reduced motion (like GPUI).
+    fn frame(&self, window: &Window, cx: &mut App) -> usize {
+        let count = self.data.frame_count();
+        if count < 2 || cx.reduce_motion() || !window.is_window_active() {
+            return 0;
         }
+        let delays: Vec<u32> = (0..count)
+            .map(|ix| u32::try_from(Duration::from(self.data.delay(ix)).as_millis()).unwrap_or(0))
+            .collect();
+        let elapsed = u64::try_from(clock().elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (ix, wait) = playing_frame(&delays, elapsed);
+        if let Some(wait) = wait {
+            wake_view(window.current_view(), Duration::from_millis(wait), cx);
+        }
+        ix
     }
 }

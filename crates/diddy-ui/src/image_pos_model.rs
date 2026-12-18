@@ -51,6 +51,12 @@ pub fn placement(size: (f32, f32), natural: (f32, f32), pos: Option<ImagePos>) -
     }
 }
 
+/// The corner radius a box of `width` × `height` pixels can show: never more
+/// than half its shorter side, so the corners of a thin row do not overlap.
+pub fn clamped_radius(radius: f32, width: f32, height: f32) -> f32 {
+    radius.clamp(0., width.min(height).max(0.) / 2.)
+}
+
 /// The middle of the picture, without zoom.
 pub const DEFAULT_POS: ImagePos = ImagePos {
     x: 50.,
@@ -120,6 +126,15 @@ mod tests {
 
     fn pos(x: f64, y: f64, zoom: f64) -> Option<ImagePos> {
         Some(ImagePos { x, y, zoom })
+    }
+
+    #[test]
+    fn a_corner_radius_never_exceeds_half_the_shorter_side() {
+        assert_eq!(clamped_radius(12., 300., 36.), 12.);
+        assert_eq!(clamped_radius(12., 300., 20.), 10.);
+        assert_eq!(clamped_radius(12., 8., 300.), 4.);
+        assert_eq!(clamped_radius(-3., 300., 36.), 0.);
+        assert_eq!(clamped_radius(12., 0., 36.), 0.);
     }
 
     fn covers(p: Placement, size: (f32, f32)) -> bool {

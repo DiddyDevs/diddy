@@ -570,6 +570,11 @@ pub fn img(source: impl Into<gpui::ImageSource>) -> gpui::Img {
     gpui::img(source).grayscale(MONOCHROME_PICTURES.load(Ordering::Relaxed))
 }
 
+/// Whether pictures drawn without [`img`] have to be grey too.
+pub fn monochrome_pictures() -> bool {
+    MONOCHROME_PICTURES.load(Ordering::Relaxed)
+}
+
 pub fn init(cx: &mut App) {
     let appearance = cx.window_appearance();
     let settings = settings::current(cx);
