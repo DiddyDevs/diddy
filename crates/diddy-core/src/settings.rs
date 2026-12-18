@@ -419,6 +419,8 @@ pub struct Settings {
 
     // Calls
     pub noise_suppression: bool,
+    /// Echo cancellation on its own, also while voice processing is off.
+    pub echo_cancellation: bool,
     pub voice_processing: bool,
     pub automatic_mic_volume: bool,
     /// A screen share sends what the computer plays too, without Diddy's own
@@ -535,6 +537,7 @@ impl Default for Settings {
             disabled_sounds: vec!["invitation".into()],
             sound_volume: 100,
             noise_suppression: true,
+            echo_cancellation: true,
             voice_processing: false,
             automatic_mic_volume: true,
             share_system_sound: true,
@@ -569,6 +572,7 @@ impl Settings {
     pub fn voice(&self) -> VoiceSettings {
         VoiceSettings {
             voice_processing: self.voice_processing,
+            echo_cancellation: self.echo_cancellation,
             noise_suppression: self.noise_suppression,
             automatic_gain: self.automatic_mic_volume,
         }
@@ -824,15 +828,27 @@ mod tests {
         assert_eq!(settings.voice(), VoiceSettings::default());
         settings.voice_processing = true;
         settings.noise_suppression = false;
+        settings.echo_cancellation = false;
         settings.automatic_mic_volume = false;
         assert_eq!(
             settings.voice(),
             VoiceSettings {
                 voice_processing: true,
+                echo_cancellation: false,
                 noise_suppression: false,
                 automatic_gain: false,
             }
         );
+    }
+
+    #[test]
+    fn echo_cancellation_defaults_on_for_settings_saved_before_it_existed() {
+        assert!(Settings::default().echo_cancellation);
+        let old: Settings = serde_json::from_str(r#"{"noise_suppression":false}"#).unwrap();
+        assert!(old.echo_cancellation);
+        assert!(old.voice().processing().echo_cancellation);
+        let off: Settings = serde_json::from_str(r#"{"echo_cancellation":false}"#).unwrap();
+        assert!(!off.echo_cancellation);
     }
 
     #[test]

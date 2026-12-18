@@ -149,6 +149,9 @@ pub struct VoiceSettings {
     /// "Voice processing": echo cancellation, noise suppression and
     /// automatic gain, for calls on speakers instead of headphones.
     pub voice_processing: bool,
+    /// "Echo cancellation": what comes out of the speakers is taken out of the
+    /// microphone, also while voice processing is off.
+    pub echo_cancellation: bool,
     /// "Noise suppression": background noise is removed, also while voice
     /// processing is off.
     pub noise_suppression: bool,
@@ -162,6 +165,7 @@ impl Default for VoiceSettings {
     fn default() -> Self {
         Self {
             voice_processing: false,
+            echo_cancellation: true,
             noise_suppression: true,
             automatic_gain: true,
         }
@@ -179,11 +183,11 @@ pub struct ProcessingConfig {
 
 impl VoiceSettings {
     /// Voice processing turns on all three, as in the previous client; the
-    /// other two switches each add their part while it is off. The high-pass
+    /// other switches each add their part while it is off. The high-pass
     /// filter only removes rumble below the voice and always runs.
     pub fn processing(self) -> ProcessingConfig {
         ProcessingConfig {
-            echo_cancellation: self.voice_processing,
+            echo_cancellation: self.voice_processing || self.echo_cancellation,
             gain_control: self.voice_processing || self.automatic_gain,
             high_pass_filter: true,
             noise_suppression: self.voice_processing || self.noise_suppression,
@@ -383,6 +387,7 @@ mod tests {
     fn voice_processing_turns_on_everything_and_the_switches_add_their_part() {
         let all = VoiceSettings {
             voice_processing: true,
+            echo_cancellation: false,
             noise_suppression: false,
             automatic_gain: false,
         }
@@ -390,11 +395,12 @@ mod tests {
         assert!(all.echo_cancellation && all.gain_control && all.noise_suppression);
 
         let defaults = VoiceSettings::default().processing();
-        assert!(!defaults.echo_cancellation);
+        assert!(defaults.echo_cancellation);
         assert!(defaults.noise_suppression && defaults.gain_control);
 
         let none = VoiceSettings {
             voice_processing: false,
+            echo_cancellation: false,
             noise_suppression: false,
             automatic_gain: false,
         }
@@ -403,6 +409,26 @@ mod tests {
             none,
             ProcessingConfig {
                 echo_cancellation: false,
+                gain_control: false,
+                high_pass_filter: true,
+                noise_suppression: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_echo_switch_alone_turns_on_only_echo_cancellation() {
+        let echo = VoiceSettings {
+            voice_processing: false,
+            echo_cancellation: true,
+            noise_suppression: false,
+            automatic_gain: false,
+        }
+        .processing();
+        assert_eq!(
+            echo,
+            ProcessingConfig {
+                echo_cancellation: true,
                 gain_control: false,
                 high_pass_filter: true,
                 noise_suppression: false,
