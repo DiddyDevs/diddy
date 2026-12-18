@@ -6,6 +6,8 @@
 //! - Windows: `%LOCALAPPDATA%\Diddy\Logs\app.log`
 //! - Linux: `$XDG_STATE_HOME/diddy/app.log` (default `~/.local/state/diddy/app.log`)
 //!
+//! `DIDDY_LOG_DIR=<dir>` replaces the folder on every system.
+//!
 //! It holds technical events and errors only, never message texts.
 
 use std::fs::File;
@@ -22,6 +24,10 @@ const OLD_FILE_NAME: &str = "app.log.old";
 /// environment variables that `var` returns.
 fn log_dir_for(os: &str, var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let non_empty = |name: &str| var(name).filter(|value| !value.is_empty());
+    // A separate folder, e.g. for test instances next to a real Diddy.
+    if let Some(dir) = non_empty("DIDDY_LOG_DIR") {
+        return Some(PathBuf::from(dir));
+    }
     match os {
         "macos" => non_empty("HOME").map(|home| Path::new(&home).join("Library/Logs/Diddy")),
         "windows" => {
@@ -161,6 +167,24 @@ mod tests {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn diddy_log_dir_overrides_every_system_and_empty_is_ignored() {
+        for os in ["macos", "windows", "linux"] {
+            let set = env(&[("DIDDY_LOG_DIR", "/tmp/logs"), ("HOME", "/home/a")]);
+            assert_eq!(
+                log_dir_for(os, set),
+                Some(PathBuf::from("/tmp/logs")),
+                "{os}"
+            );
+            let empty = env(&[("DIDDY_LOG_DIR", ""), ("HOME", "/home/a")]);
+            assert_ne!(log_dir_for(os, empty), Some(PathBuf::new()), "{os}");
+        }
+        assert_eq!(
+            log_dir_for("macos", env(&[("DIDDY_LOG_DIR", ""), ("HOME", "/h")])),
+            Some(PathBuf::from("/h/Library/Logs/Diddy"))
+        );
     }
 
     #[test]

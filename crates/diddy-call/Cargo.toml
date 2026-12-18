@@ -24,6 +24,9 @@ unwrap_used = "warn"
 # The LiveKit media stack downloads a prebuilt libwebrtc at build time; turning
 # the feature off keeps the data types and the roster logic buildable without it.
 default = ["livekit"]
+# Audio meters and a WAV file as the microphone, for automated call tests (see
+# crates/diddy/TEST_CONTROL.md). Never enabled in release builds.
+test-control = ["livekit"]
 livekit = [
     "matrix-rtc-call-sdk/matrix-sdk",
     "dep:matrix-rtc-matrix-sdk",

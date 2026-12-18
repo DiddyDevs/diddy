@@ -66,6 +66,8 @@ mod welcome;
 mod workspace;
 
 pub use call::{CallHeaderButton, CallView, CallViewEvent, call_panel};
+#[cfg(feature = "test-control")]
+pub(crate) use call::{join_call, press_microphone};
 pub use connections::{OpenConnections, row_hint as connection_hint};
 pub use login::LoginView;
 pub use quick_search::ToggleQuickSearch;

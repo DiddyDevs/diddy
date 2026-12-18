@@ -212,6 +212,9 @@ impl Microphone {
     }
 
     async fn forward(&mut self, frame: AudioFrame, has_mic: bool) {
+        // Meter point (a): what is handed to LiveKit for publishing.
+        #[cfg(feature = "test-control")]
+        crate::meter::capture().record_i16(&frame.data);
         match self.track.capture_audio(frame).await {
             Ok(()) => self.queue.push(FRAME_TIME, has_mic, Instant::now()),
             Err(error) => debug!("microphone frame rejected: {error}"),

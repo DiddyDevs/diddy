@@ -16,6 +16,8 @@ workspace = true
 # with a clear message and the rest of the core is unaffected.
 default = ["livekit"]
 livekit = ["diddy-call/livekit"]
+# Test control hook, see crates/diddy/TEST_CONTROL.md. Never in release builds.
+test-control = ["livekit", "diddy-call/test-control"]
 
 [dependencies]
 diddy-call.workspace = true

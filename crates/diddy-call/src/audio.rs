@@ -171,6 +171,10 @@ impl Capture {
         frames: async_channel::Sender<AudioFrame>,
         allow_fallback: bool,
     ) -> Result<Self> {
+        #[cfg(feature = "test-control")]
+        if let Some(path) = test_input() {
+            return Self::start_wav(&path, processing, frames);
+        }
         let wanted = device.map(str::to_owned);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
@@ -209,11 +213,85 @@ impl Capture {
         })
     }
 
+    /// Plays `path` in a loop in place of the microphone, in real time and
+    /// through the same processing and channel as the device.
+    #[cfg(feature = "test-control")]
+    fn start_wav(
+        path: &std::path::Path,
+        processing: Processing,
+        frames: async_channel::Sender<AudioFrame>,
+    ) -> Result<Self> {
+        use std::time::{Duration, Instant};
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("could not read the test audio {}", path.display()))?;
+        let wav = crate::test_wav::parse(&bytes).context("the test audio is not usable")?;
+        let audio = crate::test_wav::to_call_audio(&wav);
+        if audio.len() < FRAME_SAMPLES {
+            bail!("the test audio is shorter than 10 ms");
+        }
+        tracing::info!(
+            target: "diddy::test_control",
+            "microphone replaced by {} ({} Hz, {} ch, {:.1} s), looped",
+            path.display(),
+            wav.rate,
+            wav.channels,
+            audio.len() as f64 / f64::from(SAMPLE_RATE)
+        );
+        let delivered = Arc::new(AtomicBool::new(false));
+        let in_thread = delivered.clone();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("diddy-test-mic".into())
+            .spawn(move || {
+                let start = Instant::now();
+                let (mut tick, mut at) = (0_u32, 0_usize);
+                loop {
+                    let due = start + Duration::from_millis(10) * tick;
+                    let wait = due.saturating_duration_since(Instant::now());
+                    // Dropping the capture closes the channel.
+                    if !matches!(
+                        stop_rx.recv_timeout(wait),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                    tick += 1;
+                    in_thread.store(true, Ordering::Relaxed);
+                    let mut frame = Vec::with_capacity(FRAME_SAMPLES);
+                    for _ in 0..FRAME_SAMPLES {
+                        frame.push(audio[at]);
+                        at = (at + 1) % audio.len();
+                    }
+                    processing.near_end(&mut frame);
+                    let _ = frames.try_send(AudioFrame {
+                        data: frame,
+                        sample_rate: SAMPLE_RATE,
+                        num_channels: 1,
+                        samples_per_channel: FRAME_SAMPLES as u32,
+                    });
+                }
+            })
+            .context("could not start the test microphone thread")?;
+        Ok(Self {
+            delivered,
+            stop: Some(stop_tx),
+            thread: Some(thread),
+        })
+    }
+
     /// Whether the device has delivered anything, silence included, since
     /// this was last asked.
     pub fn take_delivered(&self) -> bool {
         self.delivered.swap(false, Ordering::Relaxed)
     }
+}
+
+/// The WAV file of `DIDDY_TEST_AUDIO_INPUT`, which replaces the microphone.
+#[cfg(feature = "test-control")]
+pub(crate) fn test_input() -> Option<std::path::PathBuf> {
+    std::env::var_os("DIDDY_TEST_AUDIO_INPUT")
+        .filter(|path| !path.is_empty())
+        .map(Into::into)
 }
 
 /// There is no microphone to open.
@@ -510,6 +588,9 @@ impl MixSource {
     fn refill(&mut self) {
         let mut mono = [0.0_f32; FRAME_SAMPLES];
         self.mix.lock().mix(&mut mono);
+        // Meter point (c): the mix the speakers get.
+        #[cfg(feature = "test-control")]
+        crate::meter::output().record_f32(&mono);
         // The echo canceller needs to know what the speakers play (skip the
         // stack conversion + mutex entirely when echo cancellation is off).
         if self.processing.echo_cancellation.load(Ordering::Relaxed) {
@@ -566,6 +647,46 @@ pub fn resampler_for(frame: &AudioFrame) -> Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The WAV stand-in delivers real-time 10 ms frames of the file, looped.
+    #[cfg(feature = "test-control")]
+    #[test]
+    fn the_test_wav_is_looped_in_ten_millisecond_frames() {
+        let path = std::env::temp_dir().join(format!("diddy-test-mic-{}.wav", std::process::id()));
+        let samples: Vec<u8> = (0..FRAME_SAMPLES * 2)
+            .flat_map(|_| 5_000_i16.to_le_bytes())
+            .collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + samples.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        for field in [16_u32, 0x0001_0001, 48_000, 96_000, 0x0010_0002] {
+            wav.extend(field.to_le_bytes());
+        }
+        wav.extend(b"data");
+        wav.extend((samples.len() as u32).to_le_bytes());
+        wav.extend(samples);
+        std::fs::write(&path, wav).expect("writes the wav");
+
+        let (frames, received) = async_channel::bounded(50);
+        let capture = Capture::start_wav(&path, Processing::default(), frames).expect("starts");
+        let started = std::time::Instant::now();
+        let frames: Vec<_> = (0..4)
+            .map(|_| received.recv_blocking().expect("a frame"))
+            .collect();
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(20),
+            "paced"
+        );
+        assert!(
+            frames
+                .iter()
+                .all(|f| f.data.len() == FRAME_SAMPLES && f.sample_rate == SAMPLE_RATE)
+        );
+        assert!(frames.iter().all(|f| f.data.iter().any(|&s| s != 0)));
+        assert!(capture.take_delivered());
+        drop(capture);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn open_failures_are_told_apart_through_their_context() {

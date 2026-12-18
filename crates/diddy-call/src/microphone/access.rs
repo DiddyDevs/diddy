@@ -8,6 +8,11 @@ use super::diagnosis::MicAccess;
 
 /// What the system says now. Cheap enough to ask every second.
 pub(crate) fn current() -> MicAccess {
+    // A WAV file stands in for the microphone: there is nothing to ask for.
+    #[cfg(feature = "test-control")]
+    if crate::audio::test_input().is_some() {
+        return MicAccess::Open;
+    }
     #[cfg(target_os = "windows")]
     {
         use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
