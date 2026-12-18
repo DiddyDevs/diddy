@@ -1185,6 +1185,9 @@ impl Actor {
                 self.refused.remove(&member_id);
                 self.keyed.insert(member_id);
             }
+            SdkEvent::FrameEncryptionState {
+                member_id, state, ..
+            } => model::note_frame_encryption(&mut self.keyed, &member_id, state),
             SdkEvent::KeyDiscarded {
                 member_id, reason, ..
             } => {

@@ -14,7 +14,9 @@ use matrix_rtc_call::{
 };
 use matrix_rtc_call_sdk::{Participant, UnableToDecrypt};
 use matrix_rtc_core::KeyRejection;
-use matrix_rtc_transport::{ConnectionState, MediaConstraints, MediaStreamKind, VideoDetail};
+use matrix_rtc_transport::{
+    ConnectionState, FrameEncryptionState, MediaConstraints, MediaStreamKind, VideoDetail,
+};
 
 use crate::view::{
     CALL_DECLINED, CONNECTION_LOST, CallParticipant, CallSessionView, CallStatus, KeyProblem,
@@ -334,6 +336,25 @@ pub fn missing_keys(participants: &[Participant], keyed: &HashSet<String>) -> us
         .count()
 }
 
+/// Keeps `keyed` in step with what the media layer says about their frames.
+///
+/// `KeyImported` alone is not enough: keys held from before our call's key
+/// handler existed are replayed to it, but the SDK delivers those events to a
+/// subscriber we never get, so a member who was there first would stay "keyed"
+/// by nothing. Frames that decrypt (`Ok`) prove a key works; any failure takes
+/// it back, so a later missing or wrong key shows again.
+pub fn note_frame_encryption(
+    keyed: &mut HashSet<String>,
+    member_id: &str,
+    state: FrameEncryptionState,
+) {
+    if state.is_failure() {
+        keyed.remove(member_id);
+    } else {
+        keyed.insert(member_id.to_owned());
+    }
+}
+
 /// What to tell the user when raising (`raised`) or lowering our hand failed.
 /// `reaction` is the SDK's reason when it is one of its reaction errors.
 pub fn hand_failure(
@@ -562,6 +583,33 @@ mod tests {
         };
         let message = end_reason(&lost).expect("a message");
         assert!(!message.contains("debug text"), "diagnostics stay in logs");
+    }
+
+    #[test]
+    fn decrypting_frames_count_as_a_key_and_failures_take_it_back() {
+        let call = [
+            member("me", "@me:x", true, &[]),
+            member("a", "@a:x", false, &[]),
+        ];
+        let mut keyed = HashSet::new();
+        assert_eq!(missing_keys(&call, &keyed), 1);
+        note_frame_encryption(&mut keyed, "a", FrameEncryptionState::Ok);
+        assert_eq!(
+            missing_keys(&call, &keyed),
+            0,
+            "a replayed key emits no event"
+        );
+        for failure in [
+            FrameEncryptionState::MissingKey,
+            FrameEncryptionState::DecryptionFailed,
+            FrameEncryptionState::InternalError,
+        ] {
+            note_frame_encryption(&mut keyed, "a", FrameEncryptionState::Ok);
+            note_frame_encryption(&mut keyed, "a", failure);
+            assert_eq!(missing_keys(&call, &keyed), 1, "{failure:?}");
+        }
+        note_frame_encryption(&mut keyed, "a", FrameEncryptionState::Ok);
+        assert_eq!(missing_keys(&call, &keyed), 0, "works again");
     }
 
     #[test]
