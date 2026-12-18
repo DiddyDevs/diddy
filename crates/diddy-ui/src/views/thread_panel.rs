@@ -81,6 +81,8 @@ pub struct ThreadPanel {
     /// Power tags, bots and via servers of the room.
     senders: RoomSenders,
     menu: Option<(Point<Pixels>, Rc<EventItem>)>,
+    /// The text that was selected when the menu opened.
+    menu_selection: Option<String>,
     /// The most used emojis, read when the menu opened.
     menu_recents: Vec<String>,
     /// The reaction viewer, while open.
@@ -200,6 +202,7 @@ impl ThreadPanel {
             permissions,
             senders: RoomSenders::default(),
             menu: None,
+            menu_selection: None,
             menu_recents: Vec::new(),
             viewer: None,
             picker: None,
@@ -255,6 +258,7 @@ impl ThreadPanel {
     fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.core.data_dir());
         self.menu = Some((position, event));
+        self.menu_selection = crate::rich_text::active_text(cx);
         self.load_permissions(cx);
         crate::saved_store::prepare(cx);
         cx.notify();
@@ -659,6 +663,11 @@ impl ThreadPanel {
                     actions::copy_text(text, cx);
                 }
             }
+            MessageAction::CopySelection => {
+                if let Some(text) = self.menu_selection.clone() {
+                    actions::copy_text(text, cx);
+                }
+            }
             MessageAction::ViewSource => {
                 if let Some(event_id) = event.event_id.clone() {
                     cx.emit(MessageIntent::ViewSource {
@@ -1036,6 +1045,7 @@ impl Render for ThreadPanel {
 
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = Available::for_event(&event, self.permissions, true);
+            available.selection = self.menu_selection.is_some();
             available.source = crate::settings::current(cx).developer_tools;
             crate::saved_store::fill_in(
                 &mut available,

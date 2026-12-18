@@ -139,6 +139,9 @@ pub struct TimelineView {
     pinned: Vec<String>,
     /// The right-click menu: where it opened and for which message.
     menu: Option<(Point<Pixels>, Rc<EventItem>)>,
+    /// The text that was selected when the menu opened: clicking the menu
+    /// already deselects it, but "Copy" still copies it.
+    menu_selection: Option<String>,
     /// The most used emojis, read when the menu opened, for its quick reactions.
     menu_recents: Vec<String>,
     /// The reaction viewer, while open.
@@ -250,6 +253,7 @@ impl TimelineView {
             senders: RoomSenders::default(),
             pinned: Vec::new(),
             menu: None,
+            menu_selection: None,
             menu_recents: Vec::new(),
             viewer: None,
             picker: None,
@@ -583,6 +587,11 @@ impl TimelineView {
                     actions::copy_text(text, cx);
                 }
             }
+            MessageAction::CopySelection => {
+                if let Some(text) = self.menu_selection.clone() {
+                    actions::copy_text(text, cx);
+                }
+            }
             MessageAction::Pin(pin) => self.set_pinned(event_id, pin, cx),
             MessageAction::ToggleSaved => {
                 if let Some(room_id) = self.room_id.clone() {
@@ -909,6 +918,7 @@ impl TimelineView {
     fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
         self.menu_recents = actions::recent_emojis(&self.state.read(cx).core().data_dir());
         self.menu = Some((position, event));
+        self.menu_selection = crate::rich_text::active_text(cx);
         // Read what we may do again, so the menu never offers Delete (or
         // Pin) on rights we have lost since the room opened.
         if let Some(room_id) = self.room_id.clone() {
@@ -1902,6 +1912,7 @@ impl Render for TimelineView {
         let latest_chip = self.loaded && !self.at_bottom;
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = self.available(&event);
+            available.selection = self.menu_selection.is_some();
             available.source = crate::settings::current(cx).developer_tools;
             if let Some(room_id) = self.room_id.as_deref() {
                 crate::saved_store::fill_in(&mut available, room_id, event.event_id.as_deref(), cx);

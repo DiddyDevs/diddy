@@ -29,6 +29,7 @@ use super::flow::{
     VisualLine,
 };
 use super::parse::{InlineImage, InlineRun, Mention};
+use super::selectable::{SelectionHandle, UnitText};
 
 /// The theme colours a paragraph needs.
 #[derive(Clone, Copy, Debug)]
@@ -45,6 +46,8 @@ pub struct Palette {
     pub own_line: Hsla,
     pub own_text: Hsla,
     pub spoiler_fill: Hsla,
+    /// Behind selected text.
+    pub selection: Hsla,
 }
 
 impl Palette {
@@ -62,6 +65,7 @@ impl Palette {
             own_line: theme.success_line,
             own_text: theme.success_on_container,
             spoiler_fill: theme.surface_variant_active,
+            selection: theme.selection,
         }
     }
 
@@ -95,6 +99,8 @@ pub struct Env {
     pub on_mention: MentionHandler,
     /// The spoilers revealed so far, as `scope#ordinal`.
     pub revealed: Rc<RefCell<HashSet<String>>>,
+    /// The selection of the message the paragraph is part of.
+    pub selection: SelectionHandle,
 }
 
 /// A paragraph of runs, drawn as one flow.
@@ -104,6 +110,8 @@ pub struct InlineFlow {
     palette: Palette,
     env: Env,
     scope: String,
+    /// The paragraph's place among the text units of the message.
+    unit: usize,
 }
 
 impl InlineFlow {
@@ -114,6 +122,7 @@ impl InlineFlow {
         runs: Vec<InlineRun>,
         palette: Palette,
         env: Env,
+        unit: usize,
     ) -> Self {
         Self {
             id: id.into(),
@@ -121,6 +130,7 @@ impl InlineFlow {
             palette,
             env,
             scope,
+            unit,
         }
     }
 }
@@ -141,6 +151,7 @@ pub struct Laid {
 
 pub struct Painted {
     quads: Vec<gpui::PaintQuad>,
+    selection: Vec<gpui::PaintQuad>,
     /// Click and hover areas, innermost first.
     areas: Rc<Vec<Area>>,
     hitbox: Hitbox,
@@ -374,9 +385,25 @@ impl Element for InlineFlow {
             images.push(element);
         }
 
+        let selection = &self.env.selection;
+        selection.register(
+            self.unit,
+            bounds,
+            laid.styled.layout().clone(),
+            UnitText {
+                text: flow.text.clone(),
+                edits: flow::copy_edits(flow),
+            },
+        );
+        let selected = selection
+            .range_in(self.unit)
+            .map(|range| selection_quads(&geometry, &range, self.palette.selection))
+            .unwrap_or_default();
+
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         Painted {
             quads,
+            selection: selected,
             areas: Rc::new(areas),
             hitbox,
             images,
@@ -397,6 +424,9 @@ impl Element for InlineFlow {
         for quad in painted.quads.drain(..) {
             window.paint_quad(quad);
         }
+        for quad in painted.selection.drain(..) {
+            window.paint_quad(quad);
+        }
         laid.styled
             .paint(None, inspector_id, bounds, &mut (), &mut (), window, cx);
         for image in &mut painted.images {
@@ -408,6 +438,10 @@ impl Element for InlineFlow {
             let state = state.unwrap_or_default();
             (state.clone(), state)
         });
+        window.set_cursor_style(CursorStyle::IBeam, &painted.hitbox);
+        self.env
+            .selection
+            .listen(self.unit, &painted.hitbox, window);
         if painted.actions.is_empty() {
             return;
         }
@@ -443,6 +477,7 @@ impl Element for InlineFlow {
         let revealed = self.env.revealed.clone();
         let scope = self.scope.clone();
         let actions = painted.actions.clone();
+        let selection = self.env.selection.clone();
         window.on_mouse_event({
             let hitbox = painted.hitbox.clone();
             let target_at = target_at.clone();
@@ -452,7 +487,9 @@ impl Element for InlineFlow {
                     return;
                 }
                 let down = pressed.take();
-                if !hitbox.is_hovered(window) {
+                // A drag over a link selects its text, and a double click its
+                // word; neither follows the link.
+                if !hitbox.is_hovered(window) || selection.moved() || event.click_count > 1 {
                     return;
                 }
                 let Some(target) = target_at(event.position).filter(|t| Some(*t) == down) else {
@@ -632,7 +669,7 @@ pub(super) fn parse_color(value: &str) -> Option<Hsla> {
 }
 
 /// The laid-out lines of a paragraph.
-struct Geometry {
+pub(super) struct Geometry {
     origin: Point<Pixels>,
     line_height: Pixels,
     lines: Vec<Line>,
@@ -646,7 +683,7 @@ struct Line {
 }
 
 impl Geometry {
-    fn of(layout: &TextLayout) -> Self {
+    pub(super) fn of(layout: &TextLayout) -> Self {
         let bounds = layout.bounds();
         let mut lines = Vec::new();
         let mut row = 0;
@@ -678,7 +715,7 @@ impl Geometry {
         }
     }
 
-    fn segments(&self, range: &std::ops::Range<usize>) -> Vec<Segment> {
+    pub(super) fn segments(&self, range: &std::ops::Range<usize>) -> Vec<Segment> {
         let visual: Vec<VisualLine> = self.lines.iter().map(|line| line.visual.clone()).collect();
         flow::segments(range, &visual, &|line, index| {
             let Some(found) = self.lines.get(line.row) else {
@@ -741,4 +778,29 @@ fn box_quad(
         line.unwrap_or_else(gpui::transparent_black),
         BorderStyle::Solid,
     )
+}
+
+/// The rectangles behind the selected `range` of a text: full line height,
+/// one per line it touches.
+pub(super) fn selection_quads(
+    geometry: &Geometry,
+    range: &std::ops::Range<usize>,
+    color: Hsla,
+) -> Vec<gpui::PaintQuad> {
+    geometry
+        .segments(range)
+        .iter()
+        .map(|segment| {
+            gpui::fill(
+                Bounds::new(
+                    point(
+                        geometry.origin.x + px(segment.x),
+                        geometry.origin.y + geometry.line_height * segment.row as f32,
+                    ),
+                    size(px(segment.width), geometry.line_height),
+                ),
+                color,
+            )
+        })
+        .collect()
 }

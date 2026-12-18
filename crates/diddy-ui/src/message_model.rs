@@ -90,6 +90,9 @@ pub struct Available {
     /// "Read Receipts": who has read up to here. Any event the server knows,
     /// state rows and deleted messages too, as in the previous client.
     pub receipts: bool,
+    /// Part of the message's text is selected: "Copy" copies just that. Set by
+    /// the view, which knows what the user selected.
+    pub selection: bool,
 }
 
 impl Available {
@@ -129,6 +132,7 @@ impl Available {
             link: settled,
             save: present.then_some(false),
             receipts: settled,
+            selection: false,
         }
     }
 

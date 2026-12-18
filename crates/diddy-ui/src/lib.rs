@@ -132,6 +132,7 @@ pub fn init(
     components::init(cx);
     views::bind_composer_keys(cx);
     cx.bind_keys(key_bindings());
+    rich_text::bind_keys(cx);
     // With nothing focused, a key goes to the window's outermost element
     // only, which is not the one with the root's action listeners.
     cx.on_action(|_: &views::ToggleQuickSearch, cx| {

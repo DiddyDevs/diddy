@@ -20,6 +20,7 @@ pub enum MenuItem {
     Edit,
     ReadReceipts,
     ViewSource,
+    CopySelection,
     CopyText,
     CopyLink,
     Save,
@@ -41,6 +42,7 @@ impl MenuItem {
             Self::Edit => "Edit Message",
             Self::ReadReceipts => "Read Receipts",
             Self::ViewSource => "View Source",
+            Self::CopySelection => "Copy",
             Self::CopyText => "Copy Text",
             Self::CopyLink => "Copy Link",
             Self::Save => "Save message",
@@ -63,7 +65,7 @@ impl MenuItem {
             Self::Edit => Icon::Pencil,
             Self::ReadReceipts => Icon::CheckTwice,
             Self::ViewSource => Icon::BlockCode,
-            Self::CopyText => Icon::Alphabet,
+            Self::CopySelection | Self::CopyText => Icon::Alphabet,
             Self::CopyLink => Icon::Link,
             Self::Save | Self::Unsave => Icon::Bookmark,
             Self::Pin | Self::Unpin => Icon::Pin,
@@ -90,6 +92,7 @@ pub fn menu_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIte
         (available.edit, MenuItem::Edit),
         (available.receipts, MenuItem::ReadReceipts),
         (available.source, MenuItem::ViewSource),
+        (available.selection, MenuItem::CopySelection),
         (available.copy, MenuItem::CopyText),
         (available.link, MenuItem::CopyLink),
         (available.save == Some(false), MenuItem::Save),
@@ -153,6 +156,7 @@ mod tests {
             link: true,
             save: Some(false),
             receipts: true,
+            selection: false,
         }
     }
 
@@ -183,6 +187,26 @@ mod tests {
                 vec!["Delete", "Report"]
             ]
         );
+    }
+
+    #[test]
+    fn a_selection_offers_copy_before_copy_text() {
+        let selected = Available {
+            copy: true,
+            selection: true,
+            ..Available::default()
+        };
+        assert_eq!(
+            menu_groups(selected, false),
+            [[MenuItem::CopySelection, MenuItem::CopyText]]
+        );
+        assert_eq!(MenuItem::CopySelection.label(), "Copy");
+        // Without the message's own text there can still be a selection to copy.
+        let only = Available {
+            selection: true,
+            ..Available::default()
+        };
+        assert_eq!(menu_groups(only, false), [[MenuItem::CopySelection]]);
     }
 
     #[test]
