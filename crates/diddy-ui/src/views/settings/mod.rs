@@ -34,6 +34,7 @@ use gpui::{
 use self::kit::fs;
 use super::SecurityCenter;
 use super::call_devices::DevicePicker;
+use super::titlebar;
 use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
@@ -622,7 +623,7 @@ impl Render for SettingsView {
         );
         let panel = h_flex()
             .absolute()
-            .top(px(SHEET_INSET))
+            .top(px(titlebar::top_below_row(SHEET_INSET)))
             .left(px(SHEET_INSET))
             .right(px(SHEET_INSET))
             .bottom(px(SHEET_INSET))
@@ -659,6 +660,9 @@ impl Render for SettingsView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
+            // The top strip drags the window on macOS. Occluding it keeps a press
+            // there from reaching the backdrop, which closes the sheet.
+            .children(titlebar::row(None, cx).map(|row| row.absolute().top_0().left_0().occlude()))
             .child(panel)
             // Dialogs of the security centre (verification, recovery) opened from the pages.
             .when(!self.appearance_only, |el| el.child(self.security.clone()))

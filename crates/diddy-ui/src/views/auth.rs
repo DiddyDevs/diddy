@@ -39,13 +39,6 @@ const DOT_RADIUS: f32 = 2.;
 /// Space kept above and below the card, so it never touches the window edge.
 const PAGE_MARGIN: f32 = 16.;
 
-/// The space above the page's content: [`PAGE_MARGIN`], or the overlay title
-/// bar's row where one covers the top of the window (macOS), so the card's
-/// header is not under the drag strip that sits on top of the page.
-fn top_space(title_bar_row: f32) -> f32 {
-    title_bar_row.max(PAGE_MARGIN)
-}
-
 /// `content` centred in the window while it fits, and from the top, scrolled,
 /// when the window is shorter. Centring alone (`justify_center` in the scroll
 /// container itself) overflows equally at both ends, and the part above the
@@ -67,7 +60,7 @@ fn centred_scroll(content: impl IntoElement) -> Stateful<Div> {
                 .my_auto()
                 .items_center()
                 .gap(px(16.))
-                .pt(px(top_space(titlebar::row_height())))
+                .pt(px(titlebar::top_below_row(PAGE_MARGIN)))
                 .pb(px(PAGE_MARGIN))
                 .child(content),
         )
@@ -380,12 +373,6 @@ pub fn text_link(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_card_clears_the_overlay_title_bar() {
-        assert_eq!(top_space(0.), PAGE_MARGIN);
-        assert_eq!(top_space(44.), 44.);
-    }
 
     #[test]
     fn dots_sit_in_the_middle_of_every_square() {
