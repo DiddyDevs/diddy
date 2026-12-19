@@ -45,6 +45,8 @@ mod message_menu_model;
 pub mod message_model;
 mod myinstants_model;
 pub mod name_style_model;
+mod nameplate_video;
+mod nameplate_video_model;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
 mod pdf_model;
