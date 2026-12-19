@@ -23,6 +23,7 @@ use crate::assets::{VINE_CORNER, VINE_CORNER_FLIPPED};
 use crate::components::h_flex;
 use crate::images;
 use crate::media_cache;
+use crate::nameplate_video;
 use crate::profile_model::parse_color;
 use crate::views::positioned_image::positioned_image;
 
@@ -221,21 +222,37 @@ pub fn nameplate_backdrop(
         }),
         None => None,
     };
-    let media = layers
-        .image
+    // The video plays over its poster: the poster shows while it loads, when
+    // it fails, over budget, with reduced motion and in the background.
+    let playing = layers
+        .video
         .as_deref()
-        .and_then(|mxc| {
-            picture(mxc, decor_prefs(cx).animate_nameplates, cx).map(|source| (mxc, source))
-        })
-        .map(|(mxc, source)| {
-            positioned_image(
-                ElementId::Name(format!("nameplate-{mxc}").into()),
-                source,
-                layers.image_pos,
-                rounding,
-                cx,
-            )
-        });
+        .and_then(|mxc| nameplate_video::frame(mxc, cx).map(|frame| (mxc, frame)));
+    let media = match playing {
+        Some((mxc, frame)) => Some(positioned_image(
+            ElementId::Name(format!("nameplate-video-{mxc}").into()),
+            ImageSource::Render(frame),
+            layers.image_pos,
+            rounding,
+            cx,
+        )),
+        None => layers
+            .image
+            .as_deref()
+            .and_then(|mxc| {
+                picture(mxc, decor_prefs(cx).animate_nameplates, cx).map(|source| (mxc, source))
+            })
+            .map(|(mxc, source)| {
+                positioned_image(
+                    ElementId::Name(format!("nameplate-{mxc}").into()),
+                    source,
+                    layers.image_pos,
+                    rounding,
+                    cx,
+                )
+            }),
+    };
+    let watch = layers.video.as_deref().map(nameplate_video::watch);
     let (fade, veil) = match layers.fit {
         // In from the right: the name keeps the plain row colour.
         NameplateFit::Fade => (
@@ -261,6 +278,7 @@ pub fn nameplate_backdrop(
         .rounded(rounding)
         .children(colours)
         .children(media)
+        .children(watch)
         .children(fade)
         .child(
             div()

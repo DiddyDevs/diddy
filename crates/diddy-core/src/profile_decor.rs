@@ -177,14 +177,18 @@ pub struct NameplateLayers {
     pub background: Option<NameplateBackground>,
     /// The gradient moves (only where the viewer allows animation).
     pub flow: bool,
-    /// The picture to draw over the background.
+    /// The picture to draw over the background; with a `video` its poster,
+    /// which stands in whenever the video does not play.
     pub image: Option<String>,
+    /// The looping video to play over the background instead of the picture.
+    /// Only set where the viewer allows animation, like `flow`.
+    pub video: Option<String>,
     pub image_pos: Option<ImagePos>,
 }
 
-/// `resolveNameplate`. This client plays no video, so a video nameplate
-/// shows its poster picture, or only its colours when it has none, as the
-/// previous client does where nothing may move.
+/// `resolveNameplate`. A video nameplate keeps its video where the viewer
+/// allows animation; where nothing may move it shows its poster picture, or
+/// only its colours when it has none, as the previous client does.
 pub fn resolve_nameplate(plate: &Nameplate, animate: bool) -> Option<NameplateLayers> {
     let background = match (plate.preset, &plate.color) {
         (Some(preset), _) => Some(NameplateBackground::Gradient(&preset.stops)),
@@ -196,9 +200,11 @@ pub fn resolve_nameplate(plate: &Nameplate, animate: bool) -> Option<NameplateLa
         flow: plate.preset.is_some() && plate.flow && animate,
         background,
         image: plate.image_mxc.clone(),
+        video: plate.video_mxc.clone().filter(|_| animate),
         image_pos: plate.image_pos,
     };
-    (layers.background.is_some() || layers.image.is_some()).then_some(layers)
+    (layers.background.is_some() || layers.image.is_some() || layers.video.is_some())
+        .then_some(layers)
 }
 
 // ---------------------------------------------------------------------------
@@ -840,18 +846,44 @@ mod tests {
             resolve_nameplate(&wash, true).unwrap().background,
             Some(NameplateBackground::Wash("#ff0000".into()))
         );
+    }
 
-        // A video alone has nothing this client can draw.
+    #[test]
+    fn a_video_plays_where_animation_is_allowed() {
+        // A video alone is drawn (its colours or nothing until it plays).
         let video = parse_nameplate(&json!({ "videoMxc": "mxc://a.b/c" })).unwrap();
-        assert_eq!(resolve_nameplate(&video, true), None);
+        let layers = resolve_nameplate(&video, true).unwrap();
+        assert_eq!(layers.video.as_deref(), Some("mxc://a.b/c"));
+        assert_eq!(layers.image, None);
+        // Where nothing may move it has nothing to show.
+        assert_eq!(resolve_nameplate(&video, false), None);
+
+        // With a poster, both stay: the poster stands in until the video
+        // plays and whenever it cannot.
         let poster = parse_nameplate(&json!({
             "videoMxc": "mxc://a.b/c",
             "imageMxc": "mxc://a.b/poster",
         }))
         .unwrap();
+        let layers = resolve_nameplate(&poster, true).unwrap();
+        assert_eq!(layers.video.as_deref(), Some("mxc://a.b/c"));
+        assert_eq!(layers.image.as_deref(), Some("mxc://a.b/poster"));
+        // Without animation the poster alone is shown.
+        let still = resolve_nameplate(&poster, false).unwrap();
+        assert_eq!(still.video, None);
+        assert_eq!(still.image.as_deref(), Some("mxc://a.b/poster"));
+
+        // A colour behind a video nameplate stays either way.
+        let colour = parse_nameplate(&json!({
+            "videoMxc": "mxc://a.b/c",
+            "color": "#112233",
+        }))
+        .unwrap();
+        let still = resolve_nameplate(&colour, false).unwrap();
+        assert_eq!(still.video, None);
         assert_eq!(
-            resolve_nameplate(&poster, true).unwrap().image.as_deref(),
-            Some("mxc://a.b/poster")
+            still.background,
+            Some(NameplateBackground::Wash("#112233".into()))
         );
     }
 
