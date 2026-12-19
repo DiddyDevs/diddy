@@ -4,7 +4,8 @@
 /// sandbox with no access to the file system, network or clock of the host
 /// beyond what the `host` interface below offers, and every function in `host`
 /// except `log` is checked against the permissions the user accepted when
-/// installing the plugin (see `docs/plugins.md`).
+/// installing the plugin (`Permission` in `src/manifest.rs`). The example in
+/// `examples/plugins/hello` shows how to build one.
 package diddy:plugin@1.0.0;
 
 interface types {

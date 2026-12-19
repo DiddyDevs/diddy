@@ -1,8 +1,9 @@
 //! Sandboxed WebAssembly plugins for Diddy.
 //!
 //! This crate knows nothing about GPUI or Matrix. The application feeds it
-//! plain-data events and performs the [`Effect`]s plugins ask for; see
-//! `docs/plugins.md` for the design and the plugin author's guide.
+//! plain-data events and performs the [`Effect`]s plugins ask for. The plugin
+//! author's reference is `wit/plugin.wit` and the example in
+//! `examples/plugins/hello`.
 
 mod api;
 mod host;
