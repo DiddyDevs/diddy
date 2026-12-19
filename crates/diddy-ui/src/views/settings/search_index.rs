@@ -20,13 +20,9 @@ const PLANNED_TITLES: [&str; 3] = [
     "Skip segments with SponsorBlock",
 ];
 
-/// Whether `page` is in the settings: not one of a planned feature that is
-/// hidden (`show_planned` is [`crate::planned_ui::SHOW_PLANNED_FEATURES`]).
-pub fn page_shown(page: Page, show_planned: bool) -> bool {
-    show_planned || page != Page::Plugins
-}
-
-/// Whether the search may name the setting `title`, as [`page_shown`].
+/// Whether the search may name the setting `title`: not one of a planned
+/// feature that is hidden (`show_planned` is
+/// [`crate::planned_ui::SHOW_PLANNED_FEATURES`]).
 pub fn title_shown(title: &str, show_planned: bool) -> bool {
     show_planned || !PLANNED_TITLES.contains(&title)
 }
@@ -243,13 +239,8 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Plugins,
-        keywords: "plugin widget extension add-on addon weather web page",
-        titles: &[
-            "Plugins",
-            "Add Plugin",
-            "Built-in Plugins",
-            "Without Hosting",
-        ],
+        keywords: "plugin extension add-on addon webassembly wasm slash command",
+        titles: &["Plugins", "Installed Plugins", "Add Plugin"],
     },
     Entry {
         page: Page::Developer,
@@ -293,9 +284,6 @@ mod tests {
 
     #[test]
     fn planned_features_leave_the_settings_until_shown() {
-        assert!(!page_shown(Page::Plugins, false));
-        assert!(page_shown(Page::Plugins, true));
-        assert!(page_shown(Page::Calls, false));
         assert!(!title_shown("Skip segments with SponsorBlock", false));
         assert!(!title_shown("Translate Diddy", false));
         assert!(title_shown("Translate Diddy", true));

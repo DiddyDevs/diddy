@@ -1,0 +1,184 @@
+//! The manager: installing, routing events to plugins and surviving crashes.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::*;
+use diddy_plugins::manager::{CommandOutcome, MAX_CONSECUTIVE_FAULTS, PluginManager, PluginStatus};
+use diddy_plugins::{Effect, Limits};
+
+/// A plugin folder as a user would pick it, holding `wasm`.
+fn source(parent: &Path, permissions: &str, wasm: &[u8]) -> PathBuf {
+    let dir = parent.join("source");
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(
+        dir.join("plugin.json"),
+        format!(
+            r#"{{"id":"test","name":"Test","version":"1.0.0","author":"Ada","entry":"test.wasm","permissions":[{permissions}]}}"#
+        ),
+    )
+    .expect("manifest");
+    fs::write(dir.join("test.wasm"), wasm).expect("wasm");
+    dir
+}
+
+fn manager(root: &Path) -> PluginManager {
+    PluginManager::new(root.join("plugins"), Limits::default()).expect("manager")
+}
+
+fn install(manager: &PluginManager, source: &Path) {
+    let candidate = manager.inspect(source).expect("inspect");
+    manager.install(&candidate).expect("install");
+}
+
+#[test]
+fn an_installed_plugin_handles_its_command_until_it_is_switched_off() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_ECHO_ARGS);
+    install(&manager, &source(tmp.path(), r#""commands""#, &wasm));
+
+    assert!(manager.has_command("shrug"));
+    assert_eq!(
+        manager.run_command("!r:x", "shrug", "  well  "),
+        CommandOutcome::Send {
+            body: "well".into(),
+            actions: Vec::new()
+        }
+    );
+    assert_eq!(
+        manager.run_command("!r:x", "other", ""),
+        CommandOutcome::Unknown
+    );
+
+    manager.set_enabled("test", false).expect("disable");
+    assert!(!manager.has_command("shrug"));
+    assert_eq!(
+        manager.run_command("!r:x", "shrug", ""),
+        CommandOutcome::Unknown
+    );
+    assert_eq!(manager.summaries()[0].status, PluginStatus::Disabled);
+
+    manager.set_enabled("test", true).expect("enable");
+    assert!(manager.has_command("shrug"));
+
+    manager.uninstall("test").expect("uninstall");
+    assert!(manager.summaries().is_empty());
+    assert!(!manager.has_command("shrug"));
+}
+
+#[test]
+fn activate_registers_the_commands_of_plugins_already_on_disk() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    install(
+        &manager(tmp.path()),
+        &source(tmp.path(), r#""commands""#, &wasm),
+    );
+
+    let restarted = manager(tmp.path());
+    assert!(!restarted.has_command("shrug"), "nothing is loaded yet");
+    restarted.activate();
+    assert!(restarted.has_command("shrug"));
+}
+
+#[test]
+fn messages_only_reach_plugins_that_may_read_them() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    let wasm = component(INIT_EMPTY, ON_MESSAGE_SEND_SEEN, ON_COMMAND_HANDLED);
+
+    install(&manager, &source(tmp.path(), r#""send-messages""#, &wasm));
+    assert!(manager.dispatch_message(&message("!r:x", "hi")).is_empty());
+
+    install(
+        &manager,
+        &source(tmp.path(), r#""send-messages","read-messages""#, &wasm),
+    );
+    let actions = manager.dispatch_message(&message("!r:x", "hi"));
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].plugin_id, "test");
+    assert_eq!(actions[0].plugin_name, "Test");
+    assert_eq!(
+        actions[0].effect,
+        Effect::SendMessage {
+            room_id: "!r:x".into(),
+            body: "seen".into()
+        }
+    );
+}
+
+#[test]
+fn a_crashing_plugin_is_restarted_and_then_switched_off() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_UNREACHABLE);
+    install(&manager, &source(tmp.path(), r#""commands""#, &wasm));
+
+    for attempt in 1..=MAX_CONSECUTIVE_FAULTS {
+        assert!(
+            manager.has_command("shrug"),
+            "still registered before attempt {attempt}"
+        );
+        assert!(matches!(
+            manager.run_command("!r:x", "shrug", ""),
+            CommandOutcome::Failed { .. }
+        ));
+        let summary = &manager.summaries()[0];
+        let off = attempt == MAX_CONSECUTIVE_FAULTS;
+        assert_eq!(summary.enabled, !off);
+        assert!(matches!(
+            &summary.status,
+            PluginStatus::Crashed { disabled, .. } if *disabled == off
+        ));
+    }
+    assert!(!manager.has_command("shrug"));
+
+    // The switch is remembered, and the user can flip it back.
+    let restarted = self::manager(tmp.path());
+    assert!(!restarted.summaries()[0].enabled);
+    manager.set_enabled("test", true).expect("enable");
+    assert!(manager.has_command("shrug"));
+    assert_eq!(manager.summaries()[0].status, PluginStatus::Enabled);
+}
+
+#[test]
+fn reinstalling_replaces_the_running_code_even_with_the_same_manifest() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    let echo = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_ECHO_ARGS);
+    install(&manager, &source(tmp.path(), r#""commands""#, &echo));
+    assert!(matches!(
+        manager.run_command("!r:x", "shrug", "a"),
+        CommandOutcome::Send { .. }
+    ));
+
+    let handled = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    install(&manager, &source(tmp.path(), r#""commands""#, &handled));
+    assert_eq!(
+        manager.run_command("!r:x", "shrug", "a"),
+        CommandOutcome::Handled {
+            actions: Vec::new()
+        }
+    );
+}
+
+#[test]
+fn a_broken_plugin_file_is_reported_not_fatal() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    install(
+        &manager,
+        &source(tmp.path(), r#""commands""#, b"\0asm\x01\0\0\0"),
+    );
+    assert!(matches!(
+        manager.summaries()[0].status,
+        PluginStatus::Crashed {
+            disabled: false,
+            ..
+        }
+    ));
+    assert!(manager.commands().is_empty());
+}

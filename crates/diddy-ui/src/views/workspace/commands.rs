@@ -143,7 +143,7 @@ impl Workspace {
         true
     }
 
-    fn set_notice(&mut self, text: String, success: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_notice(&mut self, text: String, success: bool, cx: &mut Context<Self>) {
         let text: SharedString = text.into();
         self.slash.success = success.then(|| text.clone());
         self.notice = Some(text);

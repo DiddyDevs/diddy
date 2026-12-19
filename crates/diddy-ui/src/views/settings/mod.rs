@@ -181,6 +181,7 @@ impl SettingsView {
     ) -> Self {
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
+        plugins::observe(cx);
         cx.observe(&security, |this, _, cx| {
             if this.page == Page::Devices {
                 cx.notify();
@@ -252,7 +253,7 @@ impl SettingsView {
             chat: chat::ChatState::new(window, cx),
             about: about::AboutState::new(window, cx),
             emojis: emojis::EmojisState::default(),
-            plugins: plugins::PluginsState::new(window, cx),
+            plugins: plugins::PluginsState::default(),
             profile: profile::ProfileState::new(window, cx),
             soundboard: soundboard::SoundboardState::default(),
             sound_errors: Default::default(),
@@ -266,7 +267,7 @@ impl SettingsView {
         self.set_recording(None, cx);
         self.about.reset(window, cx);
         self.appearance.error = None;
-        self.plugins.error = None;
+        self.plugins.reset();
         self.profile.reset();
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));

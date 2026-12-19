@@ -2,7 +2,8 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    Entity, ExternalPaths, Focusable, FontWeight, SharedString, StyleRefinement, Window, div, px,
+    Entity, ExternalPaths, Focusable, FontWeight, SharedString, StyleRefinement, Task, Window, div,
+    px,
 };
 
 use super::attachments::{Attachments, AttachmentsEvent};
@@ -25,6 +26,7 @@ use crate::components::{
 };
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
+use crate::plugins;
 use crate::settings as prefs;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -83,6 +85,8 @@ pub struct Workspace {
     poll_dialog: Entity<PollDialog>,
     /// The full-size picture overlay, open while the user looks at one.
     viewer: Option<Entity<ImageViewer>>,
+    /// A plugin's slash command is running; Enter waits for it.
+    command_running: bool,
     /// The text file overlay of "Open File".
     text_viewer: Option<Entity<TextViewer>>,
     pdf_viewer: Option<Entity<PdfViewer>>,
@@ -357,6 +361,7 @@ impl Workspace {
             add_menu: None,
             poll_dialog: cx.new(PollDialog::new),
             viewer: None,
+            command_running: false,
             text_viewer: None,
             pdf_viewer: None,
             membership,
@@ -525,6 +530,9 @@ impl Workspace {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.command_running {
+            return;
+        }
         if self.send_attachments(window, cx)
             || self.run_slash_command(window, cx)
             || self.send_in_mode(window, cx)
@@ -536,6 +544,10 @@ impl Workspace {
             return;
         };
         if body.is_empty() {
+            return;
+        }
+        if let Some(command) = plugins::run_command(&body, &room_id, cx) {
+            self.await_command(command, window, cx);
             return;
         }
         let markdown = crate::settings::current(cx).markdown_formatting;
@@ -550,6 +562,41 @@ impl Workspace {
             if let Err(err) = send.await {
                 tracing::warn!("sending failed: {err:#}");
             }
+        })
+        .detach();
+    }
+
+    /// Clears the composer once a plugin's slash command succeeded; keeps
+    /// what was typed and says why if it did not.
+    fn await_command(
+        &mut self,
+        command: Task<Result<(), String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = self.composer.read(cx).value().to_string();
+        self.command_running = true;
+        self.notice = None;
+        self.stop_typing(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = command.await;
+            this.update_in(cx, |this, window, cx| {
+                this.command_running = false;
+                match result {
+                    Ok(()) => {
+                        // Unless something else was typed in the meantime.
+                        if this.composer.read(cx).value() == typed {
+                            this.composer
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        this.timeline
+                            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+                    }
+                    Err(message) => this.set_notice(message, false, cx),
+                }
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }

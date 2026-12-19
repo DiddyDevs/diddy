@@ -3,7 +3,7 @@
 //! "Noise suppression"), as in the previous client.
 
 use super::Page;
-use super::search_index::{INDEX, page_shown, title_shown};
+use super::search_index::{INDEX, title_shown};
 use crate::planned_ui::SHOW_PLANNED_FEATURES;
 
 /// Lower-cases, strips accents and splits into words made of letters, digits,
@@ -61,9 +61,6 @@ pub fn text_matches(text: &str, query: &str) -> bool {
 /// Whether the page shows up for `query`: by its name, keywords or the title
 /// of any of its settings.
 pub fn page_matches(page: Page, query: &str) -> bool {
-    if !page_shown(page, SHOW_PLANNED_FEATURES) {
-        return false;
-    }
     if words(query).is_empty() {
         return true;
     }

@@ -151,7 +151,7 @@ pub use onboarding::Onboarding;
 pub use outgoing::{Mention, Outgoing, ROOM_MENTION, TextKind, link_mentions, mention_spans};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
-pub use planned::{DeviceInfo, PluginInfo, not_implemented};
+pub use planned::{DeviceInfo, not_implemented};
 pub use polls::{PollAnswer, PollContent, PollDraft, PollTally};
 pub use presence::{Presence, PresenceSettings};
 pub use profile::{

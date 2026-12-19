@@ -22,8 +22,6 @@ use crate::service::{Core, CoreFuture};
 
 /// Issue numbers of the open backends.
 pub mod issue {
-    /// WebAssembly plugins (draft PR #8), later than 0.1.0.
-    pub const PLUGINS: u32 = 107;
     pub const DEVICES: u32 = 75;
     pub const CONTACT_INFO: u32 = 77;
     pub const TRANSLATIONS: u32 = 82;
@@ -71,27 +69,6 @@ impl Core {
     pub fn load_language_file(&self, _path: std::path::PathBuf) -> CoreFuture<String> {
         planned("Translating the interface", issue::TRANSLATIONS)
     }
-
-    /// Installed plugins (#107).
-    pub fn plugins(&self) -> CoreFuture<Vec<PluginInfo>> {
-        planned("Plugins", issue::PLUGINS)
-    }
-
-    /// Installs a plugin from a file on disk (#107).
-    pub fn install_plugin(&self, _path: std::path::PathBuf) -> CoreFuture<()> {
-        planned("Plugins", issue::PLUGINS)
-    }
-}
-
-/// A plugin as the plugin settings list it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginInfo {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub enabled: bool,
-    /// Ships with the app.
-    pub built_in: bool,
 }
 
 impl Core {

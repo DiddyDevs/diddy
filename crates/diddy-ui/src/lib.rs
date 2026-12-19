@@ -52,6 +52,7 @@ mod options_rooms_upkeep;
 mod pdf_model;
 mod pdf_render;
 mod planned_ui;
+mod plugins;
 mod preview_shrink;
 pub mod profile_card_model;
 pub mod profile_editor_model;
@@ -166,8 +167,10 @@ pub fn init(
         }
     })
     .detach();
+    let plugin_dir = core.data_dir().join("plugins");
     let state = cx.new(|cx| AppState::new(core, events, cx));
     cx.set_global(state::GlobalAppState(state));
+    plugins::init(plugin_dir, cx);
     desktop::init(cx);
     idle::init(cx);
     system_hotkeys::init(system_key, cx);
