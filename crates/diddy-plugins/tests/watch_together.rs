@@ -1,0 +1,190 @@
+//! The watch together plugin that ships with Diddy (`assets/plugins`, built by
+//! `cargo xtask plugins`), run in the real host: what it asks for on the
+//! events of a call. Its rules are tested in `diddy-watch-together`; this
+//! checks the WIT glue, the permissions and the routing of the manager.
+
+use diddy_plugins::manager::{Action, Dispatch, PluginManager};
+use diddy_plugins::{
+    Builtin, CallDevice, CallInfo, CallMessage, Effect, HttpResponse, Limits, PlayerCommand,
+    PluginEvent, WatchAction, WatchPrefs,
+};
+
+const WASM: &[u8] = include_bytes!("../../../assets/plugins/watch-together.wasm");
+const MANIFEST: &[u8] = include_bytes!("../../../assets/plugins/watch-together.json");
+const ID: &str = "dQw4w9WgXcQ";
+const EVENT: &str = "app.diddy.watch_together";
+
+fn device(user: &str, device: &str) -> CallDevice {
+    CallDevice {
+        user_id: user.into(),
+        device_id: device.into(),
+    }
+}
+
+fn call() -> CallInfo {
+    CallInfo {
+        room_id: "!r:x".into(),
+        own_user_id: "@me:x".into(),
+        own_device_id: "ME".into(),
+        devices: vec![device("@me:x", "ME"), device("@al:x", "AL")],
+    }
+}
+
+fn manager(root: &std::path::Path) -> PluginManager {
+    let builtin = Builtin::new(MANIFEST, WASM).expect("the manifest is valid");
+    PluginManager::with_builtins(root, Limits::default(), vec![builtin]).expect("manager")
+}
+
+fn effects(dispatch: &Dispatch) -> Vec<&Effect> {
+    dispatch
+        .actions
+        .iter()
+        .map(|a: &Action| &a.effect)
+        .collect()
+}
+
+#[test]
+fn the_plugin_ships_enabled_with_its_permissions() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    let summaries = manager.summaries();
+    assert_eq!(summaries.len(), 1);
+    assert!(summaries[0].built_in && summaries[0].enabled);
+    assert_eq!(summaries[0].call_events, [EVENT]);
+    assert_eq!(summaries[0].hosts, ["sponsor.ajay.app"]);
+    assert_eq!(manager.watch_plugin().as_deref(), Some("watch-together"));
+    assert!(manager.uninstall("watch-together").is_err());
+}
+
+#[test]
+fn a_call_with_a_video_runs_through_the_plugin() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+
+    // The call starts: ticks, and a request for the video of the others.
+    let started = manager.set_call(Some(call()));
+    let started = effects(&started);
+    assert!(
+        started.contains(&&Effect::SetTicks(Some(500))),
+        "{started:?}"
+    );
+    assert!(started.iter().any(|e| matches!(e,
+        Effect::SendCallMessage { event_type, to, .. }
+            if event_type == EVENT && to == &[device("@al:x", "AL")])));
+
+    // A text that is no link is refused for the user to read.
+    let refused = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(
+        "https://example.org".into(),
+    )));
+    assert_eq!(
+        refused.replies,
+        [(
+            "Watch together".to_owned(),
+            Err("That is not a link to a YouTube video.".to_owned())
+        )]
+    );
+
+    // A video starts for everybody.
+    let start = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(format!(
+        "https://www.youtube.com/watch?v={ID}&t=1m"
+    ))));
+    assert_eq!(start.replies[0].1, Ok(()));
+    let start = effects(&start);
+    assert!(start.contains(&&Effect::Player(PlayerCommand::Load {
+        video_id: ID.into(),
+        start: 60.0
+    })));
+    let state = start
+        .iter()
+        .find_map(|e| match e {
+            Effect::SendCallMessage { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .expect("the state goes to the call");
+    assert!(state.contains(r#""kind":"state""#) && state.contains(ID));
+    let view = start
+        .iter()
+        .find_map(|e| match e {
+            Effect::SetWatchView(view) => Some(view.clone()),
+            _ => None,
+        })
+        .expect("the view shows the video");
+    assert!(view.visible());
+    assert_eq!(view.video.expect("a video").changed_by, "@me:x");
+
+    // The player reports in; a tick keeps it in line.
+    let connected =
+        manager.dispatch_event(&PluginEvent::Player(diddy_plugins::PlayerReport::Connected));
+    assert!(
+        effects(&connected)
+            .iter()
+            .any(|e| matches!(e, Effect::Player(PlayerCommand::Load { .. })))
+    );
+    let tick = manager.dispatch_to("watch-together", &PluginEvent::Tick);
+    assert_eq!(tick.replies[0].1, Ok(()));
+
+    // Somebody asks for the state: answered to them.
+    let request = manager.dispatch_event(&PluginEvent::CallMessage(CallMessage {
+        event_type: EVENT.into(),
+        sender: "@al:x".into(),
+        content: r#"{"v":1,"kind":"request","room_id":"!r:x"}"#.into(),
+    }));
+    assert!(effects(&request).iter().any(|e| matches!(e,
+        Effect::SendCallMessage { to, .. } if to == &[device("@al:x", "AL")])));
+
+    // Closing it for me hides it; the end of the call unloads and stops the ticks.
+    let closed = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::CloseForMe));
+    assert!(
+        effects(&closed)
+            .iter()
+            .any(|e| matches!(e, Effect::SetWatchView(v) if v.hidden()))
+    );
+    let ended = manager.set_call(None);
+    let ended = effects(&ended);
+    assert!(ended.contains(&&Effect::SetTicks(None)));
+    assert!(ended.contains(&&Effect::Player(PlayerCommand::Unload)));
+}
+
+#[test]
+fn sponsorblock_asks_only_its_host_and_gets_the_answer() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    manager.set_watch_prefs(WatchPrefs {
+        volume: 50,
+        muted: false,
+        quality: None,
+        sponsorblock: true,
+    });
+    manager.set_call(Some(call()));
+    let start = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(ID.into())));
+    let (id, url) = effects(&start)
+        .iter()
+        .find_map(|e| match e {
+            Effect::HttpGet { id, url } => Some((*id, url.clone())),
+            _ => None,
+        })
+        .expect("segments are fetched");
+    assert!(url.starts_with("https://sponsor.ajay.app/api/skipSegments/"));
+    let answer = manager.dispatch_to(
+        "watch-together",
+        &PluginEvent::HttpResponse {
+            id,
+            result: Ok(HttpResponse {
+                status: 200,
+                body: "[]".into(),
+            }),
+        },
+    );
+    assert_eq!(answer.replies[0].1, Ok(()));
+}
+
+#[test]
+fn a_switched_off_plugin_hears_nothing() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    manager.set_enabled("watch-together", false).expect("off");
+    assert!(manager.set_call(Some(call())).actions.is_empty());
+    assert!(manager.watch_plugin().is_none());
+    let start = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(ID.into())));
+    assert!(start.replies.is_empty());
+}

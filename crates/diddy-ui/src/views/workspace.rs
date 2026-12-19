@@ -144,6 +144,35 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Tells the player of Watch together what is on screen: it is a native webview where it is
+    /// embedded, which draws above GPUI, so it is hidden whenever the call view is not the
+    /// page or something is drawn over it. Overlays that are built from the shared dialog and
+    /// menu components mark themselves (`watch_together::cover`); the rest is checked here.
+    fn sync_watch_player(&self, cx: &mut Context<Self>) {
+        crate::watch_together::begin_frame();
+        let state = self.state.read(cx);
+        let calls = &state.calls;
+        let call_page = !self.settings_open
+            && state.page.is_none()
+            && state
+                .selected_room
+                .as_deref()
+                .is_some_and(|id| calls.shows_call_view(id));
+        let overlay = self.viewer.is_some()
+            || self.text_viewer.is_some()
+            || self.pdf_viewer.is_some()
+            || self.profile_card.is_some()
+            || self.quick_search.is_some()
+            || self.readers.is_some()
+            || self.add_menu.is_some();
+        if overlay {
+            crate::watch_together::cover();
+        }
+        if !call_page {
+            crate::watch_together::hide_player(cx);
+        }
+    }
+
     /// The security centre, shared with the settings window.
     pub fn security(&self) -> Entity<SecurityCenter> {
         self.security.clone()
@@ -1166,6 +1195,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        self.sync_watch_player(cx);
         let expired = self.state.read(cx).session_expired.then(|| {
             div()
                 .px_4()
@@ -1326,6 +1356,15 @@ impl Render for Workspace {
             // Over everything, like the previous client's guide; the settings
             // it opens cover it until they close.
             .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
+            // Painted last: hides Watch together's webview when no player area was painted.
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    |_, _, _, cx| crate::watch_together::end_frame(cx),
+                )
+                .absolute()
+                .size_0(),
+            )
     }
 }
 

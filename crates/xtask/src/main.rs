@@ -13,6 +13,9 @@
 //!                                  for want of a runner (reads GH_REPO, RUN_ID, RUN_ATTEMPT)
 //! cargo xtask prune-caches         delete the Rust caches of a branch that newer ones
 //!                                  superseded (reads GH_REPO, GIT_REF)
+//! cargo xtask plugins [--check]    build the plugins that ship with Diddy into
+//!                                  assets/plugins, or check that the committed ones are
+//!                                  what the sources build (needs the wasm32-wasip2 target)
 //! ```
 
 mod caches;
@@ -20,6 +23,7 @@ mod files;
 mod gate;
 mod notices;
 mod plan;
+mod plugins;
 mod retry;
 mod time;
 mod version;
@@ -44,13 +48,19 @@ fn main() -> Result<()> {
             let changed = files::set_version(Path::new("."), &version, flag.is_some())?;
             plan::output(&[("changed", changed.to_string())])
         }
+        (Some("plugins"), flag @ (None | Some(_)), None, None)
+            if flag.as_deref().is_none_or(|flag| flag == "--check") =>
+        {
+            plugins::run(Path::new(".").canonicalize()?.as_path(), flag.is_some())
+        }
         (Some("notices"), output, None, None) => notices::run(
             Path::new("."),
             Path::new(output.as_deref().unwrap_or("THIRD_PARTY_NOTICES.md")),
         ),
         _ => bail!(
             "Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer] | \
-             cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches"
+             cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | \
+             cargo xtask plugins [--check]"
         ),
     }
 }

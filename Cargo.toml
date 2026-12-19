@@ -91,6 +91,16 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# The plugins that ship with Diddy (`cargo xtask plugins`): small, and the same bytes from
+# every checkout.
+[profile.plugin]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = true
+
 # Used by CI: no debug info and unoptimised dependencies compile and link much
 # faster, and the tests need neither.
 [profile.ci]
