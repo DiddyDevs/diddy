@@ -115,6 +115,12 @@ impl Plugins {
         cx.global::<GlobalPlugins>().0.clone()
     }
 
+    /// `None` before [`init`] ran.
+    pub(crate) fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalPlugins>()
+            .map(|plugins| plugins.0.clone())
+    }
+
     pub(crate) fn manager(&self) -> Option<&PluginManager> {
         self.manager.as_ref()
     }
@@ -168,7 +174,13 @@ fn perform(room_id: &str, actions: Vec<Action>, cx: &mut App) {
                 let core = AppState::global(cx).read(cx).core().clone();
                 if settings::current(cx).show_notifications && !core.is_dnd() {
                     let title = format!("{}: {title}", action.plugin_name);
-                    desktop::show_notification(room_id.to_owned(), title, body, cx);
+                    desktop::show_notification(
+                        &core.account_id(),
+                        room_id.to_owned(),
+                        title,
+                        body,
+                        cx,
+                    );
                 }
             }
         }
@@ -388,6 +400,10 @@ mod tests {
                     formatted_html: None,
                     edited: false,
                 },
+                category: Default::default(),
+                mentions_me: false,
+                card: None,
+                card_action: false,
                 relations: Default::default(),
             }),
         }

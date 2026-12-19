@@ -11,23 +11,51 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The remote-control and audio-metering hook for automated call tests (see
+# crates/diddy/TEST_CONTROL.md). Off by default and never in release builds.
+test-control = ["diddy-core/test-control"]
+
 [dependencies]
 diddy-audio.workspace = true
 diddy-core.workspace = true
 diddy-plugins.workspace = true
+diddy-idle.workspace = true
+diddy-spell.workspace = true
+diddy-video.workspace = true
 gpui.workspace = true
 unicode-segmentation.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
+# Syntax highlighting in code blocks, with the pure-Rust regex engine (no Oniguruma to build).
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 async-channel.workspace = true
 emojis = "0.9.1"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 tempfile = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-# Remote video frames are handed to GPUI as `RenderImage`s.
-image = { version = "0.25", default-features = false }
+# Remote video frames and the frames of animated PNGs are handed to GPUI as
+# `RenderImage`s; big timeline pictures are scaled down before GPUI sees them,
+# and timeline GIFs and WebPs are split into frames to play at their own pace.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# PDFs in the in-app viewer (#271): a pure-Rust rasterizer (no unsafe code, no native
+# library), so it ships unchanged on Linux, macOS and Windows.
+hayro = "0.10"
 # Blurhash placeholders while an image loads.
 blurhash = "0.2"
+# The process's own resident memory for the startup indicator (#484), on all
+# three platforms without unsafe code. Already in the tree through zed-scap.
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
+# The push-to-talk key while Diddy is in the background (#84): Windows, macOS
+# and X11; Wayland has no global keys for apps.
+global-hotkey = "0.11"
+
+# System notifications that can be taken back (#283): GPUI's own crate to show
+# them and the session bus to close them. Both are already built for GPUI, the
+# tray and the idle time.
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = "4"
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }

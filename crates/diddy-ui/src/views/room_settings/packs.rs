@@ -1,0 +1,370 @@
+//! Room and space image packs. Management is permission gated, browsing
+//! remains available to everybody in the room.
+
+use diddy_core::RoomSettings;
+use diddy_core::room_pack::{PackChange, RoomPack, RoomPacks};
+use diddy_core::stickers::PackUsage;
+use diddy_core::user_pack::{PackImage, suggest_shortcode};
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Entity, PathPromptOptions, Window, div, px};
+
+use super::RoomSettingsDialog;
+use crate::components::{TextInput, h_flex};
+use crate::theme::img;
+use crate::views::settings::kit::{self, Tone, button, card, hint, row, row_between, section};
+
+pub(super) struct PacksState {
+    loaded: Option<RoomPacks>,
+    busy: bool,
+    name: Entity<TextInput>,
+    shortcode: Entity<TextInput>,
+    selected: Option<String>,
+    editing: Option<String>,
+    usage: PackUsage,
+}
+
+impl PacksState {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
+        Self {
+            loaded: None,
+            busy: false,
+            name: cx.new(|cx| {
+                TextInput::new(window, cx)
+                    .placeholder("Pack name")
+                    .text_size(13.)
+            }),
+            shortcode: cx.new(|cx| {
+                TextInput::new(window, cx)
+                    .placeholder("Shortcode")
+                    .text_size(13.)
+            }),
+            selected: None,
+            editing: None,
+            usage: PackUsage::Both,
+        }
+    }
+}
+
+impl RoomSettingsDialog {
+    pub(super) fn open_packs_page(&mut self, cx: &mut Context<Self>) {
+        if self.packs.busy {
+            return;
+        }
+        self.packs.busy = true;
+        self.error = None;
+        let request = self.state.read(cx).core().room_packs(self.room_id.clone());
+        cx.spawn(async move |this, cx| {
+            let response = request.await;
+            this.update(cx, |this, cx| {
+                this.packs.busy = false;
+                match response {
+                    Ok(packs) => this.packs.loaded = Some(packs),
+                    Err(err) => this.error = Some(format!("{err:#}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn change_pack(&mut self, key: String, change: PackChange, cx: &mut Context<Self>) {
+        if self.packs.busy {
+            return;
+        }
+        let creating = matches!(change, PackChange::Create);
+        let request =
+            self.state
+                .read(cx)
+                .core()
+                .change_room_pack(self.room_id.clone(), key.clone(), change);
+        self.packs.busy = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.packs.busy = false;
+                match result {
+                    Ok(()) => {
+                        if creating {
+                            this.packs.selected = Some(key);
+                        }
+                        this.packs.editing = None;
+                        this.open_packs_page(cx);
+                    }
+                    Err(err) => this.error = Some(format!("{err:#}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn upload_pack_image(&mut self, key: String, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose picture".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = picked.await else { return };
+            this.update(cx, |this, cx| {
+                let paths = match result {
+                    Ok(paths) => paths,
+                    Err(err) => {
+                        this.error =
+                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        cx.notify();
+                        return;
+                    }
+                };
+                let Some(path) = paths.and_then(|paths| paths.into_iter().next()) else {
+                    return;
+                };
+                let Some(pack) = this
+                    .packs
+                    .loaded
+                    .as_ref()
+                    .and_then(|list| list.packs.iter().find(|pack| pack.key == key))
+                else {
+                    return;
+                };
+                let taken: Vec<_> = pack
+                    .images
+                    .iter()
+                    .map(|image| image.shortcode.as_str())
+                    .collect();
+                let shortcode = suggest_shortcode(
+                    &path.file_name().unwrap_or_default().to_string_lossy(),
+                    &taken,
+                );
+                this.change_pack(
+                    key,
+                    PackChange::Add {
+                        shortcode,
+                        path,
+                        usage: PackUsage::Both,
+                    },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn packs_page(
+        &mut self,
+        settings: &RoomSettings,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(list) = &self.packs.loaded else {
+            return vec![hint(
+                cx,
+                if self.packs.busy {
+                    "Loading packs…"
+                } else {
+                    "Reopen this page to try again."
+                },
+            )];
+        };
+        let mut sections = Vec::new();
+        if self.packs.busy {
+            sections.push(hint(cx, "Updating packs…"));
+        } else if list.can_edit {
+            let create = button(
+                cx,
+                "pack-create",
+                "Create Pack",
+                Tone::Primary,
+                cx.listener(|this, _, window, cx| {
+                    let key = this.packs.name.read(cx).value().trim().to_owned();
+                    this.packs
+                        .name
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    this.change_pack(key, PackChange::Create, cx);
+                }),
+            );
+            sections.push(card(
+                cx,
+                vec![
+                    h_flex()
+                        .p(px(12.))
+                        .gap(px(12.))
+                        .child(div().min_w_0().flex_1().child(self.packs.name.clone()))
+                        .child(create)
+                        .into_any_element(),
+                ],
+            ));
+        } else {
+            sections.push(hint(
+                cx,
+                "You need permission to manage emojis and stickers.",
+            ));
+        }
+        let mut rows = Vec::new();
+        for (index, pack) in list.packs.iter().enumerate() {
+            let key = pack.key.clone();
+            let open = self.packs.selected.as_ref() == Some(&key);
+            let view = button(
+                cx,
+                ("room-pack", index),
+                if open { "Hide" } else { "View" },
+                Tone::Secondary,
+                cx.listener(move |this, _, _, cx| {
+                    this.packs.selected = (!open).then(|| key.clone());
+                    this.packs.editing = None;
+                    cx.notify();
+                }),
+            );
+            rows.push(row(
+                cx,
+                pack.name.clone(),
+                Some(format!("{} images", pack.images.len()).into()),
+                Some(view.into_any_element()),
+            ));
+            if open {
+                rows.extend(self.pack_rows(pack, list.can_edit && !self.packs.busy, cx));
+            }
+        }
+        let title = if settings.is_space {
+            "Space Packs"
+        } else {
+            "Room Packs"
+        };
+        let body = if rows.is_empty() {
+            hint(cx, "No packs yet.")
+        } else {
+            card(cx, rows)
+        };
+        sections.push(section(title, vec![body]));
+        sections
+    }
+
+    fn pack_rows(&self, pack: &RoomPack, edit: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        if edit {
+            let key = pack.key.clone();
+            let upload = button(
+                cx,
+                "room-pack-upload",
+                "Upload",
+                Tone::Primary,
+                cx.listener(move |this, _, _, cx| {
+                    this.upload_pack_image(key.clone(), cx);
+                }),
+            );
+            rows.push(row(
+                cx,
+                "Add Image",
+                Some("Upload a PNG, JPG, GIF or WebP. Edit its shortcode and usage below.".into()),
+                Some(upload.into_any_element()),
+            ));
+        }
+        for (index, image) in pack.images.iter().enumerate() {
+            let before = crate::images::thumbnail(&image.mxc_uri, 32, Some(cx.entity_id()), cx)
+                .map(|image| img(image).size(px(32.)).into_any_element());
+            let editing = self.packs.editing.as_ref() == Some(&image.shortcode);
+            let controls = edit.then(|| self.image_controls(pack, image, index, editing, cx));
+            rows.push(row_between(
+                cx,
+                before,
+                format!(":{}:", image.shortcode),
+                Some(PackUsage::LABELS[image.usage.index()].into()),
+                controls,
+            ));
+            if editing && edit {
+                let view = cx.weak_entity();
+                let usage = kit::segmented(
+                    cx,
+                    "room-pack-usage",
+                    &PackUsage::LABELS,
+                    self.packs.usage.index(),
+                    move |index, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.packs.usage = PackUsage::ALL[index];
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                );
+                let key = pack.key.clone();
+                let old = image.shortcode.clone();
+                let save = button(
+                    cx,
+                    "room-pack-save",
+                    "Save",
+                    Tone::Primary,
+                    cx.listener(move |this, _, _, cx| {
+                        let shortcode = this.packs.shortcode.read(cx).value().trim().to_owned();
+                        this.change_pack(
+                            key.clone(),
+                            PackChange::Edit {
+                                old: old.clone(),
+                                shortcode,
+                                usage: this.packs.usage,
+                            },
+                            cx,
+                        );
+                    }),
+                );
+                rows.push(
+                    h_flex()
+                        .gap(px(8.))
+                        .p(px(12.))
+                        .child(div().min_w_0().flex_1().child(self.packs.shortcode.clone()))
+                        .child(usage)
+                        .child(save)
+                        .into_any_element(),
+                );
+            }
+        }
+        rows
+    }
+
+    fn image_controls(
+        &self,
+        pack: &RoomPack,
+        image: &PackImage,
+        index: usize,
+        editing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let code = image.shortcode.clone();
+        let usage = image.usage;
+        let edit = button(
+            cx,
+            ("room-pack-edit", index),
+            if editing { "Cancel" } else { "Edit" },
+            Tone::Secondary,
+            cx.listener(move |this, _, window, cx| {
+                this.packs.editing = (!editing).then(|| code.clone());
+                this.packs.usage = usage;
+                this.packs
+                    .shortcode
+                    .update(cx, |input, cx| input.set_value(code.clone(), window, cx));
+                cx.notify();
+            }),
+        );
+        let key = pack.key.clone();
+        let code = image.shortcode.clone();
+        let remove = button(
+            cx,
+            ("room-pack-remove", index),
+            "Remove",
+            Tone::Critical,
+            cx.listener(move |this, _, _, cx| {
+                this.change_pack(key.clone(), PackChange::Remove(code.clone()), cx);
+            }),
+        );
+        h_flex()
+            .gap(px(8.))
+            .child(edit)
+            .child(remove)
+            .into_any_element()
+    }
+}

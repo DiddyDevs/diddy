@@ -2,26 +2,179 @@
 //! session and who is calling us. Plain data, updated from [`CallEvent`]s and
 //! the incoming-call events.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
-use diddy_core::{CallEvent, CallSessionView, CallStatus, IncomingCall, IncomingCallKind};
+use diddy_core::{
+    CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallSessionView, CallStatus,
+    IncomingCall, IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
+};
+
+use crate::audio::AppSound;
+
+/// What the prescreen switches mean for the next join, as the previous
+/// client's call preferences: microphone, camera and sound start on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallPrefs {
+    pub microphone: bool,
+    pub video: bool,
+    pub sound: bool,
+}
+
+impl Default for CallPrefs {
+    fn default() -> Self {
+        Self {
+            microphone: true,
+            video: false,
+            sound: true,
+        }
+    }
+}
+
+impl CallPrefs {
+    /// What answering an incoming call starts with: microphone and sound on,
+    /// camera off, whatever the last prescreen or call button chose.
+    pub const ANSWER: Self = Self {
+        microphone: true,
+        video: false,
+        sound: true,
+    };
+
+    /// As the previous client couples them: turning the microphone on turns
+    /// the sound on, and turning the sound off turns the microphone off.
+    pub fn toggle_microphone(&mut self) {
+        self.microphone = !self.microphone;
+        self.sound |= self.microphone;
+    }
+
+    pub fn toggle_sound(&mut self) {
+        self.sound = !self.sound;
+        self.microphone &= self.sound;
+    }
+}
 
 #[derive(Default)]
 pub struct CallUiState {
+    /// Switches of the prescreen and the header's "Start call" menu.
+    pub prefs: CallPrefs,
+    /// The chat column next to the call view is open.
+    pub chat_open: bool,
     /// Matrix IDs of the people in each room's call (rooms without one are absent).
     room_calls: HashMap<String, Vec<String>>,
+    /// Why we may not start or join a room's call (rooms where we may are
+    /// absent).
+    blocked: HashMap<String, String>,
     /// Our call, including one that just ended with a message to show.
     pub session: Option<CallSessionView>,
     /// A join that failed, or another problem to tell the user about.
-    pub error: Option<String>,
-    /// A join request is in flight.
-    pub joining: bool,
+    error: Option<CallError>,
+    /// The room of the join request in flight.
+    joining: Option<String>,
+    /// The microphone was on when we deafened, so undeafening restores it.
+    mic_before_deafen: bool,
     /// Calls on offer, oldest first, at most one per room.
     incoming: Vec<IncomingCall>,
 }
 
+/// A problem with the call of one room, shown in that room's call view.
+struct CallError {
+    room_id: String,
+    message: String,
+}
+
 impl CallUiState {
-    pub fn apply(&mut self, event: CallEvent) {
+    /// A join of `room_id` was asked for.
+    pub fn start_join(&mut self, room_id: &str) {
+        self.joining = Some(room_id.to_owned());
+        self.mic_before_deafen = false;
+        self.clear_error();
+    }
+
+    /// The join of `room_id` ended, with a message if it failed.
+    pub fn join_finished(&mut self, room_id: &str, error: Option<String>) {
+        // A later join of another room may be in flight by now.
+        if self.joining.as_deref() == Some(room_id) {
+            self.joining = None;
+        }
+        if let Some(message) = error {
+            // The core has taken its "connecting" session back by now, even
+            // if that news has not reached us yet.
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.room_id == room_id && s.status == CallStatus::Connecting)
+            {
+                self.session = None;
+            }
+            self.fail(room_id, message);
+        }
+    }
+
+    pub fn joining(&self, room_id: &str) -> bool {
+        self.joining.as_deref() == Some(room_id)
+    }
+
+    pub fn fail(&mut self, room_id: &str, message: String) {
+        self.error = Some(CallError {
+            room_id: room_id.to_owned(),
+            message,
+        });
+    }
+
+    pub fn error_in(&self, room_id: &str) -> Option<&str> {
+        self.error
+            .as_ref()
+            .filter(|error| error.room_id == room_id)
+            .map(|error| error.message.as_str())
+    }
+
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    /// The switches of the call we are in, once it is up: while it is still
+    /// connecting there is nothing to switch yet.
+    pub fn live_audio(&self) -> Option<CallAudio> {
+        self.session
+            .as_ref()
+            .filter(|s| !matches!(s.status, CallStatus::Connecting | CallStatus::Ended(_)))
+            .map(|s| CallAudio {
+                muted: s.muted,
+                deafened: s.deafened,
+            })
+    }
+
+    /// The switches after the microphone button in a call: unmuting while
+    /// deafened lifts the deafen too.
+    pub fn press_microphone(&mut self, now: CallAudio) -> CallAudio {
+        self.mic_before_deafen = false;
+        CallAudio {
+            muted: !now.muted,
+            deafened: now.deafened && !now.muted,
+        }
+    }
+
+    /// The switches after the sound button in a call: deafening mutes the
+    /// microphone, and undeafening turns it back on if it was.
+    pub fn press_sound(&mut self, now: CallAudio) -> CallAudio {
+        if now.deafened {
+            let restore = std::mem::take(&mut self.mic_before_deafen);
+            CallAudio {
+                muted: now.muted && !restore,
+                deafened: false,
+            }
+        } else {
+            self.mic_before_deafen = !now.muted;
+            CallAudio {
+                muted: true,
+                deafened: true,
+            }
+        }
+    }
+
+    /// Takes in what the core reports and returns the sounds that tell what
+    /// changed in our call.
+    pub fn apply(&mut self, event: CallEvent) -> Vec<AppSound> {
         match event {
             CallEvent::RoomCall {
                 room_id,
@@ -32,22 +185,60 @@ impl CallUiState {
                 } else {
                     self.room_calls.insert(room_id, participants);
                 }
+                Vec::new()
+            }
+            CallEvent::RoomCallAccess { room_id, blocked } => {
+                match blocked {
+                    Some(reason) => {
+                        self.blocked.insert(room_id, reason);
+                    }
+                    None => {
+                        self.blocked.remove(&room_id);
+                    }
+                }
+                Vec::new()
             }
             CallEvent::Session(session) => {
+                if session
+                    .as_ref()
+                    .is_some_and(|new| self.is_stale_connecting(new))
+                {
+                    return Vec::new();
+                }
+                let sounds = session_sounds(self.session.as_ref(), session.as_ref());
                 if session.as_ref().is_some_and(|new| {
                     self.session
                         .as_ref()
                         .is_none_or(|old| old.room_id != new.room_id)
                 }) {
-                    self.error = None;
+                    self.clear_error();
                 }
                 self.session = session;
                 // Stops the ring without waiting for the core to say so.
                 if let Some(room_id) = self.active_room().map(str::to_owned) {
                     self.end_incoming(&room_id);
                 }
+                sounds
             }
         }
+    }
+
+    /// A "connecting" session of a join that has already failed. The core
+    /// reports it on another path than the join's answer, so it can arrive
+    /// after the failure, and taking it in would hide the error behind an
+    /// endless "connecting" (#424). Every join starts with `start_join`, so
+    /// a new join of the room is never taken for a stale one.
+    fn is_stale_connecting(&self, session: &CallSessionView) -> bool {
+        session.status == CallStatus::Connecting
+            && !self.joining(&session.room_id)
+            && self.error_in(&session.room_id).is_some()
+    }
+
+    /// Whether we are ringing somebody, so the ringback should be playing.
+    pub fn rings_out(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.status == CallStatus::Ringing)
     }
 
     /// People currently in `room_id`'s call.
@@ -55,11 +246,34 @@ impl CallUiState {
         self.room_calls.get(room_id).map_or(&[], Vec::as_slice)
     }
 
+    /// What the room's call button says instead of working, if our power
+    /// level does not let us start or join the call. Never for the call we
+    /// are in: that button leaves it.
+    pub fn call_blocked_in(&self, room_id: &str) -> Option<String> {
+        let reason = self
+            .blocked
+            .get(room_id)
+            .filter(|_| !self.in_call(room_id))?;
+        Some(format!(
+            "{reason} An admin can allow everybody to call in the room settings."
+        ))
+    }
+
     /// We are in (or connecting to) the call of `room_id`.
     pub fn in_call(&self, room_id: &str) -> bool {
         self.session
             .as_ref()
             .is_some_and(|s| s.room_id == room_id && !matches!(s.status, CallStatus::Ended(_)))
+    }
+
+    /// Whether `room_id` shows its call (prescreen, stage) instead of the
+    /// timeline: somebody is in it, we are or are getting in, our call there
+    /// just ended, or joining it failed.
+    pub fn shows_call_view(&self, room_id: &str) -> bool {
+        !self.participants_in(room_id).is_empty()
+            || self.session.as_ref().is_some_and(|s| s.room_id == room_id)
+            || self.joining(room_id)
+            || self.error_in(room_id).is_some()
     }
 
     /// We are in any call.
@@ -70,20 +284,24 @@ impl CallUiState {
             .map(|s| s.room_id.as_str())
     }
 
-    /// Closes the "call ended" notice.
-    pub fn dismiss(&mut self) {
-        self.error = None;
+    /// Closes the error or "call ended" notice of `room_id`.
+    pub fn dismiss(&mut self, room_id: &str) {
+        if self.error_in(room_id).is_some() {
+            self.clear_error();
+        }
         if self
             .session
             .as_ref()
-            .is_some_and(|s| matches!(s.status, CallStatus::Ended(_)))
+            .is_some_and(|s| s.room_id == room_id && matches!(s.status, CallStatus::Ended(_)))
         {
             self.session = None;
         }
     }
 
-    pub fn has_video(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| !s.video.is_empty())
+    pub fn has_video(&self, preview_hidden: bool) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.video.iter().any(|v| !preview_hidden || !is_preview(v)))
     }
 
     pub fn incoming(&self) -> &[IncomingCall] {
@@ -111,19 +329,119 @@ impl CallUiState {
     }
 }
 
-/// The line under the call panel's header while our call is running.
-pub fn status_text(session: &CallSessionView) -> String {
-    match &session.status {
-        CallStatus::Connecting => "Connecting…".to_owned(),
-        CallStatus::Ringing => "Calling…".to_owned(),
-        CallStatus::Connected => {
-            let n = session.participants.len();
-            format!("In call · {n} participant{}", if n == 1 { "" } else { "s" })
-        }
-        CallStatus::Reconnecting => "Connection lost, reconnecting…".to_owned(),
-        CallStatus::Ended(Some(reason)) => reason.clone(),
-        CallStatus::Ended(None) => "The call ended.".to_owned(),
+/// The sound of a press on the microphone or sound button. Deafening mutes the
+/// microphone too, and one sound says both. It belongs to the press, not to the
+/// session, which reports the two switches one after the other.
+pub fn switch_sound(now: CallAudio, next: CallAudio) -> Option<AppSound> {
+    if now.deafened != next.deafened {
+        Some(if next.deafened {
+            AppSound::Deafen
+        } else {
+            AppSound::Undeafen
+        })
+    } else if now.muted != next.muted {
+        Some(if next.muted {
+            AppSound::Mute
+        } else {
+            AppSound::Unmute
+        })
+    } else {
+        None
     }
+}
+
+/// The app sounds for the step from `old` to `new` of our call, as the
+/// previous client plays them. Pure, so every rule is tested.
+fn session_sounds(old: Option<&CallSessionView>, new: Option<&CallSessionView>) -> Vec<AppSound> {
+    // A session of another room is a different call.
+    let same = old
+        .zip(new)
+        .is_some_and(|(old, new)| old.room_id == new.room_id);
+    let old_status = old.map(|s| &s.status);
+    let was_up = matches!(
+        old_status,
+        Some(CallStatus::Connected | CallStatus::Reconnecting)
+    );
+    let was_in = was_up || old_status == Some(&CallStatus::Ringing);
+    let new_status = new.map(|s| &s.status);
+    let now_in = same
+        && matches!(
+            new_status,
+            Some(CallStatus::Ringing | CallStatus::Connected | CallStatus::Reconnecting)
+        );
+
+    let mut sounds = Vec::new();
+    if was_in && !now_in {
+        sounds.extend(match new_status {
+            Some(CallStatus::Ended(Some(reason))) if reason == CALL_DECLINED => {
+                Some(AppSound::CallDeclined)
+            }
+            Some(CallStatus::Ended(Some(reason))) if reason == CONNECTION_LOST => {
+                // Already told when the connection started to fail.
+                (old_status != Some(&CallStatus::Reconnecting)).then_some(AppSound::ConnectionLost)
+            }
+            _ => Some(AppSound::CallLeave),
+        });
+    }
+    if new_status == Some(&CallStatus::Connected) && !(same && was_up) {
+        sounds.push(AppSound::CallJoin);
+    }
+
+    let (Some(old), Some(new)) = (old, new) else {
+        return sounds;
+    };
+    if !(was_in && now_in) {
+        return sounds;
+    }
+    if new.status == CallStatus::Reconnecting && old.status == CallStatus::Connected {
+        sounds.push(AppSound::ConnectionLost);
+    }
+    if old.camera_on != new.camera_on {
+        sounds.push(if new.camera_on {
+            AppSound::CameraOn
+        } else {
+            AppSound::CameraOff
+        });
+    }
+    if old.screen_sharing != new.screen_sharing {
+        sounds.push(if new.screen_sharing {
+            AppSound::ScreenShareOn
+        } else {
+            AppSound::ScreenShareOff
+        });
+    }
+    // The list fills while connecting and drops out while reconnecting; only
+    // changes of a call that is up are somebody coming or going.
+    if old.status == CallStatus::Connected && new.status == CallStatus::Connected {
+        let (before, after) = (other_users(old), other_users(new));
+        if !after.is_subset(&before) {
+            sounds.push(AppSound::ParticipantJoin);
+        } else if !before.is_subset(&after) {
+            sounds.push(AppSound::ParticipantLeave);
+        }
+    }
+    sounds
+}
+
+/// Whether we only ring somebody and nobody else is on the call yet: the
+/// screen is then the outgoing-call screen, not a stage of tiles.
+pub fn rings_out_alone(session: &CallSessionView) -> bool {
+    session.status == CallStatus::Ringing && other_users(session).is_empty()
+}
+
+/// Everybody else in the call; our own other devices do not count.
+fn other_users(session: &CallSessionView) -> HashSet<&str> {
+    let own = session
+        .participants
+        .iter()
+        .find(|p| p.is_local)
+        .map(|p| p.user_id.as_str());
+    session
+        .participants
+        .iter()
+        .map(|p| p.user_id.as_str())
+        .filter(|user| Some(*user) != own)
+        .collect()
 }
 
 /// The button that leaves the call. While a ring is out, leaving withdraws it,
@@ -135,16 +453,429 @@ pub fn leave_label(status: &CallStatus) -> &'static str {
     }
 }
 
-/// What the banner says about an incoming call.
-pub fn incoming_headline(call: &IncomingCall) -> String {
-    match (call.kind, &call.room_name) {
-        (IncomingCallKind::Ring, _) => format!("{} is calling you", call.caller_name),
-        (IncomingCallKind::Notify, Some(room)) => {
-            format!("{} started a call in {room}", call.caller_name)
-        }
-        (IncomingCallKind::Notify, None) => format!("{} started a call", call.caller_name),
+/// Whether our own hand is up, as our roster entry says.
+pub fn own_hand_raised(session: &CallSessionView) -> bool {
+    session
+        .participants
+        .iter()
+        .any(|p| p.is_local && p.hand_raised)
+}
+
+/// The row of the reactions menu that raises or lowers our hand.
+pub fn hand_label(raised: bool) -> &'static str {
+    if raised { "Lower hand" } else { "Raise hand" }
+}
+
+/// The hint above the call bar about a microphone that does not work.
+pub fn mic_problem_text(problem: MicProblem) -> &'static str {
+    match problem {
+        MicProblem::Blocked => "Windows blocks the microphone for desktop apps",
+        MicProblem::Denied => "Diddy may not use the microphone",
+        MicProblem::Busy => "The microphone does not open. Another app may be using it",
+        MicProblem::Missing => "No microphone found",
+        MicProblem::Processing => "Audio processing stopped: plain microphone, no noise filter",
     }
 }
+
+/// The system's page where the microphone can be allowed, for the problems it
+/// solves. `os` as in `std::env::consts::OS`; Linux has no such page.
+pub fn mic_settings_url(problem: MicProblem, os: &str) -> Option<&'static str> {
+    if !matches!(problem, MicProblem::Blocked | MicProblem::Denied) {
+        return None;
+    }
+    match os {
+        "windows" => Some("ms-settings:privacy-microphone"),
+        "macos" => {
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        }
+        _ => None,
+    }
+}
+
+/// The line above the bar about the sound of our screen share, and whether it
+/// is a warning.
+pub fn system_sound_line(sound: &SystemSoundState) -> Option<(String, bool)> {
+    match sound {
+        SystemSoundState::Off => None,
+        SystemSoundState::Sharing => Some((
+            "Sharing your system sound (without Diddy itself)".to_owned(),
+            false,
+        )),
+        SystemSoundState::Failed(why) => Some((format!("Sharing without sound: {why}"), true)),
+    }
+}
+
+pub fn is_preview(stream: &diddy_core::VideoStream) -> bool {
+    stream.is_local && stream.source == diddy_core::VideoSource::ScreenShare
+}
+
+/// The local capture is independent of subscriptions to remote shares.
+pub fn local_preview(session: &CallSessionView, hidden: bool) -> Option<&diddy_core::VideoStream> {
+    if hidden {
+        return None;
+    }
+    session.video.iter().find(|stream| is_preview(stream))
+}
+
+/// Somebody else's screen share, as the stage shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageShare {
+    pub member_id: String,
+    pub user_id: String,
+    /// We chose to watch it; otherwise its tile only offers to.
+    pub watched: bool,
+}
+
+/// The screen shares of the others, in the order of the roster. A share is
+/// listed from the moment it starts, watched or not.
+pub fn stage_shares(session: &CallSessionView) -> Vec<StageShare> {
+    session
+        .participants
+        .iter()
+        .filter(|p| p.screen_sharing && !p.is_local)
+        .map(|p| StageShare {
+            member_id: p.member_id.clone(),
+            user_id: p.user_id.clone(),
+            watched: session.watching.contains(&p.member_id),
+        })
+        .collect()
+}
+
+/// The name tag of `name`'s screen share.
+pub fn share_label(name: &str) -> String {
+    format!("{name}\u{2019}s Stream")
+}
+
+/// What the tile of a share we do not watch yet says.
+pub fn share_offer(name: &str) -> String {
+    format!("{name} is sharing their screen")
+}
+
+/// How far the stream shown large is zoomed in, and where its picture's top
+/// left corner is, in fractions of the tile. Fractions keep the view right when
+/// the tile changes size, as on going full screen (`streamZoom.ts` of the
+/// previous client).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StreamZoom {
+    pub scale: f32,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for StreamZoom {
+    /// The whole picture.
+    fn default() -> Self {
+        Self {
+            scale: 1.,
+            x: 0.,
+            y: 0.,
+        }
+    }
+}
+
+const ZOOM_MAX: f32 = 8.;
+/// One step of the zoom buttons and keys.
+const ZOOM_STEP: f32 = 1.25;
+/// Closer to 1 than this is not zoomed: wheel steps do not land on 1 exactly.
+const ZOOM_SNAP: f32 = 1.01;
+
+impl StreamZoom {
+    /// Within 100 % to 800 %, with the picture covering the whole tile.
+    fn clamped(scale: f32, x: f32, y: f32) -> Self {
+        if !(scale.is_finite() && x.is_finite() && y.is_finite()) || scale < ZOOM_SNAP {
+            return Self::default();
+        }
+        let scale = scale.min(ZOOM_MAX);
+        Self {
+            scale,
+            x: x.clamp(1. - scale, 0.),
+            y: y.clamp(1. - scale, 0.),
+        }
+    }
+
+    pub fn is_zoomed(self) -> bool {
+        self.scale > 1.
+    }
+
+    pub fn is_at_max(self) -> bool {
+        self.scale >= ZOOM_MAX
+    }
+
+    /// Zoomed by `factor` so that what is at (`px`, `py`), from 0 to 1 across
+    /// the tile, stays there.
+    pub fn zoomed_at(self, factor: f32, px: f32, py: f32) -> Self {
+        if !factor.is_finite() || factor <= 0. {
+            return self;
+        }
+        let scale = (self.scale * factor).clamp(1., ZOOM_MAX);
+        // The point under the pointer, in the picture's own coordinates.
+        let (cx, cy) = ((px - self.x) / self.scale, (py - self.y) / self.scale);
+        Self::clamped(scale, px - cx * scale, py - cy * scale)
+    }
+
+    pub fn stepped_in(self) -> Self {
+        self.zoomed_at(ZOOM_STEP, 0.5, 0.5)
+    }
+
+    pub fn stepped_out(self) -> Self {
+        self.zoomed_at(1. / ZOOM_STEP, 0.5, 0.5)
+    }
+
+    /// Moved by (`dx`, `dy`), fractions of the tile.
+    pub fn panned(self, dx: f32, dy: f32) -> Self {
+        Self::clamped(self.scale, self.x + dx, self.y + dy)
+    }
+
+    pub fn percent(self) -> u32 {
+        (self.scale * 100.).round() as u32
+    }
+
+    /// The tooltip of the percentage, which resets the zoom.
+    pub fn reset_hint(self) -> &'static str {
+        if self.is_zoomed() {
+            "Reset zoom"
+        } else {
+            "Scroll or pinch to zoom"
+        }
+    }
+}
+
+/// The zoom factor of a turn of the wheel by `pixels`; up zooms in. With Ctrl
+/// held it is a trackpad pinch, whose steps are small and count for more.
+pub fn wheel_zoom_factor(pixels: f32, pinch: bool) -> f32 {
+    if !pixels.is_finite() {
+        return 1.;
+    }
+    let per_pixel = if pinch { 0.01 } else { 0.002 };
+    (pixels.clamp(-200., 200.) * per_pixel).exp()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamKey {
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+    ToggleFullScreen,
+    /// Back one step: out of full screen, else out of the large view.
+    Back,
+}
+
+/// What a key does while a stream is shown large. `key` is the key's name or
+/// the character it types; `shortcut` says Ctrl, Alt or the platform key is
+/// held, which leaves it to the app's shortcuts.
+pub fn stream_key(key: &str, shortcut: bool) -> Option<StreamKey> {
+    if shortcut {
+        return None;
+    }
+    match key {
+        "+" | "=" => Some(StreamKey::ZoomIn),
+        "-" => Some(StreamKey::ZoomOut),
+        "0" => Some(StreamKey::ResetZoom),
+        "f" | "F" => Some(StreamKey::ToggleFullScreen),
+        "escape" => Some(StreamKey::Back),
+        _ => None,
+    }
+}
+
+/// How long the pointer rests before the controls over a full screen stream
+/// hide.
+const CONTROLS_HIDE_AFTER: Duration = Duration::from_millis(2500);
+
+pub fn stream_controls_hidden(full_screen: bool, resting: Duration) -> bool {
+    full_screen && resting >= CONTROLS_HIDE_AFTER
+}
+
+/// Whether a click on the large stream goes back to the grid. Not at the end
+/// of a drag, and not while zoomed in or full screen: leave that first.
+pub fn click_closes_stream(dragged: bool, full_screen: bool, zoom: StreamZoom) -> bool {
+    !dragged && !full_screen && !zoom.is_zoomed()
+}
+
+/// The lock in the call panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallLock {
+    /// The call is not encrypted, as its room is not.
+    NotEncrypted,
+    /// Encrypted, and everyone's key has arrived.
+    Encrypted,
+    /// Encrypted, but the keys of this many people's devices are still missing.
+    KeysMissing(usize),
+    /// Encrypted, and the keys of this many devices were refused; `why` is
+    /// the first one's reason.
+    KeysRefused { count: usize, why: KeyProblem },
+}
+
+impl CallLock {
+    pub fn of(session: &CallSessionView) -> Self {
+        let refusals = || {
+            session
+                .participants
+                .iter()
+                .filter_map(|p| p.key_problem)
+                .filter(|problem| problem.is_refusal())
+        };
+        match (session.encrypted, session.missing_keys) {
+            (false, _) => Self::NotEncrypted,
+            (true, missing) => match refusals().next() {
+                Some(why) => Self::KeysRefused {
+                    count: refusals().count(),
+                    why,
+                },
+                None if missing == 0 => Self::Encrypted,
+                None => Self::KeysMissing(missing),
+            },
+        }
+    }
+
+    /// How many devices the lock counts, if any.
+    pub fn count(self) -> Option<usize> {
+        match self {
+            Self::NotEncrypted | Self::Encrypted => None,
+            Self::KeysMissing(count) | Self::KeysRefused { count, .. } => Some(count),
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::NotEncrypted => "Not encrypted",
+            Self::Encrypted => "End-to-end encrypted",
+            Self::KeysMissing(_) => "Encrypted, keys missing",
+            Self::KeysRefused { .. } => "Encrypted, keys refused",
+        }
+    }
+
+    pub fn explanation(self) -> String {
+        const ONLY: &str = "Only the devices in this call can hear and see it.";
+        match self {
+            Self::NotEncrypted => {
+                "This room is not encrypted, so the call is not either.".to_owned()
+            }
+            Self::Encrypted => format!("{ONLY} Everyone\u{2019}s key has arrived."),
+            Self::KeysMissing(1) => format!(
+                "{ONLY} Waiting for the key of 1 device; until it arrives you cannot hear or see \
+                 it."
+            ),
+            Self::KeysMissing(count) => format!(
+                "{ONLY} Waiting for the keys of {count} devices; until they arrive you cannot \
+                 hear or see them."
+            ),
+            Self::KeysRefused { count: 1, why } => {
+                format!(
+                    "{ONLY} The key of 1 device was refused. {}",
+                    key_problem_explanation(why)
+                )
+            }
+            Self::KeysRefused { count, why } => format!(
+                "{ONLY} The keys of {count} devices were refused. {}",
+                key_problem_explanation(why)
+            ),
+        }
+    }
+}
+
+/// The hint that this device is not verified, while the call works anyway
+/// and the user has not said "OK" to it.
+pub fn unverified_device_hint(session: &CallSessionView, dismissed: bool) -> Option<&'static str> {
+    (session.unverified_device && !dismissed).then_some(
+        "This device is not verified. Most people in the call can hear and see you, but not \
+         those who accept only verified devices or who verified you before. Verify it in \
+         Settings \u{2192} Devices.",
+    )
+}
+
+/// What a person's tile says after their name when we cannot hear or see
+/// them.
+pub fn key_problem_label(problem: KeyProblem) -> &'static str {
+    match problem {
+        KeyProblem::Undecryptable => "No key",
+        KeyProblem::NotEncrypted => "Not encrypted",
+        KeyProblem::NotVerified => "Not verified",
+        KeyProblem::NotTrusted => "Not trusted",
+        KeyProblem::Refused => "Key refused",
+    }
+}
+
+/// Why we cannot hear or see someone, and what helps.
+pub fn key_problem_explanation(problem: KeyProblem) -> &'static str {
+    match problem {
+        KeyProblem::Undecryptable => {
+            "Their key has not reached this device, or it does not decrypt what they send. It \
+             usually arrives within seconds; if not, they can leave and join again."
+        }
+        KeyProblem::NotEncrypted => {
+            "They send unencrypted audio or video into this encrypted call, so it is not played."
+        }
+        KeyProblem::NotVerified => {
+            "Their device is not verified, and \"Only verified devices\" is on in Settings \
+             \u{2192} Calls: you cannot hear or see each other. Ask them to verify their device, \
+             or turn the setting off and join again."
+        }
+        KeyProblem::NotTrusted => {
+            "Their key was refused: you verified this person, but their identity changed since \
+             or they joined from a device they did not verify, or this device could not tell \
+             which of their devices sent it. Check who they are and verify them again; if they \
+             just signed in, they can leave and join again."
+        }
+        KeyProblem::Refused => {
+            "Their key failed the checks (it was not encrypted, or came from another device than \
+             the one in the call) and was refused."
+        }
+    }
+}
+
+/// The signal bars of the call panel: how many of the three are lit, and
+/// whether the connection is poor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub bars: u8,
+    pub poor: bool,
+}
+
+pub fn call_signal(status: &CallStatus, ping_ms: Option<u32>) -> Signal {
+    let bars = match (status, ping_ms) {
+        (CallStatus::Reconnecting, _) => 1,
+        // Dim until there is something to show.
+        (_, None) => 0,
+        (_, Some(ms)) if ms < 100 => 3,
+        (_, Some(ms)) if ms < 250 => 2,
+        _ => 1,
+    };
+    Signal {
+        bars,
+        poor: bars == 1,
+    }
+}
+
+/// The tooltip of the signal bars.
+pub fn ping_label(ping_ms: Option<u32>) -> String {
+    ping_ms.map_or_else(|| "Measuring ping".to_owned(), |ms| format!("Ping {ms} ms"))
+}
+
+/// Title and subtitle of the incoming call banner. In a one-to-one chat the
+/// caller is the title and the subtitle only names the kind; in a group the
+/// room is the title and the subtitle names who is calling.
+pub fn incoming_text(call: &IncomingCall) -> (String, String) {
+    match (call.kind, call.room_name.as_deref().map(str::trim)) {
+        (IncomingCallKind::Notify, Some(room)) if !room.is_empty() && room != call.caller_name => {
+            (room.to_owned(), format!("{} is calling", call.caller_name))
+        }
+        _ => (call.caller_name.clone(), "Incoming call".to_owned()),
+    }
+}
+
+/// Whether "Answer" on the incoming call banner of `room_id` joins right
+/// away. While we are in another call it only opens the room, whose prescreen
+/// warns that joining ends that call: one click must not drop the call we
+/// are in.
+pub fn answer_joins(active_room: Option<&str>, room_id: &str) -> bool {
+    active_room.is_none_or(|active| active == room_id)
+}
+
+/// The banner's subtitle while answering would end the call we are in.
+pub const ANSWER_ENDS_CALL: &str = "Answering ends your current call";
+
+/// The line of the header's Start Call menu while we are in another call.
+pub const START_ENDS_CALL: &str = "Starting a call here ends your current one.";
 
 /// Title and body of the system notification, worded like message ones.
 pub fn incoming_notification(call: &IncomingCall) -> (String, String) {
@@ -161,6 +892,8 @@ pub fn incoming_notification(call: &IncomingCall) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    use diddy_core::CallParticipant;
+
     use super::*;
 
     fn session(room: &str, status: CallStatus) -> CallSessionView {
@@ -171,10 +904,86 @@ mod tests {
             deafened: false,
             camera_on: false,
             screen_sharing: false,
+            system_sound: SystemSoundState::Off,
+            watching: Default::default(),
             encrypted: true,
             participants: Vec::new(),
             video: Vec::new(),
             notice: None,
+            mic_problem: None,
+            missing_keys: 0,
+            unverified_device: false,
+            ping_ms: None,
+        }
+    }
+
+    #[test]
+    fn the_call_button_says_why_it_is_blocked() {
+        let mut state = CallUiState::default();
+        let access = |blocked: Option<&str>| CallEvent::RoomCallAccess {
+            room_id: "!a".into(),
+            blocked: blocked.map(str::to_owned),
+        };
+        state.apply(access(Some(
+            "You need permission to start calls in this room.",
+        )));
+        assert_eq!(
+            state.call_blocked_in("!a").as_deref(),
+            Some(
+                "You need permission to start calls in this room. An admin can allow \
+                 everybody to call in the room settings."
+            )
+        );
+        assert_eq!(state.call_blocked_in("!b"), None);
+        state.apply(access(None));
+        assert_eq!(state.call_blocked_in("!a"), None);
+    }
+
+    #[test]
+    fn the_prescreen_couples_microphone_and_sound() {
+        let mut prefs = CallPrefs::default();
+        prefs.toggle_sound();
+        assert!(!prefs.sound && !prefs.microphone);
+        prefs.toggle_sound();
+        assert!(prefs.sound && !prefs.microphone);
+        prefs.toggle_sound();
+        prefs.toggle_microphone();
+        assert!(prefs.sound && prefs.microphone);
+    }
+
+    #[test]
+    fn deafening_in_a_call_mutes_until_undeafened() {
+        let audio = |muted, deafened| CallAudio { muted, deafened };
+        let mut state = CallUiState::default();
+        assert_eq!(state.press_sound(audio(false, false)), audio(true, true));
+        assert_eq!(state.press_sound(audio(true, true)), audio(false, false));
+        // A microphone that was off stays off.
+        assert_eq!(state.press_sound(audio(true, false)), audio(true, true));
+        assert_eq!(state.press_sound(audio(true, true)), audio(true, false));
+        // Unmuting lifts the deafen.
+        assert_eq!(
+            state.press_microphone(audio(true, true)),
+            audio(false, false)
+        );
+        assert_eq!(
+            state.press_microphone(audio(false, false)),
+            audio(true, false)
+        );
+    }
+
+    #[test]
+    fn there_are_switches_only_while_the_call_is_up() {
+        let mut state = CallUiState::default();
+        assert_eq!(state.live_audio(), None);
+        for (status, up) in [
+            (CallStatus::Connecting, false),
+            (CallStatus::Ringing, true),
+            (CallStatus::Connected, true),
+            (CallStatus::Reconnecting, true),
+            (CallStatus::Ended(None), false),
+        ] {
+            state.apply(CallEvent::Session(Some(session("!a:x", status))));
+            assert_eq!(state.live_audio().is_some(), up);
         }
     }
 
@@ -207,8 +1016,85 @@ mod tests {
         ))));
         assert!(!state.in_call("!a:x") && state.active_room().is_none());
         assert!(state.session.is_some(), "the notice stays visible");
-        state.dismiss();
+        state.dismiss("!other:x");
+        assert!(state.session.is_some());
+        state.dismiss("!a:x");
         assert!(state.session.is_none());
+        assert!(!state.shows_call_view("!a:x"), "back to the timeline");
+    }
+
+    #[test]
+    fn a_failed_join_stays_visible_in_its_room() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        assert!(state.joining("!a:x") && state.shows_call_view("!a:x"));
+        assert!(!state.joining("!b:x") && !state.shows_call_view("!b:x"));
+        // The core takes its "connecting" session back before it answers.
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        state.apply(CallEvent::Session(None));
+        state.join_finished("!a:x", Some("no call service".into()));
+        assert!(!state.joining("!a:x") && state.shows_call_view("!a:x"));
+        assert_eq!(state.error_in("!a:x"), Some("no call service"));
+        assert_eq!(state.error_in("!b:x"), None);
+        state.dismiss("!a:x");
+        assert!(!state.shows_call_view("!a:x"));
+    }
+
+    #[test]
+    fn a_late_connecting_session_does_not_hide_a_failed_join() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        // The join's answer comes before the core's own events.
+        state.join_finished("!a:x", Some("no call service".into()));
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        state.apply(CallEvent::Session(None));
+        assert_eq!(state.error_in("!a:x"), Some("no call service"));
+        assert!(state.session.is_none());
+        assert!(state.shows_call_view("!a:x"));
+    }
+
+    #[test]
+    fn a_failed_join_drops_its_connecting_session() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        // The core's "no session" overtook its "connecting" one.
+        state.apply(CallEvent::Session(None));
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        state.join_finished("!a:x", Some("no call service".into()));
+        assert!(state.session.is_none(), "no endless connecting");
+        assert_eq!(state.error_in("!a:x"), Some("no call service"));
+    }
+
+    #[test]
+    fn a_new_join_after_a_failure_connects() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        state.join_finished("!a:x", Some("no call service".into()));
+        state.start_join("!a:x");
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connecting,
+        ))));
+        assert!(state.session.is_some());
+        assert_eq!(state.error_in("!a:x"), None);
+    }
+
+    #[test]
+    fn an_older_join_does_not_end_a_newer_one() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        state.start_join("!b:x");
+        state.join_finished("!a:x", None);
+        assert!(state.joining("!b:x"));
     }
 
     fn incoming(room: &str, kind: IncomingCallKind) -> IncomingCall {
@@ -261,13 +1147,11 @@ mod tests {
     #[test]
     fn incoming_calls_are_worded_by_kind() {
         let ring = incoming("!a:x", IncomingCallKind::Ring);
-        assert_eq!(incoming_headline(&ring), "Alice is calling you");
         assert_eq!(
             incoming_notification(&ring),
             ("Alice".into(), "Incoming call".into())
         );
         let group = incoming("!b:x", IncomingCallKind::Notify);
-        assert_eq!(incoming_headline(&group), "Alice started a call in Design");
         assert_eq!(
             incoming_notification(&group),
             ("Alice — Design".into(), "Started a call".into())
@@ -275,9 +1159,41 @@ mod tests {
     }
 
     #[test]
+    fn the_banner_names_the_caller_in_a_dm_and_the_room_in_a_group() {
+        let ring = incoming("!a:x", IncomingCallKind::Ring);
+        assert_eq!(
+            incoming_text(&ring),
+            ("Alice".into(), "Incoming call".into())
+        );
+        let group = incoming("!b:x", IncomingCallKind::Notify);
+        assert_eq!(
+            incoming_text(&group),
+            ("Design".into(), "Alice is calling".into())
+        );
+    }
+
+    #[test]
+    fn answering_never_drops_another_call_on_one_click() {
+        assert!(answer_joins(None, "!b:x"));
+        assert!(answer_joins(Some("!b:x"), "!b:x"));
+        assert!(!answer_joins(Some("!a:x"), "!b:x"));
+    }
+
+    #[test]
+    fn a_call_view_shows_while_somebody_is_in_the_call() {
+        let mut state = CallUiState::default();
+        assert!(!state.shows_call_view("!a:x"));
+        state.apply(CallEvent::RoomCall {
+            room_id: "!a:x".into(),
+            participants: vec!["@u:x".into()],
+        });
+        assert!(state.shows_call_view("!a:x"));
+        assert!(!state.shows_call_view("!b:x"));
+    }
+
+    #[test]
     fn a_ringing_call_reads_calling_and_cancels() {
         let ringing = session("!a:x", CallStatus::Ringing);
-        assert_eq!(status_text(&ringing), "Calling…");
         assert_eq!(leave_label(&ringing.status), "Cancel");
         assert_eq!(leave_label(&CallStatus::Connected), "Leave");
         let mut state = CallUiState::default();
@@ -286,23 +1202,519 @@ mod tests {
     }
 
     #[test]
-    fn ended_calls_show_their_reason_or_a_plain_ending() {
-        let mut call = session("!a:x", CallStatus::Ended(None));
-        assert_eq!(status_text(&call), "The call ended.");
-        call.status = CallStatus::Ended(Some("The call was declined.".into()));
-        assert_eq!(status_text(&call), "The call was declined.");
+    fn a_new_session_clears_an_old_error() {
+        let mut state = CallUiState::default();
+        state.fail("!a:x", "failed".into());
+        // A bare "connecting" one is the leftover of the failed join.
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Ringing,
+        ))));
+        assert_eq!(state.error_in("!a:x"), None);
+    }
+
+    fn person(user_id: &str, is_local: bool) -> CallParticipant {
+        CallParticipant {
+            member_id: format!("{user_id}:{is_local}"),
+            user_id: user_id.to_owned(),
+            device_id: None,
+            is_local,
+            connected: true,
+            speaking: false,
+            mic_muted: false,
+            camera_on: false,
+            screen_sharing: false,
+            hand_raised: false,
+            key_problem: None,
+        }
     }
 
     #[test]
-    fn a_new_session_clears_an_old_error() {
+    fn our_hand_is_read_from_our_own_entry() {
+        let mut call = session("!a:x", CallStatus::Connected);
+        let mut other = person("@b:x", false);
+        other.hand_raised = true;
+        call.participants = vec![person("@a:x", true), other];
+        assert!(!own_hand_raised(&call));
+        call.participants[0].hand_raised = true;
+        assert!(own_hand_raised(&call));
+        assert_eq!(hand_label(false), "Raise hand");
+        assert_eq!(hand_label(true), "Lower hand");
+    }
+
+    #[test]
+    fn joining_and_leaving_sound_once() {
+        let at = |status| session("!a:x", status);
+        let mut state = CallUiState::default();
+        let mut step = |status| state.apply(CallEvent::Session(Some(at(status))));
+        assert_eq!(step(CallStatus::Connecting), []);
+        assert_eq!(step(CallStatus::Connected), [AppSound::CallJoin]);
+        assert_eq!(step(CallStatus::Connected), []);
+        assert_eq!(step(CallStatus::Reconnecting), [AppSound::ConnectionLost]);
+        assert_eq!(step(CallStatus::Connected), []);
+        assert_eq!(state.apply(CallEvent::Session(None)), [AppSound::CallLeave]);
+        assert_eq!(state.apply(CallEvent::Session(None)), []);
+    }
+
+    #[test]
+    fn a_call_that_ends_by_itself_says_why() {
+        let up = session("!a:x", CallStatus::Connected);
+        let lost = session("!a:x", CallStatus::Reconnecting);
+        let ringing = session("!a:x", CallStatus::Ringing);
+        let ended = |reason: &str| session("!a:x", CallStatus::Ended(Some(reason.to_owned())));
+        let sounds =
+            |old: &CallSessionView, new: &CallSessionView| session_sounds(Some(old), Some(new));
+        assert_eq!(
+            sounds(&ringing, &ended(CALL_DECLINED)),
+            [AppSound::CallDeclined]
+        );
+        assert_eq!(
+            sounds(&up, &ended(CONNECTION_LOST)),
+            [AppSound::ConnectionLost]
+        );
+        assert_eq!(sounds(&lost, &ended(CONNECTION_LOST)), []);
+        assert_eq!(
+            sounds(&up, &ended("Everybody left.")),
+            [AppSound::CallLeave]
+        );
+        assert_eq!(sounds(&ringing, &up), [AppSound::CallJoin]);
+        // A join that failed never was a call.
+        assert_eq!(
+            sounds(&session("!a:x", CallStatus::Connecting), &ended("no")),
+            []
+        );
+    }
+
+    #[test]
+    fn one_sound_per_press_and_deafen_speaks_for_the_microphone() {
+        let audio = |muted, deafened| CallAudio { muted, deafened };
+        let (on, muted, deaf) = (audio(false, false), audio(true, false), audio(true, true));
+        assert_eq!(switch_sound(on, muted), Some(AppSound::Mute));
+        assert_eq!(switch_sound(muted, on), Some(AppSound::Unmute));
+        assert_eq!(switch_sound(on, deaf), Some(AppSound::Deafen));
+        assert_eq!(switch_sound(deaf, on), Some(AppSound::Undeafen));
+        assert_eq!(switch_sound(deaf, muted), Some(AppSound::Undeafen));
+        assert_eq!(switch_sound(on, on), None);
+    }
+
+    #[test]
+    fn each_microphone_problem_has_the_previous_clients_words() {
+        for (problem, text) in [
+            (
+                MicProblem::Blocked,
+                "Windows blocks the microphone for desktop apps",
+            ),
+            (MicProblem::Denied, "Diddy may not use the microphone"),
+            (
+                MicProblem::Busy,
+                "The microphone does not open. Another app may be using it",
+            ),
+            (MicProblem::Missing, "No microphone found"),
+        ] {
+            assert_eq!(mic_problem_text(problem), text);
+        }
+        assert!(mic_problem_text(MicProblem::Processing).starts_with("Audio processing stopped"));
+    }
+
+    #[test]
+    fn the_privacy_settings_are_offered_where_they_help() {
+        for problem in [MicProblem::Blocked, MicProblem::Denied] {
+            assert_eq!(
+                mic_settings_url(problem, "windows"),
+                Some("ms-settings:privacy-microphone")
+            );
+            assert!(
+                mic_settings_url(problem, "macos")
+                    .is_some_and(|url| url.ends_with("Privacy_Microphone"))
+            );
+            assert_eq!(mic_settings_url(problem, "linux"), None);
+        }
+        for problem in [
+            MicProblem::Busy,
+            MicProblem::Missing,
+            MicProblem::Processing,
+        ] {
+            assert_eq!(mic_settings_url(problem, "windows"), None);
+        }
+    }
+
+    #[test]
+    fn the_call_says_whether_the_share_carries_sound() {
+        assert_eq!(system_sound_line(&SystemSoundState::Off), None);
+        let (text, warning) = system_sound_line(&SystemSoundState::Sharing).expect("a line");
+        assert_eq!(text, "Sharing your system sound (without Diddy itself)");
+        assert!(!warning);
+        let failed = SystemSoundState::Failed("No sound server.".into());
+        let (text, warning) = system_sound_line(&failed).expect("a line");
+        assert_eq!(text, "Sharing without sound: No sound server.");
+        assert!(warning);
+    }
+
+    #[test]
+    fn hiding_the_preview_leaves_remote_subscriptions_alone() {
+        use diddy_core::{FrameSlot, VideoSource, VideoStream};
+        let mut call = session("!r:x", CallStatus::Connected);
+        call.watching.insert("amy".into());
+        for (member, source) in [
+            ("amy", VideoSource::ScreenShare),
+            ("me", VideoSource::Camera),
+            ("me", VideoSource::ScreenShare),
+        ] {
+            call.video.push(VideoStream {
+                member_id: member.into(),
+                user_id: member.into(),
+                is_local: member == "me",
+                source,
+                slot: FrameSlot::new(),
+            });
+        }
+        assert!(
+            local_preview(&call, false)
+                .unwrap()
+                .slot
+                .same_as(&call.video[2].slot)
+        );
+        assert!(local_preview(&call, true).is_none());
+        assert!(call.watching.contains("amy"));
+        let preview = call.video.pop().unwrap();
+        assert!(local_preview(&call, false).is_none());
         let mut state = CallUiState {
-            error: Some("failed".into()),
+            session: Some(call.clone()),
             ..Default::default()
         };
-        state.apply(CallEvent::Session(Some(session(
-            "!a:x",
-            CallStatus::Connecting,
-        ))));
-        assert!(state.error.is_none());
+        assert!(state.has_video(true));
+        call.video = vec![preview];
+        state.session = Some(call);
+        assert!(state.has_video(false));
+        assert!(!state.has_video(true));
+    }
+
+    #[test]
+    fn the_stage_lists_the_others_shares_and_which_we_watch() {
+        let participant = |member: &str, is_local, screen_sharing| CallParticipant {
+            member_id: member.to_owned(),
+            user_id: format!("@{member}:x"),
+            device_id: None,
+            is_local,
+            connected: true,
+            speaking: false,
+            mic_muted: false,
+            camera_on: false,
+            screen_sharing,
+            hand_raised: false,
+            key_problem: None,
+        };
+        let mut call = session("!r:x", CallStatus::Connected);
+        call.participants = vec![
+            participant("me", true, true),
+            participant("amy", false, true),
+            participant("bob", false, false),
+            participant("cat", false, true),
+        ];
+        call.watching.insert("cat".to_owned());
+        // A choice left over for somebody who is not sharing shows nothing.
+        call.watching.insert("bob".to_owned());
+        let shares: Vec<_> = stage_shares(&call)
+            .into_iter()
+            .map(|share| (share.member_id, share.watched))
+            .collect();
+        assert_eq!(
+            shares,
+            [("amy".to_owned(), false), ("cat".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn the_lock_follows_the_encryption_and_the_missing_keys() {
+        let mut call = session("!r:x", CallStatus::Connected);
+        assert_eq!(CallLock::of(&call), CallLock::Encrypted);
+        call.missing_keys = 2;
+        assert_eq!(CallLock::of(&call), CallLock::KeysMissing(2));
+        call.encrypted = false;
+        assert_eq!(CallLock::of(&call), CallLock::NotEncrypted);
+    }
+
+    #[test]
+    fn a_refused_key_turns_the_lock_and_says_why() {
+        let mut call = session("!r:x", CallStatus::Connected);
+        let mut bob = person("@b:x", false);
+        bob.key_problem = Some(KeyProblem::Undecryptable);
+        call.participants = vec![person("@a:x", true), bob.clone()];
+        call.missing_keys = 1;
+        // Not arrived yet is not refused.
+        assert_eq!(CallLock::of(&call), CallLock::KeysMissing(1));
+
+        bob.key_problem = Some(KeyProblem::NotVerified);
+        let mut cat = person("@c:x", false);
+        cat.key_problem = Some(KeyProblem::NotTrusted);
+        call.participants = vec![person("@a:x", true), bob, cat];
+        call.missing_keys = 2;
+        let lock = CallLock::of(&call);
+        assert_eq!(
+            lock,
+            CallLock::KeysRefused {
+                count: 2,
+                why: KeyProblem::NotVerified
+            }
+        );
+        assert_eq!(lock.count(), Some(2));
+        assert_eq!(lock.title(), "Encrypted, keys refused");
+        assert!(
+            lock.explanation()
+                .contains("The keys of 2 devices were refused.")
+        );
+        assert!(lock.explanation().contains("Only verified devices"));
+
+        call.encrypted = false;
+        assert_eq!(CallLock::of(&call), CallLock::NotEncrypted);
+    }
+
+    #[test]
+    fn an_unverified_device_is_hinted_at_until_dismissed() {
+        let mut call = session("!r:x", CallStatus::Connected);
+        assert_eq!(unverified_device_hint(&call, false), None);
+        call.unverified_device = true;
+        assert!(
+            unverified_device_hint(&call, false)
+                .is_some_and(|hint| hint.contains("Settings \u{2192} Devices"))
+        );
+        assert_eq!(unverified_device_hint(&call, true), None);
+    }
+
+    #[test]
+    fn every_key_problem_has_a_label_and_an_explanation() {
+        for problem in [
+            KeyProblem::Undecryptable,
+            KeyProblem::NotEncrypted,
+            KeyProblem::NotVerified,
+            KeyProblem::NotTrusted,
+            KeyProblem::Refused,
+        ] {
+            assert!(!key_problem_label(problem).is_empty());
+            assert!(key_problem_explanation(problem).ends_with('.'));
+        }
+        assert_eq!(key_problem_label(KeyProblem::NotVerified), "Not verified");
+        assert!(
+            key_problem_explanation(KeyProblem::NotVerified).contains("Settings \u{2192} Calls")
+        );
+        assert_eq!(
+            CallLock::KeysRefused {
+                count: 1,
+                why: KeyProblem::Refused
+            }
+            .explanation(),
+            format!(
+                "Only the devices in this call can hear and see it. The key of 1 device was \
+                 refused. {}",
+                key_problem_explanation(KeyProblem::Refused)
+            )
+        );
+    }
+
+    #[test]
+    fn the_lock_says_how_many_keys_are_missing() {
+        assert_eq!(CallLock::KeysMissing(1).title(), "Encrypted, keys missing");
+        assert!(
+            CallLock::KeysMissing(1)
+                .explanation()
+                .contains("the key of 1 device; until it arrives")
+        );
+        assert!(
+            CallLock::KeysMissing(3)
+                .explanation()
+                .contains("the keys of 3 devices; until they arrive")
+        );
+        assert_eq!(CallLock::NotEncrypted.title(), "Not encrypted");
+        assert!(
+            CallLock::Encrypted
+                .explanation()
+                .ends_with("key has arrived.")
+        );
+    }
+
+    #[test]
+    fn a_share_is_named_after_its_owner() {
+        assert_eq!(share_label("Amy"), "Amy\u{2019}s Stream");
+        assert_eq!(share_offer("Amy"), "Amy is sharing their screen");
+    }
+
+    /// Where the point of the picture at (`cx`, `cy`) is on the tile.
+    fn on_tile(zoom: StreamZoom, cx: f32, cy: f32) -> (f32, f32) {
+        (zoom.x + cx * zoom.scale, zoom.y + cy * zoom.scale)
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer() {
+        let zoom = StreamZoom::default().zoomed_at(2., 0.25, 0.75);
+        assert_eq!(zoom.percent(), 200);
+        let (x, y) = on_tile(zoom, 0.25, 0.75);
+        assert!(close(x, 0.25) && close(y, 0.75));
+        // Zooming back out lands on the whole picture again.
+        assert_eq!(zoom.zoomed_at(0.5, 0.9, 0.1), StreamZoom::default());
+    }
+
+    #[test]
+    fn the_zoom_stops_at_100_and_800_percent() {
+        let mut zoom = StreamZoom::default();
+        assert_eq!(zoom.stepped_out(), zoom);
+        for _ in 0..30 {
+            zoom = zoom.stepped_in();
+        }
+        assert_eq!(zoom.percent(), 800);
+        assert!(zoom.is_at_max());
+        // A hair above 100 % is not zoomed.
+        assert!(!StreamZoom::default().zoomed_at(1.005, 0.5, 0.5).is_zoomed());
+        for broken in [f32::NAN, f32::INFINITY, 0., -1.] {
+            assert_eq!(zoom.zoomed_at(broken, 0.5, 0.5), zoom);
+        }
+    }
+
+    #[test]
+    fn dragging_never_shows_beyond_the_pictures_edges() {
+        let zoom = StreamZoom::default().zoomed_at(2., 0.5, 0.5);
+        let far = zoom.panned(5., 5.);
+        assert_eq!((far.x, far.y), (0., 0.));
+        let other = zoom.panned(-5., -5.);
+        assert_eq!((other.x, other.y), (-1., -1.));
+        let a_bit = zoom.panned(0.1, 0.);
+        assert!(close(a_bit.x, -0.4) && close(a_bit.y, -0.5));
+        // Not zoomed, there is nothing to move.
+        assert_eq!(
+            StreamZoom::default().panned(0.3, 0.3),
+            StreamZoom::default()
+        );
+    }
+
+    #[test]
+    fn the_wheel_zooms_in_upwards_and_a_pinch_counts_for_more() {
+        assert!(wheel_zoom_factor(100., false) > 1.);
+        assert!(wheel_zoom_factor(-100., false) < 1.);
+        assert_eq!(wheel_zoom_factor(0., false), 1.);
+        assert!(wheel_zoom_factor(10., true) > wheel_zoom_factor(10., false));
+        assert_eq!(
+            wheel_zoom_factor(10_000., false),
+            wheel_zoom_factor(200., false),
+            "one event cannot jump to the limit"
+        );
+        assert_eq!(wheel_zoom_factor(f32::NAN, false), 1.);
+    }
+
+    #[test]
+    fn the_stream_keys_are_plus_minus_zero_f_and_escape() {
+        assert_eq!(stream_key("+", false), Some(StreamKey::ZoomIn));
+        assert_eq!(stream_key("=", false), Some(StreamKey::ZoomIn));
+        assert_eq!(stream_key("-", false), Some(StreamKey::ZoomOut));
+        assert_eq!(stream_key("0", false), Some(StreamKey::ResetZoom));
+        assert_eq!(stream_key("f", false), Some(StreamKey::ToggleFullScreen));
+        assert_eq!(stream_key("escape", false), Some(StreamKey::Back));
+        assert_eq!(stream_key("a", false), None);
+        assert_eq!(stream_key("f", true), None, "Ctrl+F stays the app's");
+    }
+
+    #[test]
+    fn controls_hide_only_in_full_screen_after_a_rest() {
+        let long = Duration::from_secs(3);
+        assert!(stream_controls_hidden(true, long));
+        assert!(!stream_controls_hidden(true, Duration::from_secs(1)));
+        assert!(!stream_controls_hidden(false, long));
+    }
+
+    #[test]
+    fn a_click_closes_the_large_stream_only_when_nothing_else_is_going_on() {
+        let whole = StreamZoom::default();
+        assert!(click_closes_stream(false, false, whole));
+        assert!(!click_closes_stream(true, false, whole));
+        assert!(!click_closes_stream(false, true, whole));
+        assert!(!click_closes_stream(false, false, whole.stepped_in()));
+        assert_eq!(whole.reset_hint(), "Scroll or pinch to zoom");
+        assert_eq!(whole.stepped_in().reset_hint(), "Reset zoom");
+    }
+
+    #[test]
+    fn the_bars_follow_the_ping() {
+        let bars = |ping| call_signal(&CallStatus::Connected, ping).bars;
+        assert_eq!(bars(None), 0);
+        assert_eq!(bars(Some(40)), 3);
+        assert_eq!(bars(Some(100)), 2);
+        assert_eq!(bars(Some(249)), 2);
+        assert_eq!(bars(Some(250)), 1);
+        assert!(call_signal(&CallStatus::Connected, Some(900)).poor);
+        assert!(!call_signal(&CallStatus::Connected, Some(40)).poor);
+        assert_eq!(
+            call_signal(&CallStatus::Reconnecting, Some(40)),
+            Signal {
+                bars: 1,
+                poor: true
+            }
+        );
+        assert_eq!(ping_label(None), "Measuring ping");
+        assert_eq!(ping_label(Some(42)), "Ping 42 ms");
+    }
+
+    #[test]
+    fn camera_and_screen_share_sound_when_they_change() {
+        let up = session("!a:x", CallStatus::Connected);
+        let mut on = up.clone();
+        (on.camera_on, on.screen_sharing) = (true, true);
+        assert_eq!(
+            session_sounds(Some(&up), Some(&on)),
+            [AppSound::CameraOn, AppSound::ScreenShareOn]
+        );
+        assert_eq!(
+            session_sounds(Some(&on), Some(&up)),
+            [AppSound::CameraOff, AppSound::ScreenShareOff]
+        );
+    }
+
+    #[test]
+    fn others_coming_and_going_sound_but_our_own_devices_do_not() {
+        let call = |users: &[(&str, bool)]| {
+            let mut call = session("!a:x", CallStatus::Connected);
+            call.participants = users.iter().map(|(id, local)| person(id, *local)).collect();
+            call
+        };
+        let alone = call(&[("@me:x", true)]);
+        let two = call(&[("@me:x", true), ("@bob:x", false)]);
+        let phone = call(&[("@me:x", true), ("@me:x", false)]);
+        let sounds =
+            |old: &CallSessionView, new: &CallSessionView| session_sounds(Some(old), Some(new));
+        assert_eq!(sounds(&alone, &two), [AppSound::ParticipantJoin]);
+        assert_eq!(sounds(&two, &alone), [AppSound::ParticipantLeave]);
+        assert_eq!(sounds(&alone, &phone), []);
+        // The list filling up as the call connects is nobody joining.
+        let mut connecting = alone.clone();
+        connecting.status = CallStatus::Connecting;
+        assert_eq!(sounds(&connecting, &two), [AppSound::CallJoin]);
+    }
+
+    #[test]
+    fn the_ringback_plays_while_we_ring_somebody() {
+        let mut state = CallUiState::default();
+        for (status, rings) in [
+            (CallStatus::Connecting, false),
+            (CallStatus::Ringing, true),
+            (CallStatus::Connected, false),
+        ] {
+            state.apply(CallEvent::Session(Some(session("!a:x", status))));
+            assert_eq!(state.rings_out(), rings);
+        }
+    }
+
+    #[test]
+    fn a_ring_nobody_answered_is_the_outgoing_call_screen() {
+        let mut ringing = session("!a:x", CallStatus::Ringing);
+        assert!(rings_out_alone(&ringing));
+        ringing.participants = vec![person("@me:x", true), person("@me:x", false)];
+        // Our own other device does not pick up for us.
+        assert!(rings_out_alone(&ringing));
+        ringing.participants.push(person("@you:x", false));
+        assert!(!rings_out_alone(&ringing));
+        let mut connected = session("!a:x", CallStatus::Connected);
+        connected.participants = vec![person("@me:x", true)];
+        assert!(!rings_out_alone(&connected));
     }
 }

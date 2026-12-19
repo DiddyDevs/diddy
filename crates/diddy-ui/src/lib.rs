@@ -1,59 +1,169 @@
 //! GPUI front end. Views read [`AppState`] and call commands on
 //! [`diddy_core::Core`]; this crate never sees matrix-sdk types.
 
+mod agent_voice;
+mod animation_model;
+mod animations;
+mod apng;
+pub mod app_icon;
 pub mod assets;
 pub mod audio;
+mod audio_model;
+pub mod avatar_motion_model;
+pub mod background_model;
 mod call_state;
+mod call_volume_model;
 pub mod components;
+pub mod create_model;
+mod custom_theme_model;
+mod decor_picker_model;
 mod desktop;
 pub mod emoji;
+mod emoji_font_model;
+pub mod explore_model;
+pub mod icons;
+mod idle;
+mod image_pos_model;
 mod images;
+pub mod inbox_model;
+pub mod jump_to_time_model;
+mod licenses;
+mod link_cache;
+mod link_card_model;
+#[cfg(target_os = "linux")]
+mod linux_notifications;
+pub mod list_menu;
+mod load_more_model;
+pub mod lobby_model;
+mod media_budget;
 mod media_cache;
+mod media_decoder;
 pub mod media_model;
+pub mod members_page_model;
 pub mod membership_model;
+mod message_menu_model;
 pub mod message_model;
+mod myinstants_model;
+pub mod name_style_model;
+mod nameplate_video;
+mod nameplate_video_model;
+pub mod onboarding_profile_model;
+mod options_rooms_upkeep;
+mod pdf_model;
+mod pdf_render;
+mod planned_ui;
 mod plugins;
+mod preview_shrink;
+pub mod profile_card_model;
+pub mod profile_editor_model;
+pub mod profile_model;
+pub use agent_voice::agent_voice_launch;
+mod push_to_talk;
+mod push_to_talk_model;
 pub mod rail;
+pub mod rail_tiles;
+mod register_form_model;
 pub mod rich_text;
+pub mod room_list_rows;
+mod room_upgrade_model;
+mod saved_store;
+pub mod search_model;
+pub mod send_later_model;
+mod sender_model;
 pub mod settings;
+mod settings_sync;
+mod soundboard_hotkeys;
+mod soundboard_hotkeys_model;
+mod soundboard_sync;
+mod space_auto_join;
+pub mod space_model;
+pub mod space_order;
+mod spelling;
+pub mod startup_dialogs_model;
+pub mod startup_stats;
 pub mod state;
+pub mod state_rows_model;
+mod system_hotkeys;
+#[cfg(feature = "test-control")]
+mod test_control;
 pub mod theme;
+mod theme_choice_model;
+mod theme_data;
 pub mod timeline_model;
+mod toast_model;
+mod track_player;
+mod verification_model;
+mod verification_prompt_model;
+mod video_model;
+mod video_player;
 pub mod views;
+mod waiting;
+mod window_bounds;
+mod withdraw_model;
 
 use std::path::PathBuf;
 
 use diddy_core::{Core, CoreEvent};
 use gpui::prelude::*;
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, WindowOptions};
 
 pub use assets::DiddyAssets;
 pub use state::AppState;
-pub use views::OpenSettings;
+pub use views::{OpenConnections, OpenSettings};
 
 /// Wayland `app_id`, desktop file name and bundle identifier.
 pub const APP_ID: &str = "app.diddy.Diddy";
 
 /// Call once before opening the first window. `settings_file` is where the
-/// preferences are read from and written to.
+/// preferences are read from and written to, `window_state_file` where the
+/// main window's size and position are kept.
 pub fn init(
     core: Core,
     events: async_channel::Receiver<CoreEvent>,
     settings_file: PathBuf,
+    window_state_file: PathBuf,
     cx: &mut App,
 ) {
     assets::register_fonts(cx);
+    let spelling_file = settings_file.with_file_name(diddy_spell::personal::FILE_NAME);
     settings::init(settings_file, cx);
+    startup_stats::init(cx);
+    spelling::init(spelling_file, cx);
+    window_bounds::init(window_state_file, cx);
     core.initialize_call_devices(settings::current(cx).call_devices);
     theme::init(cx);
     components::init(cx);
-    apply_settings_to_core(&core, &settings::current(cx));
-    let settings_core = core.clone();
+    views::bind_composer_keys(cx);
+    cx.bind_keys(key_bindings());
+    rich_text::bind_keys(cx);
+    // With nothing focused, a key goes to the window's outermost element
+    // only, which is not the one with the root's action listeners.
+    cx.on_action(|_: &views::ToggleQuickSearch, cx| {
+        let window = cx
+            .active_window()
+            .or_else(|| cx.windows().first().copied())
+            .and_then(|window| window.downcast::<views::DiddyRoot>());
+        if let Some(window) = window {
+            // The window is busy with this key event until it returns.
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |root, window, cx| root.toggle_quick_search(window, cx));
+            });
+        }
+    });
+    apply_settings_to_core(&core, &settings::current(cx), true);
+    apply_settings_to_audio(&settings::current(cx), cx);
+    timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
+    timeline_model::set_date_format(&settings::current(cx).date_format);
     cx.observe(&settings::store(cx), move |store, cx| {
-        apply_settings_to_core(&settings_core, store.read(cx).settings());
-        // Turning notifications off silences a call that is ringing.
+        timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
+        timeline_model::set_date_format(&store.read(cx).settings().date_format);
+        apply_settings_to_audio(store.read(cx).settings(), cx);
+        // The cores of the account on screen and of those in the background.
         if let Some(state) = cx.try_global::<state::GlobalAppState>() {
-            state.0.read(cx).sync_ringing(cx);
+            let state = state.0.read(cx);
+            state.apply_settings_to_cores(store.read(cx).settings());
+            // Turning notifications off silences a call that is ringing.
+            state.sync_ringing(cx);
         }
     })
     .detach();
@@ -62,7 +172,39 @@ pub fn init(
     cx.set_global(state::GlobalAppState(state));
     plugins::init(plugin_dir, cx);
     desktop::init(cx);
+    idle::init(cx);
+    system_hotkeys::init(system_key, cx);
+    push_to_talk::init(cx);
+    agent_voice::init(cx);
+    soundboard_hotkeys::init(cx);
+    soundboard_sync::init(cx);
+    settings_sync::init(cx);
     leave_call_on_quit(cx);
+    #[cfg(feature = "test-control")]
+    test_control::init(cx);
+}
+
+/// A key the system reports while Diddy is in the background.
+fn system_key(event: global_hotkey::GlobalHotKeyEvent, cx: &mut gpui::App) {
+    agent_voice::system_key(&event, cx);
+    push_to_talk::system_key(&event, cx);
+    soundboard_hotkeys::system_key(&event, cx);
+}
+
+/// The app's own shortcuts. GPUI's `secondary-` modifier only parses with an
+/// explicit OS, so the platform modifier is spelled out here.
+fn key_bindings() -> Vec<gpui::KeyBinding> {
+    // Anywhere in the app, like the previous client's Mod+K.
+    let quick_search = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    vec![gpui::KeyBinding::new(
+        quick_search,
+        views::ToggleQuickSearch,
+        None,
+    )]
 }
 
 /// Removes our call membership right away on quit instead of letting it expire.
@@ -77,26 +219,40 @@ fn leave_call_on_quit(cx: &mut App) {
 }
 
 pub fn open_main_window(cx: &mut App) {
-    let title = desktop::window_title(AppState::global(cx).read(cx).unread_total());
+    let title = desktop::current_window_title(cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1100.), px(720.)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(720.), px(480.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            ..Default::default()
-        }),
+        window_bounds: Some(window_bounds::initial(cx)),
+        window_min_size: Some(window_bounds::min_size()),
+        titlebar: Some(views::titlebar::options(title.into())),
+        // The title bar's drag row moves the window itself (macOS only).
+        app_owns_titlebar_drag: views::titlebar::OVERLAY,
         app_id: Some(APP_ID.into()),
+        icon: window_icon(cx),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
         theme::follow_system_appearance(window);
-        cx.new(|cx| views::DiddyRoot::new(window, cx))
+        window.on_next_frame(|_, cx| startup_stats::first_frame_drawn(cx));
+        cx.new(|cx| {
+            window_bounds::remember(window, cx);
+            views::DiddyRoot::new(window, cx)
+        })
     })
     .detach_and_log_err(cx);
+}
+
+/// The window icon of the chosen app icon, which GPUI puts on an X11 window
+/// when it is created (other systems ignore it; the desktop integration in
+/// the `diddy` crate changes it afterwards). The installed icon is left alone
+/// while the default is chosen.
+fn window_icon(cx: &App) -> Option<std::sync::Arc<image::RgbaImage>> {
+    let icon = app_icon::current(cx);
+    if !cfg!(target_os = "linux") || !app_icon::should_apply(icon, true) {
+        return None;
+    }
+    image::load_from_memory_with_format(icon.png, image::ImageFormat::Png)
+        .ok()
+        .map(|picture| std::sync::Arc::new(picture.into_rgba8()))
 }
 
 pub fn show_main_window(cx: &mut App) {
@@ -108,11 +264,51 @@ pub fn show_main_window(cx: &mut App) {
     cx.activate(true);
 }
 
-/// Settings the core enforces itself, pushed again after every change.
-fn apply_settings_to_core(core: &Core, settings: &diddy_core::settings::Settings) {
+/// Settings the core enforces itself, pushed again after every change and to
+/// the core of every account switched to. Only the foreground core checks for
+/// app updates.
+pub(crate) fn apply_settings_to_core(
+    core: &Core,
+    settings: &diddy_core::settings::Settings,
+    foreground: bool,
+) {
     core.set_notifications_enabled(settings.show_notifications);
+    core.set_notification_content(settings.notification_content);
     core.set_privacy(
         settings.send_typing_notifications,
         settings.send_read_receipts,
     );
+    core.set_update_checks(foreground && settings.check_updates_at_start);
+    core.set_update_channel(settings.update_channel);
+    core.set_update_repository(&settings.update_repository);
+    core.set_show_options_rooms(settings.developer_tools);
+    core.set_call_voice_settings(settings.voice());
+    core.set_call_share_system_sound(settings.share_system_sound);
+    core.set_call_verified_devices_only(settings.call_verified_devices_only);
+}
+
+fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {
+    if let Some(audio) = cx.try_global::<audio::Audio>() {
+        audio.player.set_config(audio::config_for(settings));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_bindings_parse() {
+        // `KeyBinding::new` panics on a keystroke GPUI cannot parse.
+        let bindings = key_bindings();
+        assert_eq!(bindings.len(), 1);
+        let keystroke = &bindings[0].keystrokes()[0];
+        assert_eq!(keystroke.key(), "k");
+        let modifiers = keystroke.modifiers();
+        if cfg!(target_os = "macos") {
+            assert!(modifiers.platform && !modifiers.control);
+        } else {
+            assert!(modifiers.control && !modifiers.platform);
+        }
+    }
 }

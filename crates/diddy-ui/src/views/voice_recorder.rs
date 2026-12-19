@@ -1,0 +1,365 @@
+//! The composer's microphone button. A click starts recording; while it runs
+//! the button becomes a small capsule (discard, red dot, time, send), like the
+//! previous client's. Send hands the clip to the workspace, which sends it
+//! with the reply target; errors go there too, under the composer. The
+//! polished recorder bar with a live waveform is part of the composer work of
+//! #45.
+
+use std::time::Duration;
+
+use diddy_audio::{VoiceRecorder, VoiceRecording};
+use diddy_core::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};
+use gpui::prelude::*;
+use gpui::{Context, EventEmitter, SharedString, Window, div, px};
+
+use crate::components::{Tooltip, h_flex, icon};
+use crate::icons::Icon;
+use crate::media_model::format_duration;
+use crate::settings as prefs;
+use crate::state::AppState;
+use crate::theme::{ActiveTheme as _, font_size};
+
+/// How often the timer redraws while recording.
+const TICK: Duration = Duration::from_millis(90);
+
+/// Bars of the live waveform.
+const LIVE_BARS: usize = 26;
+
+pub enum VoiceEvent {
+    /// The user started a recording.
+    Started,
+    /// A finished recording to send to `room_id`.
+    Recorded { room_id: String, clip: VoiceClip },
+    /// Shown to the user under the composer.
+    Failed(String),
+}
+
+enum Phase {
+    Idle,
+    /// Waiting for the microphone to open.
+    Starting,
+    Recording(VoiceRecorder),
+    /// Flushing the encoder before the clip goes out.
+    Stopping,
+}
+
+pub struct VoiceRecorderButton {
+    phase: Phase,
+    /// The room the recording belongs to.
+    room_id: Option<String>,
+    /// Bumped on every start and cancel, so a microphone that opens after
+    /// the user gave up is closed again instead of recording.
+    generation: u64,
+}
+
+impl EventEmitter<VoiceEvent> for VoiceRecorderButton {}
+
+/// Why a recording is not sent: shown under the composer, so a click on
+/// Send that sends nothing says so.
+pub const TOO_SHORT: &str = "The recording was too short to send. Record a little longer.";
+
+/// The clip to send for a recording, or [`TOO_SHORT`] for one too short to
+/// be meant.
+pub fn clip_from_recording(recording: VoiceRecording) -> Result<VoiceClip, &'static str> {
+    let duration_ms = u64::try_from(recording.duration.as_millis()).unwrap_or(u64::MAX);
+    if duration_ms < VOICE_MIN_MS || recording.bytes.is_empty() {
+        return Err(TOO_SHORT);
+    }
+    Ok(VoiceClip {
+        waveform: waveform_from_levels(&recording.levels, WAVEFORM_BINS),
+        bytes: recording.bytes,
+        mime_type: recording.mime_type,
+        duration_ms,
+    })
+}
+
+/// The composer notice once the user records or types again: the recording
+/// failure shown last is stale then, any other notice stays.
+pub fn notice_after_input(
+    notice: Option<SharedString>,
+    voice_failure: Option<&SharedString>,
+) -> Option<SharedString> {
+    notice.filter(|notice| voice_failure != Some(notice))
+}
+
+impl VoiceRecorderButton {
+    pub fn new(_cx: &mut Context<Self>) -> Self {
+        Self {
+            phase: Phase::Idle,
+            room_id: None,
+            generation: 0,
+        }
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Idle) {
+            return;
+        }
+        let Some(room_id) = AppState::global(cx).read(cx).selected_room.clone() else {
+            return;
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        self.phase = Phase::Starting;
+        self.room_id = Some(room_id);
+        cx.emit(VoiceEvent::Started);
+        // The microphone picked for calls, so the user sets it up once.
+        let device = prefs::current(cx).call_devices.microphone;
+        let opening = cx.background_spawn(async move {
+            VoiceRecorder::start(device.as_deref(), Duration::from_millis(VOICE_MAX_MS))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = opening.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    // Cancelled while opening; dropping the recorder closes it.
+                    if let Ok(recorder) = result {
+                        cx.background_spawn(async move { drop(recorder) }).detach();
+                    }
+                    return;
+                }
+                match result {
+                    Ok(recorder) => {
+                        this.phase = Phase::Recording(recorder);
+                        this.tick(generation, cx);
+                    }
+                    Err(err) => {
+                        this.phase = Phase::Idle;
+                        cx.emit(VoiceEvent::Failed(format!(
+                            "Could not start the recording: {err:#}"
+                        )));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Redraws the timer while this recording runs.
+    fn tick(&self, generation: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let running = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.generation == generation && matches!(this.phase, Phase::Recording(_))
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Whether a recording is starting or running, for Escape to discard.
+    pub fn is_recording(&self) -> bool {
+        matches!(self.phase, Phase::Starting | Phase::Recording(_))
+    }
+
+    /// Discards the recording, if any.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Idle) {
+            return;
+        }
+        self.generation += 1;
+        if let Phase::Recording(recorder) = std::mem::replace(&mut self.phase, Phase::Idle) {
+            // Joins the recording thread; keep that off the UI thread.
+            cx.background_spawn(async move { drop(recorder) }).detach();
+        }
+        self.room_id = None;
+        cx.notify();
+    }
+
+    /// Discards a recording that belongs to another room than `selected`,
+    /// like the previous client does when the composer goes away.
+    pub fn room_changed(&mut self, selected: Option<&str>, cx: &mut Context<Self>) {
+        if self.room_id.is_some() && self.room_id.as_deref() != selected {
+            self.cancel(cx);
+        }
+    }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Recording(_)) {
+            return;
+        }
+        let Some(room_id) = self.room_id.take() else {
+            return;
+        };
+        let Phase::Recording(recorder) = std::mem::replace(&mut self.phase, Phase::Stopping) else {
+            return;
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        let stopping = cx.background_spawn(async move { recorder.stop() });
+        cx.spawn(async move |this, cx| {
+            let result = stopping.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    // Discarded while the encoder flushed.
+                    return;
+                }
+                this.phase = Phase::Idle;
+                match result {
+                    Ok(recording) => match clip_from_recording(recording) {
+                        Ok(clip) => cx.emit(VoiceEvent::Recorded { room_id, clip }),
+                        Err(why) => cx.emit(VoiceEvent::Failed(why.to_owned())),
+                    },
+                    Err(err) => cx.emit(VoiceEvent::Failed(format!("{err:#}"))),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for VoiceRecorderButton {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let hover = theme.list_hover;
+        let round = |id: &'static str, glyph: Icon, tip: &'static str| {
+            div()
+                .id(id)
+                .size(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .tooltip(move |_, cx| Tooltip::text(tip, cx))
+                .child(icon(glyph, px(24.)))
+        };
+        let (recorder, stopping) = match &self.phase {
+            Phase::Idle | Phase::Starting => {
+                let starting = matches!(self.phase, Phase::Starting);
+                return round("voice", Icon::Mic, "Record voice message")
+                    .text_color(theme.foreground.opacity(if starting { 0.3 } else { 0.6 }))
+                    .hover(move |el| el.bg(hover).text_color(theme.foreground))
+                    .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                    .into_any_element();
+            }
+            Phase::Recording(recorder) => (Some(recorder), false),
+            Phase::Stopping => (None, true),
+        };
+        let elapsed = recorder.map_or(0, |r| r.elapsed().as_millis() as u64);
+        // The most recent loudness, oldest first; quiet bars while it fills.
+        let mut levels = recorder.map_or_else(Vec::new, |r| r.recent_levels(LIVE_BARS));
+        while levels.len() < LIVE_BARS {
+            levels.insert(0, 0.);
+        }
+        let bar = theme.foreground.opacity(0.55);
+        h_flex()
+            .id("voice-recorder")
+            .flex_none()
+            .gap(px(6.))
+            .pr(px(2.))
+            .rounded_full()
+            .bg(theme.foreground.opacity(0.06))
+            .child(
+                round("voice-discard", Icon::Delete, "Discard")
+                    .text_color(theme.foreground.opacity(0.6))
+                    .hover(move |el| el.bg(hover).text_color(theme.danger))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+            )
+            .child(
+                div()
+                    .size(px(8.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(theme.danger),
+            )
+            .child(
+                div()
+                    .min_w(px(36.))
+                    .flex_none()
+                    .text_size(px(font_size::BODY))
+                    .text_color(theme.foreground)
+                    .child(format_duration(elapsed)),
+            )
+            .child(
+                h_flex()
+                    .w(px(LIVE_BARS as f32 * 5.))
+                    .h(px(28.))
+                    .flex_none()
+                    .gap(px(2.))
+                    .justify_end()
+                    .children(levels.into_iter().map(move |level| {
+                        // A floor so silence still draws a dot.
+                        let height = 3. + level.clamp(0., 1.).sqrt() * 22.;
+                        div().w(px(3.)).h(px(height)).rounded_full().bg(bar)
+                    })),
+            )
+            .child(
+                round(
+                    "voice-send",
+                    Icon::Send,
+                    if stopping { "Sending…" } else { "Send" },
+                )
+                .bg(theme.primary)
+                .text_color(
+                    theme
+                        .primary_foreground
+                        .opacity(if stopping { 0.5 } else { 1. }),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recording(ms: u64) -> VoiceRecording {
+        VoiceRecording {
+            bytes: vec![1, 2, 3],
+            mime_type: "audio/ogg".into(),
+            duration: Duration::from_millis(ms),
+            levels: vec![0.25, 0.5],
+        }
+    }
+
+    #[test]
+    fn a_new_try_clears_only_the_recording_failure() {
+        let failure = SharedString::from("Could not start the recording: no device");
+        assert_eq!(
+            notice_after_input(Some(failure.clone()), Some(&failure)),
+            None
+        );
+        let other = SharedString::from("Message could not be sent");
+        assert_eq!(
+            notice_after_input(Some(other.clone()), Some(&failure)),
+            Some(other.clone())
+        );
+        assert_eq!(notice_after_input(Some(other.clone()), None), Some(other));
+        assert_eq!(notice_after_input(None, Some(&failure)), None);
+    }
+
+    #[test]
+    fn short_slips_are_not_sent() {
+        assert_eq!(
+            clip_from_recording(recording(VOICE_MIN_MS - 1)),
+            Err(TOO_SHORT)
+        );
+    }
+
+    #[test]
+    fn clip_carries_duration_and_waveform() {
+        let clip = clip_from_recording(recording(1_234)).unwrap();
+        assert_eq!(clip.duration_ms, 1_234);
+        assert_eq!(clip.mime_type, "audio/ogg");
+        assert_eq!(clip.waveform.len(), WAVEFORM_BINS);
+        assert_eq!(clip.waveform.first(), Some(&512));
+        assert_eq!(clip.waveform.last(), Some(&1024));
+    }
+}

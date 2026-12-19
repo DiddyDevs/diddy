@@ -1,12 +1,11 @@
+mod app_icon;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod native;
 
-use anyhow::Context as _;
 use diddy_ui::AppState;
 use gpui::App;
-use resvg::{tiny_skia, usvg};
 
 #[cfg(target_os = "linux")]
 use linux as platform;
@@ -38,8 +37,12 @@ pub(crate) fn init(cx: &mut App) {
         }
     })
     .detach();
-    platform::init(actions, cx);
+    let set_tray_icon = platform::init(actions, diddy_ui::app_icon::current(cx).png, cx);
+    app_icon::init(set_tray_icon, cx);
 }
+
+/// Replaces the icon of the tray with another app icon.
+type SetTrayIcon = Box<dyn FnMut(&'static [u8])>;
 
 fn observe_unread(cx: &mut App, mut update: impl FnMut(u64) + 'static) {
     let state = AppState::global(cx);
@@ -57,21 +60,10 @@ fn observe_unread(cx: &mut App, mut update: impl FnMut(u64) + 'static) {
 
 const ICON_SIZE: u32 = 32;
 
-fn tray_icons() -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    let tree = usvg::Tree::from_data(
-        include_bytes!("../../../assets/icons/diddy-pink-rounded.svg"),
-        &usvg::Options::default(),
-    )?;
-    let mut pixmap = tiny_skia::Pixmap::new(ICON_SIZE, ICON_SIZE).context("allocate tray icon")?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(
-            ICON_SIZE as f32 / tree.size().width(),
-            ICON_SIZE as f32 / tree.size().height(),
-        ),
-        &mut pixmap.as_mut(),
-    );
-    let regular = pixmap.take_demultiplied();
+/// The tray icon of an app icon (`png` as in `diddy_ui::app_icon`), and the
+/// same with an unread dot.
+fn tray_icons(png: &[u8]) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    let regular = app_icon::rgba(png, ICON_SIZE)?;
     let mut unread = regular.clone();
     for y in 0..ICON_SIZE {
         for x in 0..ICON_SIZE {
@@ -97,11 +89,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_tray_icon_renders_with_an_unread_variant() {
-        let (regular, unread) = tray_icons().expect("bundled Diddy icon");
-        assert_eq!(regular.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
-        assert_eq!(unread.len(), regular.len());
-        assert!(regular.iter().any(|&value| value != 0));
-        assert_ne!(regular, unread);
+    fn every_app_icon_renders_as_a_tray_icon_with_an_unread_variant() {
+        for icon in &diddy_ui::app_icon::ALL {
+            let (regular, unread) = tray_icons(icon.png).expect("bundled Diddy icon");
+            assert_eq!(regular.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+            assert_eq!(unread.len(), regular.len());
+            assert!(regular.iter().any(|&value| value != 0), "{}", icon.id);
+            assert_ne!(regular, unread);
+        }
     }
 }

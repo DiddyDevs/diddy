@@ -1,0 +1,1094 @@
+//! Settings → Appearance: language, theme, accent, background and display
+//! options.
+
+use diddy_core::settings::{
+    ANIMATED_AVATAR_PLACES, CUSTOM_ACCENT_DEFAULT, CUSTOM_BACKGROUND_DEFAULT, CUSTOM_TEXT_DEFAULT,
+    FONT_SCALE_MAX, FONT_SCALE_MIN, GRADIENT_ANGLE_MAX, GRADIENT_ANGLE_STEP, GRADIENT_FROM_DEFAULT,
+    GRADIENT_TO_DEFAULT, LANGUAGE_SYSTEM, PANEL_OPACITY_MAX, PANEL_OPACITY_MIN, Settings,
+    ThemeMode, clamp_font_scale, clamp_gradient_angle, clamp_panel_opacity, format_hex_color,
+    parse_hex_color, stored_color,
+};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, Image, ImageSource, ObjectFit, PathPromptOptions,
+    SharedString, Window, div, px,
+};
+use std::sync::Arc;
+
+use super::SettingsView;
+use super::controls::{
+    self, color_well, gradient_segments, hue_segments, picker_column, picker_row,
+};
+use super::kit::{self, Tone, button, card, fs, row, row_with, section, switch_row};
+use crate::app_icon;
+use crate::background_model::{file_hint, is_video};
+use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
+use crate::custom_theme_model::{all_themes, from_hsl, theme_def, to_hsl};
+use crate::emoji_font_model;
+use crate::icons::Icon;
+use crate::planned_ui::SHOW_PLANNED_FEATURES;
+use crate::settings as prefs;
+use crate::theme::{self, ActiveTheme as _};
+use crate::theme_choice_model::{
+    self as choice, Slot, TileState, choose_fixed, choose_for_slot, follow_system,
+    stop_following_system,
+};
+use crate::theme_data::ThemeDef;
+
+/// A colour the page lets the user pick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColorTarget {
+    Accent,
+    Background,
+    Text,
+    GradientStart,
+    GradientEnd,
+}
+
+impl ColorTarget {
+    /// The colour in the settings; the default if the stored text is none.
+    fn get(self, settings: &Settings) -> u32 {
+        match self {
+            Self::Accent => stored_color(&settings.custom_accent, CUSTOM_ACCENT_DEFAULT),
+            Self::Background => {
+                stored_color(&settings.custom_background, CUSTOM_BACKGROUND_DEFAULT)
+            }
+            Self::Text => stored_color(&settings.custom_text, CUSTOM_TEXT_DEFAULT),
+            Self::GradientStart => stored_color(&settings.gradient_from, GRADIENT_FROM_DEFAULT),
+            Self::GradientEnd => stored_color(&settings.gradient_to, GRADIENT_TO_DEFAULT),
+        }
+    }
+
+    fn set(self, settings: &mut Settings, color: u32) {
+        let hex = format_hex_color(color);
+        match self {
+            Self::Accent => settings.custom_accent = hex,
+            Self::Background => settings.custom_background = hex,
+            Self::Text => settings.custom_text = hex,
+            Self::GradientStart => settings.gradient_from = hex,
+            Self::GradientEnd => settings.gradient_to = hex,
+        }
+    }
+}
+
+/// The colour picker below a colour well: the colour as hue (degrees),
+/// saturation and lightness, kept apart from the stored colour so that
+/// a grey does not lose the hue the sliders were on.
+#[derive(Clone, Copy)]
+struct Picker {
+    target: ColorTarget,
+    hsl: (f32, f32, f32),
+}
+
+pub struct AppearanceState {
+    zoom: Entity<TextInput>,
+    /// The hex field of the open colour picker.
+    hex: Entity<TextInput>,
+    picker: Option<Picker>,
+    /// The colour emoji font drawn with, asked from the text system once.
+    emoji_font: Option<&'static str>,
+    /// The pictures of the app icon picker.
+    icon_previews: Vec<Arc<Image>>,
+    /// The last error of a button that could not do its job.
+    pub(super) error: Option<SharedString>,
+}
+
+impl AppearanceState {
+    pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let zoom = cx.new(|cx| TextInput::new(window, cx).bare(true).text_size(13.));
+        cx.subscribe_in(
+            &zoom,
+            window,
+            |_, input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let typed = input.read(cx).value().trim().to_owned();
+                    if let Ok(percent) = typed.parse::<i32>() {
+                        let zoom = clamp_font_scale(percent);
+                        prefs::edit(cx, |s| s.font_scale = zoom);
+                        input.update(cx, |input, cx| {
+                            input.set_value(zoom.to_string(), window, cx)
+                        });
+                    }
+                }
+                InputEvent::PressEscape => {
+                    let current = prefs::current(cx).font_scale;
+                    input.update(cx, |input, cx| {
+                        input.set_value(current.to_string(), window, cx)
+                    });
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
+        .detach();
+        zoom.update(cx, |input, cx| {
+            input.set_value(prefs::current(cx).font_scale.to_string(), window, cx)
+        });
+        let hex = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .bare(true)
+                .text_size(13.)
+                .placeholder("#RRGGBB")
+        });
+        cx.subscribe_in(
+            &hex,
+            window,
+            |this, input, event: &InputEvent, _, cx| match event {
+                InputEvent::Change | InputEvent::PressEnter { .. } => {
+                    let typed = input.read(cx).value().to_owned();
+                    if let (Some(color), Some(picker)) =
+                        (parse_hex_color(&typed), this.appearance.picker.as_mut())
+                    {
+                        // The sliders wrote this text themselves.
+                        if from_hsl(picker.hsl.0, picker.hsl.1, picker.hsl.2) != color {
+                            picker.hsl = to_hsl(color);
+                            let target = picker.target;
+                            prefs::edit(cx, |s| target.set(s, color));
+                        }
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )
+        .detach();
+        Self {
+            zoom,
+            hex,
+            picker: None,
+            emoji_font: emoji_font_model::font_in_use(&cx.text_system().all_font_names()),
+            icon_previews: app_icon::previews(),
+            error: None,
+        }
+    }
+}
+
+/// The five places animated pictures can play, with their chips' labels.
+const PLACES: [(&str, &str); 5] = [
+    ("profile-card", "Profile card"),
+    ("chat", "Chat"),
+    ("member-list", "Member list"),
+    ("account", "Your account"),
+    ("calls", "Calls"),
+];
+
+impl SettingsView {
+    pub(super) fn appearance_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let settings = prefs::current(cx);
+        let mut sections = vec![self.language_section(window, cx), self.theme_section(cx)];
+        if choice::uses_custom(&settings) {
+            sections.push(self.custom_theme_section(window, cx));
+        }
+
+        sections.push(self.background_section(&settings, window, cx));
+
+        // Display.
+        let zoom_differs =
+            self.appearance.zoom.read(cx).value().trim().parse::<u16>() != Ok(settings.font_scale);
+        let theme = cx.theme().clone();
+        let zoom_field = h_flex()
+            .w(px(100.))
+            .h(px(32.))
+            .px(px(8.))
+            .gap(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if zoom_differs {
+                theme.success
+            } else {
+                theme.secondary_line
+            })
+            .bg(theme.secondary)
+            .text_size(fs(13.))
+            .child(div().flex_1().min_w_0().child(self.appearance.zoom.clone()))
+            .child("%")
+            .into_any_element();
+        let display = card(
+            cx,
+            vec![
+                switch_row(
+                    cx,
+                    "monochrome",
+                    "Monochrome Mode",
+                    None,
+                    settings.monochrome_mode,
+                    |value, _, cx| prefs::edit(cx, |s| s.monochrome_mode = value),
+                ),
+                switch_row(
+                    cx,
+                    "dynamic-title",
+                    "Dynamic Page Title",
+                    Some("Display your current room and space in the window title."),
+                    settings.dynamic_page_title,
+                    |value, _, cx| prefs::edit(cx, |s| s.dynamic_page_title = value),
+                ),
+                switch_row(
+                    cx,
+                    "dms-in-spaces",
+                    "Direct Messages in Spaces",
+                    Some("List your direct messages at the bottom of every space's room list."),
+                    settings.direct_messages_in_spaces,
+                    |value, _, cx| prefs::edit(cx, |s| s.direct_messages_in_spaces = value),
+                ),
+                switch_row(
+                    cx,
+                    "startup-stats",
+                    "Startup Time & Memory",
+                    Some(
+                        "Show how fast Diddy started and how much memory it uses in the bottom-right corner.",
+                    ),
+                    settings.show_startup_stats,
+                    |value, _, cx| prefs::edit(cx, |s| s.show_startup_stats = value),
+                ),
+                row(
+                    cx,
+                    "Page Zoom",
+                    Some(
+                        format!(
+                            "Between {FONT_SCALE_MIN}% and {FONT_SCALE_MAX}%. Press Enter to apply."
+                        )
+                        .into(),
+                    ),
+                    Some(zoom_field),
+                ),
+            ],
+        );
+        sections.push(section("Display", vec![display]));
+        sections.push(self.emoji_section(cx));
+        sections.push(self.app_icon_section(&settings.app_icon, cx));
+
+        // Animated profile pictures.
+        let chips = h_flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .children(PLACES.map(|(id, label)| {
+                let on = settings.animated_avatars.iter().any(|place| place == id);
+                place_chip(cx, id, label, on)
+            }));
+        let pictures = card(
+            cx,
+            vec![
+                row_with(
+                    cx,
+                    "Pictures move in",
+                    Some(
+                        "Where animated profile pictures play. Elsewhere they stand still.".into(),
+                    ),
+                    None,
+                    chips.into_any_element(),
+                ),
+                switch_row(
+                    cx,
+                    "avatars-speaking",
+                    "Only while speaking",
+                    Some(
+                        "Pictures stand still and move only while the person speaks in your call.",
+                    ),
+                    settings.avatars_only_while_speaking,
+                    |value, _, cx| prefs::edit(cx, |s| s.avatars_only_while_speaking = value),
+                ),
+                switch_row(
+                    cx,
+                    "nameplates",
+                    "Nameplates",
+                    Some("Moving backgrounds behind names in the member and DM lists."),
+                    settings.show_nameplates,
+                    |value, _, cx| prefs::edit(cx, |s| s.show_nameplates = value),
+                ),
+                switch_row(
+                    cx,
+                    "profile-effects",
+                    "Profile effects",
+                    Some("Animated overlays other people put on their profile card."),
+                    settings.show_profile_effects,
+                    |value, _, cx| prefs::edit(cx, |s| s.show_profile_effects = value),
+                ),
+                switch_row(
+                    cx,
+                    "profile-frames",
+                    "Profile frames",
+                    Some("Decorative frames other people put around their profile card."),
+                    settings.show_profile_frames,
+                    |value, _, cx| prefs::edit(cx, |s| s.show_profile_frames = value),
+                ),
+            ],
+        );
+        sections.push(section("Animated profile pictures", vec![pictures]));
+        sections
+    }
+
+    /// "Emoji: <font>", installed or not, like the previous client's row.
+    fn emoji_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (title, line) = emoji_font_model::row(
+            self.appearance.emoji_font,
+            emoji_font_model::System::current(),
+        );
+        section(
+            "Emoji",
+            vec![card(cx, vec![row(cx, title, Some(line.into()), None)])],
+        )
+    }
+
+    /// The five colours and the occasion icons, with a ring on the chosen
+    /// one; the choice is applied to the window, Dock, taskbar and tray by
+    /// the desktop integration.
+    fn app_icon_section(&self, chosen: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let chosen = app_icon::find(chosen).id;
+        let icons = h_flex().flex_wrap().gap(px(4.)).p(px(12.)).children(
+            app_icon::ALL
+                .iter()
+                .zip(self.appearance.icon_previews.iter())
+                .map(|(icon, picture)| {
+                    let id = icon.id;
+                    let on = id == chosen;
+                    v_flex()
+                        .id(SharedString::from(format!("app-icon-{id}")))
+                        .w(px(66.))
+                        .gap(px(2.))
+                        .items_center()
+                        .py(px(6.))
+                        .rounded(px(12.))
+                        .border_2()
+                        .border_color(if on {
+                            theme.primary
+                        } else {
+                            theme.background.opacity(0.)
+                        })
+                        .cursor_pointer()
+                        .when(!on, |el| el.hover(|el| el.bg(theme.list_hover)))
+                        .child(
+                            gpui::img(ImageSource::from(picture.clone()))
+                                .size(px(48.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .child(
+                            div()
+                                .text_size(fs(12.))
+                                .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                .child(icon.label),
+                        )
+                        .on_click(move |_, _, cx| {
+                            prefs::edit(cx, |s| s.app_icon = id.to_owned());
+                        })
+                }),
+        );
+        section(
+            "App Icon",
+            vec![
+                card(cx, vec![icons.into_any_element()]),
+                kit::hint(cx, app_icon::footer(cfg!(target_os = "linux"))),
+            ],
+        )
+    }
+
+    fn language_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let settings = prefs::current(cx);
+        // Only English exists so far; the other languages arrive with #82.
+        let options: Vec<SharedString> = vec!["System (English)".into(), "English".into()];
+        let selected = usize::from(settings.language != LANGUAGE_SYSTEM);
+        let select = kit::select(
+            cx,
+            window,
+            "language-select",
+            &options,
+            selected,
+            |index, _, cx| {
+                prefs::edit(cx, |s| {
+                    s.language = if index == 0 { LANGUAGE_SYSTEM } else { "en" }.into();
+                });
+            },
+        );
+        let template = button(
+            cx,
+            "translation-export",
+            "Export template",
+            Tone::Secondary,
+            cx.listener(|this, _, _, cx| {
+                let request = this
+                    .state
+                    .read(cx)
+                    .core()
+                    .export_translation_template(std::path::PathBuf::new());
+                this.translation_request(request, cx);
+            }),
+        );
+        let load = button(
+            cx,
+            "translation-load",
+            "Load language file…",
+            Tone::Secondary,
+            cx.listener(|this, _, _, cx| {
+                let load = this
+                    .state
+                    .read(cx)
+                    .core()
+                    .load_language_file(std::path::PathBuf::new());
+                this.translation_request(Box::pin(async move { load.await.map(|_| ()) }), cx);
+            }),
+        );
+        let error = self.appearance.error.clone();
+        let mut rows = vec![row(
+            cx,
+            "Language",
+            Some("Language of the Diddy interface. Messages and names stay as they are.".into()),
+            Some(select),
+        )];
+        if SHOW_PLANNED_FEATURES {
+            rows.push(row(
+                cx,
+                "Translate Diddy",
+                Some("Export a file with every text, translate it and load it here.".into()),
+                Some(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(template)
+                        .child(load)
+                        .into_any_element(),
+                ),
+            ));
+        }
+        if let Some(error) = error {
+            rows.push(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .child(kit::error_line(cx, error))
+                    .into_any_element(),
+            );
+        }
+        section("Language", vec![card(cx, rows)])
+    }
+
+    fn translation_request(&mut self, request: diddy_core::CoreFuture<()>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.appearance.error = result.err().map(|e| format!("{e:#}").into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn theme_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let settings = prefs::current(cx);
+        let follows_system = settings.theme_mode == ThemeMode::System;
+        let system_dark = theme::is_dark(ThemeMode::System, cx.window_appearance());
+
+        let mut rows = vec![switch_row(
+            cx,
+            "match-system",
+            "Match System Appearance",
+            Some("Switch between a light and a dark theme together with your system."),
+            follows_system,
+            |value, window, cx| {
+                let system_dark = theme::is_dark(ThemeMode::System, window.appearance());
+                prefs::edit(cx, |s| {
+                    if value {
+                        follow_system(s);
+                    } else {
+                        stop_following_system(s, system_dark);
+                    }
+                })
+            },
+        )];
+        if follows_system {
+            rows.extend(Slot::ALL.map(|slot| slot_row(cx, &settings, slot, system_dark)));
+        } else {
+            let tiles = theme_tiles(cx, &settings, "themes", None, system_dark, |id, cx| {
+                prefs::edit(cx, |s| choose_fixed(s, id))
+            });
+            rows.push(div().w_full().p(px(16.)).child(tiles).into_any_element());
+        }
+        section("Theme", vec![card(cx, rows)])
+    }
+
+    /// "Custom Theme": the three colours of the Custom theme.
+    fn custom_theme_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let settings = prefs::current(cx);
+        let mut rows = Vec::new();
+        for (target, id, title) in [
+            (ColorTarget::Accent, "custom-accent", "Accent"),
+            (ColorTarget::Background, "custom-background", "Background"),
+            (ColorTarget::Text, "custom-text", "Text"),
+        ] {
+            rows.push(self.color_row(&settings, target, id, title, None, cx));
+            rows.extend(self.picker_below(target, window, cx));
+        }
+        let view = cx.weak_entity();
+        rows.push(row(
+            cx,
+            "Reset Colors",
+            Some("Go back to the default custom colors.".into()),
+            Some(
+                button(
+                    cx,
+                    "custom-reset",
+                    "Reset",
+                    Tone::Secondary,
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.appearance.picker = None;
+                            prefs::edit(cx, |s| {
+                                s.custom_accent = CUSTOM_ACCENT_DEFAULT.into();
+                                s.custom_background = CUSTOM_BACKGROUND_DEFAULT.into();
+                                s.custom_text = CUSTOM_TEXT_DEFAULT.into();
+                            });
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                )
+                .into_any_element(),
+            ),
+        ));
+        section(
+            "Custom Theme",
+            vec![card(cx, rows), kit::hint(cx, "Colors of the Custom theme.")],
+        )
+    }
+
+    /// A row with a colour well; a click opens the picker below it.
+    fn color_row(
+        &mut self,
+        settings: &Settings,
+        target: ColorTarget,
+        id: &'static str,
+        title: &'static str,
+        description: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.appearance.picker.is_some_and(|p| p.target == target);
+        let view = cx.weak_entity();
+        let well = color_well(cx, id, target.get(settings), open, move |window, cx| {
+            view.update(cx, |this, cx| this.toggle_picker(target, window, cx))
+                .ok();
+        });
+        row(cx, title, description, Some(well))
+    }
+
+    fn toggle_picker(&mut self, target: ColorTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.appearance.picker.is_some_and(|p| p.target == target) {
+            self.appearance.picker = None;
+        } else {
+            let color = target.get(&prefs::current(cx));
+            self.appearance.picker = Some(Picker {
+                target,
+                hsl: to_hsl(color),
+            });
+            self.appearance.hex.update(cx, |input, cx| {
+                input.set_value(format_hex_color(color), window, cx)
+            });
+        }
+        cx.notify();
+    }
+
+    /// Moves one of the picker's sliders (0 hue, 1 saturation, 2 lightness).
+    fn picker_component(
+        &mut self,
+        component: usize,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.appearance.picker.as_mut() else {
+            return;
+        };
+        match component {
+            0 => picker.hsl.0 = value,
+            1 => picker.hsl.1 = value / 100.,
+            _ => picker.hsl.2 = value / 100.,
+        }
+        let color = from_hsl(picker.hsl.0, picker.hsl.1, picker.hsl.2);
+        let target = picker.target;
+        prefs::edit(cx, |s| target.set(s, color));
+        self.appearance.hex.update(cx, |input, cx| {
+            input.set_value(format_hex_color(color), window, cx)
+        });
+        cx.notify();
+    }
+
+    /// The picker as a row of the card, if it is open for `target`.
+    fn picker_below(
+        &mut self,
+        target: ColorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let picker = self.appearance.picker.filter(|p| p.target == target)?;
+        let theme = cx.theme().clone();
+        let (hue, saturation, lightness) = picker.hsl;
+        let typed = self.appearance.hex.read(cx).value().trim().to_owned();
+        let invalid = parse_hex_color(&typed).is_none();
+        let hex_field = h_flex()
+            .w(px(120.))
+            .h(px(32.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if invalid {
+                theme.danger
+            } else {
+                theme.secondary_line
+            })
+            .bg(theme.secondary)
+            .text_size(fs(13.))
+            .child(div().flex_1().min_w_0().child(self.appearance.hex.clone()));
+        let view = cx.weak_entity();
+        let slider = |window: &mut Window,
+                      cx: &mut Context<Self>,
+                      component: usize,
+                      id: &'static str,
+                      value: f32,
+                      range: (f32, f32),
+                      label: String,
+                      segments| {
+            let view = view.clone();
+            controls::slider(
+                cx,
+                window,
+                id,
+                value,
+                (range.0, range.1, 1.),
+                label,
+                Some(segments),
+                move |value, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.picker_component(component, value, window, cx)
+                    })
+                    .ok();
+                },
+            )
+        };
+        let hue_slider = slider(
+            window,
+            cx,
+            0,
+            "picker-hue",
+            hue,
+            (0., 360.),
+            format!("{hue:.0}°"),
+            hue_segments(),
+        );
+        let saturation_slider = slider(
+            window,
+            cx,
+            1,
+            "picker-saturation",
+            saturation * 100.,
+            (0., 100.),
+            format!("{:.0}%", saturation * 100.),
+            gradient_segments(&[from_hsl(hue, 0., lightness), from_hsl(hue, 1., lightness)]),
+        );
+        let lightness_slider = slider(
+            window,
+            cx,
+            2,
+            "picker-lightness",
+            lightness * 100.,
+            (0., 100.),
+            format!("{:.0}%", lightness * 100.),
+            gradient_segments(&[0x000000, from_hsl(hue, saturation, 0.5), 0xffffff]),
+        );
+        Some(
+            div()
+                .w_full()
+                .px(px(16.))
+                .pb(px(14.))
+                .child(picker_column(vec![
+                    picker_row(cx, "Hex", hex_field.into_any_element()),
+                    picker_row(cx, "Hue", hue_slider),
+                    picker_row(cx, "Saturation", saturation_slider),
+                    picker_row(cx, "Lightness", lightness_slider),
+                ]))
+                .into_any_element(),
+        )
+    }
+
+    /// "Background": gradient, picture, GIF or video behind the app.
+    fn background_section(
+        &mut self,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let file = settings.background_file.clone();
+        let file_name = file
+            .as_deref()
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .map(|name| name.to_string_lossy().into_owned());
+        let view = cx.weak_entity();
+        let choose = button(cx, "background-choose", "Choose File…", Tone::Secondary, {
+            let view = view.clone();
+            move |_, _, cx| {
+                view.update(cx, |this, cx| this.choose_background(cx)).ok();
+            }
+        });
+        let mut rows = vec![switch_row(
+            cx,
+            "gradient-background",
+            "Gradient Background",
+            None,
+            settings.gradient_background,
+            |value, _, cx| prefs::edit(cx, |s| s.gradient_background = value),
+        )];
+        if settings.gradient_background {
+            for (target, id, title) in [
+                (
+                    ColorTarget::GradientStart,
+                    "gradient-start",
+                    "Gradient Start",
+                ),
+                (ColorTarget::GradientEnd, "gradient-end", "Gradient End"),
+            ] {
+                rows.push(self.color_row(settings, target, id, title, None, cx));
+                rows.extend(self.picker_below(target, window, cx));
+            }
+            let angle = controls::slider(
+                cx,
+                window,
+                "gradient-angle",
+                f32::from(settings.gradient_angle),
+                (
+                    0.,
+                    f32::from(GRADIENT_ANGLE_MAX),
+                    f32::from(GRADIENT_ANGLE_STEP),
+                ),
+                format!("{}°", settings.gradient_angle),
+                None,
+                |value, _, cx| {
+                    prefs::edit(cx, |s| {
+                        s.gradient_angle = clamp_gradient_angle(value as i32)
+                    })
+                },
+            );
+            rows.push(row(cx, "Angle", None, Some(angle)));
+        }
+        rows.push(row(
+            cx,
+            "Image, GIF or Video",
+            Some(file_name.unwrap_or_else(|| "No file chosen.".into()).into()),
+            Some(if file.is_some() {
+                h_flex()
+                    .gap(px(8.))
+                    .child(button(
+                        cx,
+                        "background-clear",
+                        "Remove",
+                        Tone::Quiet,
+                        |_, _, cx| prefs::edit(cx, |s| s.background_file = None),
+                    ))
+                    .child(choose)
+                    .into_any_element()
+            } else {
+                choose.into_any_element()
+            }),
+        ));
+        if is_video(file.as_deref()) {
+            rows.push(switch_row(
+                cx,
+                "background-video-sound",
+                "Video Sound",
+                None,
+                settings.background_video_sound,
+                |value, _, cx| prefs::edit(cx, |s| s.background_video_sound = value),
+            ));
+            if settings.background_video_sound {
+                let volume = controls::slider(
+                    cx,
+                    window,
+                    "background-volume",
+                    f32::from(settings.background_volume),
+                    (0., 100., 5.),
+                    format!("{}%", settings.background_volume),
+                    None,
+                    |value, _, cx| prefs::edit(cx, |s| s.background_volume = value as u8),
+                );
+                rows.push(row(cx, "Volume", None, Some(volume)));
+            }
+        }
+        if settings.gradient_background || file.is_some() {
+            let opacity = controls::slider(
+                cx,
+                window,
+                "panel-opacity",
+                f32::from(settings.panel_opacity),
+                (
+                    f32::from(PANEL_OPACITY_MIN),
+                    f32::from(PANEL_OPACITY_MAX),
+                    5.,
+                ),
+                format!("{}%", settings.panel_opacity),
+                None,
+                |value, _, cx| {
+                    prefs::edit(cx, |s| s.panel_opacity = clamp_panel_opacity(value as i32))
+                },
+            );
+            rows.push(row(
+                cx,
+                "Panel Opacity",
+                Some("How opaque the panels in front of the background are.".into()),
+                Some(opacity),
+            ));
+        }
+        let mut children = vec![card(cx, rows)];
+        if let Some(error) = crate::views::backdrop::video_error(file.as_deref(), cx) {
+            children.push(kit::error_line(cx, error.to_owned()));
+        }
+        children.extend(file_hint(file.as_deref()).map(|hint| kit::hint(cx, hint)));
+        children.push(kit::hint(cx, "Shown behind the app with any theme."));
+        section("Background", children)
+    }
+
+    fn choose_background(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose background".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picked.await;
+            this.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        let path = path.to_string_lossy().into_owned();
+                        prefs::edit(cx, |s| s.background_file = Some(path));
+                    }
+                }
+                Ok(Err(err)) => {
+                    this.appearance.error =
+                        Some(format!("Could not open the file dialog: {err:#}").into());
+                    cx.notify();
+                }
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// One of the two sections of "Match System Appearance": the choice for light or dark mode,
+/// with the same cards as the single grid. The section of the system's current appearance says
+/// so; a choice in the other one is saved and confirmed in the line under the title.
+fn slot_row(cx: &gpui::App, settings: &Settings, slot: Slot, system_dark: bool) -> AnyElement {
+    let chosen = theme_def(settings, slot.theme_id(settings));
+    let tiles = theme_tiles(
+        cx,
+        settings,
+        match slot {
+            Slot::Light => "light-themes",
+            Slot::Dark => "dark-themes",
+        },
+        Some(slot),
+        system_dark,
+        move |id, cx| prefs::edit(cx, |s| choose_for_slot(s, slot, id)),
+    );
+    let badge = choice::in_use(slot, system_dark).then(|| in_use_badge(cx));
+    row_with(
+        cx,
+        slot.title(),
+        Some(choice::slot_description(slot, system_dark, chosen.name).into()),
+        badge,
+        tiles,
+    )
+}
+
+/// "In use now", at the right of the title of the section that is on screen.
+fn in_use_badge(cx: &gpui::App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .h(px(24.))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded_full()
+        .text_size(fs(12.))
+        .bg(theme.primary_container)
+        .text_color(theme.primary_on_container)
+        .child(icon(Icon::Check, px(14.)))
+        .child("In use now")
+        .into_any_element()
+}
+
+/// One of the five chips of "Pictures move in".
+fn place_chip(cx: &gpui::App, id: &'static str, label: &'static str, on: bool) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .id(SharedString::from(format!("place-{id}")))
+        .h(px(24.))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded_full()
+        .text_size(fs(12.))
+        .cursor_pointer()
+        .when(on, |el| {
+            el.bg(theme.primary_container)
+                .text_color(theme.primary_on_container)
+        })
+        .when(!on, |el| {
+            el.border_1()
+                .border_color(theme.surface_variant_line)
+                .hover(|el| el.bg(theme.list_hover))
+        })
+        .when(on, |el| el.child(icon(Icon::Check, px(14.))))
+        .child(label)
+        .on_click(move |_, _, cx| {
+            prefs::edit(cx, |s| {
+                if let Some(index) = s.animated_avatars.iter().position(|place| place == id) {
+                    s.animated_avatars.remove(index);
+                } else {
+                    s.animated_avatars.push(id.to_owned());
+                    // Keep the order of the chips.
+                    s.animated_avatars.sort_by_key(|place| {
+                        ANIMATED_AVATAR_PLACES.iter().position(|p| p == place)
+                    });
+                }
+            })
+        })
+        .into_any_element()
+}
+
+/// The grid of preview tiles. `slot` limits it to the themes of one section of "Match System
+/// Appearance" and marks that section's choice; without one it is the grid of the fixed theme.
+fn theme_tiles(
+    cx: &gpui::App,
+    settings: &Settings,
+    id: &'static str,
+    slot: Option<Slot>,
+    system_dark: bool,
+    on_select: impl Fn(&'static str, &mut gpui::App) + 'static + Clone,
+) -> AnyElement {
+    let tiles = all_themes(settings)
+        .into_iter()
+        .filter(|def| slot.is_none_or(|slot| slot.offers(def)))
+        .map(|def| {
+            let state = match slot {
+                Some(slot) => choice::tile_state(settings, slot, def.id, system_dark),
+                None if def.id == settings.theme => TileState::InUse,
+                None => TileState::Plain,
+            };
+            theme_tile(cx, id, &def, state, on_select.clone())
+        })
+        .collect::<Vec<_>>();
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap(px(16.))
+        .children(tiles)
+        .into_any_element()
+}
+
+/// A preview of a theme as the previous client draws it: a sidebar with
+/// three dots, a surface with a text line and two bubbles, 16 : 10. A thin outline keeps a
+/// light theme apart from a light card; the ring around it shows the choice: the accent for
+/// the theme in use (with a check), grey for one saved for the other appearance.
+fn theme_tile(
+    cx: &gpui::App,
+    group: &'static str,
+    def: &ThemeDef,
+    state: TileState,
+    on_select: impl Fn(&'static str, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (id, name, tokens) = (def.id, def.name, def.tokens);
+    let tok = |index: usize| gpui::Hsla::from(gpui::rgb(tokens[index]));
+    let ring = match state {
+        TileState::InUse => theme.primary,
+        TileState::Saved => theme.muted_foreground,
+        TileState::Plain => gpui::transparent_black(),
+    };
+    let chosen = state != TileState::Plain;
+    let preview = h_flex()
+        .w_full()
+        .h(px(79.))
+        .items_stretch()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(theme.foreground.opacity(0.18))
+        .overflow_hidden()
+        .bg(tok(0))
+        .child(
+            v_flex()
+                .w(px(36.))
+                .flex_none()
+                .gap(px(4.))
+                .p(px(6.))
+                .bg(tok(0))
+                .children((0..3).map(|_| div().h(px(5.)).rounded(px(3.)).bg(tok(3)))),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .justify_end()
+                .gap(px(4.))
+                .m(px(4.))
+                .ml_0()
+                .p(px(6.))
+                .rounded(px(5.))
+                .bg(tok(5))
+                .child(
+                    div()
+                        .h(px(3.))
+                        .w(px(40.))
+                        .rounded(px(2.))
+                        .bg(tok(9).opacity(0.5)),
+                )
+                .child(div().h(px(8.)).w(px(62.)).rounded(px(4.)).bg(tok(10)))
+                .child(
+                    div()
+                        .h(px(8.))
+                        .w(px(48.))
+                        .self_end()
+                        .rounded(px(4.))
+                        .bg(tok(15)),
+                ),
+        );
+    v_flex()
+        .id(SharedString::from(format!("{group}-{id}")))
+        .w(px(133.))
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .p(px(3.))
+                .rounded(px(10.))
+                .border_2()
+                .border_color(ring)
+                .child(preview)
+                .when(state == TileState::InUse, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(-7.))
+                            .right(px(-7.))
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(theme.primary)
+                            .child(icon(Icon::Check, px(12.)).color(theme.primary_foreground)),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_size(fs(12.))
+                .when(chosen, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .child(name),
+        )
+        .on_click(move |_, _, cx| on_select(id, cx))
+        .into_any_element()
+}

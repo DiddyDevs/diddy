@@ -5,21 +5,44 @@
 //! SDK already merges Matrix membership with live media state; this module
 //! only adds who is speaking, our own local flags and wording for the UI.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use matrix_rtc_call::{
-    CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, RingConfig,
+    CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, ReactionError,
+    RingConfig,
 };
-use matrix_rtc_call_sdk::Participant;
-use matrix_rtc_transport::{ConnectionState, MediaConstraints, MediaStreamKind, VideoDetail};
+use matrix_rtc_call_sdk::{Participant, UnableToDecrypt};
+use matrix_rtc_core::KeyRejection;
+use matrix_rtc_transport::{
+    ConnectionState, FrameEncryptionState, MediaConstraints, MediaStreamKind, VideoDetail,
+};
 
-use crate::view::{CallParticipant, CallSessionView, CallStatus, VideoStream};
+use crate::view::{
+    CALL_DECLINED, CONNECTION_LOST, CallParticipant, CallSessionView, CallStatus, KeyProblem,
+    SystemSoundState, VideoStream,
+};
 
 /// State that lives in the adapter, not in the SDK.
 #[derive(Clone, Debug, Default)]
 pub struct LocalFlags {
     pub muted: bool,
     pub deafened: bool,
+}
+
+/// Which of our own video pipelines are running right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capturing {
+    pub camera: bool,
+    pub screen: bool,
+}
+
+/// Whether our camera or screen counts as on: the roster must list the stream
+/// and the capture behind it must be running. The roster alone can be stale (it
+/// kept a stopped screen share lit for the rest of a call), and the capture
+/// alone is ahead of the roster while a stream is still being published.
+pub fn own_media_on(in_roster: bool, capturing: bool) -> bool {
+    in_roster && capturing
 }
 
 /// What we ask of every remote video stream. The SDK starts each one paused
@@ -70,13 +93,13 @@ pub fn status(status: &RtcStatus) -> CallStatus {
 pub fn end_reason(end: &CallEnd) -> Option<String> {
     let text = match end {
         CallEnd::Left => return None,
-        CallEnd::Declined => "The call was declined.",
+        CallEnd::Declined => CALL_DECLINED,
         CallEnd::Unanswered => "Nobody answered.",
         CallEnd::RingNotSent => "The call could not be started.",
         CallEnd::OthersLeft | CallEnd::Empty => "The call is over: everybody left.",
         CallEnd::SlotClosed => "The call was closed by a room admin.",
         CallEnd::ConnectionClosed { reason, .. } => match reason {
-            ConnectionLossReason::Budget => "The connection to the call server was lost.",
+            ConnectionLossReason::Budget => CONNECTION_LOST,
             ConnectionLossReason::Refused => "The call server refused the connection.",
             ConnectionLossReason::NeverConnected => "Could not connect to the call server.",
             ConnectionLossReason::TokenEndpointUnsupported => {
@@ -112,8 +135,66 @@ pub fn participant(participant: &Participant, speaking: bool) -> CallParticipant
         camera_on: stream(participant, MediaStreamKind::Camera) == Some(false),
         screen_sharing: stream(participant, MediaStreamKind::ScreenShare) == Some(false),
         hand_raised: participant.hand_raised_at_ms.is_some(),
-        undecryptable: participant.unable_to_decrypt.is_some(),
+        key_problem: None,
     }
+}
+
+/// Why we cannot hear or see `participant` in an encrypted call, if we
+/// cannot. `keyed`: a key of theirs was taken; `refused`: why the last key
+/// for them was turned down; `verified_only`: calls only exchange keys with
+/// verified devices (Settings → Calls).
+///
+/// A refusal only counts while no key of theirs works: anybody can send a key
+/// that claims to be for somebody else, and it must not mark a member whose
+/// own key arrived.
+pub fn key_problem(
+    participant: &Participant,
+    keyed: bool,
+    refused: Option<&KeyRejection>,
+    verified_only: bool,
+) -> Option<KeyProblem> {
+    if participant.is_local || keyed && participant.unable_to_decrypt.is_none() {
+        return None;
+    }
+    if let Some(reason) = refused {
+        return Some(match reason {
+            KeyRejection::SenderNotConfirmed if verified_only => KeyProblem::NotVerified,
+            KeyRejection::SenderNotConfirmed => KeyProblem::NotTrusted,
+            _ => KeyProblem::Refused,
+        });
+    }
+    // No key yet and none refused: still within the time a key takes to
+    // arrive, until the SDK reports that their media does not decrypt.
+    Some(match participant.unable_to_decrypt.as_ref()? {
+        UnableToDecrypt::NotEncrypted => KeyProblem::NotEncrypted,
+        UnableToDecrypt::MissingKey | UnableToDecrypt::BadKey => KeyProblem::Undecryptable,
+    })
+}
+
+/// What to tell the user up front about call keys: with only verified devices
+/// allowed, nobody can take our key while this device is not verified.
+/// `own_device_verified` is `None` while the client does not know yet.
+pub fn key_trust_notice(
+    verified_only: bool,
+    own_device_verified: Option<bool>,
+) -> Option<&'static str> {
+    (verified_only && own_device_verified == Some(false)).then_some(
+        "This device is not verified, so nobody in the call can hear or see you: calls only \
+         exchange keys with verified devices. Verify this device, or turn off \"Only verified \
+         devices\" in Settings \u{2192} Calls.",
+    )
+}
+
+/// Whether to hint that this device is not verified although the call works:
+/// it takes keys from unverified devices, but people who only accept verified
+/// ones cannot hear or see us. With only verified devices allowed,
+/// [`key_trust_notice`] says more.
+pub fn unverified_device_hint(
+    encrypted: bool,
+    verified_only: bool,
+    own_device_verified: Option<bool>,
+) -> bool {
+    encrypted && !verified_only && own_device_verified == Some(false)
 }
 
 /// The roster ordered for display: us first, then by user ID so tiles do not
@@ -132,19 +213,99 @@ pub fn roster(participants: &[Participant], speaking: &HashSet<String>) -> Vec<C
     rows
 }
 
+/// How long somebody else may be in the call without a media connection
+/// before the roster stops showing them (#38). A client that crashed without a
+/// dead man's switch (a homeserver without MSC4140's delayed sticky send, or a
+/// client that does not arm one) keeps its membership for the five minutes of
+/// its lifetime; its media connection is gone well before this.
+pub const GONE_AFTER: Duration = Duration::from_secs(30);
+
+/// Since when each remote member has had no media connection while ours
+/// works, so those gone longer than [`GONE_AFTER`] can be left out.
+#[derive(Clone, Debug, Default)]
+pub struct Lingering {
+    since: HashMap<String, Instant>,
+}
+
+impl Lingering {
+    /// Notes who is without a connection now. While we are not connected
+    /// ourselves nobody is counted, since then everybody looks gone.
+    pub fn update(&mut self, participants: &[Participant], we_are_connected: bool, now: Instant) {
+        if !we_are_connected {
+            self.since.clear();
+            return;
+        }
+        let missing: HashSet<&str> = participants
+            .iter()
+            .filter(|p| !p.is_local && p.connection != ConnectionState::Connected)
+            .map(|p| p.member_id.as_str())
+            .collect();
+        self.since
+            .retain(|member, _| missing.contains(member.as_str()));
+        for member in missing {
+            self.since.entry(member.to_owned()).or_insert(now);
+        }
+    }
+
+    /// The members to leave out of the roster.
+    pub fn gone(&self, now: Instant) -> HashSet<String> {
+        self.since
+            .iter()
+            .filter(|(_, since)| now.saturating_duration_since(**since) >= GONE_AFTER)
+            .map(|(member, _)| member.clone())
+            .collect()
+    }
+
+    /// When the next member counts as gone, to show the roster again then.
+    pub fn next_change(&self, now: Instant) -> Option<Instant> {
+        self.since
+            .values()
+            .map(|since| *since + GONE_AFTER)
+            .filter(|at| *at > now)
+            .min()
+    }
+}
+
 /// Everything the UI shows about our call.
 pub struct SessionInputs<'a> {
     pub room_id: &'a str,
     pub status: &'a RtcStatus,
     pub local: &'a LocalFlags,
+    pub capturing: Capturing,
     pub participants: &'a [Participant],
     pub speaking: &'a HashSet<String>,
     pub video: Vec<VideoStream>,
     pub encrypted: bool,
+    /// The members a key of whom was taken.
+    pub keyed: &'a HashSet<String>,
+    /// Why the last key for each member was refused, while it stands.
+    pub refused: &'a HashMap<String, KeyRejection>,
+    /// Calls only exchange keys with verified devices.
+    pub verified_only: bool,
 }
 
 pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
-    let participants = roster(inputs.participants, inputs.speaking);
+    let mut participants = roster(inputs.participants, inputs.speaking);
+    if inputs.encrypted {
+        for row in &mut participants {
+            if let Some(member) = inputs
+                .participants
+                .iter()
+                .find(|p| p.member_id == row.member_id)
+            {
+                row.key_problem = key_problem(
+                    member,
+                    inputs.keyed.contains(&row.member_id),
+                    inputs.refused.get(&row.member_id),
+                    inputs.verified_only,
+                );
+            }
+        }
+    }
+    if let Some(ours) = participants.iter_mut().find(|p| p.is_local) {
+        ours.camera_on = own_media_on(ours.camera_on, inputs.capturing.camera);
+        ours.screen_sharing = own_media_on(ours.screen_sharing, inputs.capturing.screen);
+    }
     let ours = participants.iter().find(|p| p.is_local);
     CallSessionView {
         room_id: inputs.room_id.to_owned(),
@@ -153,17 +314,70 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
         deafened: inputs.local.deafened,
         camera_on: ours.is_some_and(|p| p.camera_on),
         screen_sharing: ours.is_some_and(|p| p.screen_sharing),
+        system_sound: SystemSoundState::Off,
+        watching: HashSet::new(),
         encrypted: inputs.encrypted,
         participants,
         video: inputs.video,
         notice: None,
+        mic_problem: None,
+        missing_keys: 0,
+        unverified_device: false,
+        ping_ms: None,
+    }
+}
+
+/// How many of the others we cannot hear or see for want of their key: it has
+/// not arrived, or what they send does not decrypt with it.
+pub fn missing_keys(participants: &[Participant], keyed: &HashSet<String>) -> usize {
+    participants
+        .iter()
+        .filter(|p| !p.is_local && (!keyed.contains(&p.member_id) || p.unable_to_decrypt.is_some()))
+        .count()
+}
+
+/// Keeps `keyed` in step with what the media layer says about their frames.
+///
+/// `KeyImported` alone is not enough: keys held from before our call's key
+/// handler existed are replayed to it, but the SDK delivers those events to a
+/// subscriber we never get, so a member who was there first would stay "keyed"
+/// by nothing. Frames that decrypt (`Ok`) prove a key works; any failure takes
+/// it back, so a later missing or wrong key shows again.
+pub fn note_frame_encryption(
+    keyed: &mut HashSet<String>,
+    member_id: &str,
+    state: FrameEncryptionState,
+) {
+    if state.is_failure() {
+        keyed.remove(member_id);
+    } else {
+        keyed.insert(member_id.to_owned());
+    }
+}
+
+/// What to tell the user when raising (`raised`) or lowering our hand failed.
+/// `reaction` is the SDK's reason when it is one of its reaction errors.
+pub fn hand_failure(
+    raised: bool,
+    reaction: Option<&ReactionError>,
+    error: &dyn std::fmt::Display,
+) -> String {
+    match reaction {
+        Some(ReactionError::NotJoined | ReactionError::NoSession) if raised => {
+            "You can raise your hand once you are in the call.".to_owned()
+        }
+        Some(ReactionError::Disabled) => "Raised hands are turned off in this call.".to_owned(),
+        _ => {
+            let verb = if raised { "raise" } else { "lower" };
+            format!("Could not {verb} your hand: {error}")
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use matrix_rtc_call::{MediaPhase, RingPhase};
-    use matrix_rtc_call_sdk::StreamState;
+    use matrix_rtc_call_sdk::{StreamState, UnableToDecrypt};
 
     use super::*;
     use matrix_rtc_transport::StreamDemand;
@@ -261,6 +475,43 @@ mod tests {
     }
 
     #[test]
+    fn members_without_a_connection_are_gone_after_the_grace_period() {
+        let with = |id: &str, local: bool, connection: ConnectionState| {
+            let mut row = member(id, &format!("@{id}:x"), local, &[]);
+            row.connection = connection;
+            row
+        };
+        let roster = |a: ConnectionState| {
+            [
+                with("me", true, ConnectionState::Unreachable),
+                with("a", false, a),
+                with("b", false, ConnectionState::Connected),
+            ]
+        };
+        let start = Instant::now();
+        let mut lingering = Lingering::default();
+        lingering.update(&roster(ConnectionState::Unreachable), true, start);
+        assert!(lingering.gone(start).is_empty());
+        assert_eq!(lingering.next_change(start), Some(start + GONE_AFTER));
+
+        // A later update keeps the first moment it went missing.
+        let later = start + Duration::from_secs(20);
+        lingering.update(&roster(ConnectionState::Unreachable), true, later);
+        let after = start + GONE_AFTER;
+        assert_eq!(lingering.gone(after), HashSet::from(["a".to_owned()]));
+        assert_eq!(lingering.next_change(after), None);
+
+        // Back on the media server, it shows again.
+        lingering.update(&roster(ConnectionState::Connected), true, after);
+        assert!(lingering.gone(after).is_empty());
+
+        // While our own connection is down nobody is counted as gone.
+        lingering.update(&roster(ConnectionState::Unreachable), false, after);
+        assert!(lingering.gone(after + GONE_AFTER).is_empty());
+        assert_eq!(lingering.next_change(after), None);
+    }
+
+    #[test]
     fn roster_puts_us_first_then_sorts_stably() {
         let others = [
             member("2", "@zed:x", false, &[]),
@@ -335,6 +586,157 @@ mod tests {
     }
 
     #[test]
+    fn decrypting_frames_count_as_a_key_and_failures_take_it_back() {
+        let call = [
+            member("me", "@me:x", true, &[]),
+            member("a", "@a:x", false, &[]),
+        ];
+        let mut keyed = HashSet::new();
+        assert_eq!(missing_keys(&call, &keyed), 1);
+        note_frame_encryption(&mut keyed, "a", FrameEncryptionState::Ok);
+        assert_eq!(
+            missing_keys(&call, &keyed),
+            0,
+            "a replayed key emits no event"
+        );
+        for failure in [
+            FrameEncryptionState::MissingKey,
+            FrameEncryptionState::DecryptionFailed,
+            FrameEncryptionState::InternalError,
+        ] {
+            note_frame_encryption(&mut keyed, "a", FrameEncryptionState::Ok);
+            note_frame_encryption(&mut keyed, "a", failure);
+            assert_eq!(missing_keys(&call, &keyed), 1, "{failure:?}");
+        }
+        note_frame_encryption(&mut keyed, "a", FrameEncryptionState::Ok);
+        assert_eq!(missing_keys(&call, &keyed), 0, "works again");
+    }
+
+    #[test]
+    fn a_key_is_missing_until_it_arrives_and_works() {
+        let mut broken = member("c", "@c:x", false, &[]);
+        broken.unable_to_decrypt = Some(UnableToDecrypt::BadKey);
+        let call = [
+            member("me", "@me:x", true, &[]),
+            member("a", "@a:x", false, &[]),
+            member("b", "@b:x", false, &[]),
+            broken,
+        ];
+        // Nobody's key yet; our own is never missing.
+        assert_eq!(missing_keys(&call, &HashSet::new()), 3);
+        let keyed = HashSet::from(["a".to_owned(), "c".to_owned()]);
+        assert_eq!(missing_keys(&call, &keyed), 2, "b, and c's does not work");
+        let keyed = HashSet::from(["a".to_owned(), "b".to_owned()]);
+        assert_eq!(missing_keys(&call[..3], &keyed), 0);
+    }
+
+    #[test]
+    fn a_refused_key_says_why_and_a_late_one_says_nothing_yet() {
+        let them = member("b", "@b:x", false, &[]);
+        let not_confirmed = KeyRejection::SenderNotConfirmed;
+        let mismatch = KeyRejection::DeviceMismatch {
+            expected: "DEV".to_owned(),
+            actual: Some("OTHER".to_owned()),
+        };
+
+        // Within the time a key takes: nothing to say.
+        assert_eq!(key_problem(&them, false, None, false), None);
+        // Refused for trust: which setting refused it decides the wording.
+        assert_eq!(
+            key_problem(&them, false, Some(&not_confirmed), true),
+            Some(KeyProblem::NotVerified)
+        );
+        assert_eq!(
+            key_problem(&them, false, Some(&not_confirmed), false),
+            Some(KeyProblem::NotTrusted)
+        );
+        assert_eq!(
+            key_problem(&them, false, Some(&mismatch), false),
+            Some(KeyProblem::Refused)
+        );
+        assert_eq!(
+            key_problem(&them, false, Some(&KeyRejection::Cleartext), true),
+            Some(KeyProblem::Refused)
+        );
+        // A key of theirs works: a refused one claiming to be theirs is
+        // somebody else's problem.
+        assert_eq!(key_problem(&them, true, Some(&not_confirmed), true), None);
+
+        let mut late = them.clone();
+        late.unable_to_decrypt = Some(UnableToDecrypt::MissingKey);
+        assert_eq!(
+            key_problem(&late, false, None, false),
+            Some(KeyProblem::Undecryptable)
+        );
+        // Keyed, but what they send does not decrypt.
+        late.unable_to_decrypt = Some(UnableToDecrypt::BadKey);
+        assert_eq!(
+            key_problem(&late, true, Some(&not_confirmed), false),
+            Some(KeyProblem::NotTrusted)
+        );
+        late.unable_to_decrypt = Some(UnableToDecrypt::NotEncrypted);
+        assert_eq!(
+            key_problem(&late, true, None, false),
+            Some(KeyProblem::NotEncrypted)
+        );
+
+        // Never about ourselves.
+        let mut ours = member("me", "@me:x", true, &[]);
+        ours.unable_to_decrypt = Some(UnableToDecrypt::MissingKey);
+        assert_eq!(key_problem(&ours, false, Some(&not_confirmed), true), None);
+    }
+
+    #[test]
+    fn the_rows_of_an_encrypted_call_carry_their_key_problems() {
+        let call = [
+            member("me", "@me:x", true, &[]),
+            member("b", "@b:x", false, &[]),
+        ];
+        let refused = HashMap::from([("b".to_owned(), KeyRejection::SenderNotConfirmed)]);
+        let (local, none) = (LocalFlags::default(), HashSet::new());
+        let status = RtcStatus::Connecting;
+        let inputs = |encrypted| SessionInputs {
+            room_id: "!r:x",
+            status: &status,
+            local: &local,
+            capturing: Capturing::default(),
+            participants: &call,
+            speaking: &none,
+            video: Vec::new(),
+            encrypted,
+            keyed: &none,
+            refused: &refused,
+            verified_only: true,
+        };
+        let view = session_view(inputs(true));
+        let problems: Vec<_> = view.participants.iter().map(|p| p.key_problem).collect();
+        assert_eq!(problems, [None, Some(KeyProblem::NotVerified)]);
+        // An unencrypted call has no keys to miss.
+        let view = session_view(inputs(false));
+        assert!(view.participants.iter().all(|p| p.key_problem.is_none()));
+    }
+
+    #[test]
+    fn an_unverified_device_is_told_up_front_when_only_verified_ones_get_keys() {
+        assert!(key_trust_notice(true, Some(false)).is_some());
+        assert_eq!(key_trust_notice(true, Some(true)), None);
+        // Not known yet: no alarm that may be false.
+        assert_eq!(key_trust_notice(true, None), None);
+        assert_eq!(key_trust_notice(false, Some(false)), None);
+    }
+
+    #[test]
+    fn an_unverified_device_is_hinted_at_when_the_call_works_anyway() {
+        assert!(unverified_device_hint(true, false, Some(false)));
+        // The strict mode has its own, louder notice.
+        assert!(!unverified_device_hint(true, true, Some(false)));
+        assert!(!unverified_device_hint(true, false, Some(true)));
+        assert!(!unverified_device_hint(true, false, None));
+        // No keys in an unencrypted call.
+        assert!(!unverified_device_hint(false, false, Some(false)));
+    }
+
+    #[test]
     fn session_view_reports_our_own_flags() {
         let ours = member(
             "me",
@@ -352,12 +754,102 @@ mod tests {
                 muted: true,
                 deafened: false,
             },
+            capturing: Capturing {
+                camera: false,
+                screen: true,
+            },
             participants: &[ours],
             speaking: &HashSet::new(),
             video: Vec::new(),
             encrypted: true,
+            keyed: &HashSet::new(),
+            refused: &HashMap::new(),
+            verified_only: false,
         });
         assert!(view.muted && view.screen_sharing && !view.camera_on && view.encrypted);
         assert_eq!(view.participants.len(), 1);
+    }
+
+    #[test]
+    fn a_stale_roster_cannot_keep_our_stopped_share_lit() {
+        let ours = member(
+            "me",
+            "@me:x",
+            true,
+            &[
+                (MediaStreamKind::Camera, false),
+                (MediaStreamKind::ScreenShare, false),
+            ],
+        );
+        let view = session_view(SessionInputs {
+            room_id: "!r:x",
+            status: &RtcStatus::Connecting,
+            local: &LocalFlags::default(),
+            capturing: Capturing::default(),
+            participants: &[ours],
+            speaking: &HashSet::new(),
+            video: Vec::new(),
+            encrypted: true,
+            keyed: &HashSet::new(),
+            refused: &HashMap::new(),
+            verified_only: false,
+        });
+        assert!(!view.screen_sharing && !view.camera_on);
+        let row = view.participants.first().expect("our row");
+        assert!(!row.screen_sharing && !row.camera_on);
+    }
+
+    #[test]
+    fn our_media_is_on_only_when_roster_and_capture_agree() {
+        assert!(own_media_on(true, true));
+        assert!(!own_media_on(true, false), "stale roster entry");
+        assert!(!own_media_on(false, true), "still being published");
+        assert!(!own_media_on(false, false));
+    }
+
+    #[test]
+    fn other_members_rows_follow_the_roster_alone() {
+        let theirs = member(
+            "them",
+            "@them:x",
+            false,
+            &[(MediaStreamKind::ScreenShare, false)],
+        );
+        let view = session_view(SessionInputs {
+            room_id: "!r:x",
+            status: &RtcStatus::Connecting,
+            local: &LocalFlags::default(),
+            capturing: Capturing::default(),
+            participants: &[theirs],
+            speaking: &HashSet::new(),
+            video: Vec::new(),
+            encrypted: true,
+            keyed: &HashSet::new(),
+            refused: &HashMap::new(),
+            verified_only: false,
+        });
+        assert!(view.participants.first().expect("a row").screen_sharing);
+    }
+
+    #[test]
+    fn hand_failures_are_worded_for_the_user() {
+        let not_joined = ReactionError::NotJoined;
+        assert_eq!(
+            hand_failure(true, Some(&not_joined), &not_joined),
+            "You can raise your hand once you are in the call."
+        );
+        assert_eq!(
+            hand_failure(false, Some(&not_joined), &not_joined),
+            format!("Could not lower your hand: {not_joined}")
+        );
+        let disabled = ReactionError::Disabled;
+        assert_eq!(
+            hand_failure(false, Some(&disabled), &disabled),
+            "Raised hands are turned off in this call."
+        );
+        assert_eq!(
+            hand_failure(true, None, &"signalling failed"),
+            "Could not raise your hand: signalling failed"
+        );
     }
 }

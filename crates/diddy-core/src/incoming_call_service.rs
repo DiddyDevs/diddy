@@ -86,10 +86,16 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
-            let event_id = EventId::parse(&pending.event_id)?;
-            room.send(RtcDeclineEventContent::new(event_id))
-                .await
-                .context("Could not tell the caller that you declined.")?;
+            // The caller may have sent the invitation in more than one shape,
+            // and what they listen for is a decline of the one they track.
+            let mut sent = Ok(());
+            for event_id in pending.event_ids() {
+                let event_id = EventId::parse(event_id)?;
+                if let Err(err) = room.send(RtcDeclineEventContent::new(event_id)).await {
+                    sent = Err(err);
+                }
+            }
+            sent.context("Could not tell the caller that you declined.")?;
             Ok(())
         })
     }
@@ -101,10 +107,13 @@ impl Core {
     }
 
     pub(crate) fn register_incoming_call_handler(&self, client: &Client) {
-        let core = self.clone();
+        let core = self.downgrade();
         client.add_event_handler(move |event: Raw<AnySyncTimelineEvent>, room: Room| {
             let core = core.clone();
             async move {
+                let Some(core) = core.upgrade() else {
+                    return;
+                };
                 if room.state() != RoomState::Joined {
                     return;
                 }
@@ -170,11 +179,10 @@ impl Core {
         let members = room.active_members_count();
         let kind = incoming_call::incoming_kind(invite.notification_type, is_direct, members);
         let member = room.get_member_no_sync(&event.sender).await.ok().flatten();
-        let caller_name = member
-            .as_ref()
-            .and_then(|member| member.display_name())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or(event.sender.as_str());
+        let caller_name = crate::visible_text::clean_name(
+            member.as_ref().and_then(|member| member.display_name()),
+        )
+        .unwrap_or_else(|| event.sender.to_string());
         let room_name = if kind == IncomingCallKind::Ring || is_one_to_one(is_direct, members) {
             None
         } else {
@@ -188,7 +196,7 @@ impl Core {
             room_id: room_id.to_owned(),
             kind,
             caller_id: event.sender.to_string(),
-            caller_name: single_line(caller_name, NAME_LIMIT),
+            caller_name: single_line(&caller_name, NAME_LIMIT),
             caller_avatar_url: member
                 .as_ref()
                 .and_then(|member| member.avatar_url())
@@ -198,6 +206,8 @@ impl Core {
         };
         let pending = Pending {
             event_id: event.event_id.to_string(),
+            sent_at_ms: event.origin_server_ts,
+            also: Vec::new(),
             caller_id: event.sender.to_string(),
             kind,
             legacy_format: invite.is_legacy_format(),

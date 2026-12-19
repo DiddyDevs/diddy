@@ -42,7 +42,12 @@ pub struct EmojiPicker {
     recents: EmojiRecents,
     selected: usize,
     hovered: Option<&'static Emoji>,
+    /// Cached search/category list so hovering between tiles does not re-scan
+    /// every emoji on every mouse move.
+    cached_results: Option<std::rc::Rc<Vec<EmojiMatch>>>,
     scroll_handle: UniformListScrollHandle,
+    /// Draws its own border and background; off inside the emoji board.
+    framed: bool,
 }
 
 impl EventEmitter<EmojiPickerEvent> for EmojiPicker {}
@@ -54,6 +59,7 @@ impl EmojiPicker {
             if matches!(event, InputEvent::Change) {
                 this.query = this.search_input.read(cx).value().to_owned();
                 this.selected = 0;
+                this.cached_results = None;
                 cx.notify();
             }
         })
@@ -66,8 +72,31 @@ impl EmojiPicker {
             recents: EmojiRecents::new(path),
             selected: 0,
             hovered: None,
+            cached_results: None,
             scroll_handle: UniformListScrollHandle::new(),
+            framed: true,
         }
+    }
+
+    /// Leaves the border and background to the owner, like the emoji board.
+    pub fn unframed(mut self) -> Self {
+        self.framed = false;
+        self
+    }
+
+    /// Puts the search field in focus.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::Focusable as _;
+        self.search_input.focus_handle(cx).focus(window, cx);
+    }
+
+    fn cached_results(&mut self) -> std::rc::Rc<Vec<EmojiMatch>> {
+        if let Some(cached) = &self.cached_results {
+            return cached.clone();
+        }
+        let computed = std::rc::Rc::new(self.results());
+        self.cached_results = Some(computed.clone());
+        computed
     }
 
     fn results(&self) -> Vec<EmojiMatch> {
@@ -109,12 +138,13 @@ impl EmojiPicker {
     fn pick(&mut self, emoji: &Emoji, cx: &mut Context<Self>) {
         let value = emoji.as_str().to_owned();
         let _ = self.recents.record(&value);
+        self.cached_results = None;
         cx.emit(EmojiPickerEvent::Picked(value));
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        let count = self.results().len();
+        let count = self.cached_results().len();
         match key {
             "up" if count > 0 => {
                 self.selected = self.selected.saturating_sub(COLUMNS);
@@ -148,7 +178,7 @@ impl EmojiPicker {
 impl Render for EmojiPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let results = self.results();
+        let results = self.cached_results();
         let row_count = results.len().div_ceil(COLUMNS);
         let selected = self.selected;
         let owner = cx.entity();
@@ -176,6 +206,7 @@ impl Render for EmojiPicker {
                     owner.update(cx, |this, cx| {
                         this.category = category;
                         this.selected = 0;
+                        this.cached_results = None;
                         cx.notify();
                     });
                 })
@@ -234,36 +265,39 @@ impl Render for EmojiPicker {
             (SkinTone::MediumDark, "Medium dark"),
             (SkinTone::Dark, "Dark"),
         ];
-        let tone_selector = h_flex()
-            .gap_1()
-            .children(tones.into_iter().map(|(tone, label)| {
-                let owner = owner.clone();
-                let active = self.skin_tone == tone;
-                div()
-                    .id(label)
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .text_xs()
-                    .bg(if active {
-                        theme.list_active
-                    } else {
-                        theme.background
-                    })
-                    .text_color(if active {
-                        theme.primary
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .child(label)
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        owner.update(cx, |this, cx| {
-                            this.skin_tone = tone;
-                            this.selected = 0;
-                            cx.notify();
-                        });
-                    })
-            }));
+        let tone_selector =
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .children(tones.into_iter().map(|(tone, label)| {
+                    let owner = owner.clone();
+                    let active = self.skin_tone == tone;
+                    div()
+                        .id(label)
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .bg(if active {
+                            theme.list_active
+                        } else {
+                            theme.background
+                        })
+                        .text_color(if active {
+                            theme.primary
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(label)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            owner.update(cx, |this, cx| {
+                                this.skin_tone = tone;
+                                this.selected = 0;
+                                this.cached_results = None;
+                                cx.notify();
+                            });
+                        })
+                }));
 
         v_flex()
             .key_context("EmojiPicker")
@@ -271,12 +305,14 @@ impl Render for EmojiPicker {
             .w(px(360.))
             .p_3()
             .gap_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
+            .when(self.framed, |el| {
+                el.rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+            })
             .child(self.search_input.clone())
-            .child(h_flex().gap_1().children(categories))
+            .child(h_flex().gap_1().flex_wrap().children(categories))
             .child(tone_selector)
             .child(row_list)
             .child(

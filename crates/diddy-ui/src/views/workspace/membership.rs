@@ -2,11 +2,13 @@
 //! the workspace, which lays them out.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Entity, Pixels, Point, Window};
+use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
 use super::Workspace;
-use crate::components::{Button, ContextMenu, h_flex};
+use crate::components::ContextMenu;
+use crate::membership_model::drawer_room;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
+use crate::views::profile_card::ProfileCard;
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
 
@@ -32,16 +34,21 @@ impl MembershipUi {
 impl Workspace {
     /// Keeps the member panel on the selected room while it is switched on.
     pub(super) fn sync_member_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // There is room for one side panel. Opening a thread switches the
-        // members off, so both only mean they were asked for just now.
-        if self.state.read(cx).show_members && self.thread_panel().is_some() {
+        // There is room for one side panel. Opening a thread or the thread
+        // list switches the members off, so both only mean they were asked for
+        // just now.
+        if self.state.read(cx).show_members
+            && (self.thread_panel().is_some() || self.thread_list().is_some())
+        {
             self.close_thread_panel(cx);
         }
         let state = self.state.read(cx);
-        let wanted = state
-            .show_members
-            .then(|| state.selected_room.clone())
-            .flatten();
+        let wanted = drawer_room(
+            state.show_members,
+            state.page.as_ref(),
+            state.selected_room.as_deref(),
+        )
+        .map(str::to_owned);
         let shown = self
             .membership
             .panel
@@ -79,68 +86,125 @@ impl Workspace {
                     .dialogs
                     .update(cx, |dialogs, cx| dialogs.open_invite(room_id, window, cx));
             }
-            // Where the profile card will be opened.
-            MemberPanelEvent::MemberClicked { user_id } => {
-                tracing::debug!("profile cards are not implemented yet: {user_id}");
+            MemberPanelEvent::MemberClicked(user) => {
+                self.open_profile_card(user.clone(), window, cx)
             }
         }
     }
 
-    fn toggle_members(&mut self, cx: &mut Context<Self>) {
+    /// Highlights `user_id` in the member panel while their profile card is
+    /// open.
+    pub(super) fn member_panel_shows_profile(
+        &mut self,
+        user_id: &str,
+        card: &Entity<ProfileCard>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.membership.panel.clone() else {
+            return;
+        };
+        let user_id = user_id.to_owned();
+        panel.update(cx, |panel, cx| {
+            panel.set_open_profile(Some(user_id.clone()), cx)
+        });
+        let panel = panel.downgrade();
+        cx.observe_release(card, move |_, _, cx| {
+            panel
+                .update(cx, |panel, cx| panel.profile_closed(&user_id, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn toggle_members(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             state.set_show_members(!state.show_members, cx)
         });
     }
 
-    /// "Members" and the "⋯" menu in the room header.
-    pub(super) fn render_room_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
-            .gap_1()
-            .child(
-                Button::new("room-members", "Members")
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx))),
-            )
-            .child(Button::new("room-menu", "⋯").ghost().on_click(cx.listener(
-                |this, event: &ClickEvent, _, cx| {
-                    this.membership.menu = Some(event.position());
-                    cx.notify();
-                },
-            )))
+    /// Opens the room header's menu with its top right corner at `corner`,
+    /// below the "⋮" button.
+    pub(super) fn open_room_menu(&mut self, corner: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(room_id) = self.state.read(cx).selected_room.clone() {
+            // "Invite" is enabled once the permission has been read.
+            self.room_menu
+                .update(cx, |room_menu, cx| room_menu.refresh(room_id, cx));
+        }
+        self.membership.menu = Some(corner);
+        self.header.switcher_open = false;
+        cx.notify();
     }
 
+    pub(super) fn room_menu_open(&self) -> bool {
+        self.membership.menu.is_some()
+    }
+
+    pub(super) fn membership_close_menu(&mut self, cx: &mut Context<Self>) {
+        self.membership.menu = None;
+        cx.notify();
+    }
+
+    /// The previous client's room header menu, hanging below its button.
     pub(super) fn render_room_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
         let position = self.membership.menu?;
         let room = self.state.read(cx).selected_room()?;
         let (room_id, name) = (room.id.clone(), room.title().to_owned());
         let view = cx.weak_entity();
-        let dialogs = self.membership.dialogs.clone();
-        // Inviting lives in the member panel, which knows whether the user
-        // may.
-        let menu = ContextMenu::new(position, move |_, cx| {
+        let dismiss = {
+            let view = view.clone();
+            move |_: &mut Window, cx: &mut gpui::App| {
+                view.update(cx, |this, cx| {
+                    this.membership.menu = None;
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let toggle = move |_: &mut Window, cx: &mut gpui::App| {
             view.update(cx, |this, cx| {
-                this.membership.menu = None;
+                this.header.switcher_open = !this.header.switcher_open;
                 cx.notify();
             })
             .ok();
-        });
-        let menu = room_menu::notification_items(menu, &self.room_menu, &room_id, cx).separator();
-        Some(
-            room_menu::settings_item(menu, &self.room_menu, &room_id)
-                .separator()
-                .item("Leave room…", None, false, move |_, _, cx| {
-                    dialogs.update(cx, |dialogs, cx| {
-                        dialogs.open_leave(room_id.clone(), name.clone(), cx)
-                    });
-                }),
-        )
+        };
+        let menu = ContextMenu::new(position, dismiss.clone()).align_end();
+        Some(room_menu::header_items(
+            menu,
+            &self.room_menu,
+            &self.membership.dialogs,
+            &room_id,
+            &name,
+            self.header.switcher_open,
+            toggle,
+            dismiss,
+            cx,
+        ))
     }
 
     pub(super) fn member_panel(&self) -> Option<AnyElement> {
         self.membership
             .panel
-            .clone()
-            .map(IntoElement::into_any_element)
+            .as_ref()
+            .map(|panel| crate::views::member_panel::cached(panel).into_any_element())
+    }
+
+    /// Opens a room someone mentioned: one we are in is shown, any other (or an
+    /// address) is offered in the join dialog.
+    pub(super) fn open_mentioned_room(
+        &mut self,
+        room: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.clone();
+        if state.read(cx).is_joined(room) {
+            let room = room.to_owned();
+            state.update(cx, |state, cx| state.reveal_room(room, cx));
+            return;
+        }
+        self.membership
+            .dialogs
+            .update(cx, |dialogs, cx| dialogs.open_join_at(room, window, cx));
     }
 
     /// The open room dialog, to be near the end of the workspace.

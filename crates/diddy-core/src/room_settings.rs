@@ -1,28 +1,45 @@
 //! The settings of one room: the plain-data snapshot behind the settings
 //! dialog, who may change what, and the changes themselves.
 
+mod developer;
+pub use developer::EditableState;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use matrix_sdk::deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent};
 use matrix_sdk::ruma::{
-    OwnedRoomAliasId, RoomAliasId, RoomId, UInt, UserId,
+    RoomId, UInt, UserId,
+    api::client::{room::Visibility, state::get_state_event_for_key},
+    api::error::ErrorKind,
     events::{
         StateEventType,
         room::{
             avatar::ImageInfo,
             history_visibility::HistoryVisibility,
             join_rules::JoinRule,
-            power_levels::{RoomPowerLevels, UserPowerLevel},
+            power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, UserPowerLevel},
         },
     },
 };
+use matrix_sdk::sync::{RoomUpdate, State};
 use matrix_sdk::{Client, Room, RoomState};
-use tokio::sync::broadcast::error::RecvError;
+use serde_json::Value;
+use tokio::sync::{broadcast::error::RecvError, watch};
 use tracing::warn;
 
+use crate::call_permissions::{
+    apply_level_changes, call_level_changes, everybody_may_call, level_missing_for,
+};
 use crate::events::CoreEvent;
 use crate::media_message::{check_upload_size, guess_mime};
+use crate::room_access::Tombstone;
+use crate::room_address::{AddressChange, PublishedAddresses, change_published};
+use crate::room_permissions::{NewRole, Permission, RoomRoles, with_permissions, with_role};
+use crate::senders::{POWER_LEVEL_TAGS_EVENT, creators};
 use crate::service::{Core, CoreFuture};
+
+const POWER_LEVELS_EVENT: &str = "m.room.power_levels";
 
 /// Something about a room that needs permission to change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,10 +51,20 @@ pub enum RoomSetting {
     Encryption,
     JoinRule,
     HistoryVisibility,
+    /// Whether everybody may start and join calls, part of the power levels.
+    Calls,
+    /// Whether the server's public room directory lists the room.
+    Directory,
+    /// The power levels themselves.
+    Permissions,
+    /// The names and colours of the power levels.
+    Roles,
+    /// Replacing the room by a new one of another version: a tombstone.
+    Upgrade,
 }
 
 impl RoomSetting {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::Name,
         Self::Topic,
         Self::Avatar,
@@ -45,18 +72,28 @@ impl RoomSetting {
         Self::Encryption,
         Self::JoinRule,
         Self::HistoryVisibility,
+        Self::Calls,
+        Self::Directory,
+        Self::Permissions,
+        Self::Roles,
+        Self::Upgrade,
     ];
 
     /// The state event a change sends, which is what power levels govern.
+    /// The directory is not room state; like the previous client, whoever
+    /// may set the address may list the room.
     fn state_event(self) -> StateEventType {
         match self {
             Self::Name => StateEventType::RoomName,
             Self::Topic => StateEventType::RoomTopic,
             Self::Avatar => StateEventType::RoomAvatar,
-            Self::CanonicalAlias => StateEventType::RoomCanonicalAlias,
+            Self::CanonicalAlias | Self::Directory => StateEventType::RoomCanonicalAlias,
             Self::Encryption => StateEventType::RoomEncryption,
             Self::JoinRule => StateEventType::RoomJoinRules,
             Self::HistoryVisibility => StateEventType::RoomHistoryVisibility,
+            Self::Calls | Self::Permissions => StateEventType::RoomPowerLevels,
+            Self::Roles => StateEventType::from(POWER_LEVEL_TAGS_EVENT),
+            Self::Upgrade => StateEventType::RoomTombstone,
         }
     }
 
@@ -70,6 +107,11 @@ impl RoomSetting {
             Self::Encryption => "enable encryption",
             Self::JoinRule => "change who can join",
             Self::HistoryVisibility => "change who can read the history",
+            Self::Calls => "change who can call",
+            Self::Directory => "change the directory listing",
+            Self::Permissions => "change permissions",
+            Self::Roles => "edit power levels",
+            Self::Upgrade => "upgrade the room",
         }
     }
 }
@@ -90,12 +132,24 @@ impl SettingsAccess {
     }
 }
 
+/// The power level `user` lacks for `setting`, if they may not change it.
+fn missing_level(levels: &RoomPowerLevels, user: &UserId, setting: RoomSetting) -> Option<i64> {
+    if !levels.user_can_send_state(user, setting.state_event()) {
+        return Some(levels.for_state(setting.state_event()).into());
+    }
+    // Entries above our own level cannot be touched either.
+    if setting == RoomSetting::Calls {
+        let changes = call_level_changes(levels, !everybody_may_call(levels));
+        return level_missing_for(levels, user, &changes).map(i64::from);
+    }
+    None
+}
+
 fn settings_access(levels: &RoomPowerLevels, user: &UserId) -> SettingsAccess {
     let denied = RoomSetting::ALL
         .into_iter()
-        .filter(|setting| !levels.user_can_send_state(user, setting.state_event()))
-        .map(|setting| {
-            let required = i64::from(levels.for_state(setting.state_event()));
+        .filter_map(|setting| Some((setting, missing_level(levels, user, setting)?)))
+        .map(|(setting, required)| {
             let own = match levels.for_user(user) {
                 UserPowerLevel::Int(level) => format!("; yours is {}", i64::from(level)),
                 _ => String::new(),
@@ -145,6 +199,23 @@ impl JoinRuleSetting {
     }
 }
 
+/// Only a room that strangers can join, or ask to join, belongs in the
+/// public directory.
+fn can_list_in_directory(rule: Option<&JoinRule>) -> bool {
+    matches!(
+        rule,
+        Some(JoinRule::Public | JoinRule::Knock | JoinRule::KnockRestricted(_))
+    )
+}
+
+fn visibility_for(listed: bool) -> Visibility {
+    if listed {
+        Visibility::Public
+    } else {
+        Visibility::Private
+    }
+}
+
 /// Which messages newcomers can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistorySetting {
@@ -186,6 +257,9 @@ impl HistorySetting {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomSettings {
     pub room_id: String,
+    /// Whether this is a space, whose settings leave out what only a room
+    /// has.
+    pub is_space: bool,
     /// What the room is called, also when it has no name of its own.
     pub display_name: String,
     /// The room's own name; empty if it has none.
@@ -193,15 +267,26 @@ pub struct RoomSettings {
     pub topic: String,
     /// MXC URI of the avatar, when set.
     pub avatar_url: Option<String>,
-    /// The main address, `#name:server`.
-    pub canonical_alias: Option<String>,
+    /// The published addresses, `#name:server`.
+    pub addresses: PublishedAddresses,
     /// `None` if the server has not told us.
     pub encrypted: Option<bool>,
     pub join_rule: JoinRuleSetting,
     /// Whether the room's version supports asking to join.
     pub knock_supported: bool,
+    /// Whether the join rule lets the room be published in the directory.
+    pub listable: bool,
     pub history: HistorySetting,
+    /// Whether members without any special level can start and join calls.
+    pub everybody_may_call: bool,
+    /// The power levels and their names, for the "Permissions" page.
+    /// Boxed to keep the events that carry the settings small.
+    pub roles: Box<RoomRoles>,
     pub access: SettingsAccess,
+    /// The room's version, e.g. `10`; `None` if the server has not told us.
+    pub room_version: Option<String>,
+    /// Set once the room was upgraded: what replaced it.
+    pub tombstone: Option<Tombstone>,
 }
 
 /// One change made in the dialog.
@@ -213,12 +298,20 @@ pub enum RoomChange {
     /// A picture on disk to upload.
     Avatar(PathBuf),
     RemoveAvatar,
-    /// A full address or just its local part; empty removes it.
-    CanonicalAlias(String),
+    /// Which addresses are published, and which of them is the main one.
+    Addresses(AddressChange),
     /// Cannot be undone.
     EnableEncryption,
     JoinRule(JoinRuleSetting),
     History(HistorySetting),
+    /// Let everybody call, or go back to the room's defaults.
+    EverybodyMayCall(bool),
+    /// List the room in the server's public directory, or take it out.
+    Directory(bool),
+    /// New levels for some permissions, written in one go.
+    Permissions(Vec<(Permission, i64)>),
+    /// Names a power level.
+    AddRole(NewRole),
 }
 
 impl RoomChange {
@@ -227,30 +320,16 @@ impl RoomChange {
             Self::Name(_) => RoomSetting::Name,
             Self::Topic(_) => RoomSetting::Topic,
             Self::Avatar(_) | Self::RemoveAvatar => RoomSetting::Avatar,
-            Self::CanonicalAlias(_) => RoomSetting::CanonicalAlias,
+            Self::Addresses(_) => RoomSetting::CanonicalAlias,
             Self::EnableEncryption => RoomSetting::Encryption,
             Self::JoinRule(_) => RoomSetting::JoinRule,
             Self::History(_) => RoomSetting::HistoryVisibility,
+            Self::EverybodyMayCall(_) => RoomSetting::Calls,
+            Self::Directory(_) => RoomSetting::Directory,
+            Self::Permissions(_) => RoomSetting::Permissions,
+            Self::AddRole(_) => RoomSetting::Roles,
         }
     }
-}
-
-/// Turns what the user typed into a room address on `own_server` unless they
-/// named another one. `None` for empty input.
-fn parse_alias(input: &str, own_server: &str) -> Result<Option<OwnedRoomAliasId>> {
-    let input = input.trim();
-    if input.is_empty() {
-        return Ok(None);
-    }
-    let rest = input.strip_prefix('#').unwrap_or(input);
-    let (local, server) = rest.split_once(':').unwrap_or((rest, own_server));
-    let invalid = "That is not a valid address, e.g. #name:example.org.";
-    if local.is_empty() || server.is_empty() || input.contains(char::is_whitespace) {
-        bail!(invalid);
-    }
-    RoomAliasId::parse(format!("#{local}:{server}"))
-        .map(Some)
-        .map_err(|_| anyhow::anyhow!(invalid))
 }
 
 struct Avatar {
@@ -284,7 +363,168 @@ fn read_avatar(path: &Path, max_size: Option<u64>) -> Result<Avatar> {
     Ok(Avatar { mime, bytes, info })
 }
 
-async fn load(room: &Room) -> RoomSettings {
+/// The content of a state event with an empty key as the store has it;
+/// `Null` if there is none.
+async fn state_content(room: &Room, event_type: &str) -> Value {
+    let event = room
+        .get_state_event(StateEventType::from(event_type), "")
+        .await
+        .ok()
+        .flatten();
+    let mut event: Value = match event {
+        Some(RawAnySyncOrStrippedState::Sync(raw)) => {
+            raw.deserialize_as_unchecked().unwrap_or_default()
+        }
+        Some(RawAnySyncOrStrippedState::Stripped(raw)) => {
+            raw.deserialize_as_unchecked().unwrap_or_default()
+        }
+        None => Value::Null,
+    };
+    event["content"].take()
+}
+
+/// The same, asked from the server, so a change that has not synced yet is
+/// not overwritten.
+async fn server_content(client: &Client, room: &Room, event_type: &str) -> Result<Value> {
+    let request = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::from(event_type),
+        String::new(),
+    );
+    match client.send(request).await {
+        Ok(response) => {
+            let content = response.into_content();
+            Ok(serde_json::from_str(content.json().get())?)
+        }
+        Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(Value::Null),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// The creators who are above every power level (room version 12 on).
+pub(crate) async fn founders(room: &Room) -> Vec<String> {
+    let create = room
+        .get_state_event(StateEventType::RoomCreate, "")
+        .await
+        .ok()
+        .flatten();
+    let create: Value = match create {
+        Some(RawAnySyncOrStrippedState::Sync(raw)) => {
+            raw.deserialize_as_unchecked().unwrap_or_default()
+        }
+        Some(RawAnySyncOrStrippedState::Stripped(raw)) => {
+            raw.deserialize_as_unchecked().unwrap_or_default()
+        }
+        None => Value::Null,
+    };
+    let mut founders: Vec<String> = creators(&create).into_iter().collect();
+    founders.sort();
+    founders
+}
+
+/// A one-off local snapshot for callers like autocomplete, which should
+/// not need to ask the server about role colours.
+pub(crate) async fn local_role_tags(room: &Room) -> Value {
+    state_content(room, POWER_LEVEL_TAGS_EVENT).await
+}
+
+/// For a one-off member list outside the live panel.
+pub(crate) async fn role_tags(room: &Room) -> Value {
+    match server_content(&room.client(), room, POWER_LEVEL_TAGS_EVENT).await {
+        Ok(content) => content,
+        Err(_) => local_role_tags(room).await,
+    }
+}
+
+/// Sliding sync does not request custom roles in required_state and the SDK
+/// does not store them from the timeline. Show the local version immediately,
+/// then refresh from the server whenever sync brings a new version or a gap.
+/// Dropping the receiver also cancels an outstanding request.
+pub(crate) async fn watch_role_tags(room: &Room) -> watch::Receiver<Value> {
+    let client = room.client();
+    let mut updates = client.subscribe_to_room_updates(room.room_id());
+    let (tx, rx) = watch::channel(local_role_tags(room).await);
+    let room = room.clone();
+    tokio::spawn(async move {
+        let refresh = async {
+            let mut current = false;
+            loop {
+                if !current {
+                    match server_content(&client, &room, POWER_LEVEL_TAGS_EVENT).await {
+                        Ok(content) => {
+                            tx.send_if_modified(|tags| replace_role_tags(tags, content));
+                            current = true;
+                        }
+                        Err(err) => warn!("loading the role names failed: {err:#}"),
+                    }
+                }
+                match updates.recv().await {
+                    Ok(RoomUpdate::Joined { updates, .. })
+                        if updates.timeline.limited
+                            || brings_role_tags(&updates.state, &updates.timeline.events) =>
+                    {
+                        current = false;
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => current = false,
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        };
+        tokio::select! {
+            _ = tx.closed() => {},
+            _ = refresh => {},
+        }
+    });
+    rx
+}
+
+/// A missing or cleared event resets the tags. A failed request never
+/// reaches this function, leaving the last good version in place.
+fn replace_role_tags(tags: &mut Value, content: Value) -> bool {
+    if *tags == content {
+        return false;
+    }
+    *tags = content;
+    true
+}
+
+/// Whether a sync update carries a new version of the role names.
+fn brings_role_tags(state: &State, timeline: &[TimelineEvent]) -> bool {
+    has_state_type(state, timeline, |kind| kind == POWER_LEVEL_TAGS_EVENT)
+}
+
+/// State can arrive alongside the timeline or as an event inside it.
+pub(crate) fn has_state_type(
+    state: &State,
+    timeline: &[TimelineEvent],
+    matches: impl Fn(&str) -> bool,
+) -> bool {
+    let (State::Before(state) | State::After(state)) = state;
+    state
+        .iter()
+        .map(|event| event.get_field::<String>("type"))
+        .chain(
+            timeline
+                .iter()
+                .map(|event| event.raw().get_field::<String>("type")),
+        )
+        .any(|kind| kind.ok().flatten().as_deref().is_some_and(&matches))
+}
+
+/// `tags` is the content of the role names' event, which the store does not
+/// have: see [`Core::watch_room_settings`].
+async fn load_roles(room: &Room, tags: &Value) -> RoomRoles {
+    let levels = state_content(room, POWER_LEVELS_EVENT).await;
+    RoomRoles::new(
+        levels,
+        tags,
+        founders(room).await,
+        room.own_user_id().as_str(),
+    )
+}
+
+async fn load(room: &Room, role_tags: &Value) -> RoomSettings {
     let display_name = match room.display_name().await {
         Ok(name) => name.to_string(),
         Err(_) => room.room_id().to_string(),
@@ -296,11 +536,15 @@ async fn load(room: &Room) -> RoomSettings {
     let levels = room.power_levels_or_default().await;
     RoomSettings {
         room_id: room.room_id().to_string(),
+        is_space: room.is_space(),
         display_name,
         name: room.name().unwrap_or_default(),
         topic: room.topic().unwrap_or_default(),
         avatar_url: room.avatar_url().map(|url| url.to_string()),
-        canonical_alias: room.canonical_alias().map(|alias| alias.to_string()),
+        addresses: PublishedAddresses::new(
+            room.canonical_alias().map(|alias| alias.to_string()),
+            room.alt_aliases().iter().map(ToString::to_string),
+        ),
         encrypted,
         join_rule: JoinRuleSetting::from_sdk(room.join_rule().as_ref()),
         knock_supported: room
@@ -308,8 +552,16 @@ async fn load(room: &Room) -> RoomSettings {
             .room_version_rules_or_default()
             .authorization
             .knocking,
+        listable: can_list_in_directory(room.join_rule().as_ref()),
         history: HistorySetting::from_sdk(&room.history_visibility_or_default()),
+        everybody_may_call: everybody_may_call(&levels),
+        roles: Box::new(load_roles(room, role_tags).await),
         access: settings_access(&levels, room.own_user_id()),
+        room_version: room.clone_info().room_version().map(ToString::to_string),
+        tombstone: room.tombstone_content().map(|content| Tombstone {
+            body: content.body.filter(|body| !body.trim().is_empty()),
+            replacement_room_id: content.replacement_room.map(|id| id.to_string()),
+        }),
     }
 }
 
@@ -320,24 +572,76 @@ fn joined_room(client: &Client, room_id: &str) -> Result<Room> {
         .context("You are not in this room.")
 }
 
-/// Points the room's main address at `input`, adding it to the server's
-/// directory first if it is new.
-async fn set_canonical_alias(client: &Client, room: &Room, input: &str) -> Result<()> {
-    let server = client.user_id().context("not logged in")?.server_name();
-    let alias = parse_alias(input, server.as_str())?;
-    if let Some(alias) = &alias {
-        if client.is_room_alias_available(alias).await? {
-            client
-                .create_room_alias(alias, room.room_id())
-                .await
-                .context("The server did not accept the address.")?;
-        } else if client.resolve_room_alias(alias).await?.room_id != room.room_id() {
-            bail!("{alias} already belongs to another room.");
-        }
+/// Writes the power levels that let everybody call, or not. Starts from the
+/// server's current content, so a change that has not synced yet is kept.
+async fn set_everybody_may_call(client: &Client, room: &Room, allow: bool) -> Result<()> {
+    let failed = "The change was not saved.";
+    let request = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomPowerLevels,
+        String::new(),
+    );
+    let raw = client.send(request).await.context(failed)?.into_content();
+    let mut content: serde_json::Value = serde_json::from_str(raw.json().get()).context(failed)?;
+    let current: RoomPowerLevelsEventContent =
+        serde_json::from_value(content.clone()).context(failed)?;
+
+    // Who the creators are comes from the room, the levels from the server.
+    let mut levels = room.power_levels_or_default().await;
+    levels.users = current.users;
+    levels.users_default = current.users_default;
+    levels.events = current.events;
+    levels.events_default = current.events_default;
+    levels.state_default = current.state_default;
+
+    let changes = call_level_changes(&levels, allow);
+    if changes.is_empty() {
+        return Ok(());
     }
-    room.privacy_settings()
-        .update_canonical_alias(alias, room.alt_aliases())
-        .await?;
+    if let Some(required) = level_missing_for(&levels, room.own_user_id(), &changes) {
+        bail!("You need power level {required} to change who can call.");
+    }
+    apply_level_changes(&mut content, &changes);
+    room.send_state_event_raw("m.room.power_levels", "", content)
+        .await
+        .context(failed)?;
+    Ok(())
+}
+
+/// Writes new levels for some permissions in one state event.
+async fn set_permissions(
+    client: &Client,
+    room: &Room,
+    changes: &[(Permission, i64)],
+) -> Result<()> {
+    let failed = "The change was not saved.";
+    let content = server_content(client, room, POWER_LEVELS_EVENT)
+        .await
+        .context(failed)?;
+    // Writing levels where there are none would take away the creator's.
+    if !content.is_object() {
+        bail!("The room's power levels could not be read.");
+    }
+    let me = room.own_user_id().as_str();
+    let own_level =
+        RoomRoles::new(content.clone(), &Value::Null, founders(room).await, me).own_level;
+    let next = with_permissions(&content, changes, own_level).map_err(anyhow::Error::msg)?;
+    if next != content {
+        room.send_state_event_raw(POWER_LEVELS_EVENT, "", next)
+            .await
+            .context(failed)?;
+    }
+    Ok(())
+}
+
+async fn add_role(client: &Client, room: &Room, role: &NewRole) -> Result<()> {
+    let failed = "The role was not saved.";
+    let tags = server_content(client, room, POWER_LEVEL_TAGS_EVENT)
+        .await
+        .context(failed)?;
+    room.send_state_event_raw(POWER_LEVEL_TAGS_EVENT, "", with_role(&tags, role))
+        .await
+        .context(failed)?;
     Ok(())
 }
 
@@ -373,16 +677,35 @@ impl Core {
         // Subscribed before the first read, so no change falls in between.
         let mut updates = client.subscribe_to_room_updates(room.room_id());
         let mut last = None;
+        let mut roles = watch_role_tags(&room).await;
         loop {
-            let settings = load(&room).await;
+            let tags = roles.borrow_and_update().clone();
+            let settings = load(&room, &tags).await;
             if last.as_ref() != Some(&settings) {
                 last = Some(settings.clone());
                 self.emit(CoreEvent::RoomSettings(settings));
             }
-            if let Err(RecvError::Closed) = updates.recv().await {
-                break;
+            tokio::select! {
+                result = roles.changed() => if result.is_err() { break; },
+                result = updates.recv() => if matches!(result, Err(RecvError::Closed)) { break; },
             }
         }
+    }
+
+    /// Whether the server's public room directory lists the room. Not part
+    /// of the room's state, so it is asked for and does not come with sync.
+    pub fn directory_listing(&self, room_id: String) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = joined_room(&client, &room_id)?;
+            let visibility = room
+                .privacy_settings()
+                .get_room_visibility()
+                .await
+                .context("Could not read the directory listing.")?;
+            Ok(visibility == Visibility::Public)
+        })
     }
 
     /// Applies one change. The new value arrives with the next sync.
@@ -419,8 +742,8 @@ impl Core {
                 RoomChange::RemoveAvatar => {
                     room.remove_avatar().await.context(failed)?;
                 }
-                RoomChange::CanonicalAlias(input) => {
-                    set_canonical_alias(&client, &room, &input).await?;
+                RoomChange::Addresses(change) => {
+                    change_published(&client, &room, &change).await?;
                 }
                 RoomChange::EnableEncryption => {
                     room.enable_encryption().await.context(failed)?;
@@ -436,6 +759,21 @@ impl Core {
                         .update_room_history_visibility(history.to_sdk()?)
                         .await
                         .context(failed)?;
+                }
+                RoomChange::EverybodyMayCall(allow) => {
+                    set_everybody_may_call(&client, &room, allow).await?;
+                }
+                RoomChange::Directory(listed) => {
+                    room.privacy_settings()
+                        .update_room_visibility(visibility_for(listed))
+                        .await
+                        .context(failed)?;
+                }
+                RoomChange::Permissions(changes) => {
+                    set_permissions(&client, &room, &changes).await?;
+                }
+                RoomChange::AddRole(role) => {
+                    add_role(&client, &room, &role).await?;
                 }
             }
             Ok(())
@@ -499,6 +837,11 @@ mod tests {
                 RoomSetting::Avatar,
                 RoomSetting::CanonicalAlias,
                 RoomSetting::HistoryVisibility,
+                RoomSetting::Calls,
+                RoomSetting::Directory,
+                RoomSetting::Permissions,
+                RoomSetting::Roles,
+                RoomSetting::Upgrade,
             ]
         );
         assert_eq!(
@@ -513,8 +856,64 @@ mod tests {
         for open in RoomSetting::ALL {
             let mut levels = levels();
             levels.events.insert(open.state_event().into(), int!(0));
-            assert_eq!(allowed(&settings_access(&levels, me)), [open]);
+            let sharing: Vec<RoomSetting> = RoomSetting::ALL
+                .into_iter()
+                .filter(|setting| setting.state_event() == open.state_event())
+                .collect();
+            assert_eq!(allowed(&settings_access(&levels, me)), sharing);
         }
+    }
+
+    #[test]
+    fn whoever_may_set_the_address_may_list_the_room() {
+        let me = user_id!("@me:example.org");
+        let mut levels = levels();
+        levels
+            .events
+            .insert(StateEventType::RoomCanonicalAlias.into(), int!(0));
+        assert_eq!(
+            allowed(&settings_access(&levels, me)),
+            [RoomSetting::CanonicalAlias, RoomSetting::Directory]
+        );
+    }
+
+    #[test]
+    fn only_rooms_strangers_can_reach_may_be_listed() {
+        use matrix_sdk::ruma::events::room::join_rules::Restricted;
+        for rule in [
+            JoinRule::Public,
+            JoinRule::Knock,
+            JoinRule::KnockRestricted(Restricted::new(Vec::new())),
+        ] {
+            assert!(can_list_in_directory(Some(&rule)), "{rule:?}");
+        }
+        for rule in [
+            JoinRule::Invite,
+            JoinRule::Restricted(Restricted::new(Vec::new())),
+        ] {
+            assert!(!can_list_in_directory(Some(&rule)), "{rule:?}");
+        }
+        assert!(!can_list_in_directory(None));
+        assert_eq!(visibility_for(true), Visibility::Public);
+        assert_eq!(visibility_for(false), Visibility::Private);
+    }
+
+    #[test]
+    fn who_can_call_cannot_be_changed_past_ones_own_level() {
+        let me = user_id!("@me:example.org");
+        let mut levels = levels();
+        levels.users.insert(me.to_owned(), int!(50));
+        assert_eq!(
+            settings_access(&levels, me).denial(RoomSetting::Calls),
+            None
+        );
+        levels
+            .events
+            .insert("org.matrix.msc3401.call.member".into(), int!(100));
+        assert_eq!(
+            settings_access(&levels, me).denial(RoomSetting::Calls),
+            Some("You need power level 100 to change who can call; yours is 50.")
+        );
     }
 
     #[test]
@@ -542,26 +941,6 @@ mod tests {
     }
 
     #[test]
-    fn addresses_default_to_our_server() {
-        let parse = |input| {
-            parse_alias(input, "example.org").map(|alias| alias.map(|alias| alias.to_string()))
-        };
-        assert_eq!(parse("").unwrap(), None);
-        assert_eq!(parse("  ").unwrap(), None);
-        let ours = Some("#lounge:example.org".to_owned());
-        assert_eq!(parse("lounge").unwrap(), ours);
-        assert_eq!(parse("#lounge").unwrap(), ours);
-        assert_eq!(parse(" #lounge:example.org ").unwrap(), ours);
-        assert_eq!(
-            parse("#lounge:other.net:8448").unwrap(),
-            Some("#lounge:other.net:8448".to_owned())
-        );
-        for bad in ["#", "#:example.org", "#lounge:", "two words"] {
-            assert!(parse(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
     fn only_pictures_within_the_limit_become_avatars() {
         let dir = tempfile::tempdir().unwrap();
         let picture = dir.path().join("avatar.png");
@@ -575,6 +954,63 @@ mod tests {
         let text = dir.path().join("notes.png");
         std::fs::write(&text, "not a picture").unwrap();
         assert!(read_avatar(&text, None).is_err());
+    }
+
+    #[test]
+    fn role_updates_replace_custom_names_and_colours_in_both_views() {
+        use crate::senders::{RoomSenders, parse_tags, power_tag};
+        let mut tags = Value::Null;
+        let custom = serde_json::json!({"50": {"name": "Helper", "color": "#def"}});
+        assert!(replace_role_tags(&mut tags, custom.clone()));
+        assert!(!replace_role_tags(&mut tags, custom));
+        let check = |tags: &Value, name: &str, color: &str| {
+            let levels = serde_json::json!({"users":{"@a:x.org":50}});
+            let senders = RoomSenders::new(
+                &levels,
+                tags,
+                Default::default(),
+                Default::default(),
+                Vec::new(),
+            );
+            let tag = senders.tag_of("@a:x.org");
+            assert_eq!(tag, power_tag(50, &parse_tags(tags)));
+            assert_eq!(tag.name, name);
+            assert_eq!(tag.color.as_deref(), Some(color));
+        };
+        check(&tags, "Helper", "#def");
+        assert!(replace_role_tags(
+            &mut tags,
+            serde_json::json!({
+                "50": {"name": "Guide", "color": "#123456"}
+            })
+        ));
+        check(&tags, "Guide", "#123456");
+        assert!(replace_role_tags(&mut tags, Value::Null));
+        check(&tags, "Moderator", "#2fb556");
+    }
+
+    #[test]
+    fn new_role_names_are_noticed_in_the_timeline_and_state() {
+        use matrix_sdk::ruma::serde::Raw;
+        let event = |kind: &str| {
+            let json = format!(r#"{{"type":"{kind}","state_key":"","content":{{}}}}"#);
+            TimelineEvent::from_plaintext(Raw::from_json_string(json).unwrap())
+        };
+        let state = State::Before(Vec::new());
+        assert!(brings_role_tags(
+            &state,
+            &[event("m.room.message"), event(POWER_LEVEL_TAGS_EVENT)]
+        ));
+        assert!(!brings_role_tags(
+            &state,
+            &[event("m.room.message"), event("m.room.power_levels")]
+        ));
+        assert!(!brings_role_tags(&state, &[]));
+        let roles = Raw::from_json_string(format!(
+            r#"{{"type":"{POWER_LEVEL_TAGS_EVENT}","state_key":"","content":{{}}}}"#
+        ))
+        .unwrap();
+        assert!(brings_role_tags(&State::After(vec![roles]), &[]));
     }
 
     #[test]

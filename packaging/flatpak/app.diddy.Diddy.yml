@@ -5,13 +5,13 @@
 #
 # Build and run locally (from the repository root):
 #   cargo build --release --locked -p diddy
+#   cargo xtask notices
 #   flatpak-builder --user --install --force-clean build-dir packaging/flatpak/app.diddy.Diddy.yml
 #   flatpak run app.diddy.Diddy
 #
 # Flathub only accepts builds from source. That needs a different module: the crates vendored
 # with flatpak-cargo-generator, libwebrtc as a source (its build script downloads it, and
-# flatpak-builder has no network) and clang 21 from the llvm21 SDK extension. See
-# docs/packaging.md.
+# flatpak-builder has no network) and clang 21 from the llvm21 SDK extension.
 app-id: app.diddy.Diddy
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
@@ -29,6 +29,8 @@ finish-args:
   - --talk-name=org.freedesktop.Notifications
   # Store passphrase and tokens in the OS keychain.
   - --talk-name=org.freedesktop.secrets
+  # Automatic idle on GNOME: the time since the last input anywhere in the session.
+  - --talk-name=org.gnome.Mutter.IdleMonitor
 modules:
   - name: diddy
     buildsystem: simple
@@ -41,6 +43,7 @@ modules:
       - install -Dm644 app.diddy.Diddy.desktop /app/share/applications/app.diddy.Diddy.desktop
       - install -Dm644 app.diddy.Diddy.metainfo.xml /app/share/metainfo/app.diddy.Diddy.metainfo.xml
       - install -Dm644 diddy-pink-rounded.svg /app/share/icons/hicolor/scalable/apps/app.diddy.Diddy.svg
+      - install -Dm644 -t /app/share/licenses/app.diddy.Diddy LICENSE THIRD_PARTY_NOTICES.md
     sources:
       # Paths are relative to this manifest's directory (packaging/flatpak).
       - type: file
@@ -51,3 +54,7 @@ modules:
         path: ../linux/app.diddy.Diddy.metainfo.xml
       - type: file
         path: ../../assets/icons/diddy-pink-rounded.svg
+      - type: file
+        path: ../../LICENSE
+      - type: file
+        path: ../../THIRD_PARTY_NOTICES.md

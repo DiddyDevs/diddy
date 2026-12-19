@@ -1,0 +1,59 @@
+name: Nix
+
+# Validate Nix-specific changes before merge. Release publishes nightly and
+# stable builds to Cachix. Dispatch on main to cache another commit manually.
+on:
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - Cargo.lock
+      - .github/workflows/nix.yml
+      - '.github/scripts/*nix_inputs.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inputs:
+    name: Check Nix inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.changes.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/scripts -p test_nix_inputs.py
+      - id: changes
+        if: github.event_name == 'pull_request'
+        run: python3 .github/scripts/nix_inputs.py >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: inputs
+    if: github.event_name == 'workflow_dispatch' || needs.inputs.outputs.build == 'true'
+    name: nix build (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        if: vars.CACHIX_CACHE != ''
+        with:
+          name: ${{ vars.CACHIX_CACHE }}
+          authToken: ${{ github.ref == 'refs/heads/main' && secrets.CACHIX_AUTH_TOKEN || '' }}
+          skipPush: ${{ github.ref != 'refs/heads/main' }}
+      - name: Check the flake
+        run: nix flake check --no-update-lock-file --print-build-logs
+      - name: Build
+        run: nix build --no-update-lock-file --print-build-logs

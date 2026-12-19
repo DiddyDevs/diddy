@@ -1,0 +1,110 @@
+//! Commands for features of the previous client whose backend is still open.
+//!
+//! The UI already calls these (issue #45: the look matches the previous
+//! client, so every control it shows is wired). Until the linked issue lands
+//! each command fails with [`not_implemented`]; replace the body, keep the
+//! signature. Request and result types are final, so the UI does not change.
+//!
+//! A new one looks like this:
+//!
+//! ```ignore
+//! impl Core {
+//!     /// Lists the user's polls (#N).
+//!     pub fn polls(&self) -> CoreFuture<Vec<Poll>> {
+//!         planned("Polls", issue::POLLS)
+//!     }
+//! }
+//! ```
+
+use anyhow::anyhow;
+
+use crate::service::{Core, CoreFuture};
+
+/// Issue numbers of the open backends.
+pub mod issue {
+    pub const DEVICES: u32 = 75;
+    pub const CONTACT_INFO: u32 = 77;
+    pub const TRANSLATIONS: u32 = 82;
+    pub const PUSH_TO_TALK: u32 = 84;
+    pub const SETTINGS_SYNC: u32 = 85;
+    pub const CALL_REACTIONS: u32 = 87;
+    /// Voices are in (the call menu sets them); screen shares have no sound yet.
+    pub const CALL_VOLUMES: u32 = 88;
+    pub const WATCH_TOGETHER: u32 = 89;
+    pub const CALL_COMPANION: u32 = 90;
+    /// Settings that are stored but not applied yet.
+    pub const STORED_SETTINGS: u32 = 112;
+}
+
+/// The error every planned command returns. The text is shown to the user.
+pub fn not_implemented(feature: &str, issue: u32) -> anyhow::Error {
+    anyhow!("{feature} is not implemented yet (#{issue}).")
+}
+
+/// The body of a planned command.
+fn planned<T: Send + 'static>(feature: &'static str, issue: u32) -> CoreFuture<T> {
+    Box::pin(async move { Err(not_implemented(feature, issue)) })
+}
+
+/// One of the account's devices (sessions).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub device_id: String,
+    pub display_name: Option<String>,
+    /// Milliseconds since the Unix epoch.
+    pub last_seen_ts: Option<u64>,
+    pub last_seen_ip: Option<String>,
+    /// `None` while the server's key query has not answered.
+    pub verified: Option<bool>,
+    pub is_current: bool,
+}
+
+impl Core {
+    /// Writes a template with every interface text for translators (#82).
+    pub fn export_translation_template(&self, _path: std::path::PathBuf) -> CoreFuture<()> {
+        planned("Translating the interface", issue::TRANSLATIONS)
+    }
+
+    /// Loads a translated language file; returns the language's name (#82).
+    pub fn load_language_file(&self, _path: std::path::PathBuf) -> CoreFuture<String> {
+        planned("Translating the interface", issue::TRANSLATIONS)
+    }
+}
+
+impl Core {
+    /// Sends an emoji reaction in the call (#87).
+    pub fn send_call_reaction(&self, _emoji: String) -> CoreFuture<()> {
+        planned("Call reactions", issue::CALL_REACTIONS)
+    }
+
+    /// Starts watching a video together with the call (#89).
+    pub fn start_watch_together(&self, _url: String) -> CoreFuture<()> {
+        planned("Watch together", issue::WATCH_TOGETHER)
+    }
+
+    pub fn stop_watch_together(&self) -> CoreFuture<()> {
+        planned("Watch together", issue::WATCH_TOGETHER)
+    }
+
+    /// Connects a phone as camera and microphone of the call (#90).
+    pub fn start_call_companion(&self) -> CoreFuture<()> {
+        planned(
+            "Using the phone as camera and microphone",
+            issue::CALL_COMPANION,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_name_the_feature_and_the_issue() {
+        let err = not_implemented("Creating a space", 48);
+        assert_eq!(
+            err.to_string(),
+            "Creating a space is not implemented yet (#48)."
+        );
+    }
+}

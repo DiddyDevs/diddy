@@ -3,17 +3,20 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use matrix_rtc_call_sdk::LiveKitCall;
-use matrix_rtc_transport::{LocalTrackHandle, PublishOptions, VideoFrame, VideoSourceConfig};
+use matrix_rtc_transport::{
+    LocalTrackHandle, MediaStreamKind, PublishOptions, VideoFrame, VideoSourceConfig,
+};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use super::convert;
+use super::{convert, retract};
 use crate::camera::CameraInput;
+use crate::share_quality::max_frame_width;
 use crate::video::FRAME_INTERVAL_MS;
 use crate::view::FrameSlot;
+use crate::view::VideoSource;
 
 pub(super) struct CameraTrack {
-    track: Arc<dyn LocalTrackHandle>,
     stop: oneshot::Sender<()>,
     pub task: JoinHandle<Result<()>>,
     pub slot: FrameSlot,
@@ -38,23 +41,18 @@ impl CameraTrack {
             input.close().await;
             result
         });
-        Ok(Self {
-            track,
-            stop,
-            task,
-            slot,
-        })
+        Ok(Self { stop, task, slot })
     }
 
-    pub async fn stop(self) {
+    pub async fn stop(self, call: Option<&LiveKitCall>) {
         let _ = self.stop.send(());
         let _ = self.task.await;
-        unpublish(&self.track).await;
+        retract(call, MediaStreamKind::Camera, "the camera").await;
     }
 
     /// The actor has already joined the capture task in this path.
-    pub async fn finish(self) {
-        unpublish(&self.track).await;
+    pub async fn finish(self, call: Option<&LiveKitCall>) {
+        retract(call, MediaStreamKind::Camera, "the camera").await;
     }
 }
 
@@ -84,9 +82,9 @@ async fn pump(
     let interval = Duration::from_millis(FRAME_INTERVAL_MS);
     let mut last_preview = Instant::now() - interval;
     loop {
-        if last_preview.elapsed() >= interval {
+        if preview.requested() && last_preview.elapsed() >= interval {
             last_preview = Instant::now();
-            if let Some(bgra) = convert(&frame.buffer) {
+            if let Some(bgra) = convert(&frame.buffer, max_frame_width(VideoSource::Camera)) {
                 preview.publish(bgra);
             }
         }
@@ -98,11 +96,5 @@ async fn pump(
             _ = &mut cancelled => return Ok(()),
             frame = input.next_frame() => frame?,
         };
-    }
-}
-
-async fn unpublish(track: &Arc<dyn LocalTrackHandle>) {
-    if let Err(error) = track.unpublish().await {
-        tracing::debug!("unpublishing the camera failed: {error}");
     }
 }

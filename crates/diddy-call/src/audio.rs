@@ -3,49 +3,129 @@
 //! The SDK deals in 48 kHz mono PCM and leaves the sound devices to the host.
 //! Capture and playback each run on their own thread because `cpal` streams
 //! must stay on the thread that made them on some platforms. libwebrtc's audio
-//! processing module (echo cancellation, noise suppression) sits between the
-//! two so the call can be used on speakers.
+//! processing module (echo cancellation, noise suppression, automatic gain, as
+//! chosen in the settings) sits between the two so the call can be used on
+//! speakers.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, anyhow, bail};
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use matrix_rtc_transport::AudioFrame;
+use nnnoiseless::DenoiseState;
 use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
 use rodio::{OutputStreamBuilder, Source};
 use tracing::{debug, warn};
 
+use crate::microphone::diagnosis::OpenFailure;
 use crate::pcm::{
     self, Chunker, FRAME_SAMPLES, Mixer, Resampler, SAMPLE_RATE, downmix, f32_to_i16, i16_to_f32,
 };
-use crate::view::{AudioDevice, AudioDevices};
+use crate::view::{AudioDevice, AudioDevices, VoiceSettings};
 
 /// Echo canceller shared by capture (the near end) and playback (the far end
 /// it has to subtract).
 #[derive(Clone)]
-pub struct Processing(Arc<Mutex<AudioProcessingModule>>);
+pub struct Processing {
+    chain: Arc<Mutex<Chain>>,
+    /// Skip `process_reverse_stream` on the real-time audio output thread
+    /// unless echo cancellation is actually enabled.
+    echo_cancellation: Arc<std::sync::atomic::AtomicBool>,
+    /// Microphone frames in a row that could not be processed.
+    failures: Arc<AtomicU32>,
+}
+
+/// What runs on the microphone: RNNoise (when "Strong" is chosen), then libwebrtc's module.
+///
+/// RNNoise runs first because the module does echo cancellation and noise
+/// suppression in one pass, so there is no place between them. The echo is still
+/// removed afterwards: the denoiser only keeps speech-like sound, and the module
+/// subtracts what the speakers played from it.
+struct Chain {
+    apm: AudioProcessingModule,
+    /// Created when "Strong" is switched on, never on the audio thread's frames.
+    denoiser: Option<Box<DenoiseState<'static>>>,
+    /// RNNoise works on floats in the range of 16-bit samples.
+    input: [f32; FRAME_SAMPLES],
+    output: [f32; FRAME_SAMPLES],
+}
+
+impl Chain {
+    fn new(settings: VoiceSettings) -> Self {
+        Self {
+            apm: module(settings),
+            denoiser: settings.processing().denoiser.then(DenoiseState::new),
+            input: [0.0; FRAME_SAMPLES],
+            output: [0.0; FRAME_SAMPLES],
+        }
+    }
+
+    /// RNNoise on one frame, in place. Frames of another length are left alone.
+    fn denoise(&mut self, frame: &mut [i16]) {
+        let Some(denoiser) = self.denoiser.as_mut() else {
+            return;
+        };
+        if frame.len() != FRAME_SAMPLES {
+            return;
+        }
+        pcm::i16_to_pcm_f32(frame, &mut self.input);
+        denoiser.process_frame(&mut self.output, &self.input);
+        pcm::pcm_f32_to_i16(&self.output, frame);
+    }
+}
+
+/// So many failures in a row (a second of sound) and the processing counts as
+/// broken: the others hear the plain microphone.
+const BROKEN_AFTER: u32 = 100;
 
 impl Processing {
-    pub fn new() -> Self {
-        // Echo cancellation, no automatic gain (it fights the user's own mic
-        // level), high-pass filter and noise suppression.
-        Self(Arc::new(Mutex::new(AudioProcessingModule::new(
-            true, false, true, true,
-        ))))
+    pub fn new(settings: VoiceSettings) -> Self {
+        let aec = settings.processing().echo_cancellation;
+        Self {
+            chain: Arc::new(Mutex::new(Chain::new(settings))),
+            echo_cancellation: Arc::new(std::sync::atomic::AtomicBool::new(aec)),
+            failures: Arc::default(),
+        }
+    }
+
+    /// Whether the microphone has gone unprocessed for a while.
+    pub fn failing(&self) -> bool {
+        self.failures.load(Ordering::Relaxed) >= BROKEN_AFTER
+    }
+
+    /// Switches what runs on the microphone, for capture and playback alike.
+    pub fn configure(&self, settings: VoiceSettings) {
+        let aec = settings.processing().echo_cancellation;
+        let mut chain = self.chain.lock().unwrap_or_else(PoisonError::into_inner);
+        // A fresh state when it is turned on, so no old sound leaks into the first frames.
+        *chain = Chain::new(settings);
+        self.echo_cancellation.store(aec, Ordering::Release);
+        self.failures.store(0, Ordering::Relaxed);
     }
 
     fn near_end(&self, frame: &mut [i16]) {
-        let mut apm = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(err) = apm.process_stream(frame, SAMPLE_RATE as i32, 1) {
+        let mut chain = self.chain.lock().unwrap_or_else(PoisonError::into_inner);
+        chain.denoise(frame);
+        if let Err(err) = chain.apm.process_stream(frame, SAMPLE_RATE as i32, 1) {
             debug!("processing microphone audio failed: {err}");
+            self.failures.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.failures.store(0, Ordering::Relaxed);
         }
     }
 
     fn far_end(&self, frame: &mut [i16]) {
-        let mut apm = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(err) = apm.process_reverse_stream(frame, SAMPLE_RATE as i32, 1) {
+        if !self.echo_cancellation.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut chain = self.chain.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(err) = chain
+            .apm
+            .process_reverse_stream(frame, SAMPLE_RATE as i32, 1)
+        {
             debug!("processing playback audio failed: {err}");
         }
     }
@@ -53,8 +133,18 @@ impl Processing {
 
 impl Default for Processing {
     fn default() -> Self {
-        Self::new()
+        Self::new(VoiceSettings::default())
     }
+}
+
+fn module(settings: VoiceSettings) -> AudioProcessingModule {
+    let config = settings.processing();
+    AudioProcessingModule::new(
+        config.echo_cancellation,
+        config.gain_control,
+        config.high_pass_filter,
+        config.noise_suppression,
+    )
 }
 
 fn device_name(device: &cpal::Device) -> Option<String> {
@@ -110,6 +200,8 @@ pub fn list_devices() -> Result<AudioDevices> {
 
 /// A running microphone. Dropping it stops the device.
 pub struct Capture {
+    /// Set whenever the device delivers.
+    delivered: Arc<AtomicBool>,
     stop: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -124,13 +216,25 @@ impl Capture {
         frames: async_channel::Sender<AudioFrame>,
         allow_fallback: bool,
     ) -> Result<Self> {
+        #[cfg(feature = "test-control")]
+        if let Some(path) = test_input() {
+            return Self::start_wav(&path, processing, frames);
+        }
         let wanted = device.map(str::to_owned);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let delivered = Arc::new(AtomicBool::new(false));
+        let in_callback = delivered.clone();
         let thread = std::thread::Builder::new()
             .name("diddy-mic".into())
             .spawn(move || {
-                let stream = open_input(wanted.as_deref(), processing, frames, allow_fallback);
+                let stream = open_input(
+                    wanted.as_deref(),
+                    processing,
+                    frames,
+                    in_callback,
+                    allow_fallback,
+                );
                 match stream {
                     Ok(stream) => {
                         let _ = ready_tx.send(Ok(()));
@@ -148,9 +252,143 @@ impl Capture {
             .recv()
             .map_err(|_| anyhow!("the microphone thread stopped unexpectedly"))??;
         Ok(Self {
+            delivered,
             stop: Some(stop_tx),
             thread: Some(thread),
         })
+    }
+
+    /// Plays `path` in a loop in place of the microphone, in real time and
+    /// through the same processing and channel as the device.
+    #[cfg(feature = "test-control")]
+    fn start_wav(
+        path: &std::path::Path,
+        processing: Processing,
+        frames: async_channel::Sender<AudioFrame>,
+    ) -> Result<Self> {
+        use std::time::{Duration, Instant};
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("could not read the test audio {}", path.display()))?;
+        let wav = crate::test_wav::parse(&bytes).context("the test audio is not usable")?;
+        let audio = crate::test_wav::to_call_audio(&wav);
+        if audio.len() < FRAME_SAMPLES {
+            bail!("the test audio is shorter than 10 ms");
+        }
+        tracing::info!(
+            target: "diddy::test_control",
+            "microphone replaced by {} ({} Hz, {} ch, {:.1} s), looped",
+            path.display(),
+            wav.rate,
+            wav.channels,
+            audio.len() as f64 / f64::from(SAMPLE_RATE)
+        );
+        let delivered = Arc::new(AtomicBool::new(false));
+        let in_thread = delivered.clone();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("diddy-test-mic".into())
+            .spawn(move || {
+                let start = Instant::now();
+                let (mut tick, mut at) = (0_u32, 0_usize);
+                loop {
+                    let due = start + Duration::from_millis(10) * tick;
+                    let wait = due.saturating_duration_since(Instant::now());
+                    // Dropping the capture closes the channel.
+                    if !matches!(
+                        stop_rx.recv_timeout(wait),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                    tick += 1;
+                    in_thread.store(true, Ordering::Relaxed);
+                    let mut frame = Vec::with_capacity(FRAME_SAMPLES);
+                    for _ in 0..FRAME_SAMPLES {
+                        frame.push(audio[at]);
+                        at = (at + 1) % audio.len();
+                    }
+                    processing.near_end(&mut frame);
+                    let _ = frames.try_send(AudioFrame {
+                        data: frame,
+                        sample_rate: SAMPLE_RATE,
+                        num_channels: 1,
+                        samples_per_channel: FRAME_SAMPLES as u32,
+                    });
+                }
+            })
+            .context("could not start the test microphone thread")?;
+        Ok(Self {
+            delivered,
+            stop: Some(stop_tx),
+            thread: Some(thread),
+        })
+    }
+
+    /// Whether the device has delivered anything, silence included, since
+    /// this was last asked.
+    pub fn take_delivered(&self) -> bool {
+        self.delivered.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// The WAV file of `DIDDY_TEST_AUDIO_INPUT`, which replaces the microphone.
+#[cfg(feature = "test-control")]
+pub(crate) fn test_input() -> Option<std::path::PathBuf> {
+    std::env::var_os("DIDDY_TEST_AUDIO_INPUT")
+        .filter(|path| !path.is_empty())
+        .map(Into::into)
+}
+
+/// There is no microphone to open.
+#[derive(Debug)]
+struct NoMicrophone;
+
+impl std::fmt::Display for NoMicrophone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no microphone found")
+    }
+}
+
+impl std::error::Error for NoMicrophone {}
+
+/// Why [`Capture::start`] failed, on this computer.
+pub(crate) fn why_it_failed(err: &anyhow::Error) -> OpenFailure {
+    open_failure(err).given_hardware(has_recording_device())
+}
+
+/// Whether the computer has anything that records. Only Linux needs asking:
+/// elsewhere a missing microphone is reported as such.
+fn has_recording_device() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/asound/pcm")
+            .is_ok_and(|devices| crate::microphone::diagnosis::lists_capture_device(&devices))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+/// What kind of failure [`Capture::start`] returned.
+fn open_failure(err: &anyhow::Error) -> OpenFailure {
+    use cpal::{BuildStreamError, DefaultStreamConfigError, PlayStreamError};
+    let unavailable = matches!(
+        err.downcast_ref::<DefaultStreamConfigError>(),
+        Some(DefaultStreamConfigError::DeviceNotAvailable)
+    ) || matches!(
+        err.downcast_ref::<BuildStreamError>(),
+        Some(BuildStreamError::DeviceNotAvailable)
+    ) || matches!(
+        err.downcast_ref::<PlayStreamError>(),
+        Some(PlayStreamError::DeviceNotAvailable)
+    );
+    if err.downcast_ref::<NoMicrophone>().is_some() {
+        OpenFailure::NoMicrophone
+    } else if unavailable {
+        OpenFailure::Unavailable
+    } else {
+        OpenFailure::Other(format!("{err:#}"))
     }
 }
 
@@ -167,6 +405,7 @@ fn open_input(
     wanted: Option<&str>,
     processing: Processing,
     frames: async_channel::Sender<AudioFrame>,
+    delivered: Arc<AtomicBool>,
     allow_fallback: bool,
 ) -> Result<cpal::Stream> {
     let host = cpal::default_host();
@@ -176,7 +415,7 @@ fn open_input(
         host.default_input_device(),
         allow_fallback,
     )?
-    .context("no microphone found")?;
+    .ok_or(NoMicrophone)?;
     let supported = device
         .default_input_config()
         .context("the microphone has no usable format")?;
@@ -188,6 +427,7 @@ fn open_input(
     let mut chunker = Chunker::default();
     let (mut mono, mut resampled) = (Vec::new(), Vec::new());
     let sink = move |samples: &[f32]| {
+        delivered.store(true, Ordering::Relaxed);
         mono.clear();
         resampled.clear();
         downmix(samples, channels, &mut mono);
@@ -248,6 +488,11 @@ where
 pub struct PlaybackMix(Arc<Mutex<Mixer>>);
 
 impl PlaybackMix {
+    pub(crate) fn push_soundboard(&self, samples: &[f32]) {
+        // MatrixRTC member IDs are nonempty. Keep the local clip in its own queue.
+        self.lock().push("", samples);
+    }
+
     /// Queues a frame from `member`, converting it to mono 48 kHz.
     pub fn push(&self, member: &str, frame: &AudioFrame, resampler: &mut Resampler) {
         let samples: Vec<f32> = frame.data.iter().copied().map(i16_to_f32).collect();
@@ -263,6 +508,21 @@ impl PlaybackMix {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Mixer> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+impl PlaybackMix {
+    /// A mix no device reads from.
+    pub(crate) fn detached() -> Self {
+        Self(Arc::new(Mutex::new(Mixer::default())))
+    }
+
+    /// Takes the next 10 ms, as the speakers would.
+    pub(crate) fn take_frame(&self) -> [f32; FRAME_SAMPLES] {
+        let mut frame = [0.0; FRAME_SAMPLES];
+        self.lock().mix(&mut frame);
+        frame
     }
 }
 
@@ -317,6 +577,11 @@ impl Playback {
     pub fn set_deafened(&self, deafened: bool) {
         self.mix.lock().set_deafened(deafened);
     }
+
+    /// Plays `member`'s voice at `gain`, 0 to 1, for us only.
+    pub fn set_gain(&self, member: &str, gain: f32) {
+        self.mix.lock().set_gain(member, gain);
+    }
 }
 
 impl Drop for Playback {
@@ -368,9 +633,18 @@ impl MixSource {
     fn refill(&mut self) {
         let mut mono = [0.0_f32; FRAME_SAMPLES];
         self.mix.lock().mix(&mut mono);
-        // The echo canceller needs to know what the speakers play.
-        let mut reference: Vec<i16> = mono.iter().copied().map(f32_to_i16).collect();
-        self.processing.far_end(&mut reference);
+        // Meter point (c): the mix the speakers get.
+        #[cfg(feature = "test-control")]
+        crate::meter::output().record_f32(&mono);
+        // The echo canceller needs to know what the speakers play (skip the
+        // stack conversion + mutex entirely when echo cancellation is off).
+        if self.processing.echo_cancellation.load(Ordering::Relaxed) {
+            let mut reference = [0_i16; FRAME_SAMPLES];
+            for (dst, &sample) in reference.iter_mut().zip(&mono) {
+                *dst = f32_to_i16(sample);
+            }
+            self.processing.far_end(&mut reference);
+        }
         self.buffer.clear();
         self.buffer
             .extend(mono.iter().flat_map(|&sample| [sample, sample]));
@@ -413,4 +687,104 @@ impl Source for MixSource {
 /// the SDK does not promise it.
 pub fn resampler_for(frame: &AudioFrame) -> Resampler {
     Resampler::new(frame.sample_rate, pcm::SAMPLE_RATE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::NoiseSuppressionLevel;
+
+    fn strong() -> VoiceSettings {
+        VoiceSettings {
+            noise_suppression_level: NoiseSuppressionLevel::Strong,
+            ..VoiceSettings::default()
+        }
+    }
+
+    #[test]
+    fn the_denoiser_runs_over_frames_and_keeps_them_in_range() {
+        let processing = Processing::new(strong());
+        let mut frame = [0i16; FRAME_SAMPLES];
+        for n in 0..20 {
+            for (i, sample) in frame.iter_mut().enumerate() {
+                // A loud tone with clipping amplitude plus a click every frame.
+                let t = (n * FRAME_SAMPLES + i) as f32 / SAMPLE_RATE as f32;
+                let tone = (t * 440.0 * std::f32::consts::TAU).sin() * 40_000.0;
+                *sample = tone.clamp(-32768.0, 32767.0) as i16;
+            }
+            frame[100] = i16::MAX;
+            processing.near_end(&mut frame);
+        }
+        assert!(!processing.failing());
+        // The loud tone is not speech: RNNoise takes most of it away.
+        let level = |frame: &[i16]| frame.iter().map(|&s| i64::from(s).abs()).sum::<i64>();
+        assert!(level(&frame) < FRAME_SAMPLES as i64 * 32_767);
+    }
+
+    #[test]
+    fn the_denoiser_is_only_there_while_strong_is_on() {
+        let processing = Processing::new(VoiceSettings::default());
+        assert!(processing.chain.lock().unwrap().denoiser.is_none());
+        processing.configure(strong());
+        assert!(processing.chain.lock().unwrap().denoiser.is_some());
+        processing.configure(VoiceSettings {
+            noise_suppression: false,
+            ..strong()
+        });
+        assert!(processing.chain.lock().unwrap().denoiser.is_none());
+    }
+
+    /// The WAV stand-in delivers real-time 10 ms frames of the file, looped.
+    #[cfg(feature = "test-control")]
+    #[test]
+    fn the_test_wav_is_looped_in_ten_millisecond_frames() {
+        let path = std::env::temp_dir().join(format!("diddy-test-mic-{}.wav", std::process::id()));
+        let samples: Vec<u8> = (0..FRAME_SAMPLES * 2)
+            .flat_map(|_| 5_000_i16.to_le_bytes())
+            .collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + samples.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        for field in [16_u32, 0x0001_0001, 48_000, 96_000, 0x0010_0002] {
+            wav.extend(field.to_le_bytes());
+        }
+        wav.extend(b"data");
+        wav.extend((samples.len() as u32).to_le_bytes());
+        wav.extend(samples);
+        std::fs::write(&path, wav).expect("writes the wav");
+
+        let (frames, received) = async_channel::bounded(50);
+        let capture = Capture::start_wav(&path, Processing::default(), frames).expect("starts");
+        let started = std::time::Instant::now();
+        let frames: Vec<_> = (0..4)
+            .map(|_| received.recv_blocking().expect("a frame"))
+            .collect();
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(20),
+            "paced"
+        );
+        assert!(
+            frames
+                .iter()
+                .all(|f| f.data.len() == FRAME_SAMPLES && f.sample_rate == SAMPLE_RATE)
+        );
+        assert!(frames.iter().all(|f| f.data.iter().any(|&s| s != 0)));
+        assert!(capture.take_delivered());
+        drop(capture);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn open_failures_are_told_apart_through_their_context() {
+        let none = anyhow::Error::new(NoMicrophone);
+        assert_eq!(open_failure(&none), OpenFailure::NoMicrophone);
+        let gone = anyhow::Error::new(cpal::BuildStreamError::DeviceNotAvailable)
+            .context("could not open the microphone");
+        assert_eq!(open_failure(&gone), OpenFailure::Unavailable);
+        let odd = anyhow!("access is denied").context("could not open the microphone");
+        assert_eq!(
+            open_failure(&odd),
+            OpenFailure::Other("could not open the microphone: access is denied".to_owned())
+        );
+    }
 }

@@ -3,81 +3,212 @@
 //! The UI talks to [`Core`] through commands (futures) and receives
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
+pub mod account_data;
+pub mod accounts;
+pub mod agent_voice;
+pub mod bot_card;
+pub mod bot_commands;
 mod call;
+mod call_permissions;
+pub mod child_order;
+pub mod closed_dms;
+pub mod contact_info;
+pub mod create_options;
+pub mod create_space;
+pub mod diddy_rooms;
+pub mod direct;
+pub mod directory;
 pub mod encryption;
 mod encryption_service;
 pub mod events;
+mod faststart;
+pub mod ignored_users;
+pub mod image_limits;
+pub mod inbox;
 mod incoming_call;
 mod incoming_call_service;
+mod invite_details;
+pub mod jump_to_time;
+pub mod key_export;
 mod keychain;
+pub mod link_preview;
+pub mod log_file;
+pub mod log_redact;
 pub mod media;
+pub mod media_fetch;
 pub mod media_message;
+pub mod media_stream;
+pub mod member_moderation;
 pub mod membership;
 pub mod message_actions;
+mod message_preview;
+pub mod moderation;
+pub mod music_card;
+pub mod myinstants;
 mod notifications;
+pub mod notify_modes;
 pub mod oauth;
+pub mod onboarding;
+pub mod options_rooms;
+pub mod outgoing;
+pub mod password_reset;
 pub mod paths;
+pub mod planned;
+pub mod polls;
 pub mod presence;
+pub mod private_file;
+pub mod profile;
+pub mod profile_decor;
+pub mod profile_layout;
+pub mod room_access;
 pub mod room_address;
+pub mod room_intro;
+pub mod room_media;
 pub mod room_notifications;
+pub mod room_pack;
+pub mod room_permissions;
 pub mod room_settings;
 mod room_state;
+pub mod room_upgrade;
+pub mod saved_messages;
+pub mod scheduled;
+pub mod search;
+mod send_retry;
+pub mod senders;
+pub mod server_acl;
 mod service;
 mod session;
 pub mod settings;
+pub mod settings_sync;
+mod shared_rooms;
+pub mod slash_commands;
+pub mod soundboard_sync;
+pub mod space_hierarchy;
+pub mod space_join;
+pub mod space_order;
 mod spaces;
+pub mod state_text;
+pub mod stickers;
 mod sync_state;
+pub mod threads;
 pub mod timeline;
 mod update;
+pub mod user_directory;
+pub mod user_pack;
+pub mod visible_text;
+pub mod voice;
+mod voice_room;
+pub mod window_state;
 
-pub use diddy_call::CAMERA_CAPTURE_AVAILABLE;
+pub use accounts::ConnectionProfile;
+pub use child_order::SpaceMove;
+pub use contact_info::ThirdPartyId;
+pub use create_options::{CreateOptions, RoomAccess, RoomVersions};
+pub use create_space::{CreateSpaceRequest, check_space_request};
+#[cfg(feature = "test-control")]
+pub use diddy_call::meter;
 pub use diddy_call::{
-    AudioDevice, AudioDevices, CallEvent, CallParticipant, CallSessionView, CallStatus, FrameSlot,
-    MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
+    AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent,
+    CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem, MediaDevice,
+    MicProblem, ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream, VoiceSettings,
 };
+pub use diddy_call::{CAMERA_CAPTURE_AVAILABLE, system_audio_supported};
+pub use diddy_rooms::DiddyRoom;
+pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
 pub use encryption::{
-    BackupStatus, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
+    BackupStatus, CancelKind, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
     LogoutCheck, PasswordRequired, QrImage, RecoveryStatus, VerificationFlow, VerificationStage,
     format_recovery_key, is_password_required, looks_like_recovery_key,
 };
 pub use encryption_service::SetupRecovery;
-pub use events::{CoreEvent, RoomSummary, SessionState, SpaceSummary, SyncState, UserPresence};
+pub use events::{
+    CoreEvent, ReadMark, ReadThread, RoomSummary, SessionState, SpaceSummary, SyncState,
+    UserPresence,
+};
+pub use inbox::{InboxNotification, NotificationFeed};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
+pub use invite_details::InviteDetails;
+pub use key_export::KEY_EXPORT_FILE_NAME;
+pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
-    MediaPreview, MediaSourceRef, UploadProgress, check_upload_size, default_download_dir,
-    format_size, kind_for_mime, kind_label, media_summary,
+    MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
+    format_size, image_blurhash, kind_for_mime, kind_label, media_summary,
 };
+pub use member_moderation::{MemberModeration, MemberNotice, MemberStanding, PowerChange};
 pub use membership::{
-    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
-    MemberSummary, NewRoom, RoomMembers, alias_local_part,
+    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole, MemberSort,
+    MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
-    ThreadSummary, can_delete_message, quote_snippet, strip_reply_fallback,
+    ThreadSummary, can_delete_message, is_pinned, quote_snippet, quote_text, strip_reply_fallback,
 };
-pub use oauth::LoginOptions;
+pub use message_preview::MessagePreview;
+pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
+pub use oauth::{LoginOptions, SsoProvider};
+pub use onboarding::Onboarding;
+pub use outgoing::{Mention, Outgoing, ROOM_MENTION, TextKind, link_mentions, mention_spans};
+pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
+pub use planned::{DeviceInfo, not_implemented};
+pub use polls::{PollAnswer, PollContent, PollDraft, PollTally};
 pub use presence::{Presence, PresenceSettings};
-pub use room_address::{AddressError, RoomAddress, parse_room_address};
+pub use profile::{
+    AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,
+    SaveOutcome, UserProfile,
+};
+pub use room_access::{ComposerAccess, ComposerSlot, Tombstone, composer_slot};
+pub use room_address::{
+    AddressChange, AddressError, PublishedAddresses, RoomAddress, local_address, parse_room_address,
+};
+pub use room_intro::RoomIntroInfo;
+pub use room_media::{RoomMediaItem, RoomMediaKind, RoomMediaPage, media_of_kind, merge_media};
 pub use room_notifications::{
     NotificationDefaults, NotificationLevel, RoomKind, normalize_keyword,
+};
+pub use room_permissions::{
+    NewRole, PendingPermissions, Permission, PermissionGroup, PermissionItem, ROLE_COLORS, Role,
+    RoomRoles, check_new_role, permission_groups,
 };
 pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
     SettingsAccess,
 };
+pub use saved_messages::SavedMessage;
+pub use scheduled::{
+    Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledMention, ScheduledReply, ScheduledRow,
+};
+pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
+pub use senders::{PowerTag, RoomSenders};
 pub use service::{
-    Core, CoreFuture, LoginRequest, OAuthAuthorization, OAuthLoginRequest, PAGINATION_BATCH,
-    RegistrationAction, RegistrationCommand, RegistrationPolicy, RegistrationProgress,
-    RegistrationRequest, RegistrationStep, RegistrationVerification,
-    normalize_registration_username,
+    BackgroundAccount, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
+    OAuthLoginRequest, PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand,
+    RegistrationForm, RegistrationPolicy, RegistrationProgress, RegistrationRequest,
+    RegistrationStep, RegistrationVerification, RoomAvatar, RoutePreview, ScheduleOutcome,
+    ScheduleRequest, SsoAuthorization, SsoLoginRequest, SwitchedAccount, UsernameAvailability,
+    email_problem, normalize_registration_username,
+};
+pub use service::{DeviceAccountAction, device_account_url};
+pub use space_hierarchy::{SpaceChild, SpaceChildren};
+pub use space_join::{JoinAll, JoinOutcome};
+pub use stickers::{StickerInfo, StickerPack, StickerRef};
+pub use threads::{
+    RoomThreads, ThreadListEntry, ThreadListState, ThreadUnread, ThreadsUnread, total_unread,
 };
 pub use timeline::{
-    EventContent, EventItem, ItemKind, MessageStyle, SendState, TimelineDiff, TimelineItem,
-    TimelineUpdate, UserRef,
+    EventCategory, EventContent, EventItem, ItemKind, MessageCard, MessageStyle, SendState,
+    TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
 };
-pub use update::{UpdateAsset, UpdateOutcome};
+pub use update::{
+    DEFAULT_REPOSITORY as DEFAULT_UPDATE_REPOSITORY, UpdateAsset, UpdateChannel, UpdateOutcome,
+    effective_repository as effective_update_repository, is_nightly_version,
+    is_skipped as is_skipped_update, is_valid_repository as is_valid_update_repository,
+};
+pub use user_directory::UserSuggestion;
+pub use voice::{
+    VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, VoiceDetails, WAVEFORM_BINS, waveform_from_levels,
+};
 
 /// Shown in the user's device list on the homeserver.
 pub const DEVICE_DISPLAY_NAME: &str = "Diddy Desktop";

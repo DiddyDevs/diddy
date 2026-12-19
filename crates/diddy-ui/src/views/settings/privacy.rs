@@ -1,0 +1,378 @@
+//! Settings → Privacy (#688): where Diddy keeps what, who sees what and when
+//! it contacts other services, with the current values and a button to the
+//! page that has the control.
+
+use diddy_core::UpdateChannel;
+use diddy_core::settings::Settings;
+use diddy_core::settings_sync::is_synced;
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, SharedString, Window, div, px};
+
+use super::kit::{Tone, card, fs, hint, pill, row_with, section};
+use super::{Page, SettingsView};
+use crate::theme::ActiveTheme as _;
+
+/// One choice that touches privacy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub id: &'static str,
+    pub title: &'static str,
+    /// What is set now.
+    pub value: String,
+    /// Where the choice is kept, and whether other devices follow it.
+    pub scope: &'static str,
+    /// Who sees or receives something, and when.
+    pub detail: &'static str,
+    /// The page with the control.
+    pub page: Page,
+}
+
+/// Where a setting lives: the keys that are shared between devices follow the
+/// account when "Sync settings between devices" is on.
+fn scope_of(settings: &Settings, key: &str) -> &'static str {
+    if !is_synced(key) {
+        "Kept on this device only."
+    } else if settings.sync_settings {
+        "Shared with your other devices."
+    } else {
+        "Kept on this device (settings sync is off)."
+    }
+}
+
+/// What the link preview switches say together.
+pub fn link_preview_value(url_preview: bool, in_encrypted_rooms: bool) -> String {
+    match (url_preview, in_encrypted_rooms) {
+        (false, _) => "Off".to_owned(),
+        (true, true) => "On, also in encrypted rooms".to_owned(),
+        (true, false) => "On, not in encrypted rooms".to_owned(),
+    }
+}
+
+/// What the typing and read receipt switches say together.
+pub fn activity_value(send_typing: bool, send_read_receipts: bool) -> String {
+    format!(
+        "Typing status: {} · Read receipts: {}",
+        if send_typing { "sent" } else { "not sent" },
+        if send_read_receipts {
+            "public"
+        } else {
+            "private"
+        },
+    )
+}
+
+/// What the update switches say together.
+pub fn update_value(check: bool, channel: UpdateChannel) -> String {
+    match (check, channel) {
+        (false, _) => "Off".to_owned(),
+        (true, UpdateChannel::Stable) => "On, stable releases".to_owned(),
+        (true, UpdateChannel::Nightly) => "On, including nightly builds".to_owned(),
+    }
+}
+
+/// What the soundboard download switch says.
+pub fn sound_download_value(automatic: bool) -> String {
+    if automatic {
+        "Synced sounds are downloaded automatically".to_owned()
+    } else {
+        "Only when you ask".to_owned()
+    }
+}
+
+/// Which devices get our call media keys.
+pub fn call_keys_value(verified_only: bool) -> String {
+    if verified_only {
+        "Only verified devices".to_owned()
+    } else {
+        "Every device of the people in the call".to_owned()
+    }
+}
+
+/// The overview for `settings`.
+pub fn items(settings: &Settings) -> Vec<Item> {
+    vec![
+        Item {
+            id: "privacy-link-previews",
+            title: "Link previews",
+            value: link_preview_value(settings.url_preview, settings.url_preview_encrypted),
+            scope: scope_of(settings, "url_preview"),
+            detail: "A preview requests the linked page. In unencrypted rooms your homeserver loads it. In encrypted rooms Diddy loads it itself, so the linked site sees this device's network address and the link never reaches your homeserver. Posts on X are loaded from FxTwitter, an outside service.",
+            page: Page::Chat,
+        },
+        Item {
+            id: "privacy-activity",
+            title: "Typing & read receipts",
+            value: activity_value(
+                settings.send_typing_notifications,
+                settings.send_read_receipts,
+            ),
+            scope: scope_of(settings, "send_read_receipts"),
+            detail: "Typing status and public read receipts go to your homeserver and are shown to the other people in the room. A private receipt only marks your own place.",
+            page: Page::Chat,
+        },
+        Item {
+            id: "privacy-notifications",
+            title: "Notification content",
+            value: format!(
+                "{}{}",
+                settings.notification_content.label(),
+                if settings.show_notifications {
+                    ""
+                } else {
+                    " (desktop notifications are off)"
+                }
+            ),
+            scope: scope_of(settings, "notification_content"),
+            detail: "What system and in-app notifications show. The lock screen and the notification centre belong to this device.",
+            page: Page::Notifications,
+        },
+        Item {
+            id: "privacy-call-keys",
+            title: "Call encryption keys",
+            value: call_keys_value(settings.call_verified_devices_only),
+            scope: scope_of(settings, "call_verified_devices_only"),
+            detail: "In an encrypted room, calls are end-to-end encrypted: each device in the call sends its key to the others, encrypted for each device, and the call server only passes on what it cannot read. By default the people in the call get your key on all their devices and you take theirs, verified or not, as in Element; \"Only verified devices\" limits that to devices their owner verified.",
+            page: Page::Calls,
+        },
+        Item {
+            id: "privacy-sounds",
+            title: "Soundboard downloads",
+            value: sound_download_value(settings.soundboard_auto_download),
+            scope: scope_of(settings, "soundboard_auto_download"),
+            detail: "Your list of MyInstants sounds is saved to your account. A missing sound is downloaded from MyInstants, an outside service that sees this device's network address.",
+            page: Page::Calls,
+        },
+        Item {
+            id: "privacy-updates",
+            title: "Update checks",
+            value: update_value(settings.check_updates_at_start, settings.update_channel),
+            scope: scope_of(settings, "check_updates_at_start"),
+            detail: "Diddy asks GitHub for new releases about once an hour. GitHub sees your IP address; nothing of your Matrix account is sent.",
+            page: Page::About,
+        },
+        Item {
+            id: "privacy-diagnostics",
+            title: "Diagnostics",
+            value: "Logs stay on this device".to_owned(),
+            scope: "Kept on this device only.",
+            detail: "Nothing is sent. \"Save diagnostic report…\" writes a copy of the logs with user and room IDs, server names and web addresses replaced.",
+            page: Page::About,
+        },
+        Item {
+            id: "privacy-local-data",
+            title: "Local data",
+            value: "Cached data per account, one playback cache for all".to_owned(),
+            scope: "Kept on this device only.",
+            detail: "Each account's cache can be cleared without signing out. The playback cache is shared by all accounts on this device. Signing out removes an account's local data.",
+            page: Page::About,
+        },
+        Item {
+            id: "privacy-profile",
+            title: "Profile visibility",
+            value: "Set on the profile page".to_owned(),
+            scope: "Kept on your account.",
+            detail: "Who can see your profile information is stored with your account on your homeserver.",
+            page: Page::Profile,
+        },
+    ]
+}
+
+impl SettingsView {
+    pub(super) fn privacy_page(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let settings = crate::settings::current(cx);
+        let rows = items(&settings)
+            .into_iter()
+            .map(|item| {
+                let page = item.page;
+                let muted = cx.theme().muted_foreground;
+                let open = pill(
+                    cx,
+                    item.id,
+                    format!("Open {}", page.name()),
+                    Tone::Secondary,
+                    cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)),
+                )
+                .h(px(32.))
+                .px(px(16.))
+                .into_any_element();
+                row_with(
+                    cx,
+                    item.title,
+                    Some(SharedString::from(item.value)),
+                    Some(open),
+                    div()
+                        .text_size(fs(12.))
+                        .line_height(fs(16.))
+                        .text_color(muted)
+                        .child(format!("{} {}", item.scope, item.detail))
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        vec![
+            section("What Diddy shares and stores", vec![card(cx, rows)]),
+            hint(
+                cx,
+                "The values are the current ones. Each button opens the page where you change them.",
+            ),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use diddy_core::settings::NotificationContent;
+
+    use super::*;
+
+    #[test]
+    fn link_previews_say_where_they_apply() {
+        assert_eq!(link_preview_value(false, true), "Off");
+        assert_eq!(
+            link_preview_value(true, true),
+            "On, also in encrypted rooms"
+        );
+        assert_eq!(
+            link_preview_value(true, false),
+            "On, not in encrypted rooms"
+        );
+    }
+
+    #[test]
+    fn typing_and_receipts_are_described_separately() {
+        assert_eq!(
+            activity_value(true, true),
+            "Typing status: sent · Read receipts: public"
+        );
+        assert_eq!(
+            activity_value(false, true),
+            "Typing status: not sent · Read receipts: public"
+        );
+        assert_eq!(
+            activity_value(false, false),
+            "Typing status: not sent · Read receipts: private"
+        );
+    }
+
+    #[test]
+    fn updates_say_what_is_looked_for() {
+        assert_eq!(update_value(false, UpdateChannel::Nightly), "Off");
+        assert_eq!(
+            update_value(true, UpdateChannel::Stable),
+            "On, stable releases"
+        );
+        assert_eq!(
+            update_value(true, UpdateChannel::Nightly),
+            "On, including nightly builds"
+        );
+    }
+
+    #[test]
+    fn the_overview_follows_the_settings() {
+        let defaults = items(&Settings::default());
+        let ids: Vec<_> = defaults.iter().map(|item| item.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "privacy-link-previews",
+                "privacy-activity",
+                "privacy-notifications",
+                "privacy-call-keys",
+                "privacy-sounds",
+                "privacy-updates",
+                "privacy-diagnostics",
+                "privacy-local-data",
+                "privacy-profile",
+            ]
+        );
+        let value = |items: &[Item], id: &str| {
+            items
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap()
+                .value
+                .clone()
+        };
+        assert_eq!(value(&defaults, "privacy-notifications"), "Full preview");
+        assert_eq!(value(&defaults, "privacy-sounds"), "Only when you ask");
+        assert_eq!(
+            value(&defaults, "privacy-call-keys"),
+            "Every device of the people in the call"
+        );
+
+        let private = Settings {
+            url_preview: false,
+            send_typing_notifications: false,
+            send_read_receipts: false,
+            check_updates_at_start: false,
+            show_notifications: false,
+            notification_content: NotificationContent::Minimal,
+            soundboard_auto_download: true,
+            call_verified_devices_only: true,
+            ..Settings::default()
+        };
+        let items = items(&private);
+        assert_eq!(value(&items, "privacy-link-previews"), "Off");
+        assert_eq!(
+            value(&items, "privacy-activity"),
+            "Typing status: not sent · Read receipts: private"
+        );
+        assert_eq!(value(&items, "privacy-updates"), "Off");
+        assert_eq!(value(&items, "privacy-call-keys"), "Only verified devices");
+        assert_eq!(
+            value(&items, "privacy-sounds"),
+            "Synced sounds are downloaded automatically"
+        );
+        assert_eq!(
+            value(&items, "privacy-notifications"),
+            "\"New message\" only (desktop notifications are off)"
+        );
+    }
+
+    #[test]
+    fn every_row_leads_to_a_page_that_can_change_it() {
+        for item in items(&Settings::default()) {
+            assert!(
+                matches!(
+                    item.page,
+                    Page::Chat | Page::Notifications | Page::Calls | Page::About | Page::Profile
+                ),
+                "{}",
+                item.id
+            );
+            assert!(!item.scope.is_empty() && !item.detail.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_scope_follows_the_settings_sync_switch() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            scope_of(&settings, "url_preview"),
+            "Kept on this device (settings sync is off)."
+        );
+        settings.sync_settings = true;
+        assert_eq!(
+            scope_of(&settings, "url_preview"),
+            "Shared with your other devices."
+        );
+        // Typing, notifications and updates never leave the device.
+        for key in [
+            "send_typing_notifications",
+            "notification_content",
+            "soundboard_auto_download",
+            "call_verified_devices_only",
+            "check_updates_at_start",
+        ] {
+            assert_eq!(
+                scope_of(&settings, key),
+                "Kept on this device only.",
+                "{key}"
+            );
+        }
+    }
+}

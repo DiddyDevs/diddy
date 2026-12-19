@@ -1,0 +1,291 @@
+//! Records the microphone for a voice message.
+//!
+//! The `cpal` stream lives on its own thread (it must stay on the thread that
+//! made it on some platforms). The audio callback only downmixes and hands the
+//! samples over; that thread resamples, measures the loudness and encodes
+//! Ogg/Opus as the audio arrives (see [`crate::voice_encode`]). Unlike calls,
+//! there is no echo cancellation or noise suppression: a voice message is
+//! recorded as the microphone hears it, like the previous client does.
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
+use tracing::warn;
+
+use crate::voice_encode::{LevelMeter, MIME_TYPE, OggOpusStream, Resampler, SAMPLE_RATE, downmix};
+
+/// A finished recording.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoiceRecording {
+    /// An Ogg/Opus file.
+    pub bytes: Vec<u8>,
+    pub mime_type: String,
+    pub duration: Duration,
+    /// Loudness, 0..1, one value per 100 ms.
+    pub levels: Vec<f32>,
+}
+
+/// What the UI shows while recording.
+#[derive(Debug, Default)]
+struct Progress {
+    samples: u64,
+    levels: Vec<f32>,
+    full: bool,
+    error: Option<String>,
+}
+
+enum Message {
+    Samples(Vec<f32>),
+    Failed(String),
+    Finish(Sender<Result<VoiceRecording>>),
+    Cancel,
+}
+
+/// A running recording. Dropping it discards the recording and closes the
+/// microphone; [`VoiceRecorder::stop`] keeps it.
+pub struct VoiceRecorder {
+    messages: Sender<Message>,
+    progress: Arc<Mutex<Progress>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl VoiceRecorder {
+    /// Opens `device` (the system default when `None` or when it is gone) and
+    /// starts recording; recording stops by itself after `max`. Blocks until
+    /// the microphone is open, so call it off the UI thread.
+    pub fn start(device: Option<&str>, max: Duration) -> Result<Self> {
+        let wanted = device.map(str::to_owned);
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let (messages, inbox) = channel();
+        let (ready_tx, ready_rx) = channel();
+        let thread = {
+            let messages = messages.clone();
+            let progress = progress.clone();
+            std::thread::Builder::new()
+                .name("diddy-voice".into())
+                .spawn(move || {
+                    let stream = open_input(wanted.as_deref(), messages);
+                    match stream {
+                        Ok((stream, rate)) => {
+                            let _ = ready_tx.send(Ok(()));
+                            record(stream, rate, max, &inbox, &progress);
+                        }
+                        Err(err) => {
+                            let _ = ready_tx.send(Err(err));
+                        }
+                    }
+                })
+                .context("could not start the recording thread")?
+        };
+        ready_rx
+            .recv()
+            .map_err(|_| anyhow!("the recording thread stopped unexpectedly"))??;
+        Ok(Self {
+            messages,
+            progress,
+            thread: Some(thread),
+        })
+    }
+
+    /// How long the recording is so far.
+    pub fn elapsed(&self) -> Duration {
+        samples_to_duration(self.lock().samples)
+    }
+
+    /// Whether the maximum length is reached and nothing more is recorded.
+    pub fn is_full(&self) -> bool {
+        self.lock().full
+    }
+
+    /// The last `count` loudness levels (0..1), oldest first.
+    pub fn recent_levels(&self, count: usize) -> Vec<f32> {
+        let progress = self.lock();
+        let start = progress.levels.len().saturating_sub(count);
+        progress.levels[start..].to_vec()
+    }
+
+    /// Stops and returns the encoded recording. Blocks briefly while the
+    /// encoder flushes, so call it off the UI thread.
+    pub fn stop(mut self) -> Result<VoiceRecording> {
+        let (reply, result) = channel();
+        self.messages
+            .send(Message::Finish(reply))
+            .map_err(|_| anyhow!("the recording stopped unexpectedly"))?;
+        let recording = result
+            .recv()
+            .map_err(|_| anyhow!("the recording stopped unexpectedly"))?;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        recording
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for VoiceRecorder {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = self.messages.send(Message::Cancel);
+            let _ = thread.join();
+        }
+    }
+}
+
+fn samples_to_duration(samples: u64) -> Duration {
+    Duration::from_millis(samples * 1000 / u64::from(SAMPLE_RATE))
+}
+
+/// The recording loop: runs until told to finish or cancel.
+fn record(
+    stream: cpal::Stream,
+    rate: u32,
+    max: Duration,
+    inbox: &Receiver<Message>,
+    progress: &Mutex<Progress>,
+) {
+    let max_samples = max.as_millis() as u64 * u64::from(SAMPLE_RATE) / 1000;
+    let mut resampler = Resampler::new(rate, SAMPLE_RATE);
+    let mut meter = LevelMeter::default();
+    let mut resampled = Vec::new();
+    let mut levels = Vec::new();
+    let mut encoder = OggOpusStream::new();
+    let lock = || progress.lock().unwrap_or_else(PoisonError::into_inner);
+    for message in inbox {
+        match message {
+            Message::Samples(samples) => {
+                let Ok(stream) = encoder.as_mut() else {
+                    continue;
+                };
+                let room = max_samples.saturating_sub(stream.samples()) as usize;
+                if room == 0 {
+                    continue;
+                }
+                resampled.clear();
+                levels.clear();
+                resampler.process(&samples, &mut resampled);
+                resampled.truncate(room);
+                meter.push(&resampled, &mut levels);
+                let pushed = stream.push(&resampled);
+                let mut progress = lock();
+                progress.samples = stream.samples();
+                progress.levels.extend_from_slice(&levels);
+                progress.full = stream.samples() >= max_samples;
+                if let Err(err) = pushed {
+                    progress.error = Some(format!("{err:#}"));
+                }
+            }
+            Message::Failed(err) => {
+                warn!("microphone error while recording: {err}");
+                lock().error.get_or_insert(err);
+            }
+            Message::Finish(reply) => {
+                drop(stream);
+                let progress = std::mem::take(&mut *lock());
+                let result = match (progress.error, encoder) {
+                    (Some(err), _) => Err(anyhow!("The recording failed: {err}")),
+                    (None, Err(err)) => Err(err),
+                    (None, Ok(stream)) => stream.finish().map(|bytes| VoiceRecording {
+                        bytes,
+                        mime_type: MIME_TYPE.to_owned(),
+                        duration: samples_to_duration(progress.samples),
+                        levels: progress.levels,
+                    }),
+                };
+                let _ = reply.send(result);
+                return;
+            }
+            Message::Cancel => return,
+        }
+    }
+}
+
+fn find_device(host: &cpal::Host, wanted: Option<&str>) -> Option<cpal::Device> {
+    if let Some(wanted) = wanted {
+        let found = host.input_devices().ok().and_then(|mut devices| {
+            devices.find(|device| device.name().ok().as_deref() == Some(wanted))
+        });
+        if found.is_some() {
+            return found;
+        }
+        warn!("microphone {wanted:?} not found, recording from the default");
+    }
+    host.default_input_device()
+}
+
+/// Opens the microphone; returns the stream and its sample rate.
+fn open_input(wanted: Option<&str>, messages: Sender<Message>) -> Result<(cpal::Stream, u32)> {
+    let host = cpal::default_host();
+    let device = find_device(&host, wanted).context("No microphone found.")?;
+    let supported = device
+        .default_input_config()
+        .context("the microphone has no usable format")?;
+    let config: cpal::StreamConfig = supported.config();
+    let channels = usize::from(config.channels);
+    let rate = config.sample_rate.0;
+
+    let errors = messages.clone();
+    let sink = move |samples: &[f32]| {
+        let mut mono = Vec::with_capacity(samples.len() / channels.max(1));
+        downmix(samples, channels, &mut mono);
+        let _ = messages.send(Message::Samples(mono));
+    };
+    let on_error = move |err: cpal::StreamError| {
+        let _ = errors.send(Message::Failed(err.to_string()));
+    };
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => input_stream::<f32>(&device, &config, sink, on_error),
+        cpal::SampleFormat::I16 => input_stream::<i16>(&device, &config, sink, on_error),
+        cpal::SampleFormat::U16 => input_stream::<u16>(&device, &config, sink, on_error),
+        cpal::SampleFormat::I32 => input_stream::<i32>(&device, &config, sink, on_error),
+        other => bail!("unsupported microphone sample format {other:?}"),
+    }?;
+    stream.play().context("could not start the microphone")?;
+    Ok((stream, rate))
+}
+
+fn input_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    mut sink: impl FnMut(&[f32]) + Send + 'static,
+    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+) -> Result<cpal::Stream>
+where
+    T: SizedSample + Send + 'static,
+    f32: FromSample<T>,
+{
+    let mut scratch: Vec<f32> = Vec::new();
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                scratch.clear();
+                scratch.extend(data.iter().map(|&sample| f32::from_sample(sample)));
+                sink(&scratch);
+            },
+            on_error,
+            None,
+        )
+        .context("could not open the microphone")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_come_from_the_sample_count() {
+        assert_eq!(samples_to_duration(0), Duration::ZERO);
+        assert_eq!(
+            samples_to_duration(u64::from(SAMPLE_RATE) * 3 / 2),
+            Duration::from_millis(1500)
+        );
+    }
+}

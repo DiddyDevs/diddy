@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use matrix_sdk::reqwest::Url;
@@ -62,9 +62,37 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
 
     // Two restarts, each with an access token that expired meanwhile. The
     // second one only works if the refresh token from the first was saved.
+    // `restore()` does not block on network requests, so drive one
+    // authenticated call and wait for the refresh to be persisted before
+    // quitting.
+    let refresh_after_restore = |core: &Core| {
+        let handle = core.clone();
+        wait(core.run(async move {
+            let client = handle.client().await?;
+            let mut refreshed = handle.inner.token_refreshes.subscribe();
+            client.whoami().await?;
+            // Wait for `TokensRefreshed` (emitted after `save_session` writes
+            // the rotated token to disk, just before the SDK releases its
+            // internal refresh lock), and wait for the startup presence task to
+            // settle so neither races with the next `expire_access_token()`.
+            if *refreshed.borrow() == 0 {
+                tokio::time::timeout(Duration::from_secs(5), refreshed.changed())
+                    .await
+                    .context("timed out waiting for TokensRefreshed")??;
+            }
+            let _publish = handle.inner.presence_publish.lock().await;
+            // Let the SDK's spawned refresh task drop its lock guard right
+            // after broadcasting `TokensRefreshed`.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Ok(())
+        }))
+        .unwrap();
+    };
+
     server.expire_access_token_after_quit();
     let (core, _events) = Core::new(paths.clone()).unwrap();
     assert!(wait(core.restore()).unwrap());
+    refresh_after_restore(&core);
     let first = server.refreshes();
     assert!(first >= 1);
     quit(core);
@@ -72,24 +100,49 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
     server.expire_access_token_after_quit();
     let (core, _events) = Core::new(paths.clone()).unwrap();
     assert!(wait(core.restore()).unwrap());
+    refresh_after_restore(&core);
     let second = server.refreshes();
     assert!(second > first);
 
-    // Several requests run into the expired token at once, as sync and the UI
-    // do. They share one refresh; a request that was turned down before it
-    // finished may cause another, but never with a token that was replaced.
+    // Hold one request until the others have refreshed. Its late 401
+    // must reuse the replacement rather than invalidating it yet again.
+    let (arrived, release) = server.hold_next_whoami();
+    let handle = core.clone();
+    let delayed = core.run(async move {
+        let client = handle.client().await?;
+        let mut changes = client.subscribe_to_session_changes();
+        client.whoami().await?;
+        // Sync may own the refresh. Requests can already use the new token
+        // while the SDK is still saving it under the refresh lock. Don't
+        // expire it a second time for logout until that save has finished.
+        assert!(matches!(
+            changes.recv().await?,
+            matrix_sdk::SessionChange::TokensRefreshed
+        ));
+        Ok(())
+    });
+    arrived.recv_timeout(Duration::from_secs(30)).unwrap();
     server.expire_access_token();
     send_concurrent_requests(&core, 8);
     let third = server.refreshes();
-    assert!(third > second);
+    assert_eq!(third, second + 1);
+    release.send(()).unwrap();
+    wait(delayed).unwrap();
+    assert_eq!(
+        server.refreshes(),
+        third,
+        "a late 401 must not rotate again"
+    );
 
     // The access token expired since the last request. Logging out has to
     // get a live one to revoke, or the session stays signed in at the issuer.
-    // The revocation itself fails here (see the top of this file), which must
-    // not stop the local logout.
+    // The revocation itself fails here (see the top of this file), so the
+    // session is kept and removing it from this device is left to the user.
     server.expire_access_token();
-    wait(core.logout()).unwrap();
+    wait(core.logout()).unwrap_err();
     assert!(server.refreshes() > third);
+    assert!(paths.session_file().exists());
+    wait(core.logout_locally()).unwrap();
     assert!(!paths.session_file().exists());
 }
 
@@ -230,6 +283,7 @@ struct ServerState {
     generation: u32,
     access_expired: bool,
     refreshed_with: Vec<String>,
+    hold_whoami: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
 
 struct MockServer {
@@ -264,6 +318,13 @@ impl MockServer {
         self.state.lock().unwrap()
     }
 
+    fn hold_next_whoami(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (notify, arrived) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        self.state().hold_whoami = Some((notify, resume));
+        (arrived, release)
+    }
+
     fn expire_access_token(&self) {
         self.state().access_expired = true;
     }
@@ -290,11 +351,6 @@ impl MockServer {
 
     /// How often the tokens were refreshed. Fails the test if any refresh
     /// used something else than the token the one before it returned.
-    ///
-    /// The exact number varies: a request that was sent with the old access
-    /// token may be turned down after the refresh, and cause another one. That
-    /// one uses the new refresh token, though; a repeated one means that two
-    /// clients, or one client twice, refreshed with the same token.
     fn refreshes(&self) -> usize {
         let used = self.state().refreshed_with.clone();
         for (index, token) in used.iter().enumerate() {
@@ -330,6 +386,15 @@ fn serve(stream: TcpStream, base: &str, state: &Mutex<ServerState>) -> Option<()
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
+
+    if path.ends_with("/account/whoami") {
+        // Release the state lock while concurrent requests are served.
+        let hold = state.lock().unwrap().hold_whoami.take();
+        if let Some((notify, resume)) = hold {
+            notify.send(()).ok()?;
+            resume.recv_timeout(Duration::from_secs(60)).ok()?;
+        }
+    }
 
     let (status, response) = answer(&path, bearer.as_deref(), &body, base, state);
     let response = response.to_string();

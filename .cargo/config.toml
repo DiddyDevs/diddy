@@ -9,5 +9,6 @@ rustflags = ["-C", "target-feature=+crt-static"]
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [alias]
-# Release tooling (crates/xtask): `cargo xtask plan`, `cargo xtask set-version <version>`.
+# Release tooling (crates/xtask): `cargo xtask plan`, `cargo xtask set-version <version>`,
+# `cargo xtask notices`.
 xtask = "run --package xtask --"

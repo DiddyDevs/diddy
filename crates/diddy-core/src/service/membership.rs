@@ -5,27 +5,35 @@
 //! internals. Each command re-emits the room state itself, so the UI does not
 //! have to wait for the next sync.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
-use matrix_sdk::ruma::api::client::room::create_room;
-use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::api::client::room::create_room::{self, RoomPowerLevelsContentOverride};
+use matrix_sdk::ruma::api::error::{ErrorKind, RetryAfter};
 use matrix_sdk::ruma::events::InitialStateEvent;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
 use matrix_sdk::ruma::events::room::power_levels::UserPowerLevel;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::events::space::parent::SpaceParentEventContent;
-use matrix_sdk::ruma::{OwnedServerName, RoomId, RoomOrAliasId, UserId, assign};
+use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::ruma::{
+    OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, RoomVersionId, UserId, assign,
+};
 use matrix_sdk::{Client, Room, RoomMemberships, RoomState};
+use serde_json::json;
 use tracing::warn;
 
 use super::{Core, CoreFuture};
+use crate::call_permissions::new_room_event_levels;
+use crate::create_options::{
+    RoomAccess, RoomVersions, creation_content, join_rules, sort_versions,
+};
 use crate::membership::{
     CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning, NewRoom,
-    OtherMember, alias_local_part, leave_warning,
+    OtherMember, alias_local_part, leave_warning, rate_limited_message,
 };
-use crate::room_address::parse_room_address;
+use crate::room_address::{RoomAddress, parse_room_address};
 
 /// How long a command waits for sync to describe a room we just entered.
 const SYNC_WAIT: Duration = Duration::from_secs(10);
@@ -86,9 +94,17 @@ impl Core {
     /// Joins the room at `address` (alias, ID or `matrix.to` link) and returns
     /// its ID. Resolves right away for a room the user is already in.
     pub fn join_room(&self, address: String) -> CoreFuture<String> {
+        match parse_room_address(&address) {
+            Ok(address) => self.join_room_at(address),
+            Err(err) => self.run(async move { Err(err.into()) }),
+        }
+    }
+
+    /// [`Core::join_room`] for an address that is already taken apart, as
+    /// the room directory and space listings hand it out.
+    pub fn join_room_at(&self, address: RoomAddress) -> CoreFuture<String> {
         let core = self.clone();
         self.run(async move {
-            let address = parse_room_address(&address)?;
             let client = core.client().await?;
             let target = RoomOrAliasId::parse(&address.target)?;
             if let Some(room) = joined_room(&client, &target) {
@@ -158,9 +174,30 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let room = find_room(&client, &room_id)?;
+            let options_room = core.is_own_options_room(&room);
             core.leave_call_in(&room_id).await;
             room.leave().await.context("Could not leave the room.")?;
+            // Left on purpose: no device joins it by itself again.
+            if options_room
+                && let Err(err) = super::options_rooms::remember_left(&client, &room_id).await
+            {
+                tracing::warn!("remembering the left options room failed: {err:#}");
+            }
             core.emit_room_state(&client).await;
+            Ok(())
+        })
+    }
+
+    /// Adds or removes the `m.favourite` tag. The room list follows with the
+    /// sync that carries the tag back, as for a change made elsewhere.
+    pub fn set_favourite(&self, room_id: String, favourite: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = find_room(&client, &room_id)?;
+            room.set_is_favourite(favourite, None)
+                .await
+                .context("Could not change the favourites.")?;
             Ok(())
         })
     }
@@ -187,6 +224,42 @@ impl Core {
         })
     }
 
+    /// The room versions the server offers for new rooms.
+    pub fn room_versions(&self) -> CoreFuture<RoomVersions> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let versions = client
+                .homeserver_capabilities()
+                .room_versions()
+                .await
+                .context("Could not ask for the room versions")?;
+            let mut available: Vec<String> =
+                versions.available.keys().map(ToString::to_string).collect();
+            sort_versions(&mut available);
+            Ok(RoomVersions {
+                default: versions.default.to_string(),
+                available,
+            })
+        })
+    }
+
+    /// Whether `#local_part:server` on the own server is still free.
+    pub fn alias_available(&self, local_part: String) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let server = client.user_id().context("not logged in")?.server_name();
+            let local =
+                alias_local_part(&local_part, server.as_str()).map_err(|err| anyhow!(err))?;
+            let alias = RoomAliasId::parse(format!("#{local}:{server}"))?;
+            client
+                .is_room_alias_available(&alias)
+                .await
+                .context("Could not check the address")
+        })
+    }
+
     pub fn create_room(&self, new: NewRoom) -> CoreFuture<CreatedRoom> {
         let core = self.clone();
         self.run(async move {
@@ -200,11 +273,20 @@ impl Core {
             if name.is_empty() {
                 bail!("Give the room a name.");
             }
-            let alias = if new.public {
-                Some(alias_local_part(&new.alias, server.as_str()).map_err(|err| anyhow!(err))?)
+            let public = new.access == RoomAccess::Public;
+            let typed = new.alias.trim().replace(' ', "-");
+            let alias = if public && !typed.trim_start_matches('#').is_empty() {
+                Some(alias_local_part(&typed, server.as_str()).map_err(|err| anyhow!(err))?)
             } else {
                 None
             };
+            let version = new
+                .options
+                .version
+                .as_deref()
+                .map(RoomVersionId::try_from)
+                .transpose()
+                .context("That is not a room version.")?;
             let space = match &new.space_id {
                 Some(id) => Some(find_room(&client, id)?),
                 None => None,
@@ -219,7 +301,7 @@ impl Core {
             };
 
             let mut initial_state = Vec::new();
-            if !new.public && new.encrypted {
+            if !public && new.encrypted {
                 initial_state.push(
                     InitialStateEvent::with_empty_state_key(
                         RoomEncryptionEventContent::with_recommended_defaults(),
@@ -227,13 +309,25 @@ impl Core {
                     .to_raw_any(),
                 );
             }
+            if new.voice {
+                initial_state.push(crate::voice_room::call_state()?);
+            }
             if let Some(space) = &space {
                 let mut parent = SpaceParentEventContent::new(vec![server.clone()]);
                 parent.canonical = true;
                 initial_state
                     .push(InitialStateEvent::new(space.room_id().to_owned(), parent).to_raw_any());
             }
-            let preset = if new.public {
+            let rules = join_rules(new.access, new.space_id.as_deref(), new.options.knock);
+            initial_state.push(
+                Raw::new(&json!({
+                    "type": "m.room.join_rules",
+                    "state_key": "",
+                    "content": rules,
+                }))?
+                .cast_unchecked(),
+            );
+            let preset = if public {
                 create_room::v3::RoomPreset::PublicChat
             } else {
                 create_room::v3::RoomPreset::PrivateChat
@@ -245,6 +339,17 @@ impl Core {
                 preset: Some(preset),
                 room_alias_name: alias,
                 initial_state: initial_state,
+                // In a room made for calls everybody may call.
+                power_level_content_override: Some(
+                    call_power_levels(&client, public && !new.voice, version.as_ref()).await?,
+                ),
+                creation_content: creation_content(
+                    new.voice.then_some(crate::room_state::CALL_ROOM_TYPE),
+                    &new.options,
+                )
+                .map(|content| Raw::new(&content).map(Raw::cast_unchecked))
+                .transpose()?,
+                room_version: version,
             });
             let room = match client.create_room(request).await {
                 Ok(room) => room,
@@ -276,22 +381,117 @@ impl Core {
     }
 
     pub fn invite_user(&self, room_id: String, user_id: String) -> CoreFuture<()> {
+        self.invite_user_with_reason(room_id, user_id, None)
+    }
+
+    /// Invites `user_id`; the reason, if any, goes in the invite.
+    pub fn invite_user_with_reason(
+        &self,
+        room_id: String,
+        user_id: String,
+        reason: Option<String>,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
             let room = find_room(&client, &room_id)?;
             let user_id = UserId::parse(user_id.trim())
                 .map_err(|_| anyhow!("That is not a valid Matrix ID, e.g. @alice:example.org."))?;
-            room.invite_user_by_id(&user_id)
-                .await
-                .context("Could not send the invite")?;
+            let reason = reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|reason| !reason.is_empty());
+            super::slash::apply(
+                &room,
+                crate::moderation::ModerationAction::Invite,
+                user_id.as_str(),
+                reason,
+            )
+            .await
+            .context("Could not send the invite")?;
             core.reload_members(&room_id);
             Ok(())
         })
     }
+
+    /// People of the homeserver's user directory matching `term`, for the
+    /// suggestions of the invite dialog.
+    pub fn search_users(&self, term: String) -> CoreFuture<Vec<crate::UserSuggestion>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let response = client
+                .search_users(&term, crate::user_directory::SUGGESTIONS)
+                .await
+                .context("Could not search the user directory")?;
+            Ok(response
+                .results
+                .into_iter()
+                .map(|user| crate::UserSuggestion {
+                    user_id: user.user_id.to_string(),
+                    display_name: crate::visible_text::clean_name(user.display_name.as_deref()),
+                    avatar_url: user.avatar_url.map(|uri| uri.to_string()),
+                })
+                .collect())
+        })
+    }
 }
 
-fn find_room(client: &Client, room_id: &str) -> Result<Room> {
+/// The power levels of a new room that let everybody in it call.
+async fn call_power_levels(
+    client: &Client,
+    public: bool,
+    chosen: Option<&RoomVersionId>,
+) -> Result<Raw<RoomPowerLevelsContentOverride>> {
+    // Not knowing the version only matters for who may upgrade the room.
+    let version = match chosen {
+        Some(version) => Some(version.clone()),
+        None => client
+            .homeserver_capabilities()
+            .room_versions()
+            .await
+            .inspect_err(|err| warn!("reading the default room version failed: {err}"))
+            .ok()
+            .map(|versions| versions.default),
+    };
+    let levels = assign!(RoomPowerLevelsContentOverride::new(), {
+        events: new_room_event_levels(public, version.as_ref()),
+    });
+    Ok(Raw::new(&levels)?)
+}
+
+/// A new direct chat with `users`: what [`Client::create_dm`] sends, plus
+/// the power levels for calls, encrypted unless the user chose otherwise.
+pub(super) async fn create_dm(
+    client: &Client,
+    users: Vec<OwnedUserId>,
+    encrypted: bool,
+) -> Result<Room> {
+    let encryption = InitialStateEvent::with_empty_state_key(
+        RoomEncryptionEventContent::with_recommended_defaults(),
+    )
+    .to_raw_any();
+    let request = assign!(create_room::v3::Request::new(), {
+        invite: users,
+        is_direct: true,
+        preset: Some(create_room::v3::RoomPreset::TrustedPrivateChat),
+        initial_state: if encrypted { vec![encryption] } else { Vec::new() },
+        power_level_content_override: Some(call_power_levels(client, false, None).await?),
+    });
+    client.create_room(request).await.map_err(|err| {
+        if let Some(ErrorKind::LimitExceeded(data)) = err.client_api_error_kind() {
+            let wait = match data.retry_after {
+                Some(RetryAfter::Delay(delay)) => Some(delay),
+                Some(RetryAfter::DateTime(until)) => until.duration_since(SystemTime::now()).ok(),
+                None => None,
+            };
+            return anyhow!(rate_limited_message(wait));
+        }
+        anyhow::Error::new(err).context("Could not create the chat.")
+    })
+}
+
+pub(super) fn find_room(client: &Client, room_id: &str) -> Result<Room> {
     let room_id = RoomId::parse(room_id)?;
     client.get_room(&room_id).context("unknown room")
 }
@@ -305,7 +505,7 @@ fn joined_room(client: &Client, target: &RoomOrAliasId) -> Option<Room> {
     })
 }
 
-async fn may_add_children(space: &Room) -> bool {
+pub(super) async fn may_add_children(space: &Room) -> bool {
     space
         .power_levels_or_default()
         .await
@@ -325,7 +525,7 @@ pub(super) fn power_level(level: UserPowerLevel) -> i64 {
 /// waits until the room is marked as one, which the SDK does through account
 /// data that has to come back from the server. Gives up quietly: the room then
 /// fills in with a later sync.
-async fn wait_for_room(client: &Client, room_id: &RoomId, direct: bool) {
+pub(super) async fn wait_for_room(client: &Client, room_id: &RoomId, direct: bool) {
     let described = async {
         while !client.get_room(room_id).is_some_and(|room| {
             room.create_content().is_some() && (!direct || room.direct_targets_length() > 0)

@@ -2,14 +2,11 @@
 //!
 //! LiveKit hands out planar YUV (I420); GPUI wants BGRA. The conversion is
 //! plain Rust so it is testable without the media stack, and it subsamples
-//! large frames while converting so a 4K screen share costs no more than a
-//! webcam.
+//! frames wider than the caller's limit while converting (see
+//! [`crate::share_quality::max_frame_width`]: a camera tile needs far less than
+//! a screen share, whose text is read zoomed in).
 
 use crate::view::VideoFrame;
-
-/// Frames wider than this are subsampled. Enough for a call tile or a
-/// full-width screen share on most displays.
-pub const MAX_FRAME_WIDTH: u32 = 1280;
 
 /// How often the UI should repaint video, in milliseconds.
 pub const FRAME_INTERVAL_MS: u64 = 66;
@@ -64,15 +61,44 @@ pub fn i420_to_bgra(image: &I420<'_>, max_width: u32) -> Option<VideoFrame> {
     let step = width.div_ceil(max_width).max(1);
     let out_w = width.div_ceil(step);
     let out_h = height.div_ceil(step);
-    let mut bgra = Vec::with_capacity(out_w as usize * out_h as usize * 4);
-    for oy in 0..out_h {
-        let sy = oy * step;
+    let mut bgra = vec![0u8; out_w as usize * out_h as usize * 4];
+
+    // Fast path: 1:1 conversion via libyuv SIMD (AVX2/SSE/NEON). In libyuv's
+    // little-endian naming, `ARGB` is `[B, G, R, A]` in memory.
+    #[cfg(feature = "livekit")]
+    if step == 1
+        && image.y.len() >= image.stride_y as usize * height as usize
+        && image.u.len() >= image.stride_u as usize * chroma_h as usize
+        && image.v.len() >= image.stride_v as usize * chroma_h as usize
+        && let (Ok(w), Ok(h)) = (i32::try_from(width), i32::try_from(height))
+    {
+        livekit::webrtc::native::yuv_helper::i420_to_argb(
+            image.y,
+            image.stride_y,
+            image.u,
+            image.stride_u,
+            image.v,
+            image.stride_v,
+            &mut bgra,
+            out_w * 4,
+            w,
+            h,
+        );
+        return Some(VideoFrame {
+            width: out_w,
+            height: out_h,
+            bgra,
+        });
+    }
+
+    for (oy, out_row) in bgra.chunks_exact_mut(out_w as usize * 4).enumerate() {
+        let sy = oy as u32 * step;
         let y_row = &image.y[(sy * image.stride_y) as usize..];
         let u_row = &image.u[((sy / 2) * image.stride_u) as usize..];
         let v_row = &image.v[((sy / 2) * image.stride_v) as usize..];
-        for ox in 0..out_w {
-            let sx = (ox * step) as usize;
-            bgra.extend_from_slice(&yuv_to_bgra(y_row[sx], u_row[sx / 2], v_row[sx / 2]));
+        for (ox, pixel) in out_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let sx = ox * step as usize;
+            pixel.copy_from_slice(&yuv_to_bgra(y_row[sx], u_row[sx / 2], v_row[sx / 2]));
         }
     }
     Some(VideoFrame {
@@ -105,7 +131,8 @@ pub fn bgra_subsample(
         let row = &data[(oy * step * stride) as usize..];
         for ox in 0..out_w {
             let at = (ox * step) as usize * 4;
-            bgra.extend_from_slice(&row[at..at + 4]);
+            // Desktop capturers can leave the fourth byte undefined.
+            bgra.extend_from_slice(&[row[at], row[at + 1], row[at + 2], 255]);
         }
     }
     Some(VideoFrame {
@@ -211,12 +238,13 @@ mod tests {
         // 4x2 with stride padding; keep every second pixel.
         let mut data = vec![0u8; 20 * 2];
         for (i, px) in data.chunks_mut(4).enumerate() {
-            px.copy_from_slice(&[i as u8, 0, 0, 255]);
+            px.copy_from_slice(&[i as u8, 0, 0, 0]);
         }
         let frame = bgra_subsample(&data, 4, 2, 20, 2).expect("converts");
         assert_eq!((frame.width, frame.height), (2, 1));
         assert_eq!(frame.bgra[0], 0);
         assert_eq!(frame.bgra[4], 2);
+        assert_eq!(frame.bgra[3], 255);
         assert!(bgra_subsample(&data, 4, 2, 8, 2).is_none());
         assert!(bgra_subsample(&data[..10], 4, 2, 20, 2).is_none());
     }

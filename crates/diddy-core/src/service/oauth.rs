@@ -62,11 +62,8 @@ impl Core {
             if homeserver.is_empty() {
                 bail!("Enter a homeserver.");
             }
-            let client = Client::builder()
-                .server_name_or_homeserver_url(homeserver)
-                .build()
-                .await
-                .context("homeserver not found")?;
+            let builder = Client::builder().server_name_or_homeserver_url(homeserver);
+            let client = super::homeserver::build(builder, homeserver).await?;
             let ids = ClientIds::load(&core.inner.paths.oauth_clients_file());
             Ok(oauth::discover(&client, &ids).await)
         })
@@ -114,6 +111,8 @@ impl Core {
             {
                 pending.take();
             }
+            // The `m.login.sso` login shares the counter and this button.
+            core.cancel_sso(attempt).await;
             Ok(())
         })
     }
@@ -141,7 +140,7 @@ impl Core {
         })
     }
 
-    fn next_oauth_attempt(&self) -> u64 {
+    pub(super) fn next_oauth_attempt(&self) -> u64 {
         let mut next = 0;
         self.inner.oauth_attempt.send_modify(|attempt| {
             *attempt += 1;
@@ -151,7 +150,7 @@ impl Core {
     }
 
     /// Resolves once `attempt` was cancelled or replaced by a newer one.
-    async fn oauth_superseded(&self, attempt: u64) {
+    pub(super) async fn oauth_superseded(&self, attempt: u64) {
         let mut latest = self.inner.oauth_attempt.subscribe();
         // The sender lives as long as `self`, so this cannot fail.
         let _ = latest.wait_for(|latest| *latest != attempt).await;
@@ -173,16 +172,8 @@ impl Core {
         self.inner.oauth.lock().await.take();
         self.inner.registration.lock().await.take();
 
-        let store = LoginStore::create(&self.inner.paths.stores_dir())?;
-        let passphrase = session::random_string(32);
-        let client = Client::builder()
-            .server_name_or_homeserver_url(homeserver)
-            .sqlite_store(store.path(), Some(&passphrase))
-            .handle_refresh_tokens()
-            .with_encryption_settings(encryption::encryption_settings())
-            .build()
-            .await
-            .context("homeserver not found")?;
+        let (client, store, passphrase) =
+            LoginStore::open(&self.inner.paths.stores_dir(), homeserver).await?;
 
         let oauth = client.oauth();
         let metadata = oauth.server_metadata().await.map_err(|err| {
@@ -346,6 +337,32 @@ impl LoginStore {
         let path = stores_dir.join(session::random_string(16));
         std::fs::create_dir_all(&path)?;
         Ok(Self { path, keep: false })
+    }
+
+    /// Keep ownership of the temporary store until all SQLite opens have
+    /// finished. Dropping the builder on Cancel can leave Tokio's blocking
+    /// create_dir_all running after the directory was removed. Dropping the
+    /// join handle instead lets the build finish and discard its own result.
+    pub(super) async fn open(
+        stores_dir: &Path,
+        homeserver: &str,
+    ) -> Result<(Client, Self, String)> {
+        let store = Self::create(stores_dir)?;
+        let homeserver = homeserver.to_owned();
+        tokio::spawn(async move {
+            let passphrase = session::random_string(32);
+            let builder = Client::builder()
+                .server_name_or_homeserver_url(&homeserver)
+                .sqlite_store_with_config_and_cache_path(
+                    super::store_config(store.path(), &passphrase),
+                    None::<PathBuf>,
+                )
+                .handle_refresh_tokens()
+                .with_encryption_settings(encryption::encryption_settings());
+            let client = super::homeserver::build(builder, &homeserver).await?;
+            Ok((client, store, passphrase))
+        })
+        .await?
     }
 
     pub(super) fn path(&self) -> &Path {

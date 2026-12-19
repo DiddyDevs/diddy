@@ -1,0 +1,70 @@
+# Test control (automated call tests)
+
+A development hook that lets a script drive the real app and read audio meters, for end-to-end call tests on machines without GUI scripting (macOS over SSH without Accessibility or Screen Recording permission, headless Linux).
+
+It is behind the cargo feature `test-control`, which is **off by default and never part of release or packaging builds**:
+
+```
+cargo build --profile ci -p diddy --features test-control
+```
+
+## Environment
+
+| Variable | Effect |
+| --- | --- |
+| `DIDDY_TEST_CONTROL=<port>` | Listen on `127.0.0.1:<port>` (loopback only). Unset: nothing listens. |
+| `DIDDY_TEST_AUDIO_INPUT=<file.wav>` | The microphone reads this WAV (signed 16-bit PCM, mono or stereo, any rate; resampled to 48 kHz) in a loop, in real time, through the normal audio processing. No microphone permission is needed. Unset: the real device. |
+| `DIDDY_PROFILE_DIR=<dir>` | A separate profile (existing). |
+| `DIDDY_LOG_DIR=<dir>` | A separate log folder (not feature-gated). |
+
+While in a call, the log (target `diddy::test_control`) gets one line every 2 s with all meters.
+
+## Protocol
+
+Newline-delimited JSON over TCP. A request is one line `{"cmd": "<name>", ...arguments}` (an optional `"id"` is echoed). The reply is one line: the result fields plus `"ok": true`, or `{"ok": false, "error": "..."}`. Commands run on the app's main thread through the same code the UI uses (`Core` commands, `AppState`, the call view's join and mute actions). Several connections may be open; requests run concurrently.
+
+| `cmd` | Arguments | Result |
+| --- | --- | --- |
+| `ping` | | `{"pong": true}` (use it to wait for the port) |
+| `status` | | `session`, `sync`, `encryption`, `selected_room`, `in_call`, `rooms[]` (`id`, `name`, `is_dm`, `is_encrypted`, `call: {active, members}`) |
+| `login` | `homeserver`, `user`, `password` | `Core::login` like the login page, then waits for the session and the first key query. Replies like `status` without rooms, plus `crypto_settled`. |
+| `setup_recovery` | `password?`, `passphrase?` | What Settings, Security does: creates cross-signing and the recovery key. Returns `recovery_key` (test accounts only) and `encryption`. |
+| `recover` | `key` | Unlocks secret storage, which verifies this session. Returns `encryption`. |
+| `open_room` | `room_id` | Selects the room in the UI (moves the rail to it). |
+| `send_message` | `room_id`, `body` | Sends like the composer (Markdown per the setting). |
+| `join_call` | `room_id`, `audio` (default true: microphone on), `video` (default false) | Opens the room and joins like the call button; waits until the join finished. Replies like `call_state`. Fails with the join error. |
+| `leave_call` | | Leaves; replies like `call_state`. |
+| `set_mute` | `muted` | The microphone button of the control bar. Needs a call that is up. |
+| `select_devices` | `input?`, `output?` | Device names from `list_devices`; `""` is the system default; absent leaves it. Stored in the settings like the device menu does. |
+| `list_devices` | | `inputs[]`, `outputs[]`, selected devices, `test_audio_input` |
+| `call_state` | | See below. |
+| `quit` | | Replies, then quits (leaving the call). |
+
+`encryption` has `own_device_cross_signed` (this device is verified by the account's cross-signing), `device`, `cross_signing {master, self_signing, user_signing, complete}`, `has_identity`, `recovery`, `backup`. Media keys are only accepted from cross-signed devices, so a call between two devices where one has `own_device_cross_signed: false` is expected to be silent.
+
+### `call_state`
+
+```
+joined, joining,
+session: { room_id, status, own_member_id, muted, deafened, encrypted,
+           participants: [{ member_id, user_id, device_id, is_local, connected,
+                            audio_track_subscribed, decryptable, unable_to_decrypt,
+                            speaking, mic_muted, camera_on, audio_meter }] },
+interruptions: { notice, mic_problem, missing_keys, ping_ms, system_sound,
+                 ended_reason, call_error },
+meters: { published_mic, playback_mix, remote: [{ member_id, meter }] }
+```
+
+(The app has no single "interruptions" type; this object collects what the call view shows as problems.)
+
+### Meters
+
+Each meter is `{rms_dbfs, peak_dbfs, window_samples, frames, samples}`: RMS and peak in dBFS over the last second (-120 is silence or nothing) and the frames and samples counted since the call started. They sit at:
+
+- `published_mic`: frames handed to LiveKit for publishing, after noise suppression and the soundboard mix (`diddy-call/src/microphone.rs`, `forward`). A muted microphone sends nothing, so `frames` stops growing.
+- `remote[]` and `participants[].audio_meter`: decoded PCM of each remote audio track after E2EE decryption (`session.rs`, receiving task of `start_receiving`). A meter exists only while the track is subscribed (`audio_track_subscribed`); frames that cannot be decrypted show up as no frames or silence.
+- `playback_mix`: what the playback callback hands to the output device (`audio.rs`, `MixSource::refill`).
+
+## Client
+
+`scripts/test-control.py --port N <cmd> ['<json arguments>']` prints the reply (exit 0 on `ok`, 1 on an error reply, 2 when unreachable).

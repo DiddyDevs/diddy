@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{AudioDevices, CAMERA_CAPTURE_AVAILABLE, MediaDevice};
 use gpui::prelude::*;
-use gpui::{Context, Window, div, px};
+use gpui::{AnyElement, Context, Window, div, px};
 
 use crate::components::{Button, h_flex, v_flex};
 use crate::settings as prefs;
@@ -41,6 +41,10 @@ pub(super) struct DevicePicker {
     loading: bool,
     switching: bool,
     error: Option<String>,
+    /// Drawn as rows of the settings card instead of the call panel's list.
+    in_settings: bool,
+    /// Drawn as the user panel's menu of this one kind.
+    menu: Option<CallDeviceKind>,
 }
 
 impl DevicePicker {
@@ -48,6 +52,25 @@ impl DevicePicker {
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
         Self::default()
+    }
+
+    /// A picker drawn as rows of a settings card.
+    pub fn for_settings(cx: &mut Context<Self>) -> Self {
+        Self {
+            in_settings: true,
+            ..Self::new(cx)
+        }
+    }
+
+    /// The previous client's device menu of the user panel for one kind:
+    /// "Input device" or "Output device" with the devices to pick from.
+    pub fn for_menu(kind: CallDeviceKind, cx: &mut Context<Self>) -> Self {
+        let mut picker = Self {
+            menu: Some(kind),
+            ..Self::new(cx)
+        };
+        picker.refresh(cx);
+        picker
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -90,6 +113,7 @@ impl DevicePicker {
             if result.is_ok() {
                 cx.update(|cx| {
                     prefs::edit(cx, |settings| settings.call_devices.set_device(kind, id));
+                    crate::audio::device_changed(kind, cx);
                 });
             }
             let _ = this.update(cx, |this, cx| {
@@ -217,8 +241,234 @@ impl DevicePicker {
     }
 }
 
+impl DevicePicker {
+    /// The previous client's device rows: a title and description, then the
+    /// devices as full-width options with a tick on the chosen one.
+    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let selected_of = |kind| {
+            prefs::current(cx)
+                .call_devices
+                .device(kind)
+                .map(str::to_owned)
+        };
+        let blocks = KINDS.into_iter().enumerate().map(|(group, (kind, title, default))| {
+            let selected = selected_of(kind);
+            let list = self.devices.as_ref().map(|devices| devices.for_kind(kind));
+            let available = list
+                .as_ref()
+                .and_then(|list| list.as_ref().ok())
+                .copied()
+                .unwrap_or(&[]);
+            let options = device_options(available, default);
+            let description = match kind {
+                CallDeviceKind::Microphone => {
+                    "Used to pick up your voice in calls. Changing it switches the microphone of a running call too."
+                }
+                CallDeviceKind::Speakers => {
+                    "Where you hear the call. Changing it switches the speakers of a running call too."
+                }
+                CallDeviceKind::Camera => {
+                    "Used for video in calls. Changing it switches the camera of a running call too."
+                }
+            };
+            let status = if kind == CallDeviceKind::Camera && !CAMERA_CAPTURE_AVAILABLE {
+                Some("Unavailable in this build".to_owned())
+            } else if self.loading {
+                Some("Looking for devices…".to_owned())
+            } else if let Some(Err(error)) = list {
+                Some(format!("Could not list devices: {error}"))
+            } else {
+                None
+            };
+            let usable = !self.switching && (kind != CallDeviceKind::Camera || CAMERA_CAPTURE_AVAILABLE);
+            v_flex()
+                .id(("device-block", group))
+                .w_full()
+                .px(px(16.))
+                .py(px(14.))
+                .gap(px(12.))
+                .when(group > 0, |el| el.border_t_1().border_color(theme.border))
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(super::settings::kit::fs(13.))
+                                .line_height(super::settings::kit::fs(18.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(super::settings::kit::fs(12.))
+                                .line_height(super::settings::kit::fs(16.))
+                                .text_color(theme.muted_foreground)
+                                .child(description),
+                        ),
+                )
+                .when_some(status, |el, status| {
+                    el.child(
+                        div()
+                            .text_size(super::settings::kit::fs(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(status),
+                    )
+                })
+                .child(
+                    v_flex().gap(px(2.)).children(options.into_iter().enumerate().map(
+                        |(index, option)| {
+                            let active = option.id == selected;
+                            h_flex()
+                                .id(("device-choice", group * 100 + index))
+                                .h(px(32.))
+                                .px(px(12.))
+                                .rounded(px(6.))
+                                .text_size(super::settings::kit::fs(13.))
+                                .when(active, |el| el.bg(theme.list_active))
+                                .when(usable, |el| {
+                                    el.cursor_pointer()
+                                        .hover(|el| el.bg(theme.list_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.select(kind, option.id.clone(), cx)
+                                        }))
+                                })
+                                .child(div().flex_1().min_w_0().truncate().child(option.label.clone()))
+                                .when(active, |el| {
+                                    el.child(crate::components::icon(
+                                        crate::icons::Icon::Check,
+                                        px(16.),
+                                    ))
+                                })
+                        },
+                    )),
+                )
+                .into_any_element()
+        });
+        v_flex()
+            .w_full()
+            .children(blocks)
+            .children(self.error.as_ref().map(|error| {
+                div()
+                    .px(px(16.))
+                    .pb(px(12.))
+                    .text_size(super::settings::kit::fs(12.))
+                    .text_color(theme.danger)
+                    .child(error.clone())
+            }))
+            .into_any_element()
+    }
+}
+
+impl DevicePicker {
+    /// The user panel's device menu (previous client's `InputDeviceMenu` and
+    /// `OutputDeviceMenu` without the volume slider, which Diddy does not have
+    /// yet): a title, then the devices with a check on the chosen one.
+    fn render_menu(&self, kind: CallDeviceKind, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (_, title, default) = KINDS
+            .into_iter()
+            .find(|(of, _, _)| *of == kind)
+            .unwrap_or(KINDS[0]);
+        let title = menu_title(kind).unwrap_or(title);
+        let list = self.devices.as_ref().map(|devices| devices.for_kind(kind));
+        let available = list
+            .as_ref()
+            .and_then(|list| list.as_ref().ok())
+            .copied()
+            .unwrap_or(&[]);
+        let options = device_options(available, default);
+        let saved = prefs::current(cx)
+            .call_devices
+            .device(kind)
+            .map(str::to_owned);
+        // A saved device that is not plugged in behaves like the default.
+        let effective = saved.filter(|id| available.iter().any(|device| &device.id == id));
+        let status = if self.loading {
+            Some("Looking for devices…".to_owned())
+        } else if let Some(Err(error)) = list {
+            Some(format!("Could not list devices: {error}"))
+        } else {
+            self.error.clone()
+        };
+        v_flex()
+            .id("device-menu")
+            .occlude()
+            .w(px(280.))
+            .p(px(12.))
+            .gap(px(8.))
+            .rounded(crate::theme::radius::ROW)
+            .border_1()
+            .border_color(theme.rim)
+            .bg(theme.menu)
+            .text_color(theme.foreground)
+            .shadow(theme.shadow_2())
+            .child(
+                div()
+                    .text_size(px(crate::theme::font_size::BODY))
+                    .line_height(px(18.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                v_flex()
+                    .id("device-menu-list")
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .gap(px(4.))
+                    .children(options.into_iter().enumerate().map(|(index, option)| {
+                        let active = option.id == effective;
+                        h_flex()
+                            .id(("device-menu-option", index))
+                            .h(px(32.))
+                            .flex_none()
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .rounded(crate::theme::radius::CONTROL)
+                            .text_size(px(crate::theme::font_size::BODY))
+                            .when(!self.switching, |el| {
+                                el.cursor_pointer()
+                                    .hover(|el| el.bg(theme.list_hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select(kind, option.id.clone(), cx)
+                                    }))
+                            })
+                            .child(div().flex_1().min_w_0().truncate().child(option.label))
+                            .when(active, |el| {
+                                el.child(crate::components::icon(
+                                    crate::icons::Icon::Check,
+                                    px(16.),
+                                ))
+                            })
+                    })),
+            )
+            .children(status.map(|status| {
+                div()
+                    .text_size(px(crate::theme::font_size::CAPTION))
+                    .text_color(theme.muted_foreground)
+                    .child(status)
+            }))
+            .into_any_element()
+    }
+}
+
+/// The title of the user panel's device menu of `kind`; cameras have none.
+pub(super) fn menu_title(kind: CallDeviceKind) -> Option<&'static str> {
+    match kind {
+        CallDeviceKind::Microphone => Some("Input device"),
+        CallDeviceKind::Speakers => Some("Output device"),
+        CallDeviceKind::Camera => None,
+    }
+}
+
 impl Render for DevicePicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(kind) = self.menu {
+            return self.render_menu(kind, cx);
+        }
+        if self.in_settings {
+            return self.render_settings(cx);
+        }
         let theme = cx.theme().clone();
         v_flex()
             .gap_1()
@@ -243,6 +493,7 @@ impl Render for DevicePicker {
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 ),
             )
+            .into_any_element()
     }
 }
 

@@ -1,13 +1,16 @@
-use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::Duration;
 
 use rodio::buffer::SamplesBuffer;
 use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
 
-use crate::synthesis::{self, SOUNDS};
-use crate::{AppSound, AudioConfig, ClipId, Soundboard};
+use crate::synthesis;
+use crate::track::{TrackSource, WeakTrack};
+use crate::{
+    AppSound, AudioConfig, ClipId, CustomSounds, PcmFeed, Soundboard, TrackHandle, TrackPcm,
+};
 
 /// A cloneable handle. Sending commands does not wait on the device or filesystem.
 #[derive(Clone)]
@@ -39,6 +42,61 @@ impl AudioPlayer {
         let _ = self.0.send(Command::Stop(sound));
     }
 
+    /// Plays `sound` once for the settings, even while it is switched off or
+    /// is one that otherwise repeats until stopped.
+    pub fn audition(&self, sound: AppSound) {
+        let _ = self.0.send(Command::Audition(sound));
+    }
+
+    /// Plays the own files of `custom` in place of the built-in sounds.
+    pub fn set_custom_sounds(&self, custom: CustomSounds) {
+        let _ = self.0.send(Command::CustomSounds(custom));
+    }
+
+    /// Reads the own file of `sound` again after it was replaced or reset.
+    pub fn reload(&self, sound: AppSound) {
+        let _ = self.0.send(Command::Reload(sound));
+    }
+
+    /// Plays a received audio file or voice message from `start`, replacing
+    /// the track that plays now. The handle is the way to pause, seek and ask
+    /// for the position.
+    pub fn play_track(&self, pcm: TrackPcm, start: Duration, speed: f32) -> TrackHandle {
+        let handle = TrackHandle::default();
+        let _ = self
+            .0
+            .send(Command::PlayTrack(handle.clone(), pcm, start, speed));
+        handle
+    }
+
+    /// Plays sound that is still being decoded as the one message track,
+    /// like [`Self::play_track`]. The feed must know its format.
+    pub fn play_feed(&self, feed: PcmFeed, start: Duration, speed: f32) -> TrackHandle {
+        let handle = TrackHandle::default();
+        let _ = self
+            .0
+            .send(Command::PlayFeed(handle.clone(), feed, start, speed));
+        handle
+    }
+
+    /// Plays a video background independently of message playback and
+    /// previews. The view owns the handle, so closing it stops the sound.
+    pub fn play_background(&self, pcm: TrackPcm, start: Duration, volume: f32) -> TrackHandle {
+        let handle = TrackHandle::default();
+        let _ = self
+            .0
+            .send(Command::PlayBackground(handle.clone(), pcm, start, volume));
+        handle
+    }
+
+    /// Plays a sound that is not in the library yet at the app's volume,
+    /// replacing the one heard before. A track of a message goes on.
+    pub fn play_preview(&self, pcm: TrackPcm) -> TrackHandle {
+        let handle = TrackHandle::default();
+        let _ = self.0.send(Command::PlayPreview(handle.clone(), pcm));
+        handle
+    }
+
     /// Play a clip locally, replacing the currently playing clip.
     pub fn play_clip(&self, soundboard: &Soundboard, id: ClipId) {
         let _ = self.0.send(Command::PlayClip(soundboard.clone(), id));
@@ -49,12 +107,18 @@ enum Command {
     Configure(AudioConfig),
     Play(AppSound),
     Stop(AppSound),
+    Audition(AppSound),
     PlayClip(Soundboard, ClipId),
+    CustomSounds(CustomSounds),
+    Reload(AppSound),
+    PlayTrack(TrackHandle, TrackPcm, Duration, f32),
+    PlayFeed(TrackHandle, PcmFeed, Duration, f32),
+    PlayPreview(TrackHandle, TrackPcm),
+    PlayBackground(TrackHandle, TrackPcm, Duration, f32),
 }
 
 struct Output {
     stream: OutputStream,
-    sounds: HashMap<AppSound, SamplesBuffer>,
 }
 
 impl Output {
@@ -69,13 +133,7 @@ impl Output {
             }
         };
         stream.log_on_drop(false);
-        Some(Self {
-            stream,
-            sounds: SOUNDS
-                .into_iter()
-                .map(|sound| (sound, synthesis::buffer(sound)))
-                .collect(),
-        })
+        Some(Self { stream })
     }
 
     fn sink(&self, volume: f32) -> Sink {
@@ -85,14 +143,108 @@ impl Output {
     }
 }
 
+/// Close the OS audio output stream after this much silence so idle sessions
+/// do not keep an audio mixer callback thread awake continuously.
+const IDLE_OUTPUT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Wait before retrying a failed audio output device open so transient device
+/// handoffs recover without spamming warnings on every notification.
+const RETRY_OPEN_COOLDOWN: Duration = Duration::from_secs(5);
+
+struct OutputSlot {
+    output: Option<Output>,
+    last_failure: Option<std::time::Instant>,
+}
+
+impl OutputSlot {
+    fn new() -> Self {
+        Self {
+            output: None,
+            last_failure: None,
+        }
+    }
+
+    fn get_or_open(&mut self) -> Option<&Output> {
+        if self.output.is_none() {
+            let cooling_down = self
+                .last_failure
+                .is_some_and(|at| at.elapsed() < RETRY_OPEN_COOLDOWN);
+            if !cooling_down {
+                match Output::open() {
+                    Some(output) => {
+                        self.output = Some(output);
+                        self.last_failure = None;
+                    }
+                    None => self.last_failure = Some(std::time::Instant::now()),
+                }
+            }
+        }
+        self.output.as_ref()
+    }
+
+    fn close_if_open(&mut self) {
+        self.output = None;
+    }
+}
+
 fn run(commands: Receiver<Command>) {
-    // Keep the stream on this thread. Remember failed opens so later commands stay quiet.
-    let output = OnceCell::new();
+    let mut output = OutputSlot::new();
     let mut config = AudioConfig::default();
     let mut app_sounds = HashMap::<AppSound, Sink>::new();
     let mut preview: Option<(Sink, u8)> = None;
+    // Dropping it stops the previous one.
+    let mut audition: Option<Sink> = None;
+    let mut custom: Option<CustomSounds> = None;
+    // Built-in and custom app sounds are synthesized / loaded lazily on first
+    // use instead of eagerly at startup.
+    let mut sounds = HashMap::<AppSound, SamplesBuffer>::new();
+    // The track of a message; its handle owns the sink, so the older one
+    // stops when this is replaced.
+    let mut track: Option<TrackHandle> = None;
+    // A sound being heard before it is imported.
+    let mut listening: Option<TrackHandle> = None;
+    // Weak watches on externally owned background video audio handles.
+    let mut backgrounds = Vec::<WeakTrack>::new();
 
-    for command in commands {
+    loop {
+        let command = if output.output.is_some() {
+            match commands.recv_timeout(IDLE_OUTPUT_TIMEOUT) {
+                Ok(command) => command,
+                Err(RecvTimeoutError::Timeout) => {
+                    app_sounds.retain(|_, sink| !sink.empty());
+                    if preview.as_ref().is_some_and(|(sink, _)| sink.empty()) {
+                        preview = None;
+                    }
+                    if audition.as_ref().is_some_and(Sink::empty) {
+                        audition = None;
+                    }
+                    if track.as_ref().is_some_and(TrackHandle::finished) {
+                        track = None;
+                    }
+                    if listening.as_ref().is_some_and(TrackHandle::finished) {
+                        listening = None;
+                    }
+                    backgrounds.retain(WeakTrack::is_active);
+                    if app_sounds.is_empty()
+                        && preview.is_none()
+                        && audition.is_none()
+                        && track.is_none()
+                        && listening.is_none()
+                        && backgrounds.is_empty()
+                    {
+                        output.close_if_open();
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match commands.recv() {
+                Ok(command) => command,
+                Err(_) => break,
+            }
+        };
+
         app_sounds.retain(|_, sink| !sink.empty());
         match command {
             Command::Configure(new_config) => {
@@ -107,14 +259,15 @@ fn run(commands: Receiver<Command>) {
                 }
             }
             Command::Play(sound) if config.is_enabled(sound) && config.volume > 0 => {
-                if sound == AppSound::CallRinging && app_sounds.contains_key(&sound) {
+                if sound.repeats() && app_sounds.contains_key(&sound) {
                     continue;
                 }
-                if let Some(output) = output.get_or_init(Output::open)
-                    && let Some(buffer) = output.sounds.get(&sound)
-                {
+                if let Some(output) = output.get_or_open() {
+                    let buffer = sounds
+                        .entry(sound)
+                        .or_insert_with(|| sound_buffer(custom.as_ref(), sound));
                     let sink = output.sink(gain(config.volume));
-                    if sound == AppSound::CallRinging {
+                    if sound.repeats() {
                         sink.append(buffer.clone().repeat_infinite());
                     } else {
                         sink.append(buffer.clone());
@@ -126,8 +279,20 @@ fn run(commands: Receiver<Command>) {
             Command::Stop(sound) => {
                 app_sounds.remove(&sound);
             }
+            Command::Audition(sound) => {
+                if config.volume > 0
+                    && let Some(output) = output.get_or_open()
+                {
+                    let buffer = sounds
+                        .entry(sound)
+                        .or_insert_with(|| sound_buffer(custom.as_ref(), sound));
+                    let sink = output.sink(gain(config.volume));
+                    sink.append(buffer.clone());
+                    audition = Some(sink);
+                }
+            }
             Command::PlayClip(soundboard, id) if config.volume > 0 => {
-                let Some(output) = output.get_or_init(Output::open) else {
+                let Some(output) = output.get_or_open() else {
                     continue;
                 };
                 match soundboard.load_clip(id) {
@@ -144,7 +309,75 @@ fn run(commands: Receiver<Command>) {
                 }
             }
             Command::PlayClip(_, _) => {}
+            Command::CustomSounds(new_custom) => {
+                custom = Some(new_custom);
+                sounds.clear();
+            }
+            Command::Reload(sound) => {
+                sounds.remove(&sound);
+            }
+            Command::PlayTrack(handle, pcm, start, speed) => {
+                if let Some(old) = track.take() {
+                    old.stop();
+                }
+                let Some(output) = output.get_or_open() else {
+                    handle.fail();
+                    continue;
+                };
+                let sink = output.sink(1.0);
+                sink.set_speed(speed.clamp(0.25, 4.0));
+                sink.append(TrackSource::new(pcm, start));
+                handle.attach(sink);
+                track = Some(handle);
+            }
+            Command::PlayFeed(handle, feed, start, speed) => {
+                if let Some(old) = track.take() {
+                    old.stop();
+                }
+                let (Some(output), Some(source)) = (output.get_or_open(), feed.source(start))
+                else {
+                    handle.fail();
+                    continue;
+                };
+                let sink = output.sink(1.0);
+                sink.set_speed(speed.clamp(0.25, 4.0));
+                sink.append(source);
+                handle.attach(sink);
+                track = Some(handle);
+            }
+            Command::PlayBackground(handle, pcm, start, volume) => {
+                let Some(output) = output.get_or_open() else {
+                    handle.fail();
+                    continue;
+                };
+                let sink = output.sink(volume.clamp(0., 1.));
+                sink.append(TrackSource::new(pcm, start));
+                handle.attach(sink);
+                backgrounds.retain(WeakTrack::is_active);
+                backgrounds.push(handle.weak());
+            }
+            Command::PlayPreview(handle, pcm) => {
+                if let Some(old) = listening.take() {
+                    old.stop();
+                }
+                let Some(output) = output.get_or_open() else {
+                    handle.fail();
+                    continue;
+                };
+                let sink = output.sink(gain(config.volume));
+                sink.append(TrackSource::new(pcm, Duration::ZERO));
+                handle.attach(sink);
+                listening = Some(handle);
+            }
         }
+    }
+}
+
+/// The own file of `sound` when there is a readable one, else the built-in sound.
+fn sound_buffer(custom: Option<&CustomSounds>, sound: AppSound) -> SamplesBuffer {
+    match custom.and_then(|custom| custom.load(sound)) {
+        Some(pcm) => SamplesBuffer::new(pcm.channels, pcm.sample_rate, pcm.samples),
+        None => synthesis::buffer(sound),
     }
 }
 

@@ -1,20 +1,27 @@
-//! The member list of the room whose member panel is open, kept up to date.
+//! The member list of the room whose member panel is open, kept up to date,
+//! with the room's power tags and bots.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use matrix_sdk::ruma::RoomId;
-use matrix_sdk::ruma::events::room::member::MembershipState;
-use matrix_sdk::sync::{RoomUpdate, State};
+use matrix_sdk::sync::RoomUpdate;
 use matrix_sdk::{Room, RoomMemberships};
-use tokio::sync::broadcast::error::RecvError;
+use serde_json::Value;
+use tokio::sync::{
+    broadcast::{Receiver, error::RecvError},
+    watch,
+};
 use tokio::task::JoinHandle;
 use tracing::warn;
 
 use super::membership::power_level;
+use super::senders::{announcements, state_values};
 use super::{Core, CoreEvent};
-use crate::membership::{MemberSummary, RoomMembers};
+use crate::membership::{MemberSummary, Membership, RoomMembers};
+use crate::room_settings::{has_state_type, local_role_tags, role_tags, watch_role_tags};
+use crate::senders::{BOT_COMMANDS_EVENT, BOT_EVENT, bots, parse_tags};
 
 /// A busy room changes many members at once; they are reported together.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -55,6 +62,37 @@ impl Core {
         *current = Some((room_id, task));
     }
 
+    /// The joined and invited members once, for autocomplete and for labelling
+    /// people in the call view. Unlike
+    /// [`Core::open_members`] it does not watch and does not disturb the
+    /// member panel.
+    pub fn room_members(&self, room_id: String) -> super::CoreFuture<RoomMembers> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
+            let tags = local_role_tags(&room).await;
+            load_members(&room, false, &tags).await
+        })
+    }
+
+    /// Every member once, also those who left, were kicked or are banned, for
+    /// the room settings. Like [`Core::room_members`] it leaves the member
+    /// panel alone, which may show another room.
+    pub fn room_member_list(&self, room_id: String) -> super::CoreFuture<RoomMembers> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
+            let tags = role_tags(&room).await;
+            load_members(&room, true, &tags).await
+        })
+    }
+
     pub fn close_members(&self, room_id: &str) {
         if self.inner.members.is_watching(room_id) {
             self.inner.members.close();
@@ -73,12 +111,10 @@ impl Core {
             let client = self.client().await?;
             let id = RoomId::parse(&room_id)?;
             let room = client.get_room(&id).context("unknown room")?;
-            // Subscribed before the first load, so no change falls in between.
-            let updates = client.subscribe_to_room_updates(&id);
-            anyhow::Ok((room, updates))
+            anyhow::Ok(room)
         }
         .await;
-        let (room, mut updates) = match room {
+        let room = match room {
             Ok(found) => found,
             Err(err) => {
                 self.emit(CoreEvent::Members {
@@ -88,8 +124,10 @@ impl Core {
                 return;
             }
         };
+        let mut updates = MemberUpdates::new(&room).await;
         loop {
-            let result = load_members(&room).await.map_err(|err| {
+            let tags = updates.tags();
+            let result = load_members(&room, true, &tags).await.map_err(|err| {
                 warn!("loading the members failed: {err:#}");
                 format!("Could not load the members: {err}")
             });
@@ -97,47 +135,103 @@ impl Core {
                 room_id: room_id.clone(),
                 result,
             });
-            loop {
-                match updates.recv().await {
-                    Ok(update) if !changes_members(&update) => continue,
-                    Ok(_) | Err(RecvError::Lagged(_)) => break,
-                    Err(RecvError::Closed) => return,
-                }
+            if !updates.changed().await {
+                return;
             }
-            tokio::time::sleep(SETTLE).await;
-            updates = updates.resubscribe();
         }
     }
 }
 
-async fn load_members(room: &Room) -> Result<RoomMembers> {
+/// Member and sender lists use the same local state and server role names.
+/// Subscribe before the first read so a change cannot fall between them.
+pub(super) struct MemberUpdates {
+    room: Receiver<RoomUpdate>,
+    roles: watch::Receiver<Value>,
+}
+
+impl MemberUpdates {
+    pub(super) async fn new(room: &Room) -> Self {
+        Self {
+            room: room.client().subscribe_to_room_updates(room.room_id()),
+            roles: watch_role_tags(room).await,
+        }
+    }
+
+    pub(super) fn tags(&mut self) -> Value {
+        self.roles.borrow_and_update().clone()
+    }
+
+    pub(super) async fn changed(&mut self) -> bool {
+        loop {
+            tokio::select! {
+                result = self.roles.changed() => return result.is_ok(),
+                result = self.room.recv() => match result {
+                    Ok(update) if !changes_members(&update) => continue,
+                    Ok(_) | Err(RecvError::Lagged(_)) => break,
+                    Err(RecvError::Closed) => return false,
+                }
+            }
+        }
+        tokio::time::sleep(SETTLE).await;
+        self.room = self.room.resubscribe();
+        true
+    }
+}
+
+/// The joined and invited members, and with `all` also those who left, were
+/// kicked or were banned; with the room's power tags and bots.
+async fn load_members(room: &Room, all: bool, tags: &Value) -> Result<RoomMembers> {
+    let memberships = if all {
+        RoomMemberships::JOIN
+            | RoomMemberships::INVITE
+            | RoomMemberships::LEAVE
+            | RoomMemberships::BAN
+    } else {
+        RoomMemberships::ACTIVE
+    };
     // The first form asks the server, because sync only sends the members
     // needed to show recent messages.
-    let (members, incomplete) = match room.members(RoomMemberships::ACTIVE).await {
+    let (members, incomplete) = match room.members(memberships).await {
         Ok(members) => (members, false),
         Err(err) => {
             warn!("fetching the members failed: {err:#}");
-            (room.members_no_sync(RoomMemberships::ACTIVE).await?, true)
+            (room.members_no_sync(memberships).await?, true)
         }
     };
     let can_invite = room
         .power_levels_or_default()
         .await
         .user_can_invite(room.own_user_id());
+    let bots = bots(
+        &announcements(&state_values(room, BOT_EVENT).await),
+        &announcements(&state_values(room, BOT_COMMANDS_EVENT).await),
+    );
+    let power_tags = parse_tags(tags);
     let members = members
         .iter()
-        .map(|member| MemberSummary {
-            user_id: member.user_id().to_string(),
-            display_name: member.display_name().map(str::to_owned),
-            avatar_url: member.avatar_url().map(|url| url.to_string()),
-            power_level: power_level(member.power_level()),
-            invited: *member.membership() == MembershipState::Invite,
+        .filter_map(|member| {
+            let event = member.event();
+            let user_id = member.user_id().to_string();
+            Some(MemberSummary {
+                membership: Membership::from_event(
+                    member.membership(),
+                    event.sender().as_str(),
+                    &user_id,
+                )?,
+                since: event.origin_server_ts().map(|ts| ts.0.into()),
+                bot: bots.contains(&user_id),
+                display_name: crate::visible_text::clean_name(member.display_name()),
+                avatar_url: member.avatar_url().map(|url| url.to_string()),
+                power_level: power_level(member.power_level()),
+                user_id,
+            })
         })
         .collect();
     Ok(RoomMembers {
         members,
         can_invite,
         incomplete,
+        power_tags,
     })
 }
 
@@ -147,26 +241,12 @@ fn changes_members(update: &RoomUpdate) -> bool {
     let RoomUpdate::Joined { updates, .. } = update else {
         return true;
     };
-    let (State::Before(state) | State::After(state)) = &updates.state;
-    state
-        .iter()
-        .map(|event| event.get_field::<String>("type"))
-        .chain(
-            updates
-                .timeline
-                .events
-                .iter()
-                .map(|event| event.raw().get_field::<String>("type")),
-        )
-        .any(|kind| {
-            kind.ok()
-                .flatten()
-                .is_some_and(|kind| is_member_type(&kind))
-        })
+    has_state_type(&updates.state, &updates.timeline.events, is_member_type)
 }
 
 fn is_member_type(event_type: &str) -> bool {
     matches!(event_type, "m.room.member" | "m.room.power_levels")
+        || [BOT_EVENT, BOT_COMMANDS_EVENT].contains(&event_type)
 }
 
 #[cfg(test)]
@@ -177,6 +257,10 @@ mod tests {
     fn only_member_and_power_level_events_reload() {
         assert!(is_member_type("m.room.member"));
         assert!(is_member_type("m.room.power_levels"));
+        // Only the server response to a role change should reload the list.
+        assert!(!is_member_type("in.cinny.room.power_level_tags"));
+        assert!(is_member_type("dev.diddy.bot"));
+        assert!(is_member_type("dev.diddy.commands"));
         assert!(!is_member_type("m.room.message"));
         assert!(!is_member_type("m.reaction"));
     }

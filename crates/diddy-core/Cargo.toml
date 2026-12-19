@@ -16,6 +16,8 @@ workspace = true
 # with a clear message and the rest of the core is unaffected.
 default = ["livekit"]
 livekit = ["diddy-call/livekit"]
+# Test control hook, see crates/diddy/TEST_CONTROL.md. Never in release builds.
+test-control = ["livekit", "diddy-call/test-control"]
 
 [dependencies]
 diddy-call.workspace = true
@@ -41,13 +43,20 @@ keyring.workspace = true
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 semver = "1"
 sha2 = "0.11"
+# Decrypting media while it downloads (#640), as the SDK does it.
+aes = "0.9.4"
+ctr = "0.10.1"
 hex = "0.4"
+# Diagnostic reports: finding identifiers in log lines (#686).
+regex = "1"
 tempfile = "3"
 # Attachments: image size/thumbnail/blurhash on upload, MIME types by extension.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 blurhash = "0.2"
 mime = "0.3"
 mime_guess = "2"
+# Read profile decoration packs in memory. Only stored and deflated entries are needed.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

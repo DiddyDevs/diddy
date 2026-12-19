@@ -1,5 +1,6 @@
 use crate::membership::{InviteSummary, LeftRoomSummary, RoomMembers};
 use crate::room_notifications::{NotificationDefaults, NotificationLevel};
+use crate::threads::RoomThreads;
 use crate::timeline::TimelineUpdate;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -7,6 +8,34 @@ pub enum SessionState {
     LoggedOut,
     Restoring,
     LoggedIn { user_id: String, device_id: String },
+}
+
+/// What shows that the user has seen messages of a room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadMark {
+    /// A read receipt of their own.
+    Receipt {
+        event_id: String,
+        thread: ReadThread,
+        /// When it was sent, if the server says.
+        ts_ms: Option<u64>,
+    },
+    /// A message they wrote.
+    Reply {
+        /// The thread it is in; `None` for the main timeline.
+        thread_root: Option<String>,
+        ts_ms: u64,
+    },
+}
+
+/// The part of a room a read receipt is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadThread {
+    /// An unthreaded receipt: everything up to its event.
+    All,
+    Main,
+    /// The thread with this root.
+    Thread(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +51,8 @@ pub enum SyncState {
 pub struct RoomSummary {
     pub id: String,
     pub name: String,
+    /// A direct chat: listed in `m.direct` with at most two people in it
+    /// (see [`crate::direct::is_direct_chat`]).
     pub is_direct: bool,
     pub unread_notifications: u64,
     pub unread_highlights: u64,
@@ -38,6 +69,22 @@ pub struct RoomSummary {
     pub avatar_url: Option<String>,
     /// The room's own notification setting.
     pub notification_level: NotificationLevel,
+    /// The room topic, when set.
+    pub topic: Option<String>,
+    /// Joined members.
+    pub member_count: u64,
+    /// End-to-end encrypted (shown as a lock on the room icon).
+    pub is_encrypted: bool,
+    /// Anyone can join (shown as a globe on the room icon).
+    pub is_public: bool,
+    /// A room made for calls (`org.matrix.msc3417.call`), shown with a
+    /// speaker instead of a hash.
+    pub is_call_room: bool,
+    /// Tagged `m.favourite`, so it shows under "Favourites" in Home.
+    pub is_favourite: bool,
+    /// A direct chat the user closed ("Close DM", #501) that has had no new
+    /// activity since: it stays joined but is left out of the room list.
+    pub is_closed: bool,
 }
 
 impl RoomSummary {
@@ -58,6 +105,8 @@ pub struct SpaceSummary {
     pub name: String,
     /// MXC URI of the space avatar, when set.
     pub avatar_url: Option<String>,
+    /// The topic, when set.
+    pub topic: Option<String>,
     /// Joined spaces that list this one. Empty for top-level spaces. Edges that
     /// would form a cycle are already removed.
     pub parent_ids: Vec<String>,
@@ -94,10 +143,20 @@ pub enum CoreEvent {
     /// A live message that matched the user's Matrix push rules.
     Notification {
         room_id: String,
+        /// Empty for a notice of Diddy's own, which is about no message.
         event_id: String,
+        /// The thread the message is in; `None` for the main timeline.
+        thread_root: Option<String>,
+        /// When the message was sent, milliseconds since the epoch.
+        sent_ts_ms: u64,
         title: String,
         body: String,
         is_highlight: bool,
+    },
+    /// The user has seen messages of a room, here or on another device.
+    Seen {
+        room_id: String,
+        mark: ReadMark,
     },
     UpdateAvailable {
         version: String,
@@ -115,10 +174,23 @@ pub enum CoreEvent {
         room_id: String,
         update: TimelineUpdate,
     },
+    /// The names, colours and bot badges for the open timeline.
+    RoomSenders {
+        room_id: String,
+        senders: crate::RoomSenders,
+    },
     /// Display names of the other users currently typing in an open room.
     Typing {
         room_id: String,
         users: Vec<String>,
+        /// Their IDs, in the same order.
+        user_ids: Vec<String>,
+    },
+    /// Whether someone other than us is typing in a joined room, open or
+    /// not (the room list's typing badge). Sent on every typing update.
+    RoomTyping {
+        room_id: String,
+        typing: bool,
     },
     /// Group-call state: who is in a room's call, and our own call.
     Call(diddy_call::CallEvent),
@@ -154,5 +226,38 @@ pub enum CoreEvent {
     NotificationDefaults(NotificationDefaults),
     /// The settings of a room watched with `Core::watch_room_settings`.
     RoomSettings(crate::room_settings::RoomSettings),
+    /// Sync brought an `m.space.child` event: a room was added to the space
+    /// `space_id`, removed from it or moved. Drives "Auto-Join Rooms".
+    SpaceChildChanged {
+        space_id: String,
+    },
+    /// Diddy joined the options room of a space by itself. Hidden options
+    /// rooms do not cause a visible room list update, so this is what lets
+    /// the app tell the user about it.
+    OptionsRoomJoined {
+        room_id: String,
+        /// The space it belongs to; empty when it has no name.
+        space_name: String,
+    },
+    /// The threads of an open room: which are unread, and the thread list.
+    /// Sent after `Core::open_room` and whenever it changes.
+    RoomThreads {
+        room_id: String,
+        threads: RoomThreads,
+    },
+    /// The order of the space rail and its folders (`in.cinny.spaces`), as
+    /// stored; sent after signing in and whenever it changes.
+    SpaceOrder(Vec<crate::space_order::RailItem>),
+    /// Sync brought a new list of the soundboard's sounds
+    /// (`app.diddy.soundboard`).
+    SoundboardChanged,
+    /// Sync brought new shared settings (`app.diddy.settings`).
+    SyncedSettingsChanged,
+    /// A user's profile was loaded or changed (name, avatar, Diddy extras,
+    /// badges). Sent in answer to `Core::request_profile`.
+    Profile {
+        user_id: String,
+        profile: std::sync::Arc<crate::profile::UserProfile>,
+    },
 }
 use crate::presence::Presence;

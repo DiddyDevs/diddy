@@ -2,15 +2,18 @@
 //! from GPUI so it can be unit-tested.
 
 use diddy_core::{
-    EventContent, EventItem, ItemKind, ReactionGroup, RoomPermissions, SendState, ThreadSummary,
-    TimelineItem, can_delete_message, media_summary, strip_reply_fallback,
+    EventContent, EventItem, ItemKind, Mention, MessageStyle, Outgoing, ReactionGroup,
+    ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem, UserRef,
+    can_delete_message, media_summary, strip_reply_fallback,
 };
+
+use crate::rich_text::{self, Block, InlineRun, LinkTarget};
 
 /// Offered in the hover bar of every message.
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
-/// Names listed in a reaction tooltip before "and n more".
-const TOOLTIP_NAMES: usize = 10;
+/// Names listed in a reaction tooltip before "and n others".
+const TOOLTIP_NAMES: usize = 3;
 
 /// What the composer's next "send" does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21,6 +24,8 @@ pub enum ComposerMode {
     Reply {
         event_id: String,
         sender: String,
+        /// For the colour of the name.
+        sender_id: String,
         snippet: String,
     },
     /// Replace the text of `event_id`; `original` is what it said before, to
@@ -33,6 +38,7 @@ impl ComposerMode {
         Some(Self::Reply {
             event_id: event.event_id.clone()?,
             sender: event.sender.name.clone(),
+            sender_id: event.sender.id.clone(),
             snippet: preview_text(event)
                 .map(|text| {
                     diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS)
@@ -63,34 +69,87 @@ pub struct Available {
     pub edit: bool,
     pub delete: bool,
     pub copy: bool,
+    /// Report the message to the server: only for other people's messages.
+    pub report: bool,
+    /// Read the event's JSON; only with Developer Tools on. Set by the caller,
+    /// which knows the settings.
+    pub source: bool,
+    /// The poll is open and we started it or may delete other people's
+    /// messages, as the previous client allows.
+    pub end_poll: bool,
+    /// "Pin Message" or "Unpin Message" is offered.
+    pub pin: bool,
+    /// The message is pinned, so the item reads "Unpin Message". Set by the
+    /// view, which knows the room's pinned events.
+    pub pinned: bool,
+    /// Copy Link: any message the server knows.
+    pub link: bool,
+    /// "Save message" or, with `Some(true)`, "Remove from saved". The owner
+    /// fills in whether it is saved; [`Available::for_event`] says `false`.
+    pub save: Option<bool>,
+    /// "Read Receipts": who has read up to here. Any event the server knows,
+    /// state rows and deleted messages too, as in the previous client.
+    pub receipts: bool,
+    /// Part of the message's text is selected: "Copy" copies just that. Set by
+    /// the view, which knows what the user selected.
+    pub selection: bool,
 }
 
 impl Available {
     /// `in_thread` is true in the thread panel, where "reply in thread" makes
-    /// no sense because every reply already goes there.
+    /// no sense because every reply already goes there. A thread's reply in the
+    /// room has no "reply in thread" either, as in the previous client: its
+    /// "Thread" row opens the thread.
     pub fn for_event(event: &EventItem, permissions: RoomPermissions, in_thread: bool) -> Self {
         let settled = event.event_id.is_some() && event.send_state == SendState::Sent;
         let is_message = matches!(event.content, EventContent::Message { .. });
+        let is_state = matches!(event.content, EventContent::State(_));
         // A deleted message leaves nothing to answer, change or delete, and
         // state changes are not messages. The SDK would still allow a reply.
         let present = settled
             && !matches!(
                 event.content,
-                EventContent::Redacted | EventContent::State(_)
+                EventContent::Redacted { .. } | EventContent::State(_)
             );
         let replyable = present && event.relations.can_reply;
         Self {
             react: replyable,
             reply: replyable,
-            thread: replyable && !in_thread,
+            thread: replyable && !in_thread && event.relations.thread_root.is_none(),
             edit: present && event.relations.can_edit,
             delete: present && can_delete_message(event.is_own, permissions),
-            copy: is_message,
+            copy: is_message || is_state,
+            // The previous client offers no Report on a state row.
+            report: settled && !event.is_own && !is_state,
+            source: false,
+            end_poll: present
+                && matches!(&event.content, EventContent::Poll(poll) if !poll.ended)
+                && (event.is_own || permissions.can_redact_other),
+            // The thread panel does not track the room's pins.
+            pin: present && permissions.can_pin && !in_thread,
+            pinned: false,
+            // State rows have Copy Link too, as in the previous client.
+            link: settled,
+            save: present.then_some(false),
+            receipts: settled,
+            selection: false,
         }
     }
 
     pub fn any(&self) -> bool {
-        self.react || self.reply || self.thread || self.edit || self.delete || self.copy
+        self.react
+            || self.reply
+            || self.thread
+            || self.edit
+            || self.delete
+            || self.copy
+            || self.report
+            || self.source
+            || self.end_poll
+            || self.pin
+            || self.link
+            || self.save.is_some()
+            || self.receipts
     }
 }
 
@@ -99,8 +158,85 @@ impl Available {
 pub fn message_text(event: &EventItem) -> Option<String> {
     match &event.content {
         EventContent::Message { body, .. } => Some(strip_reply_fallback(body).to_owned()),
+        EventContent::State(content) => Some(content.to_plain()),
         _ => None,
     }
+}
+
+/// The mentions of a message about to be edited, each with the text it
+/// stands on ("Alice" of a pill), so the edit keeps them as links and pings
+/// whoever it still names. Only a formatted message has them.
+pub fn edit_mentions(event: &EventItem) -> Vec<Mention> {
+    match &event.content {
+        EventContent::Message {
+            formatted_html: Some(html),
+            ..
+        } => mentions_in_html(html),
+        _ => Vec::new(),
+    }
+}
+
+fn mentions_in_html(html: &str) -> Vec<Mention> {
+    fn runs_of(runs: &[InlineRun], out: &mut Vec<Mention>) {
+        let mut current: Option<Mention> = None;
+        for run in runs {
+            let target = match &run.link {
+                Some(LinkTarget::Mention(rich_text::Mention::User(id)))
+                | Some(LinkTarget::Mention(rich_text::Mention::Room(id))) => Some(id),
+                _ => None,
+            };
+            match (target, current.as_mut()) {
+                // A pill styled in parts is one mention.
+                (Some(id), Some(mention)) if mention.target == *id => {
+                    mention.label.push_str(&run.text)
+                }
+                (Some(id), _) => {
+                    out.extend(current.take());
+                    current = Some(Mention {
+                        label: run.text.clone(),
+                        target: id.clone(),
+                    });
+                }
+                (None, _) => out.extend(current.take()),
+            }
+        }
+        out.extend(current);
+    }
+    fn blocks_of(block: &Block, out: &mut Vec<Mention>) {
+        match block {
+            Block::Paragraph(runs) | Block::Heading { content: runs, .. } => runs_of(runs, out),
+            Block::Table(rows) => rows.iter().flatten().for_each(|cell| runs_of(cell, out)),
+            Block::BlockQuote(blocks) => blocks.iter().for_each(|b| blocks_of(b, out)),
+            Block::List { items, .. } => items.iter().flatten().for_each(|b| blocks_of(b, out)),
+            Block::CodeBlock { .. } | Block::HorizontalRule => {}
+        }
+    }
+    let mut out = Vec::new();
+    for block in &rich_text::from_html(html).blocks {
+        blocks_of(block, &mut out);
+    }
+    out.retain(|mention| !mention.label.trim().is_empty());
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|mention| seen.insert((mention.label.clone(), mention.target.clone())));
+    out
+}
+
+/// What an edit sends, wherever it was typed (in place, in the composer or
+/// in a thread): the kept mentions, and Markdown only when the setting is on,
+/// as for a new message.
+pub fn edit_outgoing(body: String, mentions: Vec<Mention>, markdown: bool) -> Outgoing {
+    Outgoing {
+        body,
+        mentions,
+        plain: !markdown,
+        ..Outgoing::default()
+    }
+}
+
+/// The line under an editor whose edit did not go through; the text stays
+/// in the editor.
+pub fn edit_failed_text(error: &str) -> String {
+    format!("Could not save the edit: {error}")
 }
 
 /// What stands for a message where it is quoted: its text, or for a file its
@@ -108,6 +244,13 @@ pub fn message_text(event: &EventItem) -> Option<String> {
 pub fn preview_text(event: &EventItem) -> Option<String> {
     match &event.content {
         EventContent::Media(media) => Some(media_summary(media)),
+        // The previous client's `pollPreview`.
+        EventContent::Poll(poll) => Some(format!("📊 {}", poll.question)),
+        EventContent::Message {
+            body,
+            formatted_html,
+            ..
+        } => Some(diddy_core::quote_text(body, formatted_html.as_deref())),
         _ => message_text(event),
     }
 }
@@ -134,6 +277,65 @@ pub fn newest_reply<'a>(items: &'a [TimelineItem], root_event_id: &str) -> Optio
         .filter(|id| *id != root_event_id)
 }
 
+/// What the "N replies" label under a thread panel's root counts: the
+/// server's count on the root, or the replies loaded so far when there are
+/// more of those (a reply just sent shows before the root's count catches up).
+pub fn thread_panel_reply_count(items: &[TimelineItem], root_event_id: &str) -> u32 {
+    let mut summary = 0;
+    let mut loaded = 0_u32;
+    for item in items {
+        let ItemKind::Event(event) = &item.kind else {
+            continue;
+        };
+        if event.event_id.as_deref() == Some(root_event_id) {
+            summary = event
+                .relations
+                .thread_summary
+                .as_ref()
+                .map_or(0, |summary| summary.reply_count);
+        } else if !matches!(event.content, EventContent::State(_)) {
+            loaded = loaded.saturating_add(1);
+        }
+    }
+    summary.max(loaded)
+}
+
+/// What the "Thread" row above a thread's reply in the room quotes: the
+/// thread's first message, as in the previous client. From the loaded
+/// timeline if it is there, else from the reply's own quote when that is the
+/// root (the first reply of a thread quotes it), else still to come.
+pub fn thread_root_quote(
+    items: &[TimelineItem],
+    root_event_id: &str,
+    in_reply_to: Option<&ReplyPreview>,
+) -> ReplyPreview {
+    let loaded = items.iter().find_map(|item| match &item.kind {
+        ItemKind::Event(event) if event.event_id.as_deref() == Some(root_event_id) => Some(event),
+        _ => None,
+    });
+    let state = match (loaded, in_reply_to) {
+        (Some(root), _) if matches!(root.content, EventContent::Redacted { .. }) => {
+            ReplyState::Unavailable
+        }
+        (Some(root), _) => ReplyState::Ready {
+            sender: root.sender.name.clone(),
+            sender_id: root.sender.id.clone(),
+            sender_avatar: root.sender.avatar_url.clone(),
+            snippet: preview_text(root)
+                .map(|text| {
+                    diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS)
+                })
+                .unwrap_or_default(),
+        },
+        (None, Some(reply)) if reply.event_id == root_event_id => reply.state.clone(),
+        (None, _) => ReplyState::Loading,
+    };
+    ReplyPreview {
+        event_id: root_event_id.to_owned(),
+        state,
+    }
+}
+
 /// Row of the message with this event id.
 pub fn index_of_event(items: &[TimelineItem], event_id: &str) -> Option<usize> {
     items.iter().position(|item| {
@@ -141,29 +343,102 @@ pub fn index_of_event(items: &[TimelineItem], event_id: &str) -> Option<usize> {
     })
 }
 
-/// Hover text of a reaction chip, e.g. "Alice, Bob and 3 more reacted with 👍".
+/// Whether a reaction key is a custom emoji, an `mxc://` URL of an image.
+pub fn is_custom_reaction(key: &str) -> bool {
+    key.starts_with("mxc://")
+}
+
+/// The shortcode a reaction is named by: `thumbsup` for 👍, the key itself
+/// where there is none (custom emoji keys have none we know).
+/// The previous client takes JoyPixels' names, which are gemoji's except
+/// that 👍 and 👎 are `thumbsup` and `thumbsdown` rather than `+1` and `-1`,
+/// so a name that starts with a letter comes first.
+pub fn reaction_shortcode(key: &str) -> String {
+    emojis::get(key)
+        .and_then(|emoji| {
+            emoji
+                .shortcodes()
+                .find(|code| code.starts_with(|c: char| c.is_ascii_alphabetic()))
+                .or(emoji.shortcode())
+        })
+        .map_or_else(|| key.to_owned(), str::to_owned)
+}
+
+/// "Reacted with :thumbsup:", the title of the reaction viewer.
+pub fn reaction_viewer_title(key: &str) -> String {
+    if is_custom_reaction(key) {
+        return "Reacted with a custom emoji".to_owned();
+    }
+    format!("Reacted with :{}:", reaction_shortcode(key))
+}
+
+/// The group the viewer shows first: the one named by `initial` (the chip
+/// that was right-clicked), else the first.
+pub fn viewer_selection(groups: &[ReactionGroup], initial: Option<&str>) -> usize {
+    initial
+        .and_then(|key| groups.iter().position(|group| group.key == key))
+        .unwrap_or(0)
+}
+
+/// The people the reaction viewer lists for one reaction, first reaction
+/// first, each with their name and picture as the member cache knows them.
+pub fn viewer_people(group: &ReactionGroup) -> Vec<UserRef> {
+    group
+        .sender_ids
+        .iter()
+        .enumerate()
+        .map(|(ix, id)| UserRef {
+            id: id.clone(),
+            name: group.senders.get(ix).cloned().unwrap_or_else(|| id.clone()),
+            avatar_url: group.sender_avatars.get(ix).cloned().flatten(),
+        })
+        .collect()
+}
+
+/// Hover text of a reaction chip, e.g. "Ava and Leo reacted with :thumbsup:".
+/// The emoji is named by its shortcode, as in the previous client.
 pub fn reaction_tooltip(group: &ReactionGroup) -> String {
-    let shown = group.senders.len().min(TOOLTIP_NAMES);
-    let names = &group.senders[..shown];
-    let more = group.count.saturating_sub(shown);
-    let who = match (names, more) {
-        ([], _) => "Someone".to_owned(),
+    let who = reactors_label(&group.senders, group.count);
+    if is_custom_reaction(&group.key) {
+        return format!("{who} reacted with a custom emoji");
+    }
+    format!("{who} reacted with :{}:", reaction_shortcode(&group.key))
+}
+
+/// Who reacted: up to three names, then "and n others" for the rest.
+/// `count` is the number of reactors, which may exceed the names we know.
+pub fn reactors_label(senders: &[String], count: usize) -> String {
+    let total = count.max(senders.len());
+    let shown = senders.len().min(TOOLTIP_NAMES);
+    let names = &senders[..shown];
+    let others = total.saturating_sub(shown);
+    match (names, others) {
+        ([], 0) => "Someone".to_owned(),
+        ([], n) => format!("{n} people"),
         ([one], 0) => one.clone(),
         (names, 0) => {
             let (last, rest) = names.split_last().unwrap_or((&names[0], &[]));
             format!("{} and {last}", rest.join(", "))
         }
-        (names, more) => format!("{} and {more} more", names.join(", ")),
-    };
-    format!("{who} reacted with {}", group.key)
+        (names, n) => format!("{} and {n} {}", names.join(", "), plural_others(n)),
+    }
+}
+
+fn plural_others(n: usize) -> &'static str {
+    if n == 1 { "other" } else { "others" }
 }
 
 /// "1 reply" / "n replies".
-pub fn thread_reply_label(summary: &ThreadSummary) -> String {
-    match summary.reply_count {
+pub fn thread_reply_count_label(replies: u32) -> String {
+    match replies {
         1 => "1 reply".to_owned(),
         n => format!("{n} replies"),
     }
+}
+
+/// What a thread's unread badge says; `None` for a plain dot.
+pub fn thread_unread_count_label(count: u64) -> Option<String> {
+    (count > 0).then(|| crate::rail::badge_label(count))
 }
 
 /// The trimmed text to send, or `None` if there is nothing to send. An edit
@@ -176,10 +451,84 @@ pub fn outgoing_text(input: &str, original: Option<&str>) -> Option<String> {
     Some(text.to_owned())
 }
 
+/// What a message's text is parsed from: its HTML or plain body, and for an
+/// emote the sender's name in front. When it changes, the text is parsed again.
+pub fn body_source(event: &EventItem) -> Option<String> {
+    let EventContent::Message {
+        style,
+        body,
+        formatted_html,
+        ..
+    } = &event.content
+    else {
+        return None;
+    };
+    let source = formatted_html.as_ref().unwrap_or(body);
+    Some(match style {
+        MessageStyle::Emote => format!("emote:{}\n{source}", event.sender.name),
+        _ => source.clone(),
+    })
+}
+
+/// The name `user_id` goes by in the loaded timeline: that of their newest message.
+pub fn sender_name_in<'a>(items: &'a [TimelineItem], user_id: &str) -> Option<&'a str> {
+    items.iter().rev().find_map(|item| match &item.kind {
+        ItemKind::Event(event) if event.sender.id == user_id => Some(event.sender.name.as_str()),
+        _ => None,
+    })
+}
+
+/// Whether a message is for the reader: someone else mentions them (in
+/// `m.mentions` or with a pill, `pills_me`) or replies to one of their messages.
+/// Such rows get the primary tint, like the previous client.
+pub fn is_for_me(event: &EventItem, own_user: Option<&str>, pills_me: bool) -> bool {
+    if event.is_own {
+        return false;
+    }
+    let replies_to_me = matches!(
+        (&event.relations.in_reply_to, own_user),
+        (Some(reply), Some(own))
+            if matches!(&reply.state, ReplyState::Ready { sender_id, .. } if sender_id == own)
+    );
+    event.mentions_me || pills_me || replies_to_me
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diddy_core::{MessageRelations, MessageStyle, SendState, UserRef};
+    use diddy_core::{MessageRelations, SendState, ThreadSummary, UserRef};
+
+    #[test]
+    fn an_edit_keeps_mentions_and_the_markdown_setting() {
+        let mentions = mentions_in_html(
+            "<p><a href='https://matrix.to/#/@alice:x'>Alice</a>: see \
+             <a href='https://matrix.to/#/!r:x'>General</a> and \
+             <a href='https://example.org'>this</a>, \
+             <a href='https://matrix.to/#/@alice:x'>Alice</a></p>",
+        );
+        assert_eq!(
+            mentions,
+            [
+                Mention {
+                    label: "Alice".into(),
+                    target: "@alice:x".into()
+                },
+                Mention {
+                    label: "General".into(),
+                    target: "!r:x".into()
+                },
+            ]
+        );
+        assert!(mentions_in_html("<p>no pills</p>").is_empty());
+        let outgoing = edit_outgoing("Alice: fixed".into(), mentions.clone(), false);
+        assert!(outgoing.plain);
+        assert_eq!(outgoing.mentions, mentions);
+        assert!(!edit_outgoing("x".into(), Vec::new(), true).plain);
+        assert_eq!(
+            edit_failed_text("offline"),
+            "Could not save the edit: offline"
+        );
+    }
 
     fn event(id: &str, own: bool, editable: bool) -> TimelineItem {
         TimelineItem {
@@ -202,6 +551,10 @@ mod tests {
                     formatted_html: None,
                     edited: false,
                 },
+                category: Default::default(),
+                mentions_me: false,
+                card: None,
+                card_action: false,
                 relations: MessageRelations {
                     can_edit: editable,
                     ..MessageRelations::default()
@@ -216,7 +569,122 @@ mod tests {
             count,
             own: false,
             senders: names.iter().map(|n| (*n).into()).collect(),
+            sender_ids: names.iter().map(|n| format!("@{n}:x.org")).collect(),
+            sender_avatars: vec![None; names.len()],
         }
+    }
+
+    fn event_of(item: TimelineItem) -> EventItem {
+        match item.kind {
+            ItemKind::Event(event) => event,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn emotes_are_parsed_again_when_the_name_changes() {
+        let mut event = event_of(event("a", false, false));
+        assert_eq!(body_source(&event).as_deref(), Some("a"));
+        if let EventContent::Message { style, .. } = &mut event.content {
+            *style = MessageStyle::Emote;
+        }
+        let before = body_source(&event);
+        event.sender.name = "Ava".into();
+        assert_ne!(body_source(&event), before);
+        event.content = EventContent::Redacted { reason: None };
+        assert_eq!(body_source(&event), None);
+    }
+
+    #[test]
+    fn senders_are_named_by_their_newest_message() {
+        let mut older = event("a", false, false);
+        let mut newer = event("b", false, false);
+        if let ItemKind::Event(e) = &mut older.kind {
+            e.sender.name = "Old".into();
+        }
+        if let ItemKind::Event(e) = &mut newer.kind {
+            e.sender.name = "New".into();
+        }
+        let items = vec![older, newer];
+        assert_eq!(sender_name_in(&items, "@a:example.org"), Some("New"));
+        assert_eq!(sender_name_in(&items, "@b:example.org"), None);
+    }
+
+    #[test]
+    fn rows_for_me_are_mentions_and_replies_by_others() {
+        let me = Some("@me:example.org");
+        let mut message = event_of(event("a", false, false));
+        assert!(!is_for_me(&message, me, false));
+        assert!(is_for_me(&message, me, true));
+        message.mentions_me = true;
+        assert!(is_for_me(&message, me, false));
+        message.mentions_me = false;
+        message.relations.in_reply_to = Some(ReplyPreview {
+            event_id: "$x".into(),
+            state: ReplyState::Ready {
+                sender: "Me".into(),
+                sender_id: "@me:example.org".into(),
+                sender_avatar: None,
+                snippet: "hi".into(),
+            },
+        });
+        assert!(is_for_me(&message, me, false));
+        assert!(!is_for_me(&message, Some("@other:example.org"), false));
+        // Our own messages are never tinted.
+        message.is_own = true;
+        message.mentions_me = true;
+        assert!(!is_for_me(&message, me, true));
+    }
+
+    #[test]
+    fn custom_reactions_are_images_and_named_so() {
+        assert!(is_custom_reaction("mxc://example.org/abc"));
+        assert!(!is_custom_reaction("👍"));
+        let mut custom = group(2, &["Ava", "Leo"]);
+        custom.key = "mxc://example.org/abc".into();
+        assert_eq!(
+            reaction_tooltip(&custom),
+            "Ava and Leo reacted with a custom emoji"
+        );
+    }
+
+    #[test]
+    fn the_viewer_names_the_emoji_and_opens_on_the_clicked_chip() {
+        assert_eq!(reaction_viewer_title("👍"), "Reacted with :thumbsup:");
+        assert_eq!(
+            reaction_viewer_title("mxc://x.org/a"),
+            "Reacted with a custom emoji"
+        );
+        let mut second = group(1, &["A"]);
+        second.key = "❤️".into();
+        let groups = [group(1, &["A"]), second];
+        assert_eq!(viewer_selection(&groups, Some("❤️")), 1);
+        assert_eq!(viewer_selection(&groups, Some("🎉")), 0);
+        assert_eq!(viewer_selection(&groups, None), 0);
+        assert_eq!(viewer_selection(&[], Some("x")), 0);
+    }
+
+    #[test]
+    fn viewer_lists_people_with_their_pictures() {
+        let mut thumbs = group(2, &["ava", "leo"]);
+        thumbs.sender_avatars = vec![Some("mxc://x.org/ava".into()), None];
+        let people = viewer_people(&thumbs);
+        assert_eq!(people.len(), 2);
+        assert_eq!(people[0].id, "@ava:x.org");
+        assert_eq!(people[0].name, "ava");
+        assert_eq!(people[0].avatar_url.as_deref(), Some("mxc://x.org/ava"));
+        assert_eq!(people[1].name, "leo");
+        assert_eq!(people[1].avatar_url, None);
+    }
+
+    #[test]
+    fn viewer_falls_back_to_the_id_without_a_name() {
+        let mut thumbs = group(1, &["ava"]);
+        thumbs.senders.clear();
+        thumbs.sender_avatars.clear();
+        let people = viewer_people(&thumbs);
+        assert_eq!(people[0].name, "@ava:x.org");
+        assert_eq!(people[0].avatar_url, None);
     }
 
     #[test]
@@ -242,13 +710,32 @@ mod tests {
             preview: None,
             animated: false,
             upload: None,
+            spoiler: None,
+            voice: None,
         }));
         let Some(ComposerMode::Reply { snippet, .. }) = ComposerMode::reply_to(&file) else {
             panic!("expected a reply");
         };
-        assert_eq!(snippet, "[File] report.pdf");
+        assert_eq!(snippet, "report.pdf");
         // There is no text to copy or to edit.
         assert_eq!(message_text(&file), None);
+    }
+
+    #[test]
+    fn a_reply_to_markdown_quotes_the_rendered_text() {
+        let mut message = event_of(event("x", false, true));
+        message.content = EventContent::Message {
+            style: MessageStyle::Text,
+            body: "Hallo **fett**".into(),
+            formatted_html: Some("Hallo <strong>fett</strong>".into()),
+            edited: false,
+        };
+        let Some(ComposerMode::Reply { snippet, .. }) = ComposerMode::reply_to(&message) else {
+            panic!("expected a reply");
+        };
+        assert_eq!(snippet, "Hallo fett");
+        // Copying and editing still start from what was typed.
+        assert_eq!(message_text(&message).as_deref(), Some("Hallo **fett**"));
     }
 
     #[test]
@@ -270,6 +757,27 @@ mod tests {
         assert_eq!(newest_reply(&items, "$root"), Some("$a"));
         assert_eq!(newest_reply(&items[..1], "$root"), None);
         assert_eq!(newest_reply(&[], "$root"), None);
+    }
+
+    #[test]
+    fn thread_panel_counts_replies_without_the_root() {
+        let mut items = vec![event("root", false, false)];
+        assert_eq!(thread_panel_reply_count(&items, "$root"), 0);
+        items.push(event("a", false, false));
+        items.push(event("b", false, false));
+        assert_eq!(thread_panel_reply_count(&items, "$root"), 2);
+        // Older replies not loaded yet: the root's count wins.
+        if let ItemKind::Event(root) = &mut items[0].kind {
+            root.relations.thread_summary = Some(ThreadSummary {
+                reply_count: 9,
+                latest: None,
+            });
+        }
+        assert_eq!(thread_panel_reply_count(&items, "$root"), 9);
+        assert_eq!(
+            thread_reply_count_label(thread_panel_reply_count(&items[..1], "$root")),
+            "9 replies"
+        );
     }
 
     #[test]
@@ -307,6 +815,7 @@ mod tests {
             Some(ComposerMode::Reply {
                 event_id: "$hello".into(),
                 sender: "Alice".into(),
+                sender_id: "@a:example.org".into(),
                 snippet: "hello".into(),
             })
         );
@@ -314,24 +823,45 @@ mod tests {
 
     #[test]
     fn reaction_tooltips_name_the_senders() {
+        let thumbs = reaction_shortcode("👍");
         assert_eq!(
-            reaction_tooltip(&group(1, &["Alice"])),
-            "Alice reacted with 👍"
+            reaction_tooltip(&group(1, &["Ava"])),
+            format!("Ava reacted with :{thumbs}:")
         );
         assert_eq!(
-            reaction_tooltip(&group(2, &["Alice", "Bob"])),
-            "Alice and Bob reacted with 👍"
+            reaction_tooltip(&group(2, &["Ava", "Leo"])),
+            format!("Ava and Leo reacted with :{thumbs}:")
         );
         assert_eq!(
-            reaction_tooltip(&group(3, &["Alice", "Bob", "Cy"])),
-            "Alice, Bob and Cy reacted with 👍"
+            reaction_tooltip(&group(3, &["Ava", "Bob", "Cy"])),
+            format!("Ava, Bob and Cy reacted with :{thumbs}:")
+        );
+        // Three names, then the rest counted, as the previous client does.
+        assert_eq!(
+            reaction_tooltip(&group(5, &["A", "B", "C", "D", "E"])),
+            format!("A, B, C and 2 others reacted with :{thumbs}:")
         );
         assert_eq!(
-            reaction_tooltip(&group(
-                15,
-                &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
-            )),
-            "A, B, C, D, E, F, G, H, I, J and 5 more reacted with 👍"
+            reaction_tooltip(&group(4, &["A", "B", "C", "D"])),
+            format!("A, B, C and 1 other reacted with :{thumbs}:")
+        );
+    }
+
+    #[test]
+    fn reactors_label_counts_reactors_we_do_not_know_by_name() {
+        assert_eq!(reactors_label(&[], 0), "Someone");
+        assert_eq!(reactors_label(&[], 3), "3 people");
+        assert_eq!(
+            reactors_label(&["A".into(), "B".into()], 4),
+            "A, B and 2 others"
+        );
+    }
+
+    #[test]
+    fn reaction_shortcodes_fall_back_to_the_key() {
+        assert_eq!(
+            reaction_shortcode("mxc://example.org/abc"),
+            "mxc://example.org/abc"
         );
     }
 
@@ -360,6 +890,21 @@ mod tests {
             ..member
         };
         assert!(Available::for_event(&other, moderator, false).delete);
+
+        // Polls end from the thread panel too, by whoever may end them.
+        let mut poll = own.clone();
+        poll.content = EventContent::Poll(Box::new(diddy_core::PollContent {
+            question: "Lunch?".into(),
+            answers: Vec::new(),
+            max_selections: 1,
+            disclosed: true,
+            ended: false,
+        }));
+        assert!(Available::for_event(&poll, member, true).end_poll);
+        let mut theirs = poll.clone();
+        theirs.is_own = false;
+        assert!(!Available::for_event(&theirs, member, true).end_poll);
+        assert!(Available::for_event(&theirs, moderator, true).end_poll);
     }
 
     #[test]
@@ -373,24 +918,144 @@ mod tests {
             can_redact_own: true,
             can_redact_other: true,
             can_send_message: true,
+            can_notify_room: true,
+            can_pin: true,
         };
         let actions = Available::for_event(&pending, all, false);
         assert!(!actions.react && !actions.edit && !actions.delete);
 
         pending.send_state = SendState::Sent;
-        pending.content = EventContent::Redacted;
-        assert!(!Available::for_event(&pending, all, false).any());
+        pending.content = EventContent::Redacted { reason: None };
+        // A deleted message keeps only Copy Link, as in the previous client.
+        assert_eq!(
+            Available::for_event(&pending, all, false),
+            Available {
+                link: true,
+                receipts: true,
+                ..Available::default()
+            }
+        );
+    }
+
+    #[test]
+    fn state_rows_offer_copy_text_and_copy_link_only() {
+        let ItemKind::Event(mut state) = event("s", false, false).kind else {
+            unreachable!()
+        };
+        state.relations.can_reply = true;
+        state.content = EventContent::State(diddy_core::state_text::StateContent {
+            kind: diddy_core::state_text::StateKind::Join,
+            spans: vec![diddy_core::state_text::StateSpan::Name("Ava".into())],
+        });
+        let all = RoomPermissions {
+            can_redact_own: true,
+            can_redact_other: true,
+            can_send_message: true,
+            can_notify_room: true,
+            can_pin: true,
+        };
+        assert_eq!(
+            Available::for_event(&state, all, false),
+            Available {
+                copy: true,
+                link: true,
+                receipts: true,
+                ..Available::default()
+            }
+        );
+        // Not before the server has the event: there is nothing to link to yet.
+        state.send_state = SendState::Sending;
+        let sending = Available::for_event(&state, all, false);
+        assert!(!sending.link && !sending.receipts);
     }
 
     #[test]
     fn thread_labels_pluralise() {
-        let summary = |reply_count| ThreadSummary {
-            reply_count,
-            latest: None,
+        assert_eq!(thread_reply_count_label(1), "1 reply");
+        assert_eq!(thread_reply_count_label(0), "0 replies");
+        assert_eq!(thread_reply_count_label(7), "7 replies");
+    }
+
+    #[test]
+    fn thread_replies_in_the_room_offer_no_reply_in_thread() {
+        let member = RoomPermissions::default();
+        let mut reply = event_of(event("r", false, false));
+        reply.relations.can_reply = true;
+        assert!(Available::for_event(&reply, member, false).thread);
+        reply.relations.thread_root = Some("$root".into());
+        let actions = Available::for_event(&reply, member, false);
+        assert!(!actions.thread);
+        // Answering it in the room and reacting stay.
+        assert!(actions.reply && actions.react);
+    }
+
+    #[test]
+    fn thread_row_quotes_the_loaded_root() {
+        let items = vec![event("root", false, false), event("r", false, false)];
+        let fallback = ReplyPreview {
+            event_id: "$other".into(),
+            state: ReplyState::Loading,
         };
-        assert_eq!(thread_reply_label(&summary(1)), "1 reply");
-        assert_eq!(thread_reply_label(&summary(0)), "0 replies");
-        assert_eq!(thread_reply_label(&summary(7)), "7 replies");
+        let quote = thread_root_quote(&items, "$root", Some(&fallback));
+        assert_eq!(quote.event_id, "$root");
+        assert_eq!(
+            quote.state,
+            ReplyState::Ready {
+                sender: "Alice".into(),
+                sender_id: "@a:example.org".into(),
+                sender_avatar: None,
+                snippet: "root".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn thread_row_without_the_root_uses_a_quote_of_it_or_waits() {
+        let items = vec![event("r", false, false)];
+        let root = ReplyPreview {
+            event_id: "$root".into(),
+            state: ReplyState::Ready {
+                sender: "Bob".into(),
+                sender_id: "@b:example.org".into(),
+                sender_avatar: None,
+                snippet: "hi".into(),
+            },
+        };
+        assert_eq!(thread_root_quote(&items, "$root", Some(&root)), root);
+        // The reply fallback of a later reply points at the previous reply,
+        // not at the root.
+        let previous = ReplyPreview {
+            event_id: "$r".into(),
+            ..root.clone()
+        };
+        assert_eq!(
+            thread_root_quote(&items, "$root", Some(&previous)).state,
+            ReplyState::Loading
+        );
+        assert_eq!(
+            thread_root_quote(&items, "$root", None).state,
+            ReplyState::Loading
+        );
+    }
+
+    #[test]
+    fn thread_row_of_a_deleted_root_says_it_is_gone() {
+        let mut root = event("root", false, false);
+        if let ItemKind::Event(e) = &mut root.kind {
+            e.content = EventContent::Redacted { reason: None };
+        }
+        assert_eq!(
+            thread_root_quote(&[root], "$root", None).state,
+            ReplyState::Unavailable
+        );
+    }
+
+    #[test]
+    fn thread_unread_badge_shows_a_dot_without_a_count() {
+        assert_eq!(thread_unread_count_label(0), None);
+        assert_eq!(thread_unread_count_label(3), Some("3".into()));
+        assert_eq!(thread_unread_count_label(99), Some("99".into()));
+        assert_eq!(thread_unread_count_label(100), Some("99+".into()));
     }
 
     #[test]
@@ -399,5 +1064,23 @@ mod tests {
         assert_eq!(outgoing_text("   ", None), None);
         assert_eq!(outgoing_text("same", Some("same")), None);
         assert_eq!(outgoing_text("new", Some("old")), Some("new".into()));
+    }
+
+    #[test]
+    fn pin_needs_permission_and_stays_out_of_threads() {
+        let ItemKind::Event(mut event) = event("e", false, false).kind else {
+            unreachable!()
+        };
+        let member = RoomPermissions::default();
+        assert!(!Available::for_event(&event, member, false).pin);
+        let moderator = RoomPermissions {
+            can_pin: true,
+            ..member
+        };
+        let actions = Available::for_event(&event, moderator, false);
+        assert!(actions.pin && actions.any() && !actions.pinned);
+        assert!(!Available::for_event(&event, moderator, true).pin);
+        event.content = EventContent::Redacted { reason: None };
+        assert!(!Available::for_event(&event, moderator, false).pin);
     }
 }

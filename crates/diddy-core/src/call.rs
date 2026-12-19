@@ -5,22 +5,48 @@
 //! The protocol and media work is in `diddy-call` on top of Element's
 //! MatrixRTC SDK; this module only connects it to the logged-in client and the
 //! event channel.
+//!
+//! What a call needs outside this code, the usual answers to "nobody shows up"
+//! or "nobody hears me":
+//! - the homeserver advertises a LiveKit transport (`/_matrix/client/v1/rtc/transports`
+//!   or `rtc_foci` in `.well-known`) and supports MSC4195 `get_token`;
+//! - the media keys reach the others and theirs reach us. By default they go
+//!   to and are taken from every device of the call's members that can be
+//!   attributed, as in Element Web and Element Call, whether or not it is
+//!   verified; refused are cleartext keys, keys from another device than the
+//!   one in the call, and users we verified whose identity changed since or
+//!   who joined from a device they did not sign. "Only verified devices" in
+//!   Settings → Calls restricts this to cross-signed devices, and only while
+//!   this one is cross-signed itself (MSC4153). The call says whose key was
+//!   refused (tile and lock), and while this device is not verified it says
+//!   so: with the setting on nobody can hear us, without it only people who
+//!   accept verified devices alone cannot. The policy lives in the vendored
+//!   `matrix-rtc-matrix-sdk` (`MediaKeyTrust`);
+//! - sliding sync delivers sticky events (`matrix-sdk-ui/unstable-msc4354`),
+//!   which carry the current-format memberships.
 
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "livekit")]
 use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
-use diddy_call::{AudioDevices, CallEvent, MediaDevice, ShareSource};
-use matrix_sdk::ruma::OwnedRoomId;
+use diddy_call::{
+    AudioDevices, CallAudio, CallEvent, ClipAudio, MediaDevice, ShareSource, VoiceSettings,
+};
+use futures_util::{StreamExt as _, stream};
+use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
+use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
 use std::collections::HashMap;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::task::JoinHandle;
 #[cfg(not(feature = "livekit"))]
 use tracing::{debug, warn};
 
+use crate::call_permissions::call_denial;
 use crate::events::CoreEvent;
 use crate::incoming_call_service::IncomingCalls;
 use crate::service::{Core, CoreFuture};
@@ -38,7 +64,32 @@ pub(crate) struct Calls {
     /// The running call, readable while another join is still in flight.
     #[cfg(feature = "livekit")]
     current: StdMutex<Option<CallHandle>>,
+    /// Who is in each room's call in the current format, which matrix-sdk
+    /// cannot read; the MatrixRTC SDK feeds it.
+    current_members: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
+    /// The last participants published per room, so only changes go out.
+    published: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
+    /// Why we may not call, per room where we may not.
+    blocked: StdMutex<HashMap<OwnedRoomId, &'static str>>,
+    /// Rooms whose call access was last checked under the cached [`JoinPlan`];
+    /// regular message/typing sync updates skip `room.power_levels()` unless
+    /// `m.room.power_levels` or the join plan changed, or the previous read
+    /// failed.
+    checked_access: StdMutex<HashMap<OwnedRoomId, JoinPlan>>,
+    /// Each room's current-format observation, while one runs.
+    #[cfg(feature = "livekit")]
+    call_watchers: StdMutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
+    /// The one MatrixRTC client every room's observation shares.
+    #[cfg(feature = "livekit")]
+    observer: StdMutex<Option<diddy_call::observe::CallObserver>>,
     devices: StdMutex<CallDevicePreferences>,
+    /// The microphone processing of Settings → Calls.
+    voice: StdMutex<VoiceSettings>,
+    /// The switch "Share system sound" of the share menu.
+    share_system_sound: AtomicBool,
+    /// Settings → Calls → "Only verified devices": media keys are exchanged
+    /// only with cross-signed devices (MSC4153).
+    verified_devices_only: AtomicBool,
     pub(crate) incoming: IncomingCalls,
 }
 
@@ -99,9 +150,12 @@ impl Core {
     /// the room is calling us, this answers. Progress arrives as
     /// [`CallEvent::Session`]; the future resolves once the call is up, or
     /// fails with a message fit for the user.
-    pub fn join_call(&self, room_id: String) -> CoreFuture<()> {
+    ///
+    /// `audio` is what is muted or deafened from the first moment; if we are
+    /// already in the call it changes nothing.
+    pub fn join_call(&self, room_id: String, audio: CallAudio) -> CoreFuture<()> {
         let core = self.clone();
-        self.run(async move { core.join_call_inner(room_id).await })
+        self.run(async move { core.join_call_inner(room_id, audio).await })
     }
 
     /// Leaves the current call, if any. Also call this when the app quits so
@@ -114,6 +168,16 @@ impl Core {
         })
     }
 
+    /// Enqueue synchronously so a rapid start and stop cannot change order.
+    pub fn set_agent_audio(&self, room: &str, mask: CallAudio) {
+        #[cfg(feature = "livekit")]
+        if let Some(call) = self.calls().current().filter(|c| c.room_id() == room) {
+            let _ = call.agent_audio(mask);
+        }
+        #[cfg(not(feature = "livekit"))]
+        let _ = (room, mask);
+    }
+
     pub fn set_call_muted(&self, muted: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.with_call(|call| call.set_muted(muted)) })
@@ -123,6 +187,29 @@ impl Core {
     pub fn set_call_deafened(&self, deafened: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.with_call(|call| call.set_deafened(deafened)) })
+    }
+
+    /// Sets how loud `member_id`'s voice (or with `screen_share` their screen
+    /// share) plays for us, 0 to 1 (#88). Local playback only, nothing is
+    /// sent; it lasts until we leave the call.
+    pub fn set_call_participant_volume(
+        &self,
+        member_id: String,
+        screen_share: bool,
+        volume: f32,
+    ) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            core.with_call(|call| call.set_participant_volume(member_id, screen_share, volume))
+        })
+    }
+
+    /// Plays a soundboard clip into the call we are in and to us. Fails with a
+    /// message fit for the user: one clip at a time, a second apart, and none
+    /// while deafened.
+    pub fn play_soundboard_clip(&self, clip: ClipAudio) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.play_clip_inner(clip).await })
     }
 
     /// Shares `source`, or the default screen (on Wayland the one chosen in
@@ -137,9 +224,24 @@ impl Core {
         self.run(async move { core.with_call(|call| call.stop_screen_share()) })
     }
 
+    /// Starts or stops watching `member_id`'s screen share. Until we watch it,
+    /// it is neither downloaded nor played; the choice holds while that share
+    /// runs.
+    pub fn watch_call_screen_share(&self, member_id: String, watch: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.with_call(|call| call.watch_screen_share(member_id, watch)) })
+    }
+
     pub fn set_call_camera(&self, on: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move { core.set_camera_inner(on).await })
+    }
+
+    /// Raises or lowers our hand in the call (#87). Others see it on our tile,
+    /// as Element Call shows it.
+    pub fn set_call_hand_raised(&self, raised: bool) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.set_hand_raised_inner(raised).await })
     }
 
     /// Loads the saved device preferences before calls can be started.
@@ -149,6 +251,52 @@ impl Core {
             .devices
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = preferences;
+    }
+
+    /// Sets the microphone processing (Settings → Calls) for later calls and
+    /// the running one.
+    /// Unchanged settings leave the running call alone, so its echo
+    /// canceller keeps what it has learned.
+    pub fn set_call_voice_settings(&self, voice: VoiceSettings) {
+        {
+            let mut stored = self
+                .calls()
+                .voice
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *stored == voice {
+                return;
+            }
+            *stored = voice;
+        }
+        #[cfg(feature = "livekit")]
+        if let Some(call) = self.calls().current()
+            && let Err(err) = call.set_voice_settings(voice)
+        {
+            tracing::debug!("changing the microphone processing failed: {err:#}");
+        }
+    }
+
+    /// Whether a screen share sends the system sound too, for later calls and
+    /// the running one.
+    pub fn set_call_share_system_sound(&self, on: bool) {
+        if self.calls().share_system_sound.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        #[cfg(feature = "livekit")]
+        if let Some(call) = self.calls().current()
+            && let Err(err) = call.set_share_system_sound(on)
+        {
+            tracing::debug!("changing the system sound failed: {err:#}");
+        }
+    }
+
+    /// Whether calls exchange media keys only with verified devices
+    /// (Settings → Calls). Applies to the calls joined afterwards.
+    pub fn set_call_verified_devices_only(&self, on: bool) {
+        self.calls()
+            .verified_devices_only
+            .store(on, Ordering::Relaxed);
     }
 
     /// Switches the microphone, now and for later calls (`None`: default).
@@ -200,46 +348,425 @@ impl Core {
         self.run(async move { blocking_share_sources().await })
     }
 
-    /// Publishes which rooms have a call and who is in it.
+    /// Publishes which rooms have a call and who is in it, in the format
+    /// matrix-sdk reads and, with call support, in the current one too.
     pub(crate) async fn watch_room_calls(self, client: Client) {
+        // This runs once per login, on a client of its own.
+        self.reset_call_observation();
         let mut updates = client.subscribe_to_all_room_updates();
-        let mut known: HashMap<OwnedRoomId, Vec<String>> = HashMap::new();
+        // Rooms restored from the store are known before sync touches them.
+        // Every room gets its gated observation here as well (#594): an
+        // encrypted membership can be decrypted after sync delivered it,
+        // then without a room update arriving, and only an installed
+        // observation notices it. Until a membership is live the observation
+        // waits on the room's sticky events and does no I/O.
+        let restored = client.joined_rooms();
+        for room in &restored {
+            self.watch_call(room);
+        }
+        self.refresh_call_access_batch(restored).await;
         loop {
-            match updates.recv().await {
+            let (rooms, recheck_all) = match updates.recv().await {
                 Ok(update) => {
                     // A room we left cannot be calling us any more.
                     for room_id in update.left.keys() {
                         self.dismiss_incoming_call(room_id.as_str());
+                        self.forget_room_call(room_id);
                     }
-                    for room_id in update.joined.keys() {
-                        if let Some(room) = client.get_room(room_id) {
-                            self.refresh_room_call(&room, &mut known);
-                        }
-                    }
+                    let joined: Vec<(Room, bool)> = update
+                        .joined
+                        .iter()
+                        .filter_map(|(id, joined_update)| {
+                            let room = client.get_room(id)?;
+                            let power_levels_changed = crate::room_settings::has_state_type(
+                                &joined_update.state,
+                                &joined_update.timeline.events,
+                                is_power_levels_event,
+                            );
+                            Some((room, power_levels_changed))
+                        })
+                        .collect();
+                    (joined, false)
                 }
                 Err(RecvError::Lagged(_)) => {
-                    for room in client.joined_rooms() {
-                        self.refresh_room_call(&room, &mut known);
-                    }
+                    self.calls()
+                        .checked_access
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clear();
+                    (
+                        client
+                            .joined_rooms()
+                            .into_iter()
+                            .map(|room| (room, true))
+                            .collect(),
+                        true,
+                    )
                 }
                 Err(RecvError::Closed) => break,
+            };
+            let mut to_check = Vec::new();
+            for (room, power_levels_changed) in rooms {
+                self.watch_call(&room);
+                let participants_changed = self.refresh_room_call(&room);
+                let plan = self.button_join_plan(&room);
+                let already_checked = !recheck_all
+                    && !power_levels_changed
+                    && !participants_changed
+                    && self
+                        .calls()
+                        .checked_access
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(room.room_id())
+                        == Some(&plan);
+                if !already_checked {
+                    to_check.push(room);
+                }
+            }
+            if !to_check.is_empty() {
+                self.refresh_call_access_batch(to_check).await;
             }
         }
     }
 
-    fn refresh_room_call(&self, room: &Room, known: &mut HashMap<OwnedRoomId, Vec<String>>) {
-        let participants = room_call_participants(room);
-        let previous = known.get(room.room_id());
-        if previous == Some(&participants) || (previous.is_none() && participants.is_empty()) {
-            return;
+    // Install every watcher before waiting on the store. A batch has at most
+    // one entry per room and finishes before the next update (including leaves).
+    async fn refresh_call_access_batch(&self, rooms: Vec<Room>) {
+        let checks = rooms
+            .into_iter()
+            .map(|room| async move { self.refresh_call_access(&room).await });
+        run_access_checks(checks).await;
+    }
+
+    /// Publishes who is in `room`'s call when that changes, from the format
+    /// matrix-sdk reads and the current one the MatrixRTC SDK feeds.
+    /// Returns `true` if the published participant set changed.
+    fn refresh_room_call(&self, room: &Room) -> bool {
+        let mut participants = room_call_participants(room);
+        if let Some(members) = self
+            .calls()
+            .current_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(room.room_id())
+        {
+            participants.extend(members.iter().cloned());
         }
-        known.insert(room.room_id().to_owned(), participants.clone());
+        participants.sort();
+        participants.dedup();
+
+        let mut published = self
+            .calls()
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = published.get(room.room_id());
+        if previous == Some(&participants) || (previous.is_none() && participants.is_empty()) {
+            return false;
+        }
+        published.insert(room.room_id().to_owned(), participants.clone());
+        drop(published);
         self.emit(CoreEvent::Call(CallEvent::RoomCall {
             room_id: room.room_id().to_string(),
             participants,
         }));
         self.follow_legacy_call_members(room);
+        true
     }
+
+    /// How a join from the room's call button would go.
+    fn button_join_plan(&self, room: &Room) -> JoinPlan {
+        let own_user = room.own_user_id();
+        let in_legacy_call = !starts_call(&room_call_participants(room), own_user.as_str());
+        let in_current_call = self
+            .calls()
+            .current_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(room.room_id())
+            .is_some_and(|members| !starts_call(members, own_user.as_str()));
+        plan_join(None, in_legacy_call, in_current_call)
+    }
+
+    /// Publishes why we may not call in `room`, when that changes.
+    async fn refresh_call_access(&self, room: &Room) {
+        let plan = self.button_join_plan(room);
+        let levels = room.power_levels().await;
+        {
+            let mut checked = self
+                .calls()
+                .checked_access
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if levels.is_ok() {
+                checked.insert(room.room_id().to_owned(), plan);
+            } else {
+                checked.remove(room.room_id());
+            }
+        }
+        let denial = permission_denial(&levels, room.own_user_id(), plan);
+        {
+            let mut blocked = self
+                .calls()
+                .blocked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if blocked.get(room.room_id()).copied() == denial {
+                return;
+            }
+            match denial {
+                Some(denial) => blocked.insert(room.room_id().to_owned(), denial),
+                None => blocked.remove(room.room_id()),
+            };
+        }
+        self.emit(CoreEvent::Call(CallEvent::RoomCallAccess {
+            room_id: room.room_id().to_string(),
+            blocked: denial.map(str::to_owned),
+        }));
+    }
+
+    /// Stops following `room_id`'s call and clears what was published for it,
+    /// so a room we left stops showing a call.
+    fn forget_room_call(&self, room_id: &OwnedRoomId) {
+        self.calls()
+            .current_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id);
+        #[cfg(feature = "livekit")]
+        if let Some(watcher) = self
+            .calls()
+            .call_watchers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id)
+        {
+            watcher.abort();
+        }
+        self.calls()
+            .checked_access
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id);
+        let was_blocked = self
+            .calls()
+            .blocked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id)
+            .is_some();
+        if was_blocked {
+            self.emit(CoreEvent::Call(CallEvent::RoomCallAccess {
+                room_id: room_id.to_string(),
+                blocked: None,
+            }));
+        }
+        let published = self
+            .calls()
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(room_id)
+            .is_some();
+        if published {
+            self.emit(CoreEvent::Call(CallEvent::RoomCall {
+                room_id: room_id.to_string(),
+                participants: Vec::new(),
+            }));
+        }
+    }
+
+    /// Follows `room`'s call in the current format, which matrix-sdk cannot
+    /// read, unless that already runs.
+    fn watch_call(&self, room: &Room) {
+        #[cfg(feature = "livekit")]
+        self.watch_current_call(room);
+        #[cfg(not(feature = "livekit"))]
+        let _ = room;
+    }
+
+    /// Starts the room-call observation over. A new login brings a new client,
+    /// so what the last one observed and published is dropped; the watchers
+    /// of it are not in the session's task list, so they are stopped here.
+    pub(crate) fn reset_call_observation(&self) {
+        self.reset_call_watchers();
+        let calls = self.calls();
+        calls
+            .current_members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        calls
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        calls
+            .blocked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        calls
+            .checked_access
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    #[cfg(feature = "livekit")]
+    fn reset_call_watchers(&self) {
+        for (_, watcher) in self
+            .calls()
+            .call_watchers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+        {
+            watcher.abort();
+        }
+        *self
+            .calls()
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    #[cfg(not(feature = "livekit"))]
+    fn reset_call_watchers(&self) {}
+
+    #[cfg(feature = "livekit")]
+    fn watch_current_call(&self, room: &Room) {
+        let mut watchers = self
+            .calls()
+            .call_watchers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if watchers
+            .get(room.room_id())
+            .is_some_and(|watcher| !watcher.is_finished())
+        {
+            return;
+        }
+        watchers.remove(room.room_id());
+        let observer = self
+            .calls()
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(|| diddy_call::observe::CallObserver::new(room.client()))
+            .clone();
+        let room_id = room.room_id().to_owned();
+        let core = self.downgrade();
+        let room = room.clone();
+        let handle = self.spawn(async move {
+            Core::watch_room_call(core, room, observer).await;
+        });
+        watchers.insert(room_id, handle);
+    }
+
+    /// Sends who joins and leaves `room`'s current-format call into the
+    /// core's state, republishing the room every time.
+    ///
+    /// The observation only starts once the room actually carries a
+    /// current-format membership (#594): observing every joined room made
+    /// each login read the state and the member list of all of them through
+    /// the MatrixRTC SDK, calls or not. The wait runs inside this task, so
+    /// leaving the room, rejoining or a new login ends it like the
+    /// observation itself.
+    #[cfg(feature = "livekit")]
+    async fn watch_room_call(
+        core: crate::service::WeakCore,
+        room: Room,
+        observer: diddy_call::observe::CallObserver,
+    ) {
+        if !Self::wait_for_call_membership(&room).await {
+            return;
+        }
+        let (sender, receiver) = async_channel::unbounded();
+        let watch = observer.observe(room.clone(), sender);
+        let forward = async {
+            while let Ok(members) = receiver.recv().await {
+                let Some(core) = core.upgrade() else {
+                    break;
+                };
+                core.set_current_members(&room, &members).await;
+            }
+        };
+        let (watched, ()) = tokio::join!(watch, forward);
+        if let Err(err) = watched {
+            tracing::warn!("watching the call in {} failed: {err:#}", room.room_id());
+        }
+    }
+
+    /// Waits until `room` carries a current-format call membership, the
+    /// MSC4143 event as a sticky event (MSC4354), which is all
+    /// [`diddy_call::observe::CallObserver::observe`] reads to see a call.
+    ///
+    /// Subscribes first and looks after, so a membership landing in between
+    /// cannot be missed. A lagged receiver only means the map changed;
+    /// looking again reads its whole current state. `false` once the client
+    /// goes away and no membership can arrive any more.
+    #[cfg(feature = "livekit")]
+    async fn wait_for_call_membership(room: &Room) -> bool {
+        let sticky = room.sticky_events();
+        let mut updates = sticky.subscribe();
+        wait_for_membership(
+            || {
+                sticky
+                    .live()
+                    .iter()
+                    .any(|event| is_call_membership(&event.key.event_type.to_string()))
+            },
+            &mut updates,
+        )
+        .await
+    }
+
+    #[cfg(feature = "livekit")]
+    async fn set_current_members(&self, room: &Room, members: &[diddy_call::CallMember]) {
+        let mut ids: Vec<String> = members
+            .iter()
+            .map(|member| member.user_id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        {
+            let mut current = self
+                .calls()
+                .current_members
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if current.get(room.room_id()) == Some(&ids) {
+                return;
+            }
+            current.insert(room.room_id().to_owned(), ids);
+        }
+        self.refresh_room_call(room);
+        self.refresh_call_access(room).await;
+    }
+}
+
+/// Bound the pressure on the SQLite pool shared with sync.
+const CALL_ACCESS_CONCURRENCY: usize = 8;
+
+fn is_power_levels_event(event_type: &str) -> bool {
+    event_type == "m.room.power_levels"
+}
+
+/// Skip buffering for single-room updates. No detached tasks can publish a
+/// result after the watcher is dropped on logout.
+async fn run_access_checks(checks: impl ExactSizeIterator<Item = impl Future<Output = ()>>) {
+    if checks.len() <= 1 {
+        for check in checks {
+            check.await;
+        }
+        return;
+    }
+    stream::iter(checks)
+        .buffer_unordered(CALL_ACCESS_CONCURRENCY)
+        .collect::<()>()
+        .await;
 }
 
 /// A chat marked as direct with nobody else in it. Calls there ring.
@@ -247,11 +774,102 @@ pub(crate) fn is_one_to_one(is_direct: bool, active_members: u64) -> bool {
     is_direct && active_members <= 2
 }
 
+/// Why `user` may not join as `plan` says. Power levels the client does not
+/// know block nothing: the server decides then.
+fn permission_denial<E>(
+    levels: &Result<RoomPowerLevels, E>,
+    user: &UserId,
+    plan: JoinPlan,
+) -> Option<&'static str> {
+    levels
+        .as_ref()
+        .ok()
+        .and_then(|levels| call_denial(levels, user, plan))
+}
+
 /// Whether joining a call with these `participants` starts it. Our own user's
 /// entries do not count: they may be left over from a session that crashed.
-#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
 fn starts_call(participants: &[String], own_user_id: &str) -> bool {
     participants.iter().all(|user| user == own_user_id)
+}
+
+/// How a join goes: the membership format and whether it tells the room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct JoinPlan {
+    /// Join in the pre-2026 membership format (room state).
+    pub legacy_format: bool,
+    /// Ring or notify the others: only when this join starts the call.
+    pub announce: bool,
+}
+
+/// Picks the format and the announcement for a join.
+///
+/// * Answering an invitation, and joining a call that is running, use the
+///   format the others are in, or they would not see us, and announce nothing.
+/// * Starting a call uses the pre-2026 format. Element X and Element Web only
+///   ring and show the call (membership in `org.matrix.msc3401.call.member`,
+///   notification with `notification_type`) in that format, so a call started
+///   in the current one is silent there and cannot be joined from there.
+///   Diddy reads both formats, so nothing is lost on our side. Start in the
+///   current format again once Element's clients read it (Element X's ruma
+///   requires `notification_type`, Element Web reads no `m.rtc.invite` yet).
+///   The research is in #21 and #24.
+///
+/// `answering` is whether the invitation being answered is in the legacy format.
+pub(crate) fn plan_join(
+    answering: Option<bool>,
+    in_legacy_call: bool,
+    in_current_call: bool,
+) -> JoinPlan {
+    if let Some(legacy_format) = answering {
+        return JoinPlan {
+            legacy_format,
+            announce: false,
+        };
+    }
+    if in_legacy_call || in_current_call {
+        return JoinPlan {
+            legacy_format: in_legacy_call,
+            announce: false,
+        };
+    }
+    JoinPlan {
+        legacy_format: true,
+        announce: true,
+    }
+}
+
+/// The event types a current-format (MSC4143) call membership arrives as:
+/// the stable and the unstable spelling, carried as a sticky event (MSC4354).
+const MEMBERSHIP_EVENT_TYPES: [&str; 2] = ["m.rtc.member", "org.matrix.msc4143.rtc.member"];
+
+/// Whether a sticky event of this type is a current-format call membership,
+/// the one signal `wait_for_call_membership` waits for before starting the
+/// MatrixRTC observation (#594). The pre-2026 membership is room state
+/// matrix-sdk reads by itself and does not appear here.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+fn is_call_membership(event_type: &str) -> bool {
+    MEMBERSHIP_EVENT_TYPES.contains(&event_type)
+}
+
+/// Waits until `live()` says a call membership is there: once before the
+/// first change, then after every change of the sticky map. `updates` yields
+/// those changes; lagging only means something changed, and the next `live()`
+/// reads the whole current state. Ends `false` once the source closes.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+async fn wait_for_membership<T: Clone>(
+    live: impl Fn() -> bool,
+    updates: &mut broadcast::Receiver<T>,
+) -> bool {
+    loop {
+        if live() {
+            return true;
+        }
+        match updates.recv().await {
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => return false,
+        }
+    }
 }
 
 /// Matrix IDs of everyone in the room's call, sorted, from the SDK's own
@@ -271,7 +889,7 @@ fn room_call_participants(room: &Room) -> Vec<String> {
 
 #[cfg(feature = "livekit")]
 impl Core {
-    async fn join_call_inner(&self, room_id: String) -> Result<()> {
+    async fn join_call_inner(&self, room_id: String, audio: CallAudio) -> Result<()> {
         let _lifecycle = self.calls().lifecycle.lock().await;
         if let Some(current) = self.calls().current() {
             if current.room_id() == room_id {
@@ -294,30 +912,60 @@ impl Core {
         });
 
         let devices = self.calls().devices();
+        let voice = *self
+            .calls()
+            .voice
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let direct = is_one_to_one(
             room.is_direct().await.unwrap_or(false),
             room.active_members_count(),
         );
         let answering = self.begin_joining_call(room.room_id().as_str());
-        // matrix-sdk only lists calls in the legacy format; the MatrixRTC SDK
-        // notices the others itself and then announces nothing.
-        let legacy_call = !starts_call(&room_call_participants(&room), room.own_user_id().as_str());
-        let announce = answering.is_none() && !legacy_call;
-        // Join in the format the others are in, or they would not see us.
-        let legacy_format = answering.map_or(legacy_call, |invite| invite.legacy_format);
-        let joined = session::join(
-            room,
-            JoinOptions {
-                legacy_format,
-                direct,
-                announce,
-                input_device: devices.microphone,
-                output_device: devices.speakers,
-                camera_device: devices.camera,
-            },
-            call_events,
-        )
-        .await;
+        let own_user = room.own_user_id().to_string();
+        // matrix-sdk only lists calls in the pre-2026 format; the current one
+        // takes a look through the MatrixRTC SDK, and only when it matters.
+        let in_legacy_call = !starts_call(&room_call_participants(&room), &own_user);
+        let in_current_call = if answering.is_none() && !in_legacy_call {
+            let members = diddy_call::observe::current_call_members(room.clone())
+                .await
+                .unwrap_or_default();
+            members.iter().any(|member| member.user_id != own_user)
+        } else {
+            false
+        };
+        let plan = plan_join(
+            answering.as_ref().map(|invite| invite.legacy_format),
+            in_legacy_call,
+            in_current_call,
+        );
+        // Refused here with a reason instead of by the server with a 403.
+        let levels = room.power_levels().await;
+        let joined = match permission_denial(&levels, room.own_user_id(), plan) {
+            Some(denial) => Err(anyhow::anyhow!(denial)),
+            None => {
+                session::join(
+                    room,
+                    JoinOptions {
+                        legacy_format: plan.legacy_format,
+                        direct,
+                        announce: plan.announce,
+                        input_device: devices.microphone,
+                        output_device: devices.speakers,
+                        camera_device: devices.camera,
+                        audio,
+                        voice,
+                        share_system_sound: self.calls().share_system_sound.load(Ordering::Relaxed),
+                        verified_devices_only: self
+                            .calls()
+                            .verified_devices_only
+                            .load(Ordering::Relaxed),
+                    },
+                    call_events,
+                )
+                .await
+            }
+        };
         match joined {
             Ok(handle) => {
                 self.calls().set_current(Some(handle));
@@ -352,6 +1000,11 @@ impl Core {
         action(&call)
     }
 
+    async fn play_clip_inner(&self, clip: ClipAudio) -> Result<()> {
+        let call = self.calls().current().context("You are not in a call.")?;
+        call.play_clip(clip).await
+    }
+
     async fn start_screen_share_inner(&self, source: Option<ShareSource>) -> Result<()> {
         let call = self.calls().current().context("You are not in a call.")?;
         call.start_screen_share(source).await
@@ -360,6 +1013,11 @@ impl Core {
     async fn set_camera_inner(&self, on: bool) -> Result<()> {
         let call = self.calls().current().context("You are not in a call.")?;
         call.set_camera(on).await
+    }
+
+    async fn set_hand_raised_inner(&self, raised: bool) -> Result<()> {
+        let call = self.calls().current().context("You are not in a call.")?;
+        call.set_hand_raised(raised).await
     }
 
     async fn switch_device(&self, kind: CallDeviceKind, id: Option<String>) -> Result<()> {
@@ -405,6 +1063,19 @@ impl CallHandle {
     fn stop_screen_share(&self) -> Result<()> {
         bail!(UNSUPPORTED)
     }
+
+    fn watch_screen_share(&self, _member_id: String, _watch: bool) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    fn set_participant_volume(
+        &self,
+        _member_id: String,
+        _screen_share: bool,
+        _volume: f32,
+    ) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
 }
 
 #[cfg(not(feature = "livekit"))]
@@ -412,7 +1083,7 @@ const UNSUPPORTED: &str = "This build of Diddy was made without call support.";
 
 #[cfg(not(feature = "livekit"))]
 impl Core {
-    async fn join_call_inner(&self, _room_id: String) -> Result<()> {
+    async fn join_call_inner(&self, _room_id: String, _audio: CallAudio) -> Result<()> {
         warn!("{UNSUPPORTED}");
         bail!(UNSUPPORTED)
     }
@@ -429,11 +1100,19 @@ impl Core {
         bail!(UNSUPPORTED)
     }
 
+    async fn play_clip_inner(&self, _clip: ClipAudio) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
     async fn start_screen_share_inner(&self, _source: Option<ShareSource>) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 
     async fn set_camera_inner(&self, _on: bool) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    async fn set_hand_raised_inner(&self, _raised: bool) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 
@@ -456,6 +1135,42 @@ async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn cancelling_the_batch_drops_in_flight_access_checks() {
+        let permits = tokio::sync::Semaphore::new(CALL_ACCESS_CONCURRENCY);
+        {
+            let checks = (0..CALL_ACCESS_CONCURRENCY + 1).map(|_| async {
+                let _permit = permits.acquire().await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            let batch = std::pin::pin!(run_access_checks(checks));
+            assert!(futures_util::poll!(batch).is_pending());
+            assert_eq!(permits.available_permits(), 0);
+        }
+        assert_eq!(permits.available_permits(), CALL_ACCESS_CONCURRENCY);
+    }
+
+    #[tokio::test]
+    async fn access_checks_overlap_within_the_limit_and_finish_before_returning() {
+        use std::cell::Cell;
+
+        for count in [0, 1, CALL_ACCESS_CONCURRENCY * 2 + 1] {
+            let active = Cell::new(0);
+            let peak = Cell::new(0);
+            let finished = Cell::new(0);
+            run_access_checks((0..count).map(|_| async {
+                active.set(active.get() + 1);
+                peak.set(peak.get().max(active.get()));
+                tokio::task::yield_now().await;
+                active.set(active.get() - 1);
+                finished.set(finished.get() + 1);
+            }))
+            .await;
+            assert_eq!(peak.get(), count.min(CALL_ACCESS_CONCURRENCY));
+            assert_eq!(finished.get(), count);
+        }
+    }
+
     #[test]
     fn only_a_direct_chat_of_two_is_one_to_one() {
         assert!(is_one_to_one(true, 2));
@@ -469,5 +1184,87 @@ mod tests {
         assert!(starts_call(&[], me));
         assert!(starts_call(&[me.into()], me));
         assert!(!starts_call(&[me.into(), "@bob:example.org".into()], me));
+    }
+
+    #[test]
+    fn starting_a_call_uses_the_format_element_understands_and_announces() {
+        assert_eq!(
+            plan_join(None, false, false),
+            JoinPlan {
+                legacy_format: true,
+                announce: true
+            }
+        );
+    }
+
+    #[test]
+    fn joining_a_running_call_follows_its_format_and_says_nothing() {
+        let quiet = |legacy_format| JoinPlan {
+            legacy_format,
+            announce: false,
+        };
+        assert_eq!(plan_join(None, true, false), quiet(true));
+        assert_eq!(plan_join(None, false, true), quiet(false));
+    }
+
+    #[test]
+    fn answering_follows_the_invitation_whatever_else_is_seen() {
+        let quiet = |legacy_format| JoinPlan {
+            legacy_format,
+            announce: false,
+        };
+        assert_eq!(plan_join(Some(true), false, false), quiet(true));
+        assert_eq!(plan_join(Some(false), false, false), quiet(false));
+        assert_eq!(plan_join(Some(false), true, false), quiet(false));
+    }
+
+    #[test]
+    fn both_membership_spellings_are_a_call_and_nothing_else_is() {
+        assert!(is_call_membership("m.rtc.member"));
+        assert!(is_call_membership("org.matrix.msc4143.rtc.member"));
+        // The spelling the call SDK sends is one of them, whichever it is.
+        assert!(is_call_membership(diddy_call::event_types::member()));
+        // The pre-2026 membership is room state matrix-sdk reads itself.
+        assert!(!is_call_membership(diddy_call::event_types::LEGACY_MEMBER));
+        assert!(!is_call_membership("org.matrix.msc3401.call.member"));
+        assert!(!is_call_membership("m.room.message"));
+        assert!(!is_call_membership(""));
+    }
+
+    #[tokio::test]
+    async fn the_membership_gate_passes_on_a_live_membership_only() {
+        // A membership already live passes at once, before any change.
+        let (_sender, mut receiver) = tokio::sync::broadcast::channel::<()>(1);
+        assert!(wait_for_membership(|| true, &mut receiver).await);
+
+        // While none is live, changes and lagging behind keep it waiting.
+        let live = std::sync::Arc::new(AtomicBool::new(false));
+        let (sender, mut receiver) = tokio::sync::broadcast::channel::<()>(2);
+        let gate_live = std::sync::Arc::clone(&live);
+        let gate = tokio::spawn(async move {
+            wait_for_membership(move || gate_live.load(Ordering::Relaxed), &mut receiver).await
+        });
+        sender.send(()).unwrap();
+        for _ in 0..4 {
+            // More changes than the channel keeps: the receiver lags.
+            sender.send(()).unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !gate.is_finished(),
+            "a change without a membership passes nothing"
+        );
+
+        // The membership arrives: the gate passes.
+        live.store(true, Ordering::Relaxed);
+        sender.send(()).unwrap();
+        assert!(gate.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_membership_gate_ends_when_the_source_closes() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel::<()>(1);
+        drop(sender);
+        assert!(!wait_for_membership(|| false, &mut receiver).await);
     }
 }

@@ -15,8 +15,18 @@
 //!
 //! No GPUI and no `matrix-sdk` types in the public data types.
 
+pub mod event_types;
+#[cfg(feature = "test-control")]
+pub mod meter;
 pub mod model;
 pub mod pcm;
+pub mod share_quality;
+#[cfg(any(feature = "livekit", test))]
+mod share_watch;
+#[cfg(any(feature = "livekit", test))]
+mod soundboard;
+#[cfg(feature = "test-control")]
+mod test_wav;
 pub mod video;
 pub mod view;
 
@@ -29,11 +39,17 @@ pub mod audio;
 )]
 mod camera;
 #[cfg(feature = "livekit")]
+mod microphone;
+#[cfg(feature = "livekit")]
 pub mod observe;
+#[cfg(feature = "livekit")]
+mod ping;
 #[cfg(feature = "livekit")]
 pub mod screen;
 #[cfg(feature = "livekit")]
 pub mod session;
+#[cfg(feature = "livekit")]
+mod system_audio;
 
 /// Whether this build includes a native camera backend.
 pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
@@ -45,7 +61,23 @@ pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
     )
 ));
 
+/// Whether this build, on this system, can share the system's sound along with
+/// a screen share. Without it the app offers no switch for it.
+pub fn system_audio_supported() -> bool {
+    #[cfg(feature = "livekit")]
+    {
+        static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SUPPORTED.get_or_init(system_audio::supported)
+    }
+    #[cfg(not(feature = "livekit"))]
+    {
+        false
+    }
+}
+
 pub use view::{
-    AudioDevice, AudioDevices, CallEvent, CallMember, CallParticipant, CallSessionView, CallStatus,
-    FrameSlot, MediaDevice, ShareSource, VideoFrame, VideoSource, VideoStream,
+    AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallMember,
+    CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem, MediaDevice,
+    MicProblem, NoiseSuppressionLevel, ProcessingConfig, ShareSource, SystemSoundState, VideoFrame,
+    VideoSource, VideoStream, VoiceSettings,
 };

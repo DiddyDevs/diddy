@@ -54,10 +54,29 @@ pub fn current(cx: &App) -> Settings {
     cx.global::<GlobalSettings>().0.read(cx).settings.clone()
 }
 
+/// Whether the composer's text is read as Markdown when sent.
+pub fn markdown(cx: &App) -> bool {
+    cx.global::<GlobalSettings>()
+        .0
+        .read(cx)
+        .settings
+        .markdown_formatting
+}
+
 /// Applies `change`, saves and redraws. Call from event handlers.
 pub fn edit(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let store = cx.global::<GlobalSettings>().0.clone();
     store.update(cx, |store, cx| store.change(change, cx));
+}
+
+/// Where this device remembers when it changed the shared settings, next to
+/// the settings file.
+pub fn sync_file(cx: &App) -> PathBuf {
+    cx.global::<GlobalSettings>()
+        .0
+        .read(cx)
+        .path
+        .with_file_name(diddy_core::settings_sync::StampFile::FILE_NAME)
 }
 
 /// The store entity, for views that observe it.

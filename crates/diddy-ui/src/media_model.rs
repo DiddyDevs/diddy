@@ -3,8 +3,13 @@
 
 use diddy_core::{MediaContent, MediaKind, UploadProgress, format_size};
 
-/// Largest box an inline picture is shown in, in logical pixels.
-pub const IMAGE_MAX: (f32, f32) = (420., 320.);
+/// Largest box an inline picture is shown in, in logical pixels (the
+/// previous client's 400 × 320 media box).
+pub const IMAGE_MAX: (f32, f32) = (400., 320.);
+/// Videos may be a little taller than pictures, as in the previous client.
+pub const VIDEO_MAX: (f32, f32) = (400., 360.);
+/// Corner radius of an inline picture or video, like a file card's.
+pub const PICTURE_RADIUS: f32 = 12.;
 /// Stickers are drawn smaller than photos.
 pub const STICKER_MAX: (f32, f32) = (160., 160.);
 /// The box used before the real size is known, so the row keeps its height.
@@ -24,10 +29,10 @@ pub fn fit_within(natural: (f32, f32), max: (f32, f32)) -> (f32, f32) {
 /// The box for an inline picture or sticker with the dimensions the sender
 /// declared (which may be missing or nonsense).
 pub fn inline_box(media: &MediaContent) -> (f32, f32) {
-    let max = if media.kind == MediaKind::Sticker {
-        STICKER_MAX
-    } else {
-        IMAGE_MAX
+    let max = match media.kind {
+        MediaKind::Sticker => STICKER_MAX,
+        MediaKind::Video => VIDEO_MAX,
+        _ => IMAGE_MAX,
     };
     match (media.width, media.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => fit_within((w as f32, h as f32), max),
@@ -80,6 +85,26 @@ pub fn file_badge(media: &MediaContent) -> String {
     }
 }
 
+/// The badge on the card of an audio file, as the previous client writes it:
+/// the subtype of its MIME type in capitals ("audio/wav" is "WAV"), else the
+/// file's extension.
+pub fn audio_badge(media: &MediaContent) -> String {
+    let subtype = media
+        .mimetype
+        .as_deref()
+        .map(|mime| mime.split(';').next().unwrap_or(mime).trim())
+        .and_then(|mime| mime.rsplit_once('/'))
+        .map(|(_, subtype)| subtype.trim())
+        .filter(|subtype| !subtype.is_empty());
+    match subtype {
+        Some(subtype) => subtype.to_uppercase(),
+        None => file_badge(&MediaContent {
+            kind: MediaKind::File,
+            ..media.clone()
+        }),
+    }
+}
+
 /// "1.4 MB · 0:32" style detail line of a file card.
 pub fn detail_line(media: &MediaContent) -> String {
     let mut parts = Vec::new();
@@ -115,6 +140,48 @@ pub fn safe_file_name(name: &str) -> String {
     }
 }
 
+/// The name a video gets in the folder the system's player opens it from:
+/// a tag from its source, so a second Play reuses the file and two videos
+/// with the same name do not overwrite each other, then the file's own name,
+/// with an extension from its type when it has none, since players go by it.
+pub fn playback_file_name(source_uri: &str, filename: &str, mimetype: Option<&str>) -> String {
+    // FNV-1a: stable across runs and platforms, unlike `DefaultHasher`.
+    let tag = source_uri
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let name: String = safe_file_name(filename).chars().take(100).collect();
+    let has_extension = name
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && (1..=5).contains(&ext.len()));
+    let extension = if has_extension {
+        None
+    } else {
+        video_extension(mimetype)
+    };
+    match extension {
+        Some(extension) => format!("{tag:016x}-{name}.{extension}"),
+        None => format!("{tag:016x}-{name}"),
+    }
+}
+
+/// The usual file extension of a video type.
+fn video_extension(mimetype: Option<&str>) -> Option<&'static str> {
+    let essence = mimetype?.split(';').next()?.trim().to_ascii_lowercase();
+    Some(match essence.as_str() {
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "video/x-matroska" => "mkv",
+        "video/ogg" => "ogv",
+        "video/x-msvideo" => "avi",
+        "video/3gpp" => "3gp",
+        "video/mpeg" => "mpeg",
+        _ => return None,
+    })
+}
+
 /// The picture file extensions we offer a thumbnail for when staging a file.
 pub fn is_previewable_image(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
@@ -130,6 +197,154 @@ pub fn is_previewable_image(name: &str) -> bool {
 pub fn blurhash_rgba(hash: &str, width: u32, height: u32) -> Option<Vec<u8>> {
     let pixels = blurhash::decode(hash, width, height, 1.0).ok()?;
     (pixels.len() == (width * height * 4) as usize).then_some(pixels)
+}
+
+/// Whether a picture, sticker or video poster waits for a click on "View"
+/// before it is downloaded, as with the previous client's "Disable Media
+/// Auto Load": until it is viewed. A spoiler already waits for its own click,
+/// and a picture we are uploading is our own and already here.
+pub fn waits_for_view(auto_load: bool, viewed: bool, spoiler: bool, uploading: bool) -> bool {
+    !auto_load && !viewed && !spoiler && !uploading
+}
+
+/// The key under which a click on "View" is remembered for the media `key`,
+/// apart from the spoiler that is revealed under `key` itself.
+pub fn view_key(key: &str) -> String {
+    format!("view:{key}")
+}
+
+/// The most the text viewer opens: a bigger file is saved instead.
+pub const MAX_TEXT_BYTES: u64 = 512 * 1024;
+/// The most lines the text viewer draws; the rest stays in the file.
+pub const MAX_TEXT_LINES: usize = 5000;
+
+/// Application types the previous client opens in its text viewer, besides
+/// every `text/*` type.
+const READABLE_APPLICATION_TYPES: [&str; 6] = [
+    "application/json",
+    "application/x-sh",
+    "application/ecmascript",
+    "application/javascript",
+    "application/xhtml+xml",
+    "application/xml",
+];
+
+/// Whether "Open File" is offered: a text type, or a name ending in `.sql`
+/// (which senders often leave without a type).
+pub fn is_readable_text(mimetype: Option<&str>, filename: &str) -> bool {
+    let kind = mimetype
+        .and_then(|mimetype| mimetype.split(';').next())
+        .map(|kind| kind.trim().to_ascii_lowercase());
+    if kind
+        .as_deref()
+        .is_some_and(|kind| kind.starts_with("text/") || READABLE_APPLICATION_TYPES.contains(&kind))
+    {
+        return true;
+    }
+    filename
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("sql"))
+}
+
+/// The in-app viewer "Open File" opens a file in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileViewer {
+    Text,
+    Pdf,
+}
+
+/// Which viewer a plain file opens in, if any. A PDF is checked first: it is
+/// not text, whatever its name.
+pub fn file_viewer(mimetype: Option<&str>, filename: &str) -> Option<FileViewer> {
+    if crate::pdf_model::is_pdf(mimetype, filename) {
+        Some(FileViewer::Pdf)
+    } else if is_readable_text(mimetype, filename) {
+        Some(FileViewer::Text)
+    } else {
+        None
+    }
+}
+
+/// What the text viewer shows of a file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TextPage {
+    pub lines: Vec<String>,
+    /// Lines of the file that are not in `lines`.
+    pub hidden_lines: usize,
+}
+
+/// The lines of a file's bytes for the viewer: invalid UTF-8 is replaced,
+/// line ends are normalised and tabs become four spaces. At most
+/// [`MAX_TEXT_LINES`] lines are kept.
+pub fn text_page(bytes: &[u8]) -> TextPage {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|line| line.replace('\t', "    "))
+        .collect();
+    let hidden_lines = lines.len().saturating_sub(MAX_TEXT_LINES);
+    lines.truncate(MAX_TEXT_LINES);
+    TextPage {
+        lines,
+        hidden_lines,
+    }
+}
+
+/// Why a file is too big for the viewer, if it is, going by the size the
+/// sender declared.
+pub fn text_too_big(size: Option<u64>) -> bool {
+    size.is_some_and(|size| size > MAX_TEXT_BYTES)
+}
+
+/// Zoom of the picture viewer is relative to the fitted picture: 1 is "fit".
+pub const ZOOM_STEP: f32 = 0.2;
+pub const ZOOM_MIN: f32 = 0.1;
+pub const ZOOM_MAX: f32 = 5.;
+
+/// One step of "+" (`steps` > 0) or "−" (`steps` < 0) from `zoom`, kept in
+/// the viewer's range and rounded to whole percents so repeated steps do not
+/// drift (0.2 + 0.2 + 0.2 is not 0.6 in `f32`).
+pub fn step_zoom(zoom: f32, steps: i32) -> f32 {
+    let next = zoom + ZOOM_STEP * steps as f32;
+    ((next.clamp(ZOOM_MIN, ZOOM_MAX)) * 100.).round() / 100.
+}
+
+/// The percentage chip: back to the fitted size, or twice that.
+pub fn toggle_zoom(zoom: f32) -> f32 {
+    if is_fitted(zoom) { 2. } else { 1. }
+}
+
+pub fn is_fitted(zoom: f32) -> bool {
+    (zoom - 1.).abs() < 0.005
+}
+
+/// The text of the percentage chip.
+pub fn zoom_label(zoom: f32) -> String {
+    format!("{}%", (zoom * 100.).round() as i32)
+}
+
+/// The picture moved by the mouse by `delta`. A fitted picture cannot be
+/// moved, and falls back to the centre.
+pub fn pan_by(pan: (f32, f32), delta: (f32, f32), zoom: f32) -> (f32, f32) {
+    if is_fitted(zoom) {
+        (0., 0.)
+    } else {
+        (pan.0 + delta.0, pan.1 + delta.1)
+    }
+}
+
+/// Top left corner of a picture of `size` centred in the area at `origin` with
+/// size `area`, moved by `pan`.
+pub fn picture_origin(
+    origin: (f32, f32),
+    area: (f32, f32),
+    size: (f32, f32),
+    pan: (f32, f32),
+) -> (f32, f32) {
+    (
+        origin.0 + (area.0 - size.0) / 2. + pan.0,
+        origin.1 + (area.1 - size.1) / 2. + pan.1,
+    )
 }
 
 #[cfg(test)]
@@ -152,7 +367,45 @@ mod tests {
             preview: None,
             animated: false,
             upload: None,
+            spoiler: None,
+            voice: None,
         }
+    }
+
+    #[test]
+    fn a_video_to_play_keeps_its_name_behind_a_tag_from_its_source() {
+        let name = playback_file_name("mxc://x/a", "Holiday.mp4", Some("video/mp4"));
+        assert!(name.ends_with("-Holiday.mp4"));
+        assert_eq!(name.len(), 16 + 1 + "Holiday.mp4".len());
+        // The same source gives the same file, another source another one.
+        assert_eq!(
+            name,
+            playback_file_name("mxc://x/a", "Holiday.mp4", Some("video/mp4"))
+        );
+        assert_ne!(
+            name,
+            playback_file_name("mxc://x/b", "Holiday.mp4", Some("video/mp4"))
+        );
+    }
+
+    #[test]
+    fn a_video_without_an_extension_gets_one_from_its_type() {
+        assert!(
+            playback_file_name("mxc://x/a", "clip", Some("video/webm")).ends_with("-clip.webm")
+        );
+        assert!(
+            playback_file_name("mxc://x/a", "clip", Some("video/QuickTime; codecs=x"))
+                .ends_with("-clip.mov")
+        );
+        assert!(
+            playback_file_name("mxc://x/a", "clip", Some("video/x-unknown")).ends_with("-clip")
+        );
+        assert!(playback_file_name("mxc://x/a", "clip", None).ends_with("-clip"));
+        // Folders in the name and hidden-file dots are dropped.
+        assert!(
+            playback_file_name("mxc://x/a", "../../.secret.mp4", None).ends_with("-secret.mp4")
+        );
+        assert!(playback_file_name("mxc://x/a", "", Some("video/mp4")).ends_with("-download.mp4"));
     }
 
     #[test]
@@ -184,13 +437,25 @@ mod tests {
         assert_eq!(inline_box(&image), UNKNOWN_BOX);
         image.width = Some(840);
         image.height = Some(420);
-        assert_eq!(inline_box(&image), (420., 210.));
+        assert_eq!(inline_box(&image), (400., 200.));
         image.width = Some(0);
         assert_eq!(inline_box(&image), UNKNOWN_BOX);
         let mut sticker = media(MediaKind::Sticker, "s");
         sticker.width = Some(512);
         sticker.height = Some(512);
         assert_eq!(inline_box(&sticker), (160., 160.));
+    }
+
+    #[test]
+    fn videos_may_be_taller_than_pictures() {
+        let mut video = media(MediaKind::Video, "v.mp4");
+        video.width = Some(720);
+        video.height = Some(1280);
+        assert_eq!(inline_box(&video), (203., 360.));
+        let mut image = media(MediaKind::Image, "p.png");
+        image.width = Some(720);
+        image.height = Some(1280);
+        assert_eq!(inline_box(&image), (180., 320.));
     }
 
     #[test]
@@ -217,6 +482,21 @@ mod tests {
         assert_eq!(file_badge(&media(MediaKind::File, "Makefile")), "FILE");
         assert_eq!(file_badge(&media(MediaKind::File, "x.toolong")), "FILE");
         assert_eq!(file_badge(&media(MediaKind::Audio, "a.ogg")), "♪");
+    }
+
+    #[test]
+    fn audio_badges_come_from_the_mime_type() {
+        let mut audio = media(MediaKind::Audio, "LL-Q188_(deu)-Jeuwre-Eppstein.wav");
+        assert_eq!(audio_badge(&audio), "WAV");
+        audio.mimetype = Some("audio/wav".into());
+        assert_eq!(audio_badge(&audio), "WAV");
+        audio.mimetype = Some("audio/ogg; codecs=opus".into());
+        assert_eq!(audio_badge(&audio), "OGG");
+        audio.mimetype = Some("audio/".into());
+        assert_eq!(audio_badge(&audio), "WAV");
+        audio.filename = "track".into();
+        audio.mimetype = None;
+        assert_eq!(audio_badge(&audio), "FILE");
     }
 
     #[test]
@@ -253,5 +533,122 @@ mod tests {
         let pixels = blurhash_rgba(hash, 8, 6).expect("valid hash");
         assert_eq!(pixels.len(), 8 * 6 * 4);
         assert!(blurhash_rgba("not a hash", 8, 6).is_none());
+    }
+
+    #[test]
+    fn media_loads_by_itself_unless_auto_load_is_off() {
+        assert!(!waits_for_view(true, false, false, false));
+        assert!(waits_for_view(false, false, false, false));
+        // Clicked "View".
+        assert!(!waits_for_view(false, true, false, false));
+        // A spoiler has its own click, our own upload is local.
+        assert!(!waits_for_view(false, false, true, false));
+        assert!(!waits_for_view(false, false, false, true));
+    }
+
+    #[test]
+    fn viewing_is_remembered_apart_from_the_spoiler() {
+        assert_eq!(view_key("$e:mxc://a/b"), "view:$e:mxc://a/b");
+        assert_ne!(view_key("k"), "k");
+    }
+
+    #[test]
+    fn text_types_open_in_the_viewer() {
+        assert!(is_readable_text(Some("text/plain"), "a.txt"));
+        assert!(is_readable_text(
+            Some("text/markdown; charset=utf-8"),
+            "a.md"
+        ));
+        assert!(is_readable_text(Some("Application/JSON"), "a.json"));
+        assert!(is_readable_text(Some("application/x-sh"), "run"));
+        assert!(is_readable_text(None, "dump.SQL"));
+        assert!(is_readable_text(Some("application/octet-stream"), "q.sql"));
+        assert!(!is_readable_text(Some("application/pdf"), "a.pdf"));
+        assert!(!is_readable_text(Some("application/octet-stream"), "a.bin"));
+        assert!(!is_readable_text(None, "sql"));
+        assert!(!is_readable_text(None, "notes"));
+    }
+
+    #[test]
+    fn text_is_shown_as_clean_lines() {
+        let page = text_page(b"one\r\n\ttwo\n\nthree");
+        assert_eq!(page.lines, ["one", "    two", "", "three"]);
+        assert_eq!(page.hidden_lines, 0);
+        assert_eq!(text_page(b"").lines, Vec::<String>::new());
+        // Bytes that are not UTF-8 do not stop the viewer.
+        assert_eq!(text_page(&[b'a', 0xff, b'b']).lines, ["a\u{fffd}b"]);
+    }
+
+    #[test]
+    fn a_long_file_shows_its_first_lines_and_counts_the_rest() {
+        let text = "x\n".repeat(MAX_TEXT_LINES + 7);
+        let page = text_page(text.as_bytes());
+        assert_eq!(page.lines.len(), MAX_TEXT_LINES);
+        assert_eq!(page.hidden_lines, 7);
+    }
+
+    #[test]
+    fn plain_files_open_in_the_viewer_that_fits() {
+        assert_eq!(
+            file_viewer(Some("application/pdf"), "a.pdf"),
+            Some(FileViewer::Pdf)
+        );
+        assert_eq!(file_viewer(None, "scan.PDF"), Some(FileViewer::Pdf));
+        assert_eq!(
+            file_viewer(Some("text/plain"), "notes.txt"),
+            Some(FileViewer::Text)
+        );
+        assert_eq!(file_viewer(None, "query.sql"), Some(FileViewer::Text));
+        assert_eq!(file_viewer(Some("application/zip"), "a.zip"), None);
+    }
+
+    #[test]
+    fn a_big_declared_size_is_refused_before_the_download() {
+        assert!(!text_too_big(None));
+        assert!(!text_too_big(Some(MAX_TEXT_BYTES)));
+        assert!(text_too_big(Some(MAX_TEXT_BYTES + 1)));
+    }
+
+    #[test]
+    fn zoom_steps_stay_in_range_and_do_not_drift() {
+        let mut zoom = 1.;
+        for _ in 0..3 {
+            zoom = step_zoom(zoom, 1);
+        }
+        assert_eq!(zoom, 1.6);
+        assert_eq!(step_zoom(ZOOM_MAX, 1), ZOOM_MAX);
+        assert_eq!(step_zoom(0.2, -1), ZOOM_MIN);
+        assert_eq!(step_zoom(ZOOM_MIN, -1), ZOOM_MIN);
+        assert_eq!(step_zoom(4.9, 1), ZOOM_MAX);
+    }
+
+    #[test]
+    fn the_zoom_chip_toggles_between_fit_and_double() {
+        assert_eq!(toggle_zoom(1.), 2.);
+        assert_eq!(toggle_zoom(2.), 1.);
+        assert_eq!(toggle_zoom(0.6), 1.);
+        assert_eq!(toggle_zoom(step_zoom(step_zoom(1., 1), -1)), 2.);
+        assert_eq!(zoom_label(1.), "100%");
+        assert_eq!(zoom_label(0.8), "80%");
+        assert_eq!(zoom_label(1.6), "160%");
+    }
+
+    #[test]
+    fn only_a_zoomed_picture_can_be_dragged() {
+        assert_eq!(pan_by((5., 5.), (3., -2.), 1.), (0., 0.));
+        assert_eq!(pan_by((5., 5.), (3., -2.), 2.), (8., 3.));
+        assert_eq!(pan_by((0., 0.), (1., 1.), 0.5), (1., 1.));
+    }
+
+    #[test]
+    fn the_picture_is_centred_in_the_area_and_follows_the_pan() {
+        assert_eq!(
+            picture_origin((0., 56.), (1000., 600.), (400., 200.), (0., 0.)),
+            (300., 256.)
+        );
+        assert_eq!(
+            picture_origin((0., 56.), (1000., 600.), (2000., 1000.), (10., -20.)),
+            (-490., -164.)
+        );
     }
 }

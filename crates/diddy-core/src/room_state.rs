@@ -1,15 +1,20 @@
 //! Reads rooms and spaces from the local store into plain data.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
+use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
+use matrix_sdk::store::StateStoreExt as _;
 use matrix_sdk::{Client, Room, RoomState as Membership};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use tracing::trace;
 
-use crate::events::{RoomSummary, SpaceSummary};
+use crate::direct;
+use crate::events::{CoreEvent, RoomSummary, SpaceSummary};
 use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
+use crate::profile;
 use crate::spaces::{self, RawChild, RawSpace};
 
 /// Everything the sidebar needs, computed from one pass over the known rooms.
@@ -20,36 +25,105 @@ pub(crate) struct RoomState {
     pub left_rooms: Vec<LeftRoomSummary>,
 }
 
-pub(crate) async fn load(client: &Client) -> RoomState {
+/// What the UI was last sent of the room state. Nearly every sync response
+/// (a typing notice, a read receipt, a message in an open room) rebuilds the
+/// room state without changing it; resending it would redraw every view that
+/// reads the room list, so only the lists that changed go out.
+#[derive(Default)]
+pub(crate) struct RoomStateEcho {
+    invites: Option<Vec<InviteSummary>>,
+    left_rooms: Option<Vec<LeftRoomSummary>>,
+    spaces: Option<Vec<SpaceSummary>>,
+    rooms: Option<Vec<RoomSummary>>,
+}
+
+impl RoomStateEcho {
+    /// The events for the parts of `state` that differ from what was sent
+    /// last, in the order the UI needs them (spaces before rooms, so no room
+    /// points to an unknown space); they count as sent from now on.
+    pub(crate) fn changes(&mut self, state: RoomState) -> Vec<CoreEvent> {
+        let mut events = Vec::new();
+        if let Some(invites) = changed(&mut self.invites, state.invites) {
+            events.push(CoreEvent::Invites(invites));
+        }
+        if let Some(left_rooms) = changed(&mut self.left_rooms, state.left_rooms) {
+            events.push(CoreEvent::LeftRooms(left_rooms));
+        }
+        if let Some(spaces) = changed(&mut self.spaces, state.spaces) {
+            events.push(CoreEvent::Spaces(spaces));
+        }
+        if let Some(rooms) = changed(&mut self.rooms, state.rooms) {
+            events.push(CoreEvent::Rooms(rooms));
+        }
+        events
+    }
+
+    /// The UI was sent something else (empty lists on sign-out or after
+    /// clearing the cache): the next room state goes out whole.
+    pub(crate) fn forget(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// `next` if it differs from `last`, which then becomes `next`.
+fn changed<T: Clone + PartialEq>(last: &mut Option<T>, next: T) -> Option<T> {
+    if last.as_ref() == Some(&next) {
+        return None;
+    }
+    *last = Some(next.clone());
+    Some(next)
+}
+
+/// `show_options_rooms` keeps the rooms that only carry profile data.
+/// `reads` holds what earlier calls read of rooms that have not changed
+/// since; pass an empty one to read everything.
+pub(crate) async fn load(
+    client: &Client,
+    show_options_rooms: bool,
+    stale: &StaleServerCounts,
+    reads: &mut RoomReads,
+) -> RoomState {
     let mut raw_spaces = Vec::new();
     let mut rooms = Vec::new();
-    for room in client.joined_rooms() {
+    let joined = client.joined_rooms();
+    let joined_ids: HashSet<&RoomId> = joined.iter().map(|room| room.room_id()).collect();
+    reads.retain(|room_id| joined_ids.contains(&room_id));
+    for room in joined {
         let name = room_name(&room).await;
         if room.is_space() {
             raw_spaces.push(RawSpace {
                 id: room.room_id().to_string(),
                 name,
                 avatar_url: room.avatar_url().map(|url| url.to_string()),
-                children: space_children(&room).await,
+                topic: room.topic().filter(|topic| !topic.trim().is_empty()),
+                children: reads.space_children(&room).await,
             });
+            continue;
+        }
+        if !show_options_rooms
+            && profile::is_options_room(room.name().as_deref(), room.topic().as_deref())
+        {
             continue;
         }
         let counts = select_counts(
             room.encryption_state().is_encrypted(),
-            ServerCounts {
-                notifications: room.unread_notification_counts().notification_count,
-                highlights: room.unread_notification_counts().highlight_count,
-            },
-            ClientCounts {
-                notifications: room.num_unread_notifications(),
-                mentions: room.num_unread_mentions(),
-            },
+            stale.in_force(room.room_id(), server_counts(&room)),
+            client_counts(&room),
         );
-        let (dm_user_id, dm_display_name) = dm_partner(&room).await;
+        let is_direct = direct::is_direct_chat(
+            room.is_direct().await.unwrap_or(false),
+            room.active_members_count(),
+        );
+        // A group room left in `m.direct` keeps its own name and avatar.
+        let (dm_user_id, dm_display_name) = if is_direct {
+            reads.dm_partner(&room).await
+        } else {
+            (None, None)
+        };
         rooms.push(RoomSummary {
             id: room.room_id().to_string(),
             name,
-            is_direct: room.is_direct().await.unwrap_or(false),
+            is_direct,
             unread_notifications: counts.notifications,
             unread_highlights: counts.highlights,
             recency: room.recency_stamp().map(u64::from),
@@ -59,6 +133,16 @@ pub(crate) async fn load(client: &Client) -> RoomState {
             avatar_url: room.avatar_url().map(|url| url.to_string()),
             // Filled in by the core, which holds the push rules.
             notification_level: Default::default(),
+            topic: room.topic().filter(|topic| !topic.trim().is_empty()),
+            member_count: room.joined_members_count(),
+            is_encrypted: room.encryption_state().is_encrypted(),
+            is_public: room.is_public().unwrap_or(false),
+            is_call_room: is_call_room_type(
+                room.room_type().map(|kind| kind.to_string()).as_deref(),
+            ),
+            is_favourite: room.is_favourite(),
+            // Set by the core, which keeps the closed direct chats.
+            is_closed: false,
         });
     }
 
@@ -87,6 +171,85 @@ pub(crate) struct ServerCounts {
     pub highlights: u64,
 }
 
+impl ServerCounts {
+    const NONE: Self = Self {
+        notifications: 0,
+        highlights: 0,
+    };
+}
+
+pub(crate) fn server_counts(room: &Room) -> ServerCounts {
+    let counts = room.unread_notification_counts();
+    ServerCounts {
+        notifications: counts.notification_count,
+        highlights: counts.highlight_count,
+    }
+}
+
+pub(crate) fn client_counts(room: &Room) -> ClientCounts {
+    ClientCounts {
+        notifications: room.num_unread_notifications(),
+        mentions: room.num_unread_mentions(),
+    }
+}
+
+/// Server counts of rooms in the clear that are known to be out of date, see
+/// [`stale_after_reading`]. Each entry holds until the server sends other
+/// counts for its room.
+#[derive(Default)]
+pub(crate) struct StaleServerCounts(Mutex<HashMap<OwnedRoomId, ServerCounts>>);
+
+impl StaleServerCounts {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OwnedRoomId, ServerCounts>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remembers that the server's current counts of a room are out of date.
+    pub(crate) fn mark(&self, room_id: &RoomId, counts: ServerCounts) {
+        self.lock().insert(room_id.to_owned(), counts);
+    }
+
+    /// The server's counts of a room as far as they can be trusted.
+    pub(crate) fn in_force(&self, room_id: &RoomId, server: ServerCounts) -> ServerCounts {
+        let mut stale = self.lock();
+        let Some(&known) = stale.get(room_id) else {
+            return server;
+        };
+        if server_counts_are_stale(server, known) {
+            return ServerCounts::NONE;
+        }
+        stale.remove(room_id);
+        server
+    }
+
+    pub(crate) fn clear(&self) {
+        self.lock().clear();
+    }
+}
+
+/// Whether a room in the clear that was just read entirely, threads included,
+/// still has counts from the server that say otherwise, and which.
+///
+/// Reading a thread sends a receipt for that thread only. Synapse sends the
+/// room's new counts after it, but tuwunel's sliding sync sends nothing for a
+/// change that is only a receipt, so its last counts stay with the room until
+/// the next event arrives. The client's own counts are up to date then, and
+/// they are zero.
+pub(crate) fn stale_after_reading(
+    server: ServerCounts,
+    client: ClientCounts,
+) -> Option<ServerCounts> {
+    let read = client.notifications == 0 && client.mentions == 0;
+    let server_unread = server != ServerCounts::NONE;
+    (read && server_unread).then_some(server)
+}
+
+/// Counts from the server stay out of date as long as they are the ones that
+/// were out of date: any other counts are newer, sent after something changed.
+pub(crate) fn server_counts_are_stale(server: ServerCounts, stale: ServerCounts) -> bool {
+    server == stale
+}
+
 /// What the SDK counted itself from the decrypted events, the push rules in
 /// force when they arrived and the read receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,8 +275,10 @@ pub(crate) struct BadgeCounts {
 /// client counts from the decrypted events with the push rules, which also
 /// puts the room's own level into the count: a muted room counts nothing, a
 /// room on "Mentions and keywords" only its mentions and keywords. Rooms in
-/// the clear keep the server's counts, which are exact and available before
-/// the SDK has loaded any events.
+/// the clear take the larger of the server's and the client's counts: the
+/// server's are exact and available before the SDK has loaded any events,
+/// but Synapse's simplified sliding sync (MSC4186) reports 0 for every room,
+/// so on Synapse only the client's count shows the badge.
 pub(crate) fn select_counts(
     encrypted: bool,
     server: ServerCounts,
@@ -122,7 +287,10 @@ pub(crate) fn select_counts(
     let (notifications, highlights) = if encrypted {
         (client.notifications, client.mentions)
     } else {
-        (server.notifications, server.highlights)
+        (
+            server.notifications.max(client.notifications),
+            server.highlights.max(client.mentions),
+        )
     };
     BadgeCounts {
         // A mention always notifies, even when a custom rule only highlights.
@@ -177,9 +345,9 @@ async fn invite_summary(room: &Room) -> InviteSummary {
         inviter_id: details
             .as_ref()
             .map(|details| details.inviter_id.to_string()),
-        inviter_name: inviter
-            .and_then(|inviter| inviter.display_name())
-            .map(str::to_owned),
+        inviter_name: crate::visible_text::clean_name(
+            inviter.and_then(|inviter| inviter.display_name()),
+        ),
     }
 }
 
@@ -203,24 +371,28 @@ async fn left_rooms(client: &Client) -> Vec<LeftRoomSummary> {
     left
 }
 
-async fn room_name(room: &Room) -> String {
-    match room.cached_display_name() {
+pub(crate) async fn room_name(room: &Room) -> String {
+    let name = match room.cached_display_name() {
         Some(name) => name.to_string(),
         None => match room.display_name().await {
             Ok(name) => name.to_string(),
-            Err(_) => room.room_id().to_string(),
+            Err(_) => return room.room_id().to_string(),
         },
-    }
+    };
+    crate::visible_text::clean_name(Some(&name)).unwrap_or_else(|| room.room_id().to_string())
 }
 
-async fn space_children(space: &Room) -> Vec<RawChild> {
-    let Ok(events) = space
+pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
+    read_space_children(space).await.unwrap_or_default()
+}
+
+/// `None` on a store error.
+async fn read_space_children(space: &Room) -> Option<Vec<RawChild>> {
+    let events = space
         .get_state_events_static::<SpaceChildEventContent>()
         .await
-    else {
-        return Vec::new();
-    };
-    events
+        .ok()?;
+    let children = events
         .into_iter()
         .filter_map(|event| match event.deserialize() {
             // An empty `via` is how a child gets removed.
@@ -230,6 +402,7 @@ async fn space_children(space: &Room) -> Vec<RawChild> {
                 Some(RawChild {
                     id: e.state_key.to_string(),
                     order: e.content.order.as_ref().map(|o| o.as_str().to_owned()),
+                    sent: u64::from(e.origin_server_ts.0),
                 })
             }
             Ok(_) => None,
@@ -238,26 +411,254 @@ async fn space_children(space: &Room) -> Vec<RawChild> {
                 None
             }
         })
-        .collect()
+        .collect();
+    Some(children)
 }
 
-/// The single other person of a direct chat, if there is exactly one.
-async fn dm_partner(room: &Room) -> (Option<String>, Option<String>) {
-    let targets = room.direct_targets();
-    let mut users = targets.iter().filter_map(|target| target.as_user_id());
-    let (Some(user), None) = (users.next(), users.next()) else {
-        return (None, None);
+/// What [`load`] reads from the store per room and what only changes with the
+/// room's own state: the partner of a direct chat and the children of a
+/// space. The room list is rebuilt after every sync response, typing notices
+/// and read receipts included, and reading these for every room took nearly
+/// all of that time.
+///
+/// Every store write of a room's member or state events (sync, loading the
+/// member list) sends a sync room update or a room info update for that room;
+/// the room is [forgotten](Self::forget) then and read again.
+#[derive(Default)]
+pub(crate) struct RoomReads {
+    /// The other person of a direct chat and their display name in it.
+    dm_partners: HashMap<OwnedRoomId, (OwnedUserId, Option<String>)>,
+    space_children: HashMap<OwnedRoomId, Vec<RawChild>>,
+}
+
+impl RoomReads {
+    /// The room changed: it is read again next time.
+    pub(crate) fn forget(&mut self, room_id: &RoomId) {
+        self.dm_partners.remove(room_id);
+        self.space_children.remove(room_id);
+    }
+
+    /// Anything may have changed (updates were missed): everything is read
+    /// again next time.
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Keeps the rooms `keep` says yes to, dropping rooms left since.
+    fn retain(&mut self, mut keep: impl FnMut(&RoomId) -> bool) {
+        self.dm_partners.retain(|room_id, _| keep(room_id));
+        self.space_children.retain(|room_id, _| keep(room_id));
+    }
+
+    /// The display name of `user` in `room`, if it was read since the room
+    /// last changed. The outer `None` means it has to be read.
+    fn partner_name(&self, room_id: &RoomId, user: &UserId) -> Option<Option<String>> {
+        let (known, name) = self.dm_partners.get(room_id)?;
+        (known == user).then(|| name.clone())
+    }
+
+    /// The single other person of a direct chat, if there is exactly one.
+    async fn dm_partner(&mut self, room: &Room) -> (Option<String>, Option<String>) {
+        let targets = room.direct_targets();
+        let mut users = targets.iter().filter_map(|target| target.as_user_id());
+        let (Some(user), None) = (users.next(), users.next()) else {
+            return (None, None);
+        };
+        // `m.direct` is account data, not room state: a new partner is read
+        // even if the room did not change.
+        let display_name = match self.partner_name(room.room_id(), user) {
+            Some(name) => name,
+            // A store error is not kept: the next rebuild tries again.
+            None => match read_member_display_name(room, user).await {
+                Ok(name) => {
+                    self.dm_partners
+                        .insert(room.room_id().to_owned(), (user.to_owned(), name.clone()));
+                    name
+                }
+                Err(_) => None,
+            },
+        };
+        (Some(user.to_string()), display_name)
+    }
+
+    async fn space_children(&mut self, space: &Room) -> Vec<RawChild> {
+        if let Some(children) = self.space_children.get(space.room_id()) {
+            return children.clone();
+        }
+        // A store error is not kept: the next rebuild tries again.
+        let Some(children) = read_space_children(space).await else {
+            return Vec::new();
+        };
+        self.space_children
+            .insert(space.room_id().to_owned(), children.clone());
+        children
+    }
+}
+
+/// Read just the two records behind RoomMember::display_name. In particular,
+/// rebuilding the room list need not read power levels, ambiguity maps and
+/// ignored users for every DM. Require the membership event as the SDK does.
+pub(crate) async fn member_display_name(room: &Room, user: &UserId) -> Option<String> {
+    let name = read_member_display_name(room, user).await.ok().flatten();
+    crate::visible_text::clean_name(name.as_deref())
+}
+
+// A missing name is cacheable. A failed read or malformed event is not.
+async fn read_member_display_name(room: &Room, user: &UserId) -> anyhow::Result<Option<String>> {
+    let client = room.client();
+    let store = client.state_store();
+    let (event, profile) = futures_util::future::try_join(
+        store.get_member_event(room.room_id(), user),
+        store.get_profile(room.room_id(), user),
+    )
+    .await?;
+    let Some(event) = event else {
+        return Ok(None);
     };
-    let display_name = match room.get_member_no_sync(user).await {
-        Ok(Some(member)) => member.display_name().map(str::to_owned),
-        _ => None,
-    };
-    (Some(user.to_string()), display_name)
+    let event = event.deserialize()?;
+    // A profile with a cleared name must not revive the old event name.
+    Ok(match profile {
+        Some(profile) => profile.content.displayname,
+        None => event.displayname_value().map(str::to_owned),
+    })
+}
+
+/// The room type of rooms made for calls (MSC3417), from `m.room.create`.
+pub(crate) const CALL_ROOM_TYPE: &str = "org.matrix.msc3417.call";
+
+pub(crate) fn is_call_room_type(room_type: Option<&str>) -> bool {
+    room_type == Some(CALL_ROOM_TYPE)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_msc3417_type_makes_a_call_room() {
+        assert!(super::is_call_room_type(Some("org.matrix.msc3417.call")));
+        assert!(!super::is_call_room_type(Some("m.space")));
+        assert!(!super::is_call_room_type(Some("io.element.video")));
+        assert!(!super::is_call_room_type(None));
+    }
+
     use super::*;
+
+    fn reads_of(rooms: &[(&str, &str, Option<&str>)]) -> RoomReads {
+        let mut reads = RoomReads::default();
+        for (room, user, name) in rooms {
+            let room = RoomId::parse(*room).unwrap();
+            reads.dm_partners.insert(
+                room.clone(),
+                (UserId::parse(*user).unwrap(), name.map(str::to_owned)),
+            );
+            reads.space_children.insert(room, Vec::new());
+        }
+        reads
+    }
+
+    #[test]
+    fn a_dm_partner_is_kept_until_the_room_changes() {
+        let room = RoomId::parse("!dm:x.org").unwrap();
+        let alice = UserId::parse("@alice:x.org").unwrap();
+        let bob = UserId::parse("@bob:x.org").unwrap();
+        let mut reads = reads_of(&[("!dm:x.org", "@alice:x.org", Some("Alice"))]);
+        assert_eq!(
+            reads.partner_name(&room, &alice),
+            Some(Some("Alice".into()))
+        );
+        // `m.direct` names someone else now.
+        assert_eq!(reads.partner_name(&room, &bob), None);
+        reads.forget(&room);
+        assert_eq!(reads.partner_name(&room, &alice), None);
+        assert!(!reads.space_children.contains_key(&room));
+    }
+
+    #[test]
+    fn a_partner_without_a_name_is_kept_as_such() {
+        let room = RoomId::parse("!dm:x.org").unwrap();
+        let alice = UserId::parse("@alice:x.org").unwrap();
+        let reads = reads_of(&[("!dm:x.org", "@alice:x.org", None)]);
+        assert_eq!(reads.partner_name(&room, &alice), Some(None));
+    }
+
+    #[test]
+    fn forgetting_one_room_keeps_the_others() {
+        let mut reads = reads_of(&[
+            ("!a:x.org", "@alice:x.org", Some("Alice")),
+            ("!b:x.org", "@bob:x.org", Some("Bob")),
+        ]);
+        reads.forget(&RoomId::parse("!a:x.org").unwrap());
+        let b = RoomId::parse("!b:x.org").unwrap();
+        let bob = UserId::parse("@bob:x.org").unwrap();
+        assert_eq!(reads.partner_name(&b, &bob), Some(Some("Bob".into())));
+        assert!(reads.space_children.contains_key(&b));
+        assert_eq!(reads.dm_partners.len(), 1);
+        reads.clear();
+        assert!(reads.dm_partners.is_empty() && reads.space_children.is_empty());
+    }
+
+    #[test]
+    fn rooms_left_since_are_dropped() {
+        let mut reads = reads_of(&[
+            ("!a:x.org", "@alice:x.org", None),
+            ("!b:x.org", "@bob:x.org", None),
+        ]);
+        reads.retain(|room_id| room_id.as_str() == "!b:x.org");
+        let left: Vec<_> = reads.dm_partners.keys().map(|id| id.as_str()).collect();
+        assert_eq!(left, ["!b:x.org"]);
+        let left: Vec<_> = reads.space_children.keys().map(|id| id.as_str()).collect();
+        assert_eq!(left, ["!b:x.org"]);
+    }
+
+    fn state(rooms: &[(&str, u64)]) -> RoomState {
+        RoomState {
+            spaces: Vec::new(),
+            rooms: rooms
+                .iter()
+                .map(|(id, unread)| RoomSummary {
+                    id: (*id).to_owned(),
+                    unread_notifications: *unread,
+                    ..Default::default()
+                })
+                .collect(),
+            invites: Vec::new(),
+            left_rooms: Vec::new(),
+        }
+    }
+
+    fn kinds(events: &[CoreEvent]) -> Vec<&'static str> {
+        events
+            .iter()
+            .map(|event| match event {
+                CoreEvent::Invites(_) => "invites",
+                CoreEvent::LeftRooms(_) => "left",
+                CoreEvent::Spaces(_) => "spaces",
+                CoreEvent::Rooms(_) => "rooms",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_room_state_goes_out_whole_once_then_only_what_changed() {
+        let mut echo = RoomStateEcho::default();
+        assert_eq!(
+            kinds(&echo.changes(state(&[("!a:x", 0)]))),
+            ["invites", "left", "spaces", "rooms"]
+        );
+        // A sync that changes nothing in the lists sends nothing.
+        assert!(echo.changes(state(&[("!a:x", 0)])).is_empty());
+        // A new unread message changes the rooms only.
+        let events = echo.changes(state(&[("!a:x", 1)]));
+        assert_eq!(kinds(&events), ["rooms"]);
+        let CoreEvent::Rooms(rooms) = &events[0] else {
+            unreachable!()
+        };
+        assert_eq!(rooms[0].unread_notifications, 1);
+        assert!(echo.changes(state(&[("!a:x", 1)])).is_empty());
+        // After the UI was sent empty lists, everything goes out again.
+        echo.forget();
+        assert_eq!(kinds(&echo.changes(state(&[("!a:x", 1)]))).len(), 4);
+    }
 
     const SERVER: ServerCounts = ServerCounts {
         notifications: 5,
@@ -279,9 +680,52 @@ mod tests {
     }
 
     #[test]
+    fn server_counts_go_stale_only_when_the_client_counts_nothing() {
+        assert_eq!(stale_after_reading(SERVER, client(0, 0)), Some(SERVER));
+        assert_eq!(stale_after_reading(SERVER, client(1, 0)), None);
+        assert_eq!(stale_after_reading(SERVER, client(0, 1)), None);
+        // Synapse's simplified sliding sync sends no counts: nothing to hide.
+        assert_eq!(stale_after_reading(ServerCounts::NONE, client(0, 0)), None);
+    }
+
+    #[test]
+    fn stale_server_counts_hold_until_the_server_sends_others() {
+        let room = matrix_sdk::ruma::room_id!("!room:example.org");
+        let other = matrix_sdk::ruma::room_id!("!other:example.org");
+        let stale = StaleServerCounts::default();
+        stale.mark(room, SERVER);
+        assert_eq!(stale.in_force(room, SERVER), ServerCounts::NONE);
+        assert_eq!(stale.in_force(other, SERVER), SERVER);
+        // The badge of the read room goes away.
+        assert_eq!(
+            select_counts(false, stale.in_force(room, SERVER), client(0, 0)),
+            badge(0, 0)
+        );
+        // A new message: the server's counts are trusted again, also if they
+        // later come back to the old values.
+        let newer = ServerCounts {
+            notifications: 1,
+            highlights: 0,
+        };
+        assert_eq!(stale.in_force(room, newer), newer);
+        assert_eq!(stale.in_force(room, SERVER), SERVER);
+    }
+
+    #[test]
     fn rooms_in_the_clear_keep_the_servers_counts() {
         assert_eq!(select_counts(false, SERVER, client(0, 0)), badge(5, 1));
-        assert_eq!(select_counts(false, SERVER, client(9, 4)), badge(5, 1));
+        assert_eq!(select_counts(false, SERVER, client(2, 0)), badge(5, 1));
+    }
+
+    #[test]
+    fn rooms_in_the_clear_fall_back_to_the_clients_counts() {
+        // Synapse's simplified sliding sync reports no counts at all.
+        let none = ServerCounts {
+            notifications: 0,
+            highlights: 0,
+        };
+        assert_eq!(select_counts(false, none, client(9, 4)), badge(9, 4));
+        assert_eq!(select_counts(false, SERVER, client(9, 4)), badge(9, 4));
     }
 
     #[test]

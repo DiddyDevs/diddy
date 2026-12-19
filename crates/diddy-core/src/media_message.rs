@@ -4,8 +4,10 @@
 //! pure functions (caption rules, MIME → kind, preview choice) so it can be
 //! tested without a homeserver. Fetching and uploading live at the bottom.
 
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::attachment::{
@@ -13,13 +15,12 @@ use matrix_sdk::attachment::{
 };
 use matrix_sdk::media::{MediaFormat, MediaThumbnailSettings};
 use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
-use matrix_sdk::ruma::events::room::message::{
-    FormattedBody, MessageFormat, MessageType, TextMessageEventContent,
-};
+use matrix_sdk::ruma::events::room::message::{FormattedBody, MessageFormat, MessageType};
 use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
-use matrix_sdk::ruma::{EventId, RoomId, UInt};
+use matrix_sdk::ruma::{EventId, RoomId, TransactionId, UInt};
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
 
+use crate::outgoing::caption_content;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::EventContent;
 
@@ -47,6 +48,8 @@ pub enum MediaKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MediaSourceRef {
     Plain(String),
+    /// A user-started video in an FxTwitter card, never a Matrix attachment.
+    XVideo(String),
     /// An encrypted file; `json` is the serialised key material, kept as text
     /// so no matrix-sdk type crosses into the UI.
     Encrypted {
@@ -56,10 +59,10 @@ pub enum MediaSourceRef {
 }
 
 impl MediaSourceRef {
-    /// The `mxc://` URI, which identifies the file in caches.
+    /// The source URI, which identifies the file in caches.
     pub fn uri(&self) -> &str {
         match self {
-            Self::Plain(url) | Self::Encrypted { url, .. } => url,
+            Self::Plain(url) | Self::XVideo(url) | Self::Encrypted { url, .. } => url,
         }
     }
 
@@ -77,8 +80,9 @@ impl MediaSourceRef {
         }
     }
 
-    fn to_sdk(&self) -> Result<MediaSource> {
+    pub(crate) fn to_sdk(&self) -> Result<MediaSource> {
         match self {
+            Self::XVideo(_) => bail!("a post video is not a Matrix attachment"),
             Self::Plain(url) => crate::media::validate_mxc(url).map(MediaSource::Plain),
             Self::Encrypted { json, .. } => {
                 serde_json::from_str(json).context("invalid encryption info of the file")
@@ -119,6 +123,67 @@ pub struct UploadProgress {
     pub total: u64,
 }
 
+/// The content key that marks a picture or video as a spoiler (MSC4193, as
+/// the previous client sends it), and the one that says why.
+pub const SPOILER_KEY: &str = "page.codeberg.everypizza.msc4193.spoiler";
+pub const SPOILER_REASON_KEY: &str = "page.codeberg.everypizza.msc4193.spoiler.reason";
+
+/// A picture or video the sender marked as a spoiler: hidden until clicked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spoiler {
+    /// Shown as a tooltip on the "Spoiler" chip.
+    pub reason: Option<String>,
+}
+
+/// Reads the spoiler mark from an event's `content`.
+pub fn spoiler_of(content: &serde_json::Value) -> Option<Spoiler> {
+    (content.get(SPOILER_KEY)? == &serde_json::Value::Bool(true)).then(|| Spoiler {
+        reason: content
+            .get(SPOILER_REASON_KEY)
+            .and_then(|r| r.as_str())
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned),
+    })
+}
+
+/// The extra content of an upload: pictures and videos say whether they are
+/// spoilers (also when they are not, like the previous client), other files
+/// say nothing.
+pub fn spoiler_extra_content(
+    kind: MediaKind,
+    spoiler: bool,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    matches!(kind, MediaKind::Image | MediaKind::Video).then(|| {
+        let mut extra = serde_json::Map::new();
+        extra.insert(SPOILER_KEY.to_owned(), serde_json::Value::Bool(spoiler));
+        extra
+    })
+}
+
+/// Maximum spoiler upload transaction ids kept for local-echo matching.
+const MAX_SPOILER_ECHOES: usize = 128;
+
+/// Transaction ids of our own uploads marked as spoilers: their local echo
+/// has no event JSON to read the mark from.
+static SPOILER_ECHOES: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(Default::default);
+
+fn record_spoiler_echo(transaction_id: String) {
+    if let Ok(mut echoes) = SPOILER_ECHOES.lock() {
+        if echoes.len() >= MAX_SPOILER_ECHOES {
+            echoes.pop_front();
+        }
+        echoes.push_back(transaction_id);
+    }
+}
+
+/// Whether this local echo is one of our spoiler uploads.
+pub(crate) fn is_spoiler_echo(transaction_id: &str) -> bool {
+    SPOILER_ECHOES
+        .lock()
+        .is_ok_and(|echoes| echoes.iter().any(|id| id == transaction_id))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaContent {
     pub kind: MediaKind,
@@ -137,6 +202,11 @@ pub struct MediaContent {
     pub animated: bool,
     /// Set while this is a local echo that is still uploading.
     pub upload: Option<UploadProgress>,
+    /// Hidden behind a "Spoiler" chip until clicked.
+    pub spoiler: Option<Spoiler>,
+    /// Set for a voice message (`org.matrix.msc3245.voice`), an audio message
+    /// that shows a waveform instead of a file name.
+    pub voice: Option<crate::voice::VoiceDetails>,
 }
 
 /// The caption of a media message as defined by the spec: the `body` counts
@@ -282,6 +352,8 @@ fn build(parts: Parts<'_>) -> MediaContent {
         preview,
         animated,
         upload: None,
+        spoiler: None,
+        voice: None,
     }
 }
 
@@ -325,7 +397,7 @@ pub(crate) fn map_media_message(msgtype: &MessageType) -> Option<EventContent> {
         }
         MessageType::Audio(c) => {
             let info = c.info.as_deref();
-            build(Parts {
+            let mut audio = build(Parts {
                 kind: MediaKind::Audio,
                 body: &c.body,
                 filename: c.filename.as_deref(),
@@ -338,7 +410,15 @@ pub(crate) fn map_media_message(msgtype: &MessageType) -> Option<EventContent> {
                 blurhash: None,
                 duration: info.and_then(|i| i.duration),
                 thumbnail: None,
-            })
+            });
+            audio.voice = crate::voice::voice_details(c.voice.is_some(), c.audio.as_ref());
+            if audio.duration_ms.is_none() {
+                audio.duration_ms = c
+                    .audio
+                    .as_ref()
+                    .map(|a| u64::try_from(a.duration.as_millis()).unwrap_or(u64::MAX));
+            }
+            audio
         }
         MessageType::File(c) => {
             let info = c.info.as_deref();
@@ -423,11 +503,22 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 /// One line standing for a media message where it is quoted: its caption, or
-/// else what it is and its name ("[Photo] cat.png").
+/// else what it is. Pictures, videos and stickers are named by their kind
+/// ("Photo"), since their file name is mostly made up by the sending client
+/// ("pasted-image.png", "IMG_2041.jpg"); files and audio by their name
+/// ("report.pdf"), which is what tells them apart.
 pub fn media_summary(media: &MediaContent) -> String {
-    match &media.caption {
-        Some(caption) => caption.body.clone(),
-        None => format!("[{}] {}", kind_label(media.kind), media.filename),
+    if let Some(caption) = &media.caption {
+        return caption.body.clone();
+    }
+    if media.voice.is_some() {
+        return "Voice message".to_owned();
+    }
+    match media.kind {
+        MediaKind::File | MediaKind::Audio if !media.filename.trim().is_empty() => {
+            media.filename.clone()
+        }
+        kind => kind_label(kind).to_owned(),
     }
 }
 
@@ -436,12 +527,58 @@ pub fn media_summary(media: &MediaContent) -> String {
 pub fn check_upload_size(size: u64, max: Option<u64>) -> Result<()> {
     match max {
         Some(max) if size > max => bail!(
-            "The file is too large: {} (this server accepts up to {}).",
-            format_size(size),
-            format_size(max)
+            "The file size exceeds the limit. Maximum allowed size is {}, but the uploaded file is {}.",
+            format_size(max),
+            format_size(size)
         ),
         _ => Ok(()),
     }
+}
+
+/// Why a message could not be sent, in words: the SDK's own text, unless the
+/// homeserver (or a proxy in front of it) refused the upload as too large.
+/// `error` is the SDK error as text; failures read back from the store after a
+/// restart only exist as text, so this works on that alone. `file` is the name
+/// and size of the file, for a media message.
+pub(crate) fn send_failure_text(error: &str, file: Option<(&str, Option<u64>)>) -> String {
+    // The SDK's own check against the advertised limit.
+    let sdk_check = error.contains("too large to upload");
+    // `[413 / M_TOO_LARGE] …` from the homeserver, `[413] <non-json bytes>`
+    // from a proxy with a lower limit.
+    let refused = error.contains("M_TOO_LARGE") || error.contains("[413");
+    if !sdk_check && !refused {
+        return error.to_owned();
+    }
+    let Some((name, size)) = file else {
+        return "The message is larger than your homeserver accepts.".to_owned();
+    };
+    let max = number_after(error, "Maximum upload length is ");
+    let size = number_after(error, "tried to upload ").or(size);
+    match (size, max) {
+        (Some(size), Some(max)) => format!(
+            "{name} is {}, your homeserver accepts at most {}.",
+            format_size(size),
+            format_size(max)
+        ),
+        (None, Some(max)) => format!(
+            "{name} is larger than your homeserver accepts (at most {}).",
+            format_size(max)
+        ),
+        (Some(size), None) => format!(
+            "{name} ({}) is larger than your homeserver accepts.",
+            format_size(size)
+        ),
+        (None, None) => format!("{name} is larger than your homeserver accepts."),
+    }
+}
+
+/// The number right after `prefix` in `text`.
+fn number_after(text: &str, prefix: &str) -> Option<u64> {
+    let rest = &text[text.find(prefix)? + prefix.len()..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
 /// The MIME type of a file: the content for pictures (the extension of a
@@ -465,22 +602,30 @@ pub struct ImagePlan {
     pub thumbnail: Option<Thumbnail>,
 }
 
+/// Decodes a picture with its EXIF rotation applied, as viewers show it,
+/// within [`crate::image_limits`].
+fn decode_oriented(bytes: &[u8]) -> Option<(image::ImageFormat, image::DynamicImage)> {
+    crate::image_limits::decode(bytes)
+}
+
+fn blurhash_of(picture: &image::DynamicImage) -> Option<String> {
+    let small = picture.thumbnail(32, 32).to_rgba8();
+    blurhash::encode(4, 3, small.width(), small.height(), small.as_raw()).ok()
+}
+
+/// The blurhash of a picture that is about to be sent, which stands in for it
+/// while it is marked as a spoiler. `None` if it cannot be decoded. Slow for
+/// big pictures: call it off the UI thread.
+pub fn image_blurhash(bytes: &[u8]) -> Option<String> {
+    blurhash_of(&decode_oriented(bytes)?.1)
+}
+
 /// Decodes `bytes` to find the size (with the EXIF rotation applied, as
 /// viewers show it), a blurhash, and a JPEG/PNG thumbnail if the picture is
 /// bigger than [`THUMBNAIL_MAX`]. `None` if the format is not decodable, in
 /// which case the file is sent without these.
 pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
-    use image::ImageDecoder as _;
-    let reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let format = reader.format()?;
-    let mut decoder = reader.into_decoder().ok()?;
-    let orientation = decoder.orientation().ok();
-    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
-    if let Some(orientation) = orientation {
-        picture.apply_orientation(orientation);
-    }
+    let (format, picture) = decode_oriented(bytes)?;
     let (width, height) = (picture.width(), picture.height());
     let animated = match format {
         image::ImageFormat::Gif => is_animated_gif(bytes),
@@ -488,10 +633,7 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
         _ => false,
     };
 
-    let blurhash = {
-        let small = picture.thumbnail(32, 32).to_rgba8();
-        blurhash::encode(4, 3, small.width(), small.height(), small.as_raw()).ok()
-    };
+    let blurhash = blurhash_of(&picture);
 
     // An animation loses its motion when rescaled, so it goes up as it is.
     let thumbnail = (!animated && (width > THUMBNAIL_MAX.0 || height > THUMBNAIL_MAX.1))
@@ -507,10 +649,7 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
 }
 
 fn is_animated_gif(bytes: &[u8]) -> bool {
-    use image::AnimationDecoder as _;
-    image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
-        .map(|d| d.into_frames().take(2).count() > 1)
-        .unwrap_or(false)
+    crate::image_limits::frame_count(image::ImageFormat::Gif, bytes) > 1
 }
 
 fn is_animated_webp(bytes: &[u8]) -> bool {
@@ -562,6 +701,10 @@ pub struct AttachmentRequest {
     pub caption: Option<String>,
     /// Event id of the message this file answers.
     pub in_reply_to: Option<String>,
+    /// People and rooms named in the caption.
+    pub mentions: Vec<crate::Mention>,
+    /// Marked as a spoiler (pictures and videos).
+    pub spoiler: bool,
 }
 
 /// Everything needed for the upload, computed off the async runtime.
@@ -596,6 +739,11 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
     check_upload_size(bytes.len() as u64, max_size)?;
     let mime_text = guess_mime(&filename, &bytes);
     let mime: mime::Mime = mime_text.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
+    // Header first, so the video starts while it downloads (#640).
+    let bytes = match kind_for_mime(&mime_text) {
+        MediaKind::Video => crate::faststart::faststart(&bytes).unwrap_or(bytes),
+        _ => bytes,
+    };
     let size = UInt::new(bytes.len() as u64);
     let (info, thumbnail) = match kind_for_mime(&mime_text) {
         MediaKind::Image => match plan_image(&bytes) {
@@ -667,10 +815,20 @@ impl Core {
     ) -> CoreFuture<std::sync::Arc<Vec<u8>>> {
         let core = self.clone();
         self.run(async move {
+            if let MediaSourceRef::XVideo(url) = source {
+                return crate::link_preview::fetch_post_video(&url)
+                    .await
+                    .map(std::sync::Arc::new);
+            }
             let sdk_source = source.to_sdk()?;
             let (format_key, format) = media_format(format, source.is_encrypted());
-            // Plain and encrypted sources of one URI hold different bytes.
-            let key = format!("{}:{format_key}:{}", source.uri(), source.is_encrypted());
+            // Include full encrypted key material so two encrypted sources
+            // pointing at the same MXC URI never collide in RAM or in-flight
+            // deduplication.
+            let key = match &source {
+                MediaSourceRef::Encrypted { json, .. } => format!("{format_key}:enc:{json}"),
+                _ => format!("{}:{format_key}:plain", source.uri()),
+            };
             core.fetch_cached_source(key, sdk_source, format).await
         })
     }
@@ -700,17 +858,29 @@ impl Core {
                 .await
                 .context("preparing the file was interrupted")??;
             let (timeline, _) = core.timeline_for(&room_id).await?;
-            let caption = request
+            let (caption, mentions) = match request
                 .caption
                 .map(|c| c.trim().to_owned())
                 .filter(|c| !c.is_empty())
-                .map(TextMessageEventContent::markdown);
+                .map(|c| caption_content(c, &request.mentions))
+            {
+                Some((caption, mentions)) => (Some(caption), mentions),
+                None => (None, None),
+            };
+            let extra_content =
+                spoiler_extra_content(kind_for_mime(prepared.mime.as_ref()), request.spoiler);
+            let txn_id = TransactionId::new();
+            if request.spoiler && extra_content.is_some() {
+                record_spoiler_echo(txn_id.to_string());
+            }
             let config = AttachmentConfig {
+                txn_id: Some(txn_id),
                 info: Some(prepared.info),
                 thumbnail: prepared.thumbnail,
                 caption,
+                mentions,
                 in_reply_to,
-                ..Default::default()
+                extra_content,
             };
             timeline
                 .send_attachment(
@@ -740,7 +910,7 @@ pub fn default_download_dir() -> PathBuf {
 mod tests {
     use super::*;
     use matrix_sdk::ruma::events::room::message::{
-        FileMessageEventContent, ImageMessageEventContent,
+        FileMessageEventContent, ImageMessageEventContent, VideoMessageEventContent,
     };
     use matrix_sdk::ruma::owned_mxc_uri;
 
@@ -773,20 +943,26 @@ mod tests {
     }
 
     #[test]
-    fn quoted_media_shows_its_caption_or_name() {
+    fn quoted_media_shows_its_caption_or_what_it_is() {
         let mut content =
-            ImageMessageEventContent::plain("cat.png".into(), owned_mxc_uri!("mxc://a/b"));
-        let summary = |content: ImageMessageEventContent| {
-            let Some(EventContent::Media(media)) = map_media_message(&MessageType::Image(content))
-            else {
+            ImageMessageEventContent::plain("pasted-image.png".into(), owned_mxc_uri!("mxc://a/b"));
+        let summary = |msgtype: MessageType| {
+            let Some(EventContent::Media(media)) = map_media_message(&msgtype) else {
                 panic!("expected media");
             };
             media_summary(&media)
         };
-        assert_eq!(summary(content.clone()), "[Photo] cat.png");
+        assert_eq!(summary(MessageType::Image(content.clone())), "Photo");
         content.filename = Some("cat.png".into());
         content.body = "My cat".into();
-        assert_eq!(summary(content), "My cat");
+        assert_eq!(summary(MessageType::Image(content)), "My cat");
+        let file = FileMessageEventContent::plain("report.pdf".into(), owned_mxc_uri!("mxc://a/b"));
+        assert_eq!(summary(MessageType::File(file)), "report.pdf");
+        let file = FileMessageEventContent::plain(" ".into(), owned_mxc_uri!("mxc://a/b"));
+        assert_eq!(summary(MessageType::File(file)), "File");
+        let video =
+            VideoMessageEventContent::plain("VID_1.mp4".into(), owned_mxc_uri!("mxc://a/b"));
+        assert_eq!(summary(MessageType::Video(video)), "Video");
     }
 
     #[test]
@@ -814,12 +990,96 @@ mod tests {
     }
 
     #[test]
+    fn a_too_large_upload_says_so() {
+        let video = ("trip.mp4", Some(60_000_000));
+        // The SDK's own check, live and as read back after a restart.
+        let sdk = "The provided media is too large to upload. Maximum upload length is \
+                   52428800 bytes, tried to upload 60000000 bytes";
+        assert_eq!(
+            send_failure_text(sdk, Some(video)),
+            "trip.mp4 is 60 MB, your homeserver accepts at most 52 MB."
+        );
+        let wedged = format!("Other unrecoverable error: {sdk}");
+        assert_eq!(
+            send_failure_text(&wedged, Some(video)),
+            "trip.mp4 is 60 MB, your homeserver accepts at most 52 MB."
+        );
+        // The homeserver refused it.
+        let server = "the server returned an error: [413 / M_TOO_LARGE] Cannot upload files larger than 50MB";
+        assert_eq!(
+            send_failure_text(server, Some(video)),
+            "trip.mp4 (60 MB) is larger than your homeserver accepts."
+        );
+        // A proxy in front of it refused it, size unknown.
+        let proxy = "the server returned an error: [413] <non-json bytes>";
+        assert_eq!(
+            send_failure_text(proxy, Some(("a.bin", None))),
+            "a.bin is larger than your homeserver accepts."
+        );
+        assert_eq!(
+            send_failure_text(server, None),
+            "The message is larger than your homeserver accepts."
+        );
+    }
+
+    #[test]
+    fn other_send_failures_keep_their_text() {
+        let video = ("trip.mp4", Some(60_000_000));
+        assert_eq!(
+            send_failure_text("Own verification is required", Some(video)),
+            "Own verification is required"
+        );
+    }
+
+    #[test]
     fn size_limit_is_enforced_only_when_known() {
         assert!(check_upload_size(10, Some(10)).is_ok());
         assert!(check_upload_size(11, None).is_ok());
         let err = check_upload_size(60_000_000, Some(50_000_000)).unwrap_err();
-        assert!(err.to_string().contains("60 MB"));
-        assert!(err.to_string().contains("50 MB"));
+        assert_eq!(
+            err.to_string(),
+            "The file size exceeds the limit. Maximum allowed size is 50 MB, \
+             but the uploaded file is 60 MB."
+        );
+    }
+
+    #[test]
+    fn spoilers_are_read_from_the_content() {
+        let marked = serde_json::json!({ "msgtype": "m.image", SPOILER_KEY: true });
+        assert_eq!(spoiler_of(&marked), Some(Spoiler { reason: None }));
+        let with_reason = serde_json::json!({
+            SPOILER_KEY: true,
+            SPOILER_REASON_KEY: " Ending of the film ",
+        });
+        assert_eq!(
+            spoiler_of(&with_reason),
+            Some(Spoiler {
+                reason: Some("Ending of the film".into())
+            })
+        );
+        let blank_reason = serde_json::json!({ SPOILER_KEY: true, SPOILER_REASON_KEY: "  " });
+        assert_eq!(spoiler_of(&blank_reason), Some(Spoiler { reason: None }));
+        // Only a real `true` hides the picture.
+        for content in [
+            serde_json::json!({ SPOILER_KEY: false }),
+            serde_json::json!({ SPOILER_KEY: "true" }),
+            serde_json::json!({ "msgtype": "m.image" }),
+        ] {
+            assert_eq!(spoiler_of(&content), None, "{content}");
+        }
+    }
+
+    #[test]
+    fn pictures_and_videos_say_whether_they_are_spoilers() {
+        let extra = spoiler_extra_content(MediaKind::Image, true).expect("images carry the key");
+        assert_eq!(extra.get(SPOILER_KEY), Some(&serde_json::Value::Bool(true)));
+        let extra = spoiler_extra_content(MediaKind::Video, false).expect("videos carry the key");
+        assert_eq!(
+            extra.get(SPOILER_KEY),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert_eq!(spoiler_extra_content(MediaKind::File, true), None);
+        assert_eq!(spoiler_extra_content(MediaKind::Audio, true), None);
     }
 
     #[test]
@@ -1014,7 +1274,7 @@ mod tests {
         std::fs::write(file.path(), [0u8; 100]).expect("write");
         let on_disk = || AttachmentSource::Path(file.path().to_path_buf());
         let error = prepare(on_disk(), Some(99)).err().expect("too large");
-        assert!(error.to_string().contains("too large"));
+        assert!(error.to_string().contains("exceeds the limit"));
         assert!(prepare(on_disk(), Some(100)).is_ok());
 
         let in_memory = AttachmentSource::Bytes {

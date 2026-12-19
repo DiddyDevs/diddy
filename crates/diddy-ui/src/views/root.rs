@@ -1,13 +1,27 @@
+use std::time::Instant;
+
 use diddy_core::SessionState;
 use gpui::prelude::*;
-use gpui::{Entity, Window, div};
+use gpui::{DismissEvent, Entity, Window, div, px};
 
-use super::login::CreateAccount;
+use super::backdrop::BackdropView;
+use super::connection_recovery::{self, Recovery};
+use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections, OpenConnectionsMenu};
+use super::intro::{Intro, IntroOpen, OpenIntro};
+use super::login::{CreateAccount, ResetPassword};
+use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport};
+use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
-use super::settings::{OpenSettings, SettingsEvent, SettingsView};
-use super::{LoginView, Workspace};
-use crate::components::{Spinner, v_flex};
+use super::reset_password::ResetPasswordView;
+use super::security::VerifySession;
+use super::settings::{
+    OpenDevicesSettings, OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView,
+};
+use super::titlebar;
+use super::{LoginView, ToastHost, Workspace, auth};
+use crate::idle;
 use crate::settings as prefs;
+use crate::startup_stats;
 use crate::state::AppState;
 use crate::theme::{self, ActiveTheme as _};
 
@@ -15,24 +29,50 @@ pub struct DiddyRoot {
     state: Entity<AppState>,
     login: Entity<LoginView>,
     register: Option<Entity<RegisterView>>,
+    reset_password: Option<Entity<ResetPasswordView>>,
     workspace: Entity<Workspace>,
-    settings: Entity<SettingsView>,
+    /// Constructed lazily on first open so startup does not build dozens of
+    /// settings inputs, enumerate all system fonts, or decode app-icon previews.
+    settings: Option<Entity<SettingsView>>,
     settings_open: bool,
+    intro: Option<Entity<Intro>>,
+    /// The account menu or the "Your connections" dialog.
+    connections: Option<Entity<ConnectionsView>>,
+    /// The "Import from MyInstants" dialog, while open.
+    myinstants: Option<Entity<MyInstantsImport>>,
+    /// [`AppState::core_generation`] the views below were made for.
+    core_generation: u64,
+    /// The glows and shapes of the Diddy and occasion themes.
+    backdrop: Entity<BackdropView>,
+    /// The in-app notification toasts.
+    toasts: Entity<ToastHost>,
+    /// The window title last set, so it is only set again when it changes.
+    window_title: String,
+    /// Whether the connection card is due, see [`Recovery`].
+    recovery: Recovery,
+    /// Whether the last look at the session found it signed in.
+    was_logged_in: bool,
 }
 
 impl DiddyRoot {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let mut unread = state.read(cx).unread_total();
         cx.observe_in(&state, window, move |this, state, window, cx| {
-            if matches!(state.read(cx).session, SessionState::LoggedIn { .. }) {
+            let logged_in = matches!(state.read(cx).session, SessionState::LoggedIn { .. });
+            if this.core_generation != state.read(cx).core_generation() {
+                this.core_generation = state.read(cx).core_generation();
+                this.reset_for_account(window, cx);
+                this.restart_recovery(window, cx);
+            } else if logged_in && !this.was_logged_in {
+                this.restart_recovery(window, cx);
+            }
+            this.was_logged_in = logged_in;
+            if logged_in {
                 this.register = None;
+                this.reset_password = None;
             }
-            let total = state.read(cx).unread_total();
-            if unread != total {
-                unread = total;
-                window.set_window_title(&crate::desktop::window_title(total));
-            }
+            this.recovery.observe(&state.read(cx).sync);
+            this.update_title(window, cx);
             cx.notify();
         })
         .detach();
@@ -45,6 +85,140 @@ impl DiddyRoot {
         state.update(cx, |state, _| {
             state.set_window_focused(window.is_window_active())
         });
+        let login = Self::new_login(window, cx);
+        let core_generation = state.read(cx).core_generation();
+        // "Dynamic Page Title" turned on or off.
+        cx.observe_in(&prefs::store(cx), window, |this, _, window, cx| {
+            this.update_title(window, cx);
+            cx.notify();
+        })
+        .detach();
+        // The memory figure of the corner indicator changed.
+        if let Some(stats) = startup_stats::store(cx) {
+            cx.observe(&stats, |_, _, cx| cx.notify()).detach();
+        }
+        let workspace = cx.new(|cx| Workspace::new(window, cx));
+        let intro = (!prefs::current(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
+        cx.set_global(IntroOpen(intro.is_some()));
+        Self {
+            state,
+            login,
+            register: None,
+            reset_password: None,
+            workspace,
+            settings: None,
+            settings_open: false,
+            intro,
+            connections: None,
+            myinstants: None,
+            core_generation,
+            backdrop: cx.new(|cx| BackdropView::new(window, cx)),
+            toasts: cx.new(|cx| ToastHost::new(window, cx)),
+            window_title: crate::desktop::current_window_title(cx),
+            recovery: Recovery::new(Instant::now()),
+            was_logged_in: false,
+        }
+    }
+
+    /// Starts the wait for the first sync afresh, and draws the connection
+    /// card again if it takes too long.
+    fn restart_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recovery = Recovery::new(Instant::now());
+        self.schedule_recovery_check(window, cx);
+    }
+
+    /// Looks again when the first sync becomes slow: nothing else would
+    /// redraw by itself while the sync state does not change.
+    fn schedule_recovery_check(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(connection_recovery::SLOW_AFTER)
+                .await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// "Retry" of the connection card.
+    fn retry_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recovery.retry(Instant::now());
+        self.schedule_recovery_check(window, cx);
+        let core = self.state.read(cx).core().clone();
+        cx.spawn(async move |_, _| {
+            if let Err(err) = core.retry_sync().await {
+                tracing::warn!("could not restart the sync: {err:#}");
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Sets the window title when the unread count, the room or space on
+    /// screen or "Dynamic Page Title" changed it.
+    fn update_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = crate::desktop::current_window_title(cx);
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
+    }
+
+    /// The settings window of the account on screen; it draws the security
+    /// dialogs of that account's workspace.
+    fn new_settings(
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SettingsView> {
+        let security = workspace.read(cx).security();
+        let settings = cx.new(|cx| SettingsView::new(security, window, cx));
+        cx.subscribe(
+            &settings,
+            |this, _, event: &SettingsEvent, cx| match event {
+                SettingsEvent::Close => this.close_settings(cx),
+            },
+        )
+        .detach();
+        settings
+    }
+
+    /// Opens the settings, on their first page or on `page`.
+    fn open_settings(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        // Only device appearance is available before signing in.
+        if page.is_some() && !matches!(self.state.read(cx).session, SessionState::LoggedIn { .. }) {
+            return;
+        }
+        self.settings_open = true;
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_settings_open(true, cx));
+        let settings = match &self.settings {
+            Some(existing) => existing.clone(),
+            None => {
+                let built = Self::new_settings(&self.workspace, window, cx);
+                self.settings = Some(built.clone());
+                built
+            }
+        };
+        settings.update(cx, |settings, cx| {
+            settings.opened(window, cx);
+            if let Some(page) = page {
+                settings.show_page(page, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |settings, cx| settings.stop_recording(cx));
+        }
+        self.workspace
+            .update(cx, |workspace, cx| workspace.set_settings_open(false, cx));
+        cx.notify();
+    }
+
+    fn new_login(window: &mut Window, cx: &mut Context<Self>) -> Entity<LoginView> {
         let login = cx.new(|cx| LoginView::new(window, cx));
         cx.subscribe_in(
             &login,
@@ -62,26 +236,127 @@ impl DiddyRoot {
             },
         )
         .detach();
-        cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
-            .detach();
-        let settings = cx.new(|cx| SettingsView::new(window, cx));
-        cx.subscribe(
-            &settings,
-            |this, _, event: &SettingsEvent, cx| match event {
-                SettingsEvent::Close => {
-                    this.settings_open = false;
+        cx.subscribe_in(
+            &login,
+            window,
+            |this, _, event: &ResetPassword, window, cx| {
+                let reset = cx
+                    .new(|cx| ResetPasswordView::new(&event.homeserver, &event.email, window, cx));
+                cx.subscribe_in(&reset, window, |this, _, _: &BackToLogin, window, cx| {
+                    this.reset_password = None;
+                    this.login.update(cx, |login, cx| login.focus(window, cx));
                     cx.notify();
-                }
+                })
+                .detach();
+                this.reset_password = Some(reset);
+                cx.notify();
             },
         )
         .detach();
-        Self {
-            state,
-            login,
-            register: None,
-            workspace: cx.new(|cx| Workspace::new(window, cx)),
-            settings,
-            settings_open: false,
+        login
+    }
+
+    /// Another account is on screen: start its sign-in and workspace afresh,
+    /// the sign-in pre-filled with its server.
+    fn reset_for_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.register = None;
+        self.reset_password = None;
+        self.login = Self::new_login(window, cx);
+        let server = self
+            .state
+            .read(cx)
+            .switched_account
+            .as_ref()
+            .filter(|account| !account.server.is_empty())
+            .map(|account| account.server.clone());
+        if let Some(server) = server {
+            self.login.update(cx, |login, cx| {
+                login.set_homeserver(&server, window, cx);
+            });
+        }
+        self.workspace = cx.new(|cx| Workspace::new(window, cx));
+        self.settings = None;
+        self.settings_open = false;
+        self.myinstants = None;
+    }
+
+    fn open_myinstants(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let signed_in = matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
+        if !signed_in || self.myinstants.is_some() {
+            return;
+        }
+        // Closing gives the keyboard back, to the settings for one.
+        let before = window.focused(cx);
+        let dialog = cx.new(|cx| MyInstantsImport::new(window, cx));
+        cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, event: &MyInstantsEvent, window, cx| {
+                match event {
+                    MyInstantsEvent::Close => this.myinstants = None,
+                }
+                if let Some(before) = &before {
+                    before.focus(window, cx);
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.myinstants = Some(dialog);
+        cx.notify();
+    }
+
+    fn intro(window: &mut Window, cx: &mut Context<Self>) -> Entity<Intro> {
+        let before = window.focused(cx);
+        let intro = cx.new(|cx| Intro::new(window, cx));
+        cx.subscribe_in(
+            &intro,
+            window,
+            move |this, _, _: &DismissEvent, window, cx| {
+                this.intro = None;
+                cx.set_global(IntroOpen(false));
+                if matches!(this.state.read(cx).session, SessionState::LoggedOut)
+                    && this.register.is_none()
+                    && this.reset_password.is_none()
+                    && !this.settings_open
+                {
+                    this.login.update(cx, |login, cx| login.focus(window, cx));
+                } else if let Some(before) = &before {
+                    before.focus(window, cx);
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        intro
+    }
+
+    fn open_connections(&mut self, menu: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connections.is_some() {
+            return;
+        }
+        let connections = cx.new(|cx| ConnectionsView::new(menu, window, cx));
+        cx.subscribe(&connections, |this, _, event: &ConnectionsEvent, cx| {
+            match event {
+                ConnectionsEvent::Close => this.connections = None,
+            }
+            cx.notify();
+        })
+        .detach();
+        self.connections = Some(connections);
+        cx.notify();
+    }
+}
+
+impl DiddyRoot {
+    /// Opens or closes the quick switcher; ignored while signed out or while
+    /// the settings are open.
+    pub fn toggle_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let signed_in = matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
+        if signed_in && !self.settings_open && self.intro.is_none() {
+            self.workspace.update(cx, |workspace, cx| {
+                workspace.toggle_quick_search(window, cx)
+            });
         }
     }
 }
@@ -90,36 +365,120 @@ impl Render for DiddyRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         window.set_rem_size(theme::rem_size(prefs::current(cx).font_scale));
+        // Without the workspace's own row, a strip on top still drags the window.
+        let mut workspace_shown = false;
         let content = match &self.state.read(cx).session {
-            SessionState::LoggedOut => self.register.as_ref().map_or_else(
-                || self.login.clone().into_any_element(),
-                |register| register.clone().into_any_element(),
-            ),
-            SessionState::LoggedIn { .. } => self.workspace.clone().into_any_element(),
-            SessionState::Restoring => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(Spinner::new())
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Loading session…"),
-                )
-                .into_any_element(),
+            SessionState::LoggedOut => {
+                if let Some(register) = &self.register {
+                    register.clone().into_any_element()
+                } else if let Some(reset) = &self.reset_password {
+                    reset.clone().into_any_element()
+                } else {
+                    self.login.clone().into_any_element()
+                }
+            }
+            SessionState::LoggedIn { user_id, .. } => {
+                let state = self.state.read(cx);
+                match self.recovery.phase(&state.sync, Instant::now()) {
+                    Some(phase) => connection_recovery::render(
+                        phase,
+                        connection_recovery::server_of(user_id),
+                        cx,
+                        cx.listener(|this, _, window, cx| this.retry_connection(window, cx)),
+                        cx.listener(|this, _, _, cx| {
+                            this.recovery.dismiss();
+                            cx.notify();
+                        }),
+                    ),
+                    None => {
+                        workspace_shown = true;
+                        self.workspace.clone().into_any_element()
+                    }
+                }
+            }
+            SessionState::Restoring => auth::splash(cx).into_any_element(),
         };
+        let drag_strip = (!workspace_shown)
+            .then(|| titlebar::row(None, cx))
+            .flatten()
+            .map(|row| row.absolute().top_0().left_0());
         div()
+            .relative()
             .size_full()
-            .bg(theme.background)
+            .bg(theme.window_bg)
             .text_color(theme.foreground)
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                this.settings_open = true;
-                this.settings
-                    .update(cx, |settings, cx| settings.refresh_devices(cx));
+            .font_family(theme::ui_font())
+            // Emoji are drawn from the system's colour emoji font.
+            .map(|mut root| {
+                root.text_style().font_fallbacks = Some(theme::emoji_fallbacks());
+                root
+            })
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenProfileSettings, window, cx| {
+                this.open_settings(Some(Page::Profile), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenDevicesSettings, window, cx| {
+                this.open_settings(Some(Page::Devices), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &VerifySession, window, cx| {
+                let security = this.workspace.read(cx).security();
+                security.update(cx, |security, cx| security.open_verify(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenConnections, window, cx| {
+                this.open_connections(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenConnectionsMenu, window, cx| {
+                this.open_connections(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenIntro, window, cx| {
+                this.intro = Some(Self::intro(window, cx));
+                cx.set_global(IntroOpen(true));
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &OpenMyInstantsImport, window, cx| {
+                this.open_myinstants(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleQuickSearch, window, cx| {
+                this.toggle_quick_search(window, cx);
+            }))
+            // A soundboard key plays its clip wherever the focus is, the
+            // settings included, and goes no further.
+            .capture_key_down(|event, window, cx| {
+                if crate::soundboard_hotkeys::key_down(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
+            // First, so its listeners run before any other can stop the event.
+            .child(idle::mouse_activity(self.state.clone()))
+            .child(self.backdrop.clone())
             .child(content)
-            .when(self.settings_open, |el| el.child(self.settings.clone()))
+            .children(drag_strip)
+            .when_some(
+                self.settings_open.then(|| self.settings.clone()).flatten(),
+                |el, settings| el.child(settings),
+            )
+            .when_some(self.connections.clone(), |el, connections| {
+                el.child(connections)
+            })
+            .children(self.myinstants.clone())
+            .children(self.intro.clone())
+            .child(self.toasts.clone())
+            .when_some(startup_stats::shown_text(cx), |el, text| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(4.))
+                        .right(px(8.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(theme.window_bg.opacity(0.7))
+                        .text_size(gpui::rems(11. / 16.))
+                        .text_color(theme.muted_foreground)
+                        .child(text),
+                )
+            })
     }
 }

@@ -1,21 +1,48 @@
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, prelude::*, px,
+    App, ClickEvent, ElementId, FontWeight, Image, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, Window, img, prelude::*, px,
 };
 
 use super::{Spinner, h_flex};
+use crate::components::icon::Glyph;
 use crate::theme::ActiveTheme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonVariant {
     /// Filled with the brand color, for the main action of a view.
     Primary,
+    /// Filled grey, for the alternative to the main action.
+    Secondary,
+    /// The brand's container colour with brand text (folds `fill="Soft"`),
+    /// for a quieter companion of a primary button.
+    Soft,
     /// No background until hovered.
     #[default]
     Ghost,
+    /// Filled red, for an action that destroys data, as the previous client's
+    /// critical buttons.
+    Danger,
+    /// Pale red with red text (folds critical `fill="Soft"`), for the
+    /// drastic alternative next to a [`ButtonVariant::Danger`] one.
+    DangerSoft,
+    /// Pale green with green text (folds success `fill="Soft"`), for an
+    /// action that goes somewhere already open, as "Open Old Room".
+    SuccessSoft,
 }
 
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// The buttons of the previous client's dialogs are all filled: a "Cancel"
+/// is its soft grey one, not bare text.
+fn sheet_variant(variant: ButtonVariant) -> ButtonVariant {
+    match variant {
+        ButtonVariant::Ghost => ButtonVariant::Secondary,
+        other => other,
+    }
+}
+
+pub(super) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct Button {
@@ -24,6 +51,13 @@ pub struct Button {
     variant: ButtonVariant,
     loading: bool,
     disabled: bool,
+    large: bool,
+    tall: bool,
+    pill: bool,
+    sheet: bool,
+    before: Option<Glyph>,
+    /// A picture before the label, such as a sign-in provider's logo.
+    before_image: Option<Arc<Image>>,
     on_click: Option<ClickHandler>,
 }
 
@@ -35,6 +69,12 @@ impl Button {
             variant: ButtonVariant::default(),
             loading: false,
             disabled: false,
+            large: false,
+            tall: false,
+            pill: false,
+            sheet: false,
+            before: None,
+            before_image: None,
             on_click: None,
         }
     }
@@ -44,12 +84,79 @@ impl Button {
         self
     }
 
+    pub fn secondary(mut self) -> Self {
+        self.variant = ButtonVariant::Secondary;
+        self
+    }
+
+    pub fn soft(mut self) -> Self {
+        self.variant = ButtonVariant::Soft;
+        self
+    }
+
+    /// 40 px high with the normal text size (folds' default button size).
+    pub fn tall(mut self) -> Self {
+        self.tall = true;
+        self
+    }
+
+    /// 48 px high with larger text, as the buttons of the sign-in screens.
+    pub fn large(mut self) -> Self {
+        self.large = true;
+        self
+    }
+
+    /// 40 px high pill, for the quiet buttons of a header.
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
+        self
+    }
+
+    /// The look of a button in a sheet or alert: a pill with more room
+    /// around its label, and a grey fill where it would have none.
+    pub(super) fn in_sheet(mut self) -> Self {
+        self.pill = true;
+        self.sheet = true;
+        self.variant = sheet_variant(self.variant);
+        self
+    }
+
+    /// An icon before the label, as the header buttons of the previous
+    /// client have.
+    pub fn before(mut self, glyph: Glyph) -> Self {
+        self.before = Some(glyph);
+        self
+    }
+
+    /// A picture before the label, 18 px square.
+    pub fn before_image(mut self, image: Arc<Image>) -> Self {
+        self.before_image = Some(image);
+        self
+    }
+
     pub fn ghost(mut self) -> Self {
         self.variant = ButtonVariant::Ghost;
         self
     }
 
+    /// Red, for destructive actions.
+    pub fn danger(mut self) -> Self {
+        self.variant = ButtonVariant::Danger;
+        self
+    }
+
+    /// Pale red, next to a [`Self::danger`] button.
+    pub fn danger_soft(mut self) -> Self {
+        self.variant = ButtonVariant::DangerSoft;
+        self
+    }
+
     /// Shows a spinner and ignores clicks.
+    pub fn success_soft(mut self) -> Self {
+        self.variant = ButtonVariant::SuccessSoft;
+        self
+    }
+
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
         self
@@ -64,8 +171,20 @@ impl Button {
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Box::new(handler));
+        self.on_click = Some(Rc::new(handler));
         self
+    }
+
+    pub(super) fn variant(&self) -> ButtonVariant {
+        self.variant
+    }
+
+    /// What a press does, unless the button is disabled or busy: for a
+    /// dialog that presses it on Enter or Escape.
+    pub(super) fn press_handler(&self) -> Option<ClickHandler> {
+        self.on_click
+            .clone()
+            .filter(|_| !self.loading && !self.disabled)
     }
 }
 
@@ -80,24 +199,79 @@ impl RenderOnce for Button {
                 theme.primary_active,
                 theme.primary_foreground,
             ),
+            ButtonVariant::Secondary => (
+                theme.secondary,
+                theme.secondary_hover,
+                theme.secondary_active,
+                theme.foreground,
+            ),
+            ButtonVariant::Soft => (
+                theme.primary_container,
+                theme.primary_container.opacity(0.85),
+                theme.primary_container.opacity(0.7),
+                theme.primary_on_container,
+            ),
             ButtonVariant::Ghost => (
                 gpui::transparent_black(),
                 theme.ghost_hover,
                 theme.ghost_active,
                 theme.foreground,
             ),
+            ButtonVariant::Danger => (
+                theme.danger,
+                theme.danger.opacity(0.85),
+                theme.danger.opacity(0.7),
+                theme.danger_foreground,
+            ),
+            ButtonVariant::DangerSoft => (
+                theme.critical_container,
+                theme.critical_container.opacity(0.85),
+                theme.critical_container.opacity(0.7),
+                theme.critical_on_container,
+            ),
+            ButtonVariant::SuccessSoft => (
+                theme.success_container,
+                theme.success_container.opacity(0.85),
+                theme.success_container.opacity(0.7),
+                theme.success_on_container,
+            ),
         };
 
         h_flex()
             .id(self.id)
-            .h(px(32.))
-            .px_3()
+            .h(if self.pill || self.tall {
+                px(40.)
+            } else if self.large {
+                px(48.)
+            } else {
+                px(32.)
+            })
+            .px(if self.large || self.sheet {
+                px(16.)
+            } else {
+                px(12.)
+            })
             .gap_2()
             .justify_center()
-            .rounded_md()
+            .map(|el| {
+                if self.pill {
+                    el.rounded_full()
+                } else {
+                    el.rounded(crate::theme::radius::CONTROL)
+                }
+            })
             .bg(bg)
+            .when(matches!(self.variant, ButtonVariant::Secondary), |el| {
+                el.border_1().border_color(theme.secondary_line)
+            })
             .text_color(fg)
-            .text_sm()
+            .map(|el| {
+                if self.large {
+                    el.text_size(px(16.))
+                } else {
+                    el.text_sm()
+                }
+            })
             .font_weight(FontWeight::MEDIUM)
             .when(self.disabled, |el| el.opacity(0.5))
             .when(!inert, |el| {
@@ -108,6 +282,10 @@ impl RenderOnce for Button {
             .when(self.loading, |el| {
                 el.child(Spinner::new().size(px(14.)).color(fg))
             })
+            .when_some(self.before, |el, glyph| el.child(glyph))
+            .when_some(self.before_image, |el, image| {
+                el.child(img(image).size(px(18.)).flex_none())
+            })
             .child(self.label)
             .when_some(self.on_click.filter(|_| !inert), |el, handler| {
                 el.on_click(move |event, window, cx| {
@@ -115,5 +293,28 @@ impl RenderOnce for Button {
                     handler(event, window, cx)
                 })
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bare_buttons_get_a_fill_in_a_sheet() {
+        assert_eq!(
+            sheet_variant(ButtonVariant::Ghost),
+            ButtonVariant::Secondary
+        );
+        for variant in [
+            ButtonVariant::Primary,
+            ButtonVariant::Secondary,
+            ButtonVariant::Soft,
+            ButtonVariant::Danger,
+            ButtonVariant::DangerSoft,
+            ButtonVariant::SuccessSoft,
+        ] {
+            assert_eq!(sheet_variant(variant), variant);
+        }
     }
 }

@@ -1,0 +1,898 @@
+//! Settings → Devices: verifying this device, the account's devices and the
+//! encryption keys (recovery, backup, local backup).
+
+use diddy_core::{
+    BackupStatus, DeviceAccountAction, DeviceInfo, DeviceVerification, EncryptionStatus,
+    RecoveryStatus, is_password_required,
+};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, Entity, Focusable as _, FontWeight, SharedString, Window, div, px,
+};
+
+use super::SettingsView;
+use super::kit::{
+    Tone, button, card, disabled_button, error_line, field, fs, icon_square, pill, row, section,
+};
+use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::state::AppState;
+use crate::theme::ActiveTheme as _;
+use crate::timeline_model::{local_clock_label, local_day_label};
+
+#[derive(Default)]
+pub struct DevicesState {
+    /// `None` while loading.
+    devices: Option<Result<Vec<DeviceInfo>, SharedString>>,
+    /// The device whose details are open.
+    expanded: Option<String>,
+    error: Option<SharedString>,
+    /// The device being renamed and its name field.
+    rename: Option<(String, Entity<TextInput>)>,
+    rename_busy: bool,
+    rename_error: Option<SharedString>,
+    /// Other devices marked to be logged out, in the order they were picked.
+    selected: Vec<String>,
+    /// Shown once the server asks for the account password.
+    password: Option<Entity<TextInput>>,
+    deleting: bool,
+    delete_error: Option<SharedString>,
+    /// The issuer's device list for OAuth sessions, which log devices out
+    /// there ("Device Dashboard").
+    dashboard: Option<String>,
+    refreshing: bool,
+    inviting: bool,
+    security_error: Option<SharedString>,
+}
+
+impl DevicesState {
+    pub fn refresh(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
+        self.devices = None;
+        self.expanded = None;
+        self.error = None;
+        self.rename = None;
+        self.rename_busy = false;
+        self.rename_error = None;
+        self.cancel_sign_out();
+        let core = state.read(cx).core();
+        let request = core.devices();
+        let dashboard = core.device_account_url(DeviceAccountAction::List, None);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let dashboard = dashboard.await.ok().flatten();
+            this.update(cx, |this, cx| {
+                this.devices_page.devices = Some(result.map_err(|e| format!("{e:#}").into()));
+                this.devices_page.dashboard = dashboard;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn cancel_sign_out(&mut self) {
+        self.selected.clear();
+        self.password = None;
+        self.deleting = false;
+        self.delete_error = None;
+    }
+}
+
+/// The line of the log out bar: what is selected, or why it failed.
+fn sign_out_summary(selected: usize, error: Option<&str>) -> String {
+    match error {
+        Some(error) => format!("Failed to logout devices! Please try again. {error}"),
+        None => format!("Logout from selected devices. ({selected} selected)"),
+    }
+}
+
+fn last_activity(device: &DeviceInfo) -> String {
+    match device.last_seen_ts {
+        Some(ts) => format!("{} {}", local_day_label(ts), local_clock_label(ts)),
+        None => "Unknown".to_owned(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SecurityAction {
+    Verify,
+    Continue,
+    SetUp,
+    Unlock,
+    Enable,
+    Manage,
+}
+
+impl SecurityAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Verify => "Verify this session",
+            Self::Continue => "Continue",
+            Self::SetUp => "Set up",
+            Self::Unlock => "Unlock",
+            Self::Enable => "Enable",
+            Self::Manage => "Manage",
+        }
+    }
+}
+
+type SecurityRow = (&'static str, &'static str, Option<SecurityAction>);
+
+fn security_rows(status: EncryptionStatus) -> [SecurityRow; 4] {
+    use SecurityAction::*;
+    let verification = match status.device {
+        DeviceVerification::Verified => ("This device is verified.", None),
+        DeviceVerification::Unverified => (
+            "Verify this session to restore access to your encrypted messages.",
+            Some(Verify),
+        ),
+        DeviceVerification::Unknown => ("Checking…", None),
+    };
+    let signing = if status.cross_signing.is_complete() {
+        ("Set up on this device.", None)
+    } else if status.has_identity {
+        ("This device still needs the signing keys.", Some(Continue))
+    } else if status.can_set_up_recovery() {
+        ("Set up cross-signing and recovery together.", Some(SetUp))
+    } else {
+        ("Checking…", None)
+    };
+    let backup = match status.backup {
+        BackupStatus::Enabled => "Server backup: On",
+        BackupStatus::Downloading => "Server backup: Downloading keys…",
+        BackupStatus::Busy => "Server backup: Working…",
+        BackupStatus::Inactive => "Server backup: Inactive",
+    };
+    let recovery = match status.recovery {
+        RecoveryStatus::Enabled => ("Recovery is enabled on this device.", Some(Manage)),
+        RecoveryStatus::Incomplete => ("Enter your recovery key or passphrase.", Some(Unlock)),
+        RecoveryStatus::Disabled if status.can_set_up_recovery() => (
+            "Back up your keys to recover encrypted messages.",
+            Some(Enable),
+        ),
+        RecoveryStatus::Disabled => ("Verify this session before enabling recovery.", None),
+        RecoveryStatus::Unknown => ("Checking…", None),
+    };
+    [
+        ("Device verification", verification.0, verification.1),
+        ("Cross-signing", signing.0, signing.1),
+        ("Key backup", backup, None),
+        ("Recovery", recovery.0, recovery.1),
+    ]
+}
+
+impl SettingsView {
+    fn refresh_security(&mut self, cx: &mut Context<Self>) {
+        if self.devices_page.refreshing {
+            return;
+        }
+        self.devices_page.refreshing = true;
+        self.devices_page.security_error = None;
+        let refresh = self.state.read(cx).core().refresh_verification_devices();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = refresh.await;
+            this.update(cx, |this, cx| {
+                this.devices_page.refreshing = false;
+                this.devices_page.security_error =
+                    result.err().map(|err| format!("{err:#}").into());
+                this.devices_page.refresh(&this.state, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn invite_device(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.devices_page.inviting {
+            return;
+        }
+        self.devices_page.inviting = true;
+        self.devices_page.error = None;
+        let request = self.state.read(cx).core().request_device_verification(id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.devices_page.inviting = false;
+                this.devices_page.error = result.err().map(|err| format!("{err:#}").into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn device_security(&self, cx: &mut Context<Self>) -> AnyElement {
+        let status = self.state.read(cx).encryption;
+        let inline = self
+            .security
+            .update(cx, |security, cx| security.inline_recovery(cx));
+        let refresh = if self.devices_page.refreshing {
+            disabled_button(cx, "security-refresh", "Refreshing…", Tone::Secondary)
+        } else {
+            button(
+                cx,
+                "security-refresh",
+                "Refresh",
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| this.refresh_security(cx)),
+            )
+        };
+        let mut rows = vec![row(
+            cx,
+            "Encryption & Recovery",
+            None,
+            Some(refresh.into_any_element()),
+        )];
+        for (i, (name, description, action)) in security_rows(status).into_iter().enumerate() {
+            let after = action.filter(|_| inline.is_none()).map(|action| {
+                button(
+                    cx,
+                    ("security-action", i),
+                    action.label(),
+                    if action == SecurityAction::Verify {
+                        Tone::Primary
+                    } else {
+                        Tone::Secondary
+                    },
+                    cx.listener(move |this, _, window, cx| {
+                        this.security.update(cx, |security, cx| match action {
+                            SecurityAction::Verify | SecurityAction::Continue => {
+                                security.open_verify(window, cx)
+                            }
+                            SecurityAction::SetUp | SecurityAction::Enable => {
+                                security.start_inline_recovery(true, window, cx)
+                            }
+                            SecurityAction::Unlock => {
+                                security.start_inline_recovery(false, window, cx)
+                            }
+                            SecurityAction::Manage => security.open_panel(window, cx),
+                        });
+                    }),
+                )
+                .into_any_element()
+            });
+            rows.push(row(cx, name, Some(description.into()), after));
+        }
+        rows.extend(inline);
+        let mut cards = vec![card(cx, rows)];
+        if let Some(error) = &self.devices_page.security_error {
+            cards.push(error_line(cx, error.clone()));
+        }
+        section("Security", cards)
+    }
+
+    fn start_device_rename(
+        &mut self,
+        device: &DeviceInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = device.display_name.clone().unwrap_or_default();
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder(device.device_id.clone())
+                .default_value(name)
+                .bare(true)
+                .text_size(13.)
+        });
+        cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.save_device_rename(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
+        .detach();
+        window.focus(&input.focus_handle(cx), cx);
+        let page = &mut self.devices_page;
+        page.rename = Some((device.device_id.clone(), input));
+        page.rename_busy = false;
+        page.rename_error = None;
+        cx.notify();
+    }
+
+    fn save_device_rename(&mut self, cx: &mut Context<Self>) {
+        let page = &mut self.devices_page;
+        if page.rename_busy {
+            return;
+        }
+        let Some((id, input)) = page.rename.as_ref() else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_owned();
+        let unchanged = page
+            .devices
+            .as_ref()
+            .and_then(|devices| devices.as_ref().ok())
+            .and_then(|devices| devices.iter().find(|d| &d.device_id == id))
+            .is_some_and(|device| device.display_name.as_deref() == Some(name.as_str()));
+        // As the previous client: an empty or unchanged name does nothing.
+        if name.is_empty() || unchanged {
+            return;
+        }
+        page.rename_busy = true;
+        page.rename_error = None;
+        let request = self.state.read(cx).core().rename_device(id.clone(), name);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.devices_page.refresh(&this.state, cx),
+                    Err(err) => {
+                        this.devices_page.rename_busy = false;
+                        this.devices_page.rename_error = Some(format!("{err:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_device_sign_out(&mut self, id: &str, cx: &mut Context<Self>) {
+        let page = &mut self.devices_page;
+        if page.deleting {
+            return;
+        }
+        match page.selected.iter().position(|known| known == id) {
+            Some(index) => {
+                page.selected.remove(index);
+            }
+            None => page.selected.push(id.to_owned()),
+        }
+        if page.selected.is_empty() {
+            page.cancel_sign_out();
+        }
+        page.delete_error = None;
+        cx.notify();
+    }
+
+    /// OAuth sessions log a device out on the issuer's account page.
+    fn device_sign_out_in_browser(&mut self, id: String, cx: &mut Context<Self>) {
+        let url = self
+            .state
+            .read(cx)
+            .core()
+            .device_account_url(DeviceAccountAction::SignOut, Some(id));
+        cx.spawn(async move |this, cx| {
+            let url = url.await;
+            this.update(cx, |this, cx| match url {
+                Ok(Some(url)) => cx.open_url(&url),
+                Ok(None) => {}
+                Err(err) => {
+                    this.devices_page.error = Some(format!("{err:#}").into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn sign_out_selected_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = &mut self.devices_page;
+        if page.deleting || page.selected.is_empty() {
+            return;
+        }
+        let password = page
+            .password
+            .as_ref()
+            .map(|input| input.read(cx).value().to_owned());
+        if password.as_deref() == Some("") {
+            return;
+        }
+        page.deleting = true;
+        page.delete_error = None;
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .delete_devices(page.selected.clone(), password);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| {
+                let page = &mut this.devices_page;
+                page.deleting = false;
+                match result {
+                    Ok(()) => this.devices_page.refresh(&this.state, cx),
+                    Err(err) if is_password_required(&err) => {
+                        let input = cx.new(|cx| {
+                            TextInput::new(window, cx)
+                                .placeholder("Password")
+                                .masked(true)
+                                .bare(true)
+                                .text_size(13.)
+                        });
+                        cx.subscribe_in(
+                            &input,
+                            window,
+                            |this, _, event: &InputEvent, window, cx| match event {
+                                InputEvent::PressEnter { .. } => {
+                                    this.sign_out_selected_devices(window, cx)
+                                }
+                                InputEvent::Change => cx.notify(),
+                                _ => {}
+                            },
+                        )
+                        .detach();
+                        window.focus(&input.focus_handle(cx), cx);
+                        page.password = Some(input);
+                    }
+                    Err(err) => {
+                        if let Some(input) = &page.password {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        page.delete_error = Some(format!("{err:#}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The red bar under the other devices while some are selected.
+    fn device_sign_out_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let page = &self.devices_page;
+        let cancel = button(
+            cx,
+            "devices-sign-out-cancel",
+            "Cancel",
+            Tone::Quiet,
+            cx.listener(|this, _, _, cx| {
+                if !this.devices_page.deleting {
+                    this.devices_page.cancel_sign_out();
+                    cx.notify();
+                }
+            }),
+        );
+        let needs_password = page
+            .password
+            .as_ref()
+            .is_some_and(|input| input.read(cx).value().is_empty());
+        let logout = if page.deleting || needs_password {
+            disabled_button(cx, "devices-sign-out", "Log Out", Tone::Critical)
+        } else {
+            button(
+                cx,
+                "devices-sign-out",
+                "Log Out",
+                Tone::Critical,
+                cx.listener(|this, _, window, cx| this.sign_out_selected_devices(window, cx)),
+            )
+        };
+        h_flex()
+            .w_full()
+            .px(px(16.))
+            .py(px(8.))
+            .gap(px(16.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.danger)
+            .bg(theme.danger.opacity(0.1))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(fs(12.))
+                            .line_height(fs(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(sign_out_summary(
+                                page.selected.len(),
+                                page.delete_error.as_deref(),
+                            )),
+                    )
+                    .children(page.password.as_ref().map(|input| field(cx, input.clone()))),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(cancel.text_color(theme.danger))
+                    .child(logout),
+            )
+            .into_any_element()
+    }
+
+    fn device_rename_form(&self, cx: &mut Context<Self>, input: &Entity<TextInput>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let page = &self.devices_page;
+        let save = if page.rename_busy {
+            disabled_button(cx, "device-rename-save", "Save", Tone::Primary)
+        } else {
+            button(
+                cx,
+                "device-rename-save",
+                "Save",
+                Tone::Primary,
+                cx.listener(|this, _, _, cx| this.save_device_rename(cx)),
+            )
+        };
+        let cancel = if page.rename_busy {
+            disabled_button(cx, "device-rename-cancel", "Cancel", Tone::Secondary)
+        } else {
+            button(
+                cx,
+                "device-rename-cancel",
+                "Cancel",
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| {
+                    this.devices_page.rename = None;
+                    this.devices_page.rename_error = None;
+                    cx.notify();
+                }),
+            )
+        };
+        v_flex()
+            .w_full()
+            .px(px(16.))
+            .pb(px(14.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(fs(12.))
+                    .line_height(fs(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Device Name"),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(field(cx, input.clone())))
+                    .child(save)
+                    .child(cancel),
+            )
+            .child(match &page.rename_error {
+                Some(error) => error_line(cx, error.clone()),
+                None => div()
+                    .text_size(fs(12.))
+                    .line_height(fs(16.))
+                    .text_color(theme.muted_foreground)
+                    .child("Device names are visible to public.")
+                    .into_any_element(),
+            })
+            .into_any_element()
+    }
+
+    fn device_row(&self, cx: &mut Context<Self>, index: usize, device: &DeviceInfo) -> AnyElement {
+        let theme = cx.theme().clone();
+        let name = device
+            .display_name
+            .clone()
+            .unwrap_or_else(|| device.device_id.clone());
+        let open = self.devices_page.expanded.as_deref() == Some(device.device_id.as_str());
+        let id = device.device_id.clone();
+        let toggle = icon_square(
+            cx,
+            ("device-expand", index),
+            if open {
+                Icon::ChevronBottom
+            } else {
+                Icon::ChevronRight
+            },
+        )
+        .on_click(cx.listener({
+            let id = id.clone();
+            move |this, _, _, cx| {
+                this.devices_page.expanded =
+                    if this.devices_page.expanded.as_deref() == Some(id.as_str()) {
+                        None
+                    } else {
+                        Some(id.clone())
+                    };
+                cx.notify();
+            }
+        }));
+        let page = &self.devices_page;
+        let selected = page.selected.iter().any(|known| known == &id);
+        let editing = page
+            .rename
+            .as_ref()
+            .filter(|(renamed, _)| renamed == &id)
+            .map(|(_, input)| input.clone());
+        let edit = (!selected).then(|| {
+            pill(
+                cx,
+                ("device-edit", index),
+                "Edit",
+                Tone::Secondary,
+                cx.listener({
+                    let device = device.clone();
+                    move |this, _, window, cx| this.start_device_rename(&device, window, cx)
+                }),
+            )
+        });
+        let after: AnyElement = if device.is_current {
+            let logout = pill(
+                cx,
+                ("device-logout", index),
+                "Log Out",
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| {
+                    this.confirm_logout_from_devices(cx);
+                }),
+            );
+            h_flex()
+                .gap(px(8.))
+                .child(logout)
+                .children(edit)
+                .into_any_element()
+        } else {
+            let verify = (!selected
+                && !page.inviting
+                && device.verified == Some(false)
+                && self.state.read(cx).encryption.can_verify_another_device())
+            .then(|| {
+                pill(
+                    cx,
+                    ("device-verify", index),
+                    "Verify",
+                    Tone::Secondary,
+                    cx.listener({
+                        let id = id.clone();
+                        move |this, _, _, cx| this.invite_device(id.clone(), cx)
+                    }),
+                )
+            });
+            let oauth = page.dashboard.is_some();
+            let delete = (if selected {
+                div()
+                    .id(("device-delete", index))
+                    .h(px(24.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_size(fs(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.danger)
+                    .hover(|el| el.bg(theme.danger.opacity(0.1)))
+                    .child("Undo")
+            } else {
+                div()
+                    .id(("device-delete", index))
+                    .h(px(24.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.ghost_hover))
+                    .child(icon(Icon::Delete, px(14.)))
+            })
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| {
+                    if oauth {
+                        this.device_sign_out_in_browser(id.clone(), cx);
+                    } else {
+                        this.toggle_device_sign_out(&id, cx);
+                    }
+                }
+            }));
+            h_flex()
+                .gap(px(8.))
+                .children(verify)
+                .child(delete)
+                .children(edit)
+                .into_any_element()
+        };
+        let after = editing.is_none().then_some(after);
+        let toggle = if selected {
+            toggle.border_1().border_color(theme.danger)
+        } else {
+            toggle
+        };
+        v_flex()
+            .w_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .px(px(16.))
+                    .py(px(14.))
+                    .gap(px(12.))
+                    .child(toggle)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(fs(13.))
+                                    .line_height(fs(18.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(name),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(4.))
+                                    .text_size(fs(12.))
+                                    .line_height(fs(16.))
+                                    .child(
+                                        div()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Last activity:"),
+                                    )
+                                    .child(last_activity(device)),
+                            ),
+                    )
+                    .children(after),
+            )
+            .when(open, |el| {
+                el.child(
+                    v_flex()
+                        .px(px(16.))
+                        .pb(px(14.))
+                        .pl(px(60.))
+                        .gap(px(2.))
+                        .text_size(fs(12.))
+                        .line_height(fs(16.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Device ID: {}", device.device_id))
+                        .children(
+                            device
+                                .last_seen_ip
+                                .as_ref()
+                                .map(|ip| format!("IP address: {ip}")),
+                        )
+                        .children(device.verified.map(|verified| {
+                            if verified { "Verified" } else { "Unverified" }.to_owned()
+                        })),
+                )
+            })
+            .when_some(editing, |el, input| {
+                el.child(self.device_rename_form(cx, &input))
+            })
+            .when(selected, |el| el.bg(theme.danger.opacity(0.1)))
+            .into_any_element()
+    }
+
+    fn confirm_logout_from_devices(&mut self, cx: &mut Context<Self>) {
+        self.security
+            .update(cx, |security, cx| security.request_logout(cx));
+    }
+
+    pub(super) fn devices_page(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let security = self.device_security(cx);
+
+        // This device and the others.
+        let (this_device, others) = match &self.devices_page.devices {
+            Some(Ok(devices)) => {
+                let this = devices.iter().find(|d| d.is_current).cloned();
+                let others: Vec<_> = devices.iter().filter(|d| !d.is_current).cloned().collect();
+                (Some(Ok(this)), Some(Ok(others)))
+            }
+            Some(Err(error)) => (Some(Err(error.clone())), Some(Err(error.clone()))),
+            None => (None, None),
+        };
+        let this_rows: Vec<AnyElement> = match this_device {
+            Some(Ok(Some(device))) => vec![self.device_row(cx, 0, &device)],
+            Some(Ok(None)) => vec![row(cx, "This device is not in the list.", None, None)],
+            Some(Err(error)) => vec![
+                div()
+                    .px(px(16.))
+                    .py(px(14.))
+                    .child(error_line(cx, error))
+                    .into_any_element(),
+            ],
+            None => vec![row(cx, "Loading…", None, None)],
+        };
+        let this_device = section("This Device", vec![card(cx, this_rows)]);
+        let other_rows: Vec<AnyElement> = match others {
+            Some(Ok(devices)) if devices.is_empty() => {
+                vec![row(cx, "No other devices.", None, None)]
+            }
+            Some(Ok(devices)) => devices
+                .iter()
+                .enumerate()
+                .map(|(index, device)| self.device_row(cx, index + 1, device))
+                .collect(),
+            Some(Err(error)) => vec![
+                div()
+                    .px(px(16.))
+                    .py(px(14.))
+                    .child(error_line(cx, error))
+                    .into_any_element(),
+            ],
+            None => vec![row(cx, "Loading…", None, None)],
+        };
+        let mut other_cards = Vec::new();
+        if let Some(url) = self.devices_page.dashboard.clone() {
+            let open = button(
+                cx,
+                "devices-dashboard",
+                "Open",
+                Tone::Secondary,
+                move |_, _, cx| cx.open_url(&url),
+            );
+            other_cards.push(card(
+                cx,
+                vec![row(
+                    cx,
+                    "Device Dashboard",
+                    Some("Manage your devices on OIDC dashboard.".into()),
+                    Some(open.into_any_element()),
+                )],
+            ));
+        }
+        other_cards.push(card(cx, other_rows));
+        if let Some(error) = self.devices_page.error.clone() {
+            other_cards.push(error_line(cx, error));
+        }
+        if !self.devices_page.selected.is_empty() {
+            other_cards.push(self.device_sign_out_bar(cx));
+        }
+        let other_devices = section("Other Devices", other_cards);
+
+        let local_backup = self.local_backup_section(cx);
+        vec![security, this_device, other_devices, local_backup]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn security_actions_follow_key_availability() {
+        let mut status = EncryptionStatus {
+            device: DeviceVerification::Unverified,
+            recovery: RecoveryStatus::Disabled,
+            ..Default::default()
+        };
+        let rows = security_rows(status);
+        assert_eq!(
+            rows.map(|row| row.0),
+            [
+                "Device verification",
+                "Cross-signing",
+                "Key backup",
+                "Recovery"
+            ]
+        );
+        assert_eq!(rows[1].2, Some(SecurityAction::SetUp));
+        assert_eq!(rows[3].2, Some(SecurityAction::Enable));
+
+        status.has_identity = true;
+        assert_eq!(security_rows(status)[1].2, Some(SecurityAction::Continue));
+        assert_eq!(security_rows(status)[3].2, None);
+        status.recovery = RecoveryStatus::Incomplete;
+        assert_eq!(security_rows(status)[3].2, Some(SecurityAction::Unlock));
+        status.recovery = RecoveryStatus::Enabled;
+        status.device = DeviceVerification::Verified;
+        status.backup = BackupStatus::Downloading;
+        let rows = security_rows(status);
+        assert_eq!(rows[0].2, None);
+        assert!(rows[2].1.contains("Downloading"));
+        assert_eq!(rows[3].2, Some(SecurityAction::Manage));
+    }
+
+    #[test]
+    fn sign_out_bar_names_the_count_or_the_error() {
+        assert_eq!(
+            sign_out_summary(2, None),
+            "Logout from selected devices. (2 selected)"
+        );
+        assert_eq!(
+            sign_out_summary(1, Some("Wrong password.")),
+            "Failed to logout devices! Please try again. Wrong password."
+        );
+    }
+}

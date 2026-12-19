@@ -18,7 +18,7 @@ pub enum UpdateOutcome {
 pub(crate) async fn install(asset: UpdateAsset) -> Result<UpdateOutcome> {
     let client = http_client()?;
     let expected = fetch_checksum(&client, &asset).await?;
-    if let InstallStrategy::AppImage(path) = &asset.strategy {
+    if let InstallStrategy::AppImage(path) | InstallStrategy::ArmAppImage(path) = &asset.strategy {
         return replace_appimage(&client, &asset, path, expected).await;
     }
 
@@ -26,7 +26,7 @@ pub(crate) async fn install(asset: UpdateAsset) -> Result<UpdateOutcome> {
     let path = staging.path().join(&asset.name);
     download(&client, &asset, &path, expected).await?;
     let outcome = match asset.strategy {
-        InstallStrategy::WindowsInstaller => {
+        InstallStrategy::WindowsInstaller | InstallStrategy::ArmWindowsInstaller => {
             launch_windows_installer(&path).await?;
             UpdateOutcome::QuitForInstaller
         }
@@ -180,7 +180,8 @@ async fn download(
 ) -> Result<()> {
     let mut response =
         request_asset(client, asset, &asset.name, Duration::from_secs(30 * 60)).await?;
-    let mut file = fs::File::create_new(path).await?;
+    let file = crate::private_file::options().create_new(true).open(path)?;
+    let mut file = fs::File::from_std(file);
     let mut hasher = Sha256::new();
     while let Some(chunk) = response
         .chunk()

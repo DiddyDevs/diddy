@@ -5,15 +5,16 @@ use matrix_sdk::{
     reqwest::Url,
     ruma::api::{
         client::{
-            account::{get_username_availability, register},
+            account::{get_username_availability, register, request_registration_token_via_email},
             discovery::get_authorization_server_metadata,
             uiaa::{
                 AuthData, AuthFlow, AuthType, Dummy, FallbackAcknowledgement, LoginTermsParams,
-                RegistrationToken, Terms, UiaaInfo,
+                RegistrationToken, Terms, ThirdpartyIdCredentials, UiaaInfo,
             },
         },
         error::ErrorKind,
     },
+    ruma::{ClientSecret, OwnedClientSecret, OwnedSessionId, UInt},
 };
 use serde::Deserialize;
 use tracing::warn;
@@ -25,6 +26,14 @@ pub struct RegistrationRequest {
     pub homeserver: String,
     pub username: String,
     pub password: String,
+    /// Typed into the form next to the password; sent when the server's flow
+    /// asks for it, so no extra step follows.
+    pub token: Option<String>,
+    /// The terms checkbox of the form.
+    pub accept_terms: bool,
+    /// "Email (Optional)" of the form: verified in the app when the server's
+    /// flow asks for an address (#598).
+    pub email: Option<String>,
 }
 
 pub enum RegistrationCommand {
@@ -32,10 +41,13 @@ pub enum RegistrationCommand {
     Submit(RegistrationAction),
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum RegistrationAction {
     Token(String),
     AcceptTerms,
     Continue,
+    /// Send the verification mail (again) to this address.
+    Email(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,6 +60,17 @@ pub enum RegistrationStep {
         url: String,
         verification: RegistrationVerification,
     },
+    /// The server wants a verified email address and Diddy has none to send
+    /// the mail to (none was typed, or sending failed: see the error).
+    EmailAddress {
+        /// What was tried last, to fill in the field again.
+        address: Option<String>,
+    },
+    /// The verification mail went to `address`; registration continues once
+    /// the link in it was opened.
+    EmailSent {
+        address: String,
+    },
     BrowserSignup {
         url: Option<String>,
         /// The issuer can show its sign-up form from the OAuth login
@@ -57,7 +80,7 @@ pub enum RegistrationStep {
     Done,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegistrationPolicy {
     pub name: String,
     pub url: String,
@@ -67,6 +90,74 @@ pub struct RegistrationPolicy {
 pub enum RegistrationVerification {
     Captcha,
     Email,
+}
+
+/// What the registration form has to ask for, read from the server's flows
+/// before anything is typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegistrationForm {
+    /// The server wants a registration token.
+    pub token: bool,
+    /// The policies to accept; empty when the server asks for none.
+    pub terms: Vec<RegistrationPolicy>,
+    /// The server wants a CAPTCHA, done in the browser after the form.
+    pub captcha: bool,
+    /// Whether the form has an email field, and whether it must be filled in.
+    pub email: EmailField,
+}
+
+/// The email field of the registration form, as in the previous client:
+/// "Email" when every flow of the server verifies an address, "Email
+/// (Optional)" when only some do, none when no flow does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmailField {
+    #[default]
+    None,
+    Optional,
+    Required,
+}
+
+impl EmailField {
+    fn from_flows(flows: &[AuthFlow]) -> Self {
+        let with_email = supported_flows(flows)
+            .map(|flow| flow.stages.contains(&AuthType::EmailIdentity))
+            .collect::<Vec<_>>();
+        if with_email.is_empty() || !with_email.contains(&true) {
+            Self::None
+        } else if with_email.iter().all(|&email| email) {
+            Self::Required
+        } else {
+            Self::Optional
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Required => "Email",
+            Self::None | Self::Optional => "Email (Optional)",
+        }
+    }
+}
+
+impl RegistrationForm {
+    /// The form for the flow Diddy would follow without an address
+    /// (`choose_flow`), plus the email field.
+    fn from_flows(flows: &[AuthFlow], terms: Option<&LoginTermsParams>) -> Self {
+        let Some(stages) = choose_flow(flows, false) else {
+            return Self::default();
+        };
+        let has = |wanted: AuthType| stages.contains(&wanted);
+        Self {
+            token: has(AuthType::RegistrationToken),
+            terms: if has(AuthType::Terms) {
+                policies(terms).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            captcha: has(AuthType::ReCaptcha),
+            email: EmailField::from_flows(flows),
+        }
+    }
 }
 
 pub struct RegistrationProgress {
@@ -106,6 +197,10 @@ impl Core {
                     let result = registration.advance(None).await?;
                     *pending = Some(registration);
                     result
+                }
+                RegistrationCommand::Submit(RegistrationAction::Email(address)) => {
+                    let registration = pending.as_mut().context("Start registration again.")?;
+                    Some(registration.send_email(address).await?)
                 }
                 RegistrationCommand::Submit(action) => {
                     let registration = pending.as_mut().context("Start registration again.")?;
@@ -186,6 +281,13 @@ pub(super) struct PendingRegistration {
     passphrase: String,
     request: register::v3::Request,
     flow: Flow,
+    /// Typed into the form; each is sent once, when its stage comes up.
+    token: Option<String>,
+    accept_terms: bool,
+    email: Option<String>,
+    /// Stages answered from the form: the server refusing one of those goes
+    /// back to the form with an error instead of asking again.
+    answered_from_form: Vec<AuthType>,
 }
 
 impl PendingRegistration {
@@ -195,6 +297,9 @@ impl PendingRegistration {
             homeserver,
             username,
             password,
+            token,
+            accept_terms,
+            email,
         }: RegistrationRequest,
     ) -> Result<Self> {
         let homeserver = homeserver.trim();
@@ -206,25 +311,45 @@ impl PendingRegistration {
         let passphrase = session::random_string(32);
         let client = Client::builder()
             .server_name_or_homeserver_url(homeserver)
-            .sqlite_store(store.path(), Some(&passphrase))
+            .sqlite_store_with_config_and_cache_path(
+                super::store_config(store.path(), &passphrase),
+                None::<std::path::PathBuf>,
+            )
             .handle_refresh_tokens()
             .build()
             .await
             .context("Homeserver not found.")?;
 
-        check_username(&client, &username).await?;
+        // Some homeservers omit the endpoint. Registration is authoritative.
+        if let Some(status) = availability(&client, &username).await
+            && status != UsernameAvailability::Free
+        {
+            bail!("{}", status.message());
+        }
 
         let mut request = register::v3::Request::new();
         request.username = Some(username);
         request.password = Some(password);
         request.initial_device_display_name = Some(crate::DEVICE_DISPLAY_NAME.to_owned());
         request.refresh_token = true;
+        let email = email
+            .map(|email| email.trim().to_owned())
+            .filter(|email| !email.is_empty());
         Ok(Self {
             client,
             store,
             passphrase,
             request,
-            flow: Flow::default(),
+            flow: Flow {
+                with_email: email.is_some(),
+                ..Flow::default()
+            },
+            token: token
+                .map(|token| token.trim().to_owned())
+                .filter(|token| !token.is_empty()),
+            accept_terms,
+            email,
+            answered_from_form: Vec::new(),
         })
     }
 
@@ -282,6 +407,35 @@ impl PendingRegistration {
                 bail!("This server requires a registration method Diddy does not support.");
             };
             let repeated = submitted.as_ref() == Some(&stage);
+            if repeated && self.answered_from_form.contains(&stage) {
+                bail!("{}", registration_error(kind, submitted.as_ref()));
+            }
+            if let Some(action) = form_action(&stage, &mut self.token, &mut self.accept_terms) {
+                auth = Some(self.flow.auth(action)?);
+                self.answered_from_form.push(stage.clone());
+                submitted = Some(stage);
+                continue;
+            }
+            if stage == AuthType::EmailIdentity && !self.flow.email_in_browser {
+                if let Some(verification) = self.flow.email.as_ref()
+                    && verification.sid.is_some()
+                {
+                    // The mail went out; the server wants the link opened first.
+                    return Ok(Some(RegistrationProgress {
+                        step: RegistrationStep::EmailSent {
+                            address: verification.address.clone(),
+                        },
+                        error: repeated.then_some(EMAIL_NOT_CONFIRMED),
+                    }));
+                }
+                if let Some(address) = self.email.take() {
+                    return self.send_email(address).await.map(Some);
+                }
+                return Ok(Some(RegistrationProgress {
+                    step: RegistrationStep::EmailAddress { address: None },
+                    error: None,
+                }));
+            }
             if stage == AuthType::Dummy {
                 if repeated || kind.is_some() {
                     bail!("{}", registration_error(kind, submitted.as_ref()));
@@ -301,28 +455,216 @@ impl PendingRegistration {
     }
 }
 
-async fn check_username(client: &Client, username: &str) -> Result<()> {
+impl PendingRegistration {
+    /// Asks the homeserver to mail a verification link to `address`
+    /// (`/register/email/requestToken`). The same address keeps its client
+    /// secret and counts up the send attempt, so asking again resends the
+    /// mail. A server that cannot do this sends the person to its browser
+    /// page instead.
+    async fn send_email(&mut self, address: String) -> Result<RegistrationProgress> {
+        let address = address.trim().to_owned();
+        if let Some(problem) = email_problem(&address) {
+            return Ok(RegistrationProgress {
+                step: RegistrationStep::EmailAddress {
+                    address: Some(address),
+                },
+                error: Some(problem),
+            });
+        }
+        let verification = match &mut self.flow.email {
+            Some(verification) if verification.address == address => verification,
+            slot => slot.insert(EmailVerification::new(address.clone())),
+        };
+        verification.send_attempt += 1;
+        let request = request_registration_token_via_email::v3::Request::new(
+            verification.client_secret.clone(),
+            address.clone(),
+            UInt::from(verification.send_attempt),
+        );
+        match self.client.send(request).await {
+            Ok(response) => {
+                verification.sid = Some(response.sid);
+                Ok(RegistrationProgress {
+                    step: RegistrationStep::EmailSent { address },
+                    error: None,
+                })
+            }
+            Err(err) => {
+                let status = err
+                    .as_client_api_error()
+                    .map(|err| err.status_code.as_u16());
+                match email_send_error(err.client_api_error_kind(), status) {
+                    Some(message) => {
+                        // A new try starts with a new mail.
+                        if let Some(verification) = &mut self.flow.email {
+                            verification.sid = None;
+                        }
+                        Ok(RegistrationProgress {
+                            step: RegistrationStep::EmailAddress {
+                                address: Some(address),
+                            },
+                            error: Some(message),
+                        })
+                    }
+                    None => {
+                        warn!("the homeserver cannot send registration mails, using its web page");
+                        self.flow.email_in_browser = true;
+                        self.flow.email = None;
+                        Ok(RegistrationProgress {
+                            step: self.flow.prompt(&self.client.homeserver())?,
+                            error: None,
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A verification mail of the email stage.
+struct EmailVerification {
+    address: String,
+    client_secret: OwnedClientSecret,
+    /// How often the mail was asked for; the server sends again only for a
+    /// higher number.
+    send_attempt: u32,
+    /// The server's id of the mail, once it was sent.
+    sid: Option<OwnedSessionId>,
+}
+
+impl EmailVerification {
+    fn new(address: String) -> Self {
+        Self {
+            address,
+            client_secret: ClientSecret::new(),
+            send_attempt: 0,
+            sid: None,
+        }
+    }
+}
+
+const EMAIL_NOT_CONFIRMED: &str =
+    "Open the link in the email first, then continue. Check your spam folder if it is not there.";
+
+/// Why `address` cannot be a verification address, if it cannot: one `@`
+/// with something on both sides, a dot in the domain, no spaces.
+pub fn email_problem(address: &str) -> Option<&'static str> {
+    let address = address.trim();
+    if address.is_empty() {
+        return Some("Enter your email address.");
+    }
+    let valid = address.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty()
+            && !domain.contains('@')
+            && domain.split('.').filter(|part| !part.is_empty()).count() >= 2
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+    }) && !address.chars().any(char::is_whitespace);
+    (!valid).then_some("Enter a valid email address.")
+}
+
+/// What to tell the person when the server did not send the verification
+/// mail. `None` when the server cannot send it at all (no such endpoint, or
+/// no mail set up), which falls back to its browser page.
+fn email_send_error(kind: Option<&ErrorKind>, status: Option<u16>) -> Option<&'static str> {
+    match kind {
+        Some(ErrorKind::ThreepidInUse) => Some("This email address is already in use."),
+        Some(ErrorKind::ThreepidDenied) => Some("This server does not accept this email address."),
+        Some(ErrorKind::InvalidParam | ErrorKind::BadJson) => Some("Enter a valid email address."),
+        Some(ErrorKind::LimitExceeded(_)) => Some("Too many attempts. Try again later."),
+        Some(
+            ErrorKind::Unrecognized
+            | ErrorKind::ThreepidMediumNotSupported
+            | ErrorKind::ServerNotTrusted,
+        ) => None,
+        _ if matches!(status, Some(404 | 405 | 501)) => None,
+        _ => Some("Failed to send verification Email request."),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsernameAvailability {
+    Free,
+    Taken,
+    Reserved,
+    Invalid,
+}
+
+impl UsernameAvailability {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Free => "This username is free.",
+            Self::Taken => "This username is already taken.",
+            Self::Reserved => "This username is reserved.",
+            Self::Invalid => "The server rejected that username.",
+        }
+    }
+
+    fn from_error(kind: &ErrorKind) -> Option<Self> {
+        match kind {
+            ErrorKind::UserInUse => Some(Self::Taken),
+            ErrorKind::Exclusive => Some(Self::Reserved),
+            ErrorKind::InvalidUsername => Some(Self::Invalid),
+            _ => None,
+        }
+    }
+}
+
+impl Core {
+    /// An advisory check. A missing endpoint or transient error must never
+    /// be advertised as an available name.
+    pub fn username_availability(
+        &self,
+        homeserver: String,
+        username: String,
+    ) -> CoreFuture<Option<UsernameAvailability>> {
+        self.run(async move {
+            let username = normalize_registration_username(&username)?;
+            let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+            let client = super::homeserver::build(builder, &homeserver).await?;
+            Ok(availability(&client, &username).await)
+        })
+    }
+}
+
+impl Core {
+    /// What the form should ask for. Probes the server the way other clients
+    /// do: a registration request without a body, which only answers with the
+    /// flows it would accept. `None` when the server does not list any (it
+    /// registers in the browser, or could not be asked).
+    pub fn registration_form(&self, homeserver: String) -> CoreFuture<Option<RegistrationForm>> {
+        self.run(async move {
+            let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+            let client = super::homeserver::build(builder, &homeserver).await?;
+            let Err(err) = client.send(register::v3::Request::new()).await else {
+                return Ok(None);
+            };
+            let Some(info) = err.as_uiaa_response() else {
+                return Ok(None);
+            };
+            let terms = info
+                .params::<LoginTermsParams>(&AuthType::Terms)
+                .ok()
+                .flatten();
+            Ok(choose_flow(&info.flows, false)
+                .map(|_| RegistrationForm::from_flows(&info.flows, terms.as_ref())))
+        })
+    }
+}
+
+async fn availability(client: &Client, username: &str) -> Option<UsernameAvailability> {
     match client
         .send(get_username_availability::v3::Request::new(
             username.to_owned(),
         ))
         .await
     {
-        Ok(response) if !response.available => {
-            bail!("{}", registration_error(Some(&ErrorKind::UserInUse), None));
-        }
-        Err(err) => {
-            if let Some(
-                kind @ (ErrorKind::UserInUse | ErrorKind::InvalidUsername | ErrorKind::Exclusive),
-            ) = err.client_api_error_kind()
-            {
-                bail!("{}", registration_error(Some(kind), None));
-            }
-        }
-        _ => {}
+        Ok(response) if response.available => Some(UsernameAvailability::Free),
+        Ok(_) => Some(UsernameAvailability::Taken),
+        Err(err) => err
+            .client_api_error_kind()
+            .and_then(UsernameAvailability::from_error),
     }
-    // Some homeservers omit the availability check. The registration request is authoritative.
-    Ok(())
 }
 
 #[derive(Default)]
@@ -331,13 +673,20 @@ struct Flow {
     session: Option<String>,
     stage: Option<AuthType>,
     terms: Option<LoginTermsParams>,
+    /// An address was typed, so a flow that verifies it is preferred.
+    with_email: bool,
+    /// The verification mail Diddy asked the server for.
+    email: Option<EmailVerification>,
+    /// The server cannot send the mail for Diddy: the email stage is done on
+    /// its web page, as a CAPTCHA.
+    email_in_browser: bool,
 }
 
 impl Flow {
     fn update(&mut self, info: &UiaaInfo) -> Result<Option<AuthType>> {
         let new_session = info.session.is_some() && self.session != info.session;
         if self.stages.is_empty() || new_session {
-            let Some(stages) = choose_flow(&info.flows) else {
+            let Some(stages) = choose_flow(&info.flows, self.with_email) else {
                 return Ok(None);
             };
             self.stages = stages.to_vec();
@@ -413,6 +762,30 @@ impl Flow {
                 auth.session.clone_from(&self.session);
                 Ok(AuthData::Terms(auth))
             }
+            (Some(AuthType::EmailIdentity), RegistrationAction::Continue)
+                if !self.email_in_browser =>
+            {
+                let verification = self
+                    .email
+                    .as_ref()
+                    .context("Enter your email address first.")?;
+                let sid = verification
+                    .sid
+                    .clone()
+                    .context("Send the verification email first.")?;
+                let credentials =
+                    ThirdpartyIdCredentials::new(sid, verification.client_secret.clone());
+                let mut data = serde_json::Map::new();
+                data.insert(
+                    "threepid_creds".to_owned(),
+                    serde_json::to_value(credentials)?,
+                );
+                Ok(AuthData::new(
+                    AuthType::EmailIdentity.as_str(),
+                    self.session.clone(),
+                    data,
+                )?)
+            }
             (Some(AuthType::ReCaptcha | AuthType::EmailIdentity), RegistrationAction::Continue) => {
                 let session = self
                     .session
@@ -427,9 +800,24 @@ impl Flow {
     }
 }
 
-fn choose_flow(flows: &[AuthFlow]) -> Option<&[AuthType]> {
-    flows.iter().find_map(|flow| {
-        (!flow.stages.is_empty()
+/// The answer the form already holds for `stage`, taken so that it is sent
+/// once.
+fn form_action(
+    stage: &AuthType,
+    token: &mut Option<String>,
+    accept_terms: &mut bool,
+) -> Option<RegistrationAction> {
+    match stage {
+        AuthType::RegistrationToken => token.take().map(RegistrationAction::Token),
+        AuthType::Terms if std::mem::take(accept_terms) => Some(RegistrationAction::AcceptTerms),
+        _ => None,
+    }
+}
+
+/// The flows whose every stage Diddy can complete.
+fn supported_flows(flows: &[AuthFlow]) -> impl Iterator<Item = &AuthFlow> + Clone {
+    flows.iter().filter(|flow| {
+        !flow.stages.is_empty()
             && flow.stages.iter().all(|stage| {
                 matches!(
                     stage,
@@ -439,9 +827,21 @@ fn choose_flow(flows: &[AuthFlow]) -> Option<&[AuthType]> {
                         | AuthType::ReCaptcha
                         | AuthType::EmailIdentity
                 )
-            }))
-        .then_some(flow.stages.as_slice())
+            })
     })
+}
+
+/// The flow to follow: the first supported one that verifies an email
+/// address when one was typed, or that does not when none was, as the
+/// previous client picks its flow by the fields filled in. Otherwise the
+/// first supported one.
+fn choose_flow(flows: &[AuthFlow], with_email: bool) -> Option<&[AuthType]> {
+    let supported = supported_flows(flows);
+    supported
+        .clone()
+        .find(|flow| flow.stages.contains(&AuthType::EmailIdentity) == with_email)
+        .or_else(|| supported.clone().next())
+        .map(|flow| flow.stages.as_slice())
 }
 
 fn policies(terms: Option<&LoginTermsParams>) -> Result<Vec<RegistrationPolicy>> {
@@ -522,7 +922,8 @@ async fn browser_signup(client: &Client) -> Option<RegistrationStep> {
 
 fn registration_error(kind: Option<&ErrorKind>, submitted: Option<&AuthType>) -> &'static str {
     match (kind, submitted) {
-        (Some(ErrorKind::UserInUse | ErrorKind::Exclusive), _) => "That username is taken.",
+        (Some(ErrorKind::UserInUse), _) => UsernameAvailability::Taken.message(),
+        (Some(ErrorKind::Exclusive), _) => UsernameAvailability::Reserved.message(),
         (Some(ErrorKind::InvalidUsername), _) => "The server rejected that username.",
         (Some(ErrorKind::WeakPassword), _) => {
             "The password is too weak. Choose a stronger password."
@@ -594,15 +995,219 @@ mod tests {
             AuthFlow::new(first.clone()),
             AuthFlow::new(vec![AuthType::Dummy]),
         ];
-        assert_eq!(choose_flow(&flows), Some(first.as_slice()));
-        assert_eq!(choose_flow(&flows[..2]), None);
+        // Only one supported flow: it is followed with or without an address.
+        assert_eq!(choose_flow(&flows[..3], true), Some(first.as_slice()));
+        assert_eq!(choose_flow(&flows[..3], false), Some(first.as_slice()));
+        assert_eq!(choose_flow(&flows[..2], false), None);
+        // With a choice, the address decides, as in the previous client.
+        assert_eq!(choose_flow(&flows, true), Some(first.as_slice()));
+        assert_eq!(
+            choose_flow(&flows, false),
+            Some([AuthType::Dummy].as_slice())
+        );
+    }
+
+    #[test]
+    fn the_email_field_is_optional_when_some_flows_skip_it() {
+        let email = AuthFlow::new(vec![AuthType::EmailIdentity]);
+        let dummy = AuthFlow::new(vec![AuthType::Dummy]);
+        let phone = AuthFlow::new(vec![AuthType::Msisdn]);
+        assert_eq!(EmailField::from_flows(&[]), EmailField::None);
+        assert_eq!(
+            EmailField::from_flows(std::slice::from_ref(&dummy)),
+            EmailField::None
+        );
+        assert_eq!(
+            EmailField::from_flows(&[email.clone(), dummy]),
+            EmailField::Optional
+        );
+        // A flow Diddy cannot follow does not make the address optional.
+        assert_eq!(
+            EmailField::from_flows(&[email.clone(), phone]),
+            EmailField::Required
+        );
+        assert_eq!(EmailField::Required.label(), "Email");
+        assert_eq!(EmailField::Optional.label(), "Email (Optional)");
+    }
+
+    #[test]
+    fn only_plausible_addresses_get_a_mail() {
+        assert_eq!(email_problem(" alice@example.org "), None);
+        assert_eq!(email_problem("a.b+c@mail.example.co.uk"), None);
+        assert_eq!(email_problem(""), Some("Enter your email address."));
+        assert_eq!(email_problem("   "), Some("Enter your email address."));
+        for wrong in [
+            "alice",
+            "alice@",
+            "@example.org",
+            "alice@example",
+            "alice@@example.org",
+            "alice@example.org.",
+            "alice@.example.org",
+            "al ice@example.org",
+        ] {
+            assert_eq!(
+                email_problem(wrong),
+                Some("Enter a valid email address."),
+                "{wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_server_without_mail_falls_back_to_its_web_page() {
+        assert_eq!(email_send_error(Some(&ErrorKind::Unrecognized), None), None);
+        assert_eq!(
+            email_send_error(Some(&ErrorKind::ThreepidMediumNotSupported), Some(400)),
+            None
+        );
+        assert_eq!(email_send_error(None, Some(404)), None);
+        assert_eq!(
+            email_send_error(Some(&ErrorKind::ThreepidInUse), Some(400)),
+            Some("This email address is already in use.")
+        );
+        assert_eq!(
+            email_send_error(Some(&ErrorKind::ThreepidDenied), Some(403)),
+            Some("This server does not accept this email address.")
+        );
+        assert_eq!(
+            email_send_error(None, Some(500)),
+            Some("Failed to send verification Email request.")
+        );
+        assert_eq!(
+            email_send_error(None, None),
+            Some("Failed to send verification Email request.")
+        );
+    }
+
+    #[test]
+    fn a_sent_mail_is_answered_with_its_credentials() {
+        let mut flow = Flow {
+            stages: vec![AuthType::EmailIdentity],
+            session: Some("abc".into()),
+            stage: Some(AuthType::EmailIdentity),
+            ..Flow::default()
+        };
+        // Nothing sent yet: nothing to answer with.
+        assert!(flow.auth(RegistrationAction::Continue).is_err());
+        let mut verification = EmailVerification::new("alice@example.org".into());
+        verification.sid = Some(OwnedSessionId::try_from("sid1").unwrap());
+        let secret = verification.client_secret.clone();
+        flow.email = Some(verification);
+        let auth = flow.auth(RegistrationAction::Continue).unwrap();
+        assert_eq!(
+            to_value(&auth).unwrap(),
+            json!({
+                "type": "m.login.email.identity",
+                "session": "abc",
+                "threepid_creds": { "sid": "sid1", "client_secret": secret.as_str() },
+            })
+        );
+        // Done in the browser, the stage is acknowledged as a fallback.
+        flow.email_in_browser = true;
+        assert!(matches!(
+            flow.auth(RegistrationAction::Continue).unwrap(),
+            AuthData::FallbackAcknowledgement(_)
+        ));
+    }
+
+    #[test]
+    fn the_form_follows_the_chosen_flow() {
+        let terms: LoginTermsParams = serde_json::from_value(json!({ "policies": { "privacy": {
+            "version": "1.0", "en": { "name": "Privacy Policy", "url": "https://example.org/privacy" }
+        } } }))
+        .unwrap();
+        let flows = [
+            AuthFlow::new(vec![AuthType::Msisdn]),
+            AuthFlow::new(vec![
+                AuthType::RegistrationToken,
+                AuthType::Terms,
+                AuthType::ReCaptcha,
+                AuthType::EmailIdentity,
+            ]),
+        ];
+        let form = RegistrationForm::from_flows(&flows, Some(&terms));
+        assert!(form.token && form.captcha);
+        assert_eq!(form.email, EmailField::Required);
+        assert_eq!(
+            form.terms,
+            vec![RegistrationPolicy {
+                name: "Privacy Policy".into(),
+                url: "https://example.org/privacy".into(),
+            }]
+        );
+        // Open registration needs nothing but the account details.
+        let open = [AuthFlow::new(vec![AuthType::Dummy])];
+        assert_eq!(
+            RegistrationForm::from_flows(&open, None),
+            RegistrationForm::default()
+        );
+        // Terms without usable policy links stay a step of their own.
+        let only_terms = [AuthFlow::new(vec![AuthType::Terms])];
+        assert!(
+            RegistrationForm::from_flows(&only_terms, None)
+                .terms
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn form_answers_are_sent_once_when_their_stage_comes_up() {
+        let mut token = Some("secret".to_owned());
+        let mut accepted = true;
+        assert_eq!(
+            form_action(&AuthType::Dummy, &mut token, &mut accepted),
+            None
+        );
+        assert_eq!(
+            form_action(&AuthType::RegistrationToken, &mut token, &mut accepted),
+            Some(RegistrationAction::Token("secret".into()))
+        );
+        assert_eq!(
+            form_action(&AuthType::RegistrationToken, &mut token, &mut accepted),
+            None
+        );
+        assert_eq!(
+            form_action(&AuthType::Terms, &mut token, &mut accepted),
+            Some(RegistrationAction::AcceptTerms)
+        );
+        assert_eq!(
+            form_action(&AuthType::Terms, &mut token, &mut accepted),
+            None
+        );
+        // An unchecked box is not an acceptance.
+        let mut declined = false;
+        assert_eq!(
+            form_action(&AuthType::Terms, &mut None, &mut declined),
+            None
+        );
+    }
+
+    #[test]
+    fn availability_distinguishes_reserved_names_and_unknown_failures() {
+        use UsernameAvailability as Status;
+        assert_eq!(Status::Free.message(), "This username is free.");
+        assert_eq!(
+            Status::from_error(&ErrorKind::UserInUse),
+            Some(Status::Taken)
+        );
+        assert_eq!(
+            Status::from_error(&ErrorKind::Exclusive),
+            Some(Status::Reserved)
+        );
+        assert_eq!(Status::Reserved.message(), "This username is reserved.");
+        assert_eq!(
+            Status::from_error(&ErrorKind::InvalidUsername),
+            Some(Status::Invalid)
+        );
+        assert_eq!(Status::from_error(&ErrorKind::Unrecognized), None);
     }
 
     #[test]
     fn maps_account_and_stage_errors() {
         assert_eq!(
             registration_error(Some(&ErrorKind::UserInUse), None),
-            "That username is taken."
+            "This username is already taken."
         );
         assert_eq!(
             registration_error(Some(&ErrorKind::WeakPassword), Some(&AuthType::Dummy)),
