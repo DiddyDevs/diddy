@@ -2,14 +2,15 @@ use crate::theme::img;
 use diddy_core::Presence;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, FontWeight, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
-    Window, div, px, rgb, svg,
+    AnyElement, App, ElementId, FontWeight, Hsla, ImageSource, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, Styled, Window, div, px, rgb, svg,
 };
 
 use crate::assets;
 use crate::avatar_motion_model::{AvatarPlace, animates, is_speaking};
 use crate::state::AppState;
 use crate::theme::ActiveTheme;
+use crate::views::positioned_image::positioned_image;
 
 /// The fixed colour of a presence, the same in every theme so a status reads
 /// the same everywhere (previous client's `PRESENCE_STATE_HEX`).
@@ -164,7 +165,8 @@ impl Avatar {
 impl RenderOnce for Avatar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let view = Some(window.current_view());
-        let animate = self.place.is_some_and(|place| {
+        let place = self.place;
+        let animate = place.is_some_and(|place| {
             let settings = crate::settings::store(cx).read(cx).settings();
             let user_id = self.seed.as_ref().unwrap_or(&self.name);
             let speaking = settings.avatars_only_while_speaking
@@ -188,6 +190,19 @@ impl RenderOnce for Avatar {
             }
         });
         let image_missing = image.is_none();
+        let radius = self.radius;
+        let size = self.size;
+        let rounding = picture_rounding(radius);
+        // Decode on GPUI's asset task (the same one `img` uses), then let
+        // `positioned_image` paint the frames at their own pace: an `img`
+        // without an id keeps GPUI on the first frame.
+        let frame = if animate {
+            image
+                .as_ref()
+                .and_then(|image| image.clone().use_render_image(window, cx))
+        } else {
+            None
+        };
         let theme = cx.theme();
         let ring = self.presence_ring.unwrap_or(theme.sidebar);
         let seed = self.seed.as_ref().unwrap_or(&self.name);
@@ -202,20 +217,36 @@ impl RenderOnce for Avatar {
         } else {
             initials(&self.name)
         };
-        let round = |el: gpui::Div| match self.radius {
+        let round = |el: gpui::Div| match radius {
             Some(radius) => el.rounded(radius),
             None => el.rounded_full(),
         };
+        let picture: Option<AnyElement> = image.and_then(|image| {
+            if animate {
+                frame.map(|frame| {
+                    let id = ElementId::Name(
+                        format!(
+                            "avatar-{}:{}:{}",
+                            place.map_or("", |place| place.id()),
+                            seed,
+                            f32::from(size)
+                        )
+                        .into(),
+                    );
+                    positioned_image(id, ImageSource::Render(frame), None, rounding, cx)
+                })
+            } else {
+                Some(match radius {
+                    Some(radius) => img(image).size(size).rounded(radius).into_any_element(),
+                    None => img(image).size(size).rounded_full().into_any_element(),
+                })
+            }
+        });
         div()
             .relative()
             .flex_none()
-            .size(self.size)
-            .when_some(image, |el, image| {
-                el.child(match self.radius {
-                    Some(radius) => img(image).size(self.size).rounded(radius),
-                    None => img(image).size(self.size).rounded_full(),
-                })
-            })
+            .size(size)
+            .when_some(picture, |el, picture| el.child(picture))
             .when(image_missing, |el| {
                 el.child(round(
                     div()
@@ -253,6 +284,12 @@ impl RenderOnce for Avatar {
     }
 }
 
+/// The corner radius for a painted picture: the avatar's own rounding, or
+/// the whole box for a circle (the painter clamps it to half the side).
+fn picture_rounding(radius: Option<Pixels>) -> Pixels {
+    radius.unwrap_or(px(9999.))
+}
+
 /// The first character, upper-cased, as the previous client shows it. For
 /// Matrix IDs only the local part counts.
 fn initials(name: &str) -> String {
@@ -280,6 +317,12 @@ mod tests {
         assert_eq!(badge_metrics(48.), (12., 2., 2.));
         assert_eq!(badge_metrics(80.), (16., 3., 0.));
         assert_eq!(badge_metrics(120.), (24., 4., 0.));
+    }
+
+    #[test]
+    fn painted_pictures_keep_the_avatar_rounding() {
+        assert_eq!(f32::from(picture_rounding(Some(px(8.)))), 8.);
+        assert_eq!(f32::from(picture_rounding(None)), 9999.);
     }
 
     #[test]

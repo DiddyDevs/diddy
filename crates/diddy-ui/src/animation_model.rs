@@ -52,6 +52,13 @@ pub fn playing_frame(raw_delays_ms: &[u32], elapsed_ms: u64) -> (usize, Option<u
     (ix, (wait != u64::MAX).then_some(wait))
 }
 
+/// Whether a picture of `frames` frames plays now: a single frame stands
+/// still, reduced motion holds it still, and it stands still while its
+/// window is not active, so the app in the background does no redraws.
+pub fn plays(frames: usize, reduce_motion: bool, window_active: bool) -> bool {
+    frames > 1 && !reduce_motion && window_active
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +113,14 @@ mod tests {
         assert_eq!(playing_frame(&[0, 50], 150), (0, Some(100)));
         assert_eq!(playing_frame(&[40], 5000), (0, None));
         assert_eq!(playing_frame(&[], 5000), (0, None));
+    }
+
+    #[test]
+    fn a_picture_stays_still_when_reduced_motion_is_on_or_its_window_is_inactive() {
+        assert!(plays(3, false, true));
+        assert!(!plays(1, false, true));
+        assert!(!plays(0, false, true));
+        assert!(!plays(3, true, true));
+        assert!(!plays(3, false, false));
     }
 }
