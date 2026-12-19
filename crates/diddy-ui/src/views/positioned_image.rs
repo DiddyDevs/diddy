@@ -20,7 +20,7 @@ use gpui::{
     px, relative, size,
 };
 
-use crate::animation_model::playing_frame;
+use crate::animation_model::{playing_frame, plays};
 use crate::animations::wake_view;
 use crate::image_pos_model::{clamped_radius, placement};
 use crate::theme::{img, monochrome_pictures};
@@ -217,7 +217,7 @@ impl PositionedImage {
     /// window of the app is active, or with reduced motion (like GPUI).
     fn frame(&self, window: &Window, cx: &mut App) -> usize {
         let count = self.data.frame_count();
-        if count < 2 || cx.reduce_motion() || !window.is_window_active() {
+        if !plays(count, cx.reduce_motion(), window.is_window_active()) {
             return 0;
         }
         let delays: Vec<u32> = (0..count)
