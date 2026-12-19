@@ -63,6 +63,12 @@ impl Guest for Hello {
             other => CommandResult::Failed(format!("unknown command /{other}")),
         }
     }
+
+    /// Calls, the network and the video player need permissions this plugin does not ask
+    /// for, so no event reaches it.
+    fn on_event(_event: PluginEvent) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 fn counter() -> u64 {

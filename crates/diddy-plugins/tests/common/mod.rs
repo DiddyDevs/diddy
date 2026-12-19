@@ -199,6 +199,12 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
     {init}
     {on_message}
     {on_command}
+    ;; `on-event` answers every event with `ok`. Its event, a variant, comes
+    ;; flattened: the case, then the widest case's slots (the first is an i64
+    ;; because of the request id of `http-response`).
+    (func (export "on-event") (param i32 i64 i32 i32 i32 i32 i32 i32 i32) (result i32)
+      (i32.store8 (i32.const 560) (i32.const 0))
+      (i32.const 560))
   )
   (core instance $main (instantiate $Main
     (with "libc" (instance $libc))
@@ -207,6 +213,7 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
   (alias core export $main "init" (core func $init_c))
   (alias core export $main "on-message" (core func $on_message_c))
   (alias core export $main "on-command" (core func $on_command_c))
+  (alias core export $main "on-event" (core func $on_event_c))
 
   (type $spec0 (record (field "name" string) (field "description" string) (field "usage" string)))
   (type $message0 (record
@@ -220,6 +227,30 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
   (export $message "message-event" (type $message0))
   (export $invocation "command-invocation" (type $invocation0))
   (export $result "command-result" (type $result0))
+  (type $device0 (record (field "user-id" string) (field "device-id" string)))
+  (export $device "call-device" (type $device0))
+  (type $call0 (record (field "room-id" string) (field "own-user-id" string)
+    (field "own-device-id" string) (field "devices" (list $device))))
+  (export $call "call-info" (type $call0))
+  (type $call_message0 (record (field "event-type" string) (field "sender" string)
+    (field "content" string)))
+  (export $call_message "call-message" (type $call_message0))
+  (type $http0 (record (field "status" u16) (field "body" string)))
+  (export $http "http-response" (type $http0))
+  (type $report0 (variant (case "connected") (case "message" string)))
+  (export $report "player-report" (type $report0))
+  (type $prefs0 (record (field "volume" u8) (field "muted" bool)
+    (field "quality" (option string)) (field "sponsorblock" bool)))
+  (export $prefs "watch-prefs" (type $prefs0))
+  (type $action0 (variant (case "start" string) (case "stop-for-everyone")
+    (case "close-for-me") (case "reopen")))
+  (export $action "watch-action" (type $action0))
+  (type $event0 (variant
+    (case "call-started" $call) (case "call-devices" (list $device)) (case "call-ended")
+    (case "call-message" $call_message) (case "tick")
+    (case "http-response" (tuple u64 (result $http (error string))))
+    (case "player" $report) (case "watch-prefs" $prefs) (case "watch-action" $action)))
+  (export $event "plugin-event" (type $event0))
 
   (func $init_f (result (list $spec))
     (canon lift (core func $init_c) (memory $mem) (realloc $realloc)))
@@ -230,6 +261,9 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
   (export "init" (func $init_f))
   (export "on-message" (func $on_message_f))
   (export "on-command" (func $on_command_f))
+  (func $on_event_f (param "event" $event) (result (result (error string)))
+    (canon lift (core func $on_event_c) (memory $mem) (realloc $realloc)))
+  (export "on-event" (func $on_event_f))
 )
 "#
     );
@@ -249,6 +283,12 @@ pub fn host_config(
         notify_limit: Arc::new(Mutex::new(RateLimiter::new(100, Duration::from_secs(10)))),
         storage_path,
         max_effects_per_call: 8,
+        call: Arc::new(Mutex::new(None)),
+        call_events: Vec::new(),
+        hosts: Vec::new(),
+        call_limit: Arc::new(Mutex::new(RateLimiter::new(100, Duration::from_secs(10)))),
+        http_limit: Arc::new(Mutex::new(RateLimiter::new(100, Duration::from_secs(10)))),
+        next_request: Arc::new(std::sync::atomic::AtomicU64::new(1)),
     }
 }
 

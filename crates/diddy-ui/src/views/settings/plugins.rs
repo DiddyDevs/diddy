@@ -250,7 +250,10 @@ impl SettingsView {
         };
 
         let id = plugin.id.clone();
-        let removal = if self.plugins.removing.as_deref() == Some(plugin.id.as_str()) {
+        let removal = if plugin.built_in {
+            // Ships with Diddy: it can be switched off, not removed.
+            h_flex()
+        } else if self.plugins.removing.as_deref() == Some(plugin.id.as_str()) {
             let remove = if self.plugins.busy {
                 kit::disabled_button(cx, ("plugin-remove", index), "Remove", Tone::Critical)
             } else {
@@ -298,14 +301,19 @@ impl SettingsView {
             ))
         };
 
-        let description = if plugin.description.is_empty() {
-            format!("By {}", plugin.author)
+        let by = if plugin.built_in {
+            "Ships with Diddy".to_owned()
         } else {
-            format!("By {} · {}", plugin.author, plugin.description)
+            format!("By {}", plugin.author)
+        };
+        let description = if plugin.description.is_empty() {
+            by
+        } else {
+            format!("{by} · {}", plugin.description)
         };
         let below = v_flex()
             .gap(px(8.))
-            .child(permission_list(cx, &plugin.permissions, &[]))
+            .child(permission_list(cx, &plugin.permissions, &[], &plugin.hosts))
             .children(plugin.commands.iter().map(|command| {
                 let usage = if command.usage.is_empty() {
                     String::new()
@@ -383,7 +391,12 @@ impl SettingsView {
             .child(confirm_button);
         let below = v_flex()
             .gap(px(12.))
-            .child(permission_list(cx, &manifest.permissions, &added))
+            .child(permission_list(
+                cx,
+                &manifest.permissions,
+                &added,
+                &manifest.hosts,
+            ))
             .child(buttons)
             .into_any_element();
         section(
@@ -403,8 +416,12 @@ impl SettingsView {
 }
 
 /// The lines of the permission list: plain words, those in `added` marked as
-/// new.
-pub fn permission_lines(permissions: &[Permission], added: &[Permission]) -> Vec<String> {
+/// new, and for `network` the hosts the plugin connects to.
+pub fn permission_lines(
+    permissions: &[Permission],
+    added: &[Permission],
+    hosts: &[String],
+) -> Vec<String> {
     if permissions.is_empty() {
         return vec!["Needs no permissions.".to_owned()];
     }
@@ -416,14 +433,24 @@ pub fn permission_lines(permissions: &[Permission], added: &[Permission]) -> Vec
             } else {
                 ""
             };
-            format!("• {}{new}", permission.description())
+            let hosts = if *permission == Permission::Network && !hosts.is_empty() {
+                format!(": {}", hosts.join(", "))
+            } else {
+                String::new()
+            };
+            format!("• {}{hosts}{new}", permission.description())
         })
         .collect()
 }
 
-fn permission_list(cx: &App, permissions: &[Permission], added: &[Permission]) -> gpui::Div {
+fn permission_list(
+    cx: &App,
+    permissions: &[Permission],
+    added: &[Permission],
+    hosts: &[String],
+) -> gpui::Div {
     v_flex().gap(px(2.)).children(
-        permission_lines(permissions, added)
+        permission_lines(permissions, added, hosts)
             .into_iter()
             .map(|line| small(cx, line)),
     )
@@ -443,16 +470,21 @@ mod tests {
 
     #[test]
     fn permissions_are_listed_in_plain_words_with_new_ones_marked() {
-        assert_eq!(permission_lines(&[], &[]), ["Needs no permissions."]);
+        assert_eq!(permission_lines(&[], &[], &[]), ["Needs no permissions."]);
         assert_eq!(
             permission_lines(
                 &[Permission::Commands, Permission::SendMessages],
-                &[Permission::SendMessages]
+                &[Permission::SendMessages],
+                &[]
             ),
             [
                 "• Add slash commands to the message box",
                 "• Send messages as you (new)",
             ]
+        );
+        assert_eq!(
+            permission_lines(&[Permission::Network], &[], &["sponsor.ajay.app".into()]),
+            ["• Connect to the web sites it names: sponsor.ajay.app"]
         );
     }
 }

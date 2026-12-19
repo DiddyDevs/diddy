@@ -79,7 +79,26 @@ pub struct PluginState {
 pub struct InstalledPlugin {
     pub manifest: Manifest,
     pub state: PluginState,
+    /// Its folder: the code of an installed plugin and the data of any.
     pub dir: PathBuf,
+    /// The component of a plugin that ships with Diddy; such a plugin has no
+    /// code on disk and cannot be removed.
+    pub builtin: Option<&'static [u8]>,
+}
+
+/// A plugin that ships with Diddy: always installed, granted what its
+/// manifest asks for, on until the user switches it off.
+#[derive(Clone, Debug)]
+pub struct Builtin {
+    pub manifest: Manifest,
+    pub wasm: &'static [u8],
+}
+
+impl Builtin {
+    pub fn new(manifest: &[u8], wasm: &'static [u8]) -> Result<Self> {
+        let manifest = Manifest::parse(manifest).context("the manifest of a built-in plugin")?;
+        Ok(Self { manifest, wasm })
+    }
 }
 
 impl InstalledPlugin {
@@ -103,15 +122,27 @@ impl InstalledPlugin {
     }
 }
 
-/// The plugins folder.
+/// The plugins folder, and the plugins that ship with Diddy.
 #[derive(Clone, Debug)]
 pub struct PluginStore {
     root: PathBuf,
+    builtins: Vec<Builtin>,
 }
 
 impl PluginStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self::with_builtins(root, Vec::new())
+    }
+
+    pub fn with_builtins(root: impl Into<PathBuf>, builtins: Vec<Builtin>) -> Self {
+        Self {
+            root: root.into(),
+            builtins,
+        }
+    }
+
+    fn is_builtin(&self, id: &str) -> bool {
+        self.builtins.iter().any(|b| b.manifest.id == id)
     }
 
     pub fn root(&self) -> &Path {
@@ -138,9 +169,8 @@ impl PluginStore {
     /// are skipped (and logged) so one broken plugin hides nothing else.
     pub fn list(&self) -> Vec<InstalledPlugin> {
         let state = self.load_state();
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            return Vec::new();
-        };
+        // No folder yet: nothing installed, but the built-in plugins are there.
+        let entries = fs::read_dir(&self.root).into_iter().flatten();
         let mut plugins: Vec<InstalledPlugin> = entries
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
@@ -149,6 +179,11 @@ impl PluginStore {
             .filter_map(|entry| {
                 let dir = entry.path();
                 let name = entry.file_name().to_string_lossy().into_owned();
+                if self.is_builtin(&name) {
+                    // Its data folder, or a plugin of the same id from before
+                    // it shipped with Diddy: the built-in one wins.
+                    return None;
+                }
                 match read_installed_manifest(&dir, &name) {
                     Ok(manifest) => {
                         let plugin_state = state
@@ -165,6 +200,7 @@ impl PluginStore {
                             manifest,
                             state: plugin_state,
                             dir,
+                            builtin: None,
                         })
                     }
                     Err(err) => {
@@ -174,6 +210,21 @@ impl PluginStore {
                 }
             })
             .collect();
+        plugins.extend(self.builtins.iter().map(|builtin| {
+            let enabled = state
+                .plugins
+                .get(&builtin.manifest.id)
+                .is_none_or(|s| s.enabled);
+            InstalledPlugin {
+                state: PluginState {
+                    enabled,
+                    granted: builtin.manifest.permissions.clone(),
+                },
+                dir: self.root.join(&builtin.manifest.id),
+                builtin: Some(builtin.wasm),
+                manifest: builtin.manifest.clone(),
+            }
+        }));
         plugins.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
         plugins
     }
@@ -191,6 +242,12 @@ impl PluginStore {
         } else {
             inspect_archive(path)?
         };
+        if self.is_builtin(&candidate.manifest.id) {
+            bail!(
+                "{} ships with Diddy and cannot be replaced",
+                candidate.manifest.name
+            );
+        }
         candidate.replaces = self.get(&candidate.manifest.id).map(|p| p.manifest);
         Ok(candidate)
     }
@@ -201,6 +258,9 @@ impl PluginStore {
     pub fn install(&self, candidate: &Candidate) -> Result<InstalledPlugin> {
         let manifest = &candidate.manifest;
         validate_id(&manifest.id)?;
+        if self.is_builtin(&manifest.id) {
+            bail!("{} ships with Diddy and cannot be replaced", manifest.name);
+        }
         fs::create_dir_all(&self.root)?;
 
         let staging = tempdir_in(&self.root)?;
@@ -250,6 +310,7 @@ impl PluginStore {
             manifest: manifest.clone(),
             state: plugin_state,
             dir: target,
+            builtin: None,
         })
     }
 
@@ -272,6 +333,9 @@ impl PluginStore {
     /// Removes the plugin, its state and its data.
     pub fn uninstall(&self, id: &str) -> Result<()> {
         validate_id(id)?;
+        if self.is_builtin(id) {
+            bail!("this plugin ships with Diddy; switch it off instead");
+        }
         let dir = self.root.join(id);
         if dir.exists() {
             fs::remove_dir_all(&dir).context("could not remove the plugin folder")?;
@@ -460,6 +524,30 @@ mod tests {
         fs::write(dir.join(MANIFEST_FILE), manifest_json(id, permissions)).expect("manifest");
         fs::write(dir.join(format!("{id}.wasm")), WASM).expect("wasm");
         dir
+    }
+
+    #[test]
+    fn a_builtin_plugin_is_listed_on_switches_off_and_stays() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let builtin =
+            Builtin::new(manifest_json("clock", r#""storage""#).as_bytes(), WASM).expect("builtin");
+        let store = PluginStore::with_builtins(tmp.path().join("plugins"), vec![builtin]);
+        let listed = store.list();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].state.enabled);
+        assert_eq!(listed[0].effective_permissions(), [Permission::Storage]);
+        assert_eq!(listed[0].builtin, Some(WASM));
+
+        store.set_enabled("clock", false).expect("switch off");
+        assert!(!store.list()[0].state.enabled);
+        assert!(store.uninstall("clock").is_err());
+        assert_eq!(store.list().len(), 1);
+
+        // Nothing replaces it, and its data folder is no plugin.
+        let src = write_folder(tmp.path(), "clock", "");
+        assert!(store.inspect(&src).is_err());
+        fs::create_dir_all(tmp.path().join("plugins/clock/data")).expect("data");
+        assert_eq!(store.list().len(), 1);
     }
 
     fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
@@ -669,6 +757,7 @@ mod tests {
             Manifest::parse(manifest_json("hello", r#""storage","commands""#).as_bytes())
                 .expect("manifest");
         let plugin = InstalledPlugin {
+            builtin: None,
             manifest,
             state: PluginState {
                 enabled: true,

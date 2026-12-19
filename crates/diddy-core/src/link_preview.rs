@@ -263,7 +263,7 @@ fn checked_public_addrs(
 /// resolver, reject the whole answer if any address is non-public, and hand
 /// reqwest only the checked addresses to connect to. DNS rebinding after the
 /// check therefore cannot swap in a local address.
-struct PublicDnsResolver;
+pub(crate) struct PublicDnsResolver;
 
 impl Resolve for PublicDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
