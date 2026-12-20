@@ -89,6 +89,20 @@ struct ImageCache {
 impl Global for ImageCache {}
 
 impl ImageCache {
+    /// Join an existing still request or reuse its result. Start a new
+    /// request only if the server failed to supply an animated thumbnail.
+    fn use_still(&self, uri: &str, pixels: u32) -> bool {
+        let mut key = (uri.to_owned(), Variant::Square(pixels));
+        if self.entries.contains_key(&key) {
+            return true;
+        }
+        key.1 = Variant::AnimatedSquare(pixels);
+        matches!(
+            self.entries.get(&key).map(|slot| &slot.entry),
+            Some(Entry::Failed)
+        )
+    }
+
     /// Drops the least recently drawn pictures until roughly `estimated`
     /// more bytes fit the budget (#594), and returns them so their decoded
     /// pixels can leave GPUI's asset cache ([`release`]). Pictures still
@@ -150,20 +164,23 @@ pub fn thumbnail(
 }
 
 /// [`thumbnail`], moving if the picture is a GIF or animated WebP. Until
-/// the moving one has loaded, or if it fails, the still one is shown.
+/// it loads, reuse a still thumbnail if available. Only request a new
+/// still on failure so startup does not fetch every avatar twice.
 pub fn animated_thumbnail(
     mxc_uri: &str,
     size: u32,
     view: Option<EntityId>,
     cx: &mut App,
 ) -> Option<Arc<Image>> {
-    load(
-        mxc_uri,
-        Variant::AnimatedSquare(fetch_pixels(size)),
-        view,
-        cx,
-    )
-    .or_else(|| thumbnail(mxc_uri, size, view, cx))
+    let pixels = fetch_pixels(size);
+    let animated = Variant::AnimatedSquare(pixels);
+    load(mxc_uri, animated, view, cx).or_else(|| {
+        if cx.default_global::<ImageCache>().use_still(mxc_uri, pixels) {
+            load(mxc_uri, Variant::Square(pixels), view, cx)
+        } else {
+            None
+        }
+    })
 }
 
 /// The profile banner at `mxc_uri`, or `None` while it loads or if it
@@ -346,6 +363,27 @@ mod tests {
         assert_eq!(estimated_bytes(&Variant::Square(64)), 64 * 64 * 4);
         assert_eq!(estimated_bytes(&Variant::AnimatedSquare(32)), 32 * 32 * 4);
         assert_eq!(estimated_bytes(&Variant::Banner), 800 * 600 * 4);
+    }
+
+    #[test]
+    fn animated_thumbnails_only_start_a_second_request_after_failure() {
+        let mut cache = ImageCache::default();
+        let uri = "mxc://x/photo";
+        let slot = |entry| Slot {
+            entry,
+            bytes: 0,
+            last_used: 0,
+        };
+        let animated = (uri.to_owned(), Variant::AnimatedSquare(64));
+        cache.entries.insert(animated.clone(), slot(Entry::Loading));
+        assert!(!cache.use_still(uri, 64));
+        let still = (uri.to_owned(), Variant::Square(64));
+        cache.entries.insert(still.clone(), slot(Entry::Loading));
+        assert!(cache.use_still(uri, 64));
+        cache.entries.remove(&still);
+        cache.entries.insert(animated, slot(Entry::Failed));
+        assert!(cache.use_still(uri, 64));
+        assert!(!cache.use_still(uri, 96));
     }
 
     fn put_banner(cache: &mut ImageCache, uri: &str, last_used: u64) {

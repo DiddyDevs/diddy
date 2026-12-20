@@ -715,6 +715,7 @@ mod tests {
             parent_space_ids: Vec::new(),
             dm_user_id: None,
             dm_display_name: None,
+            dm_avatar_url: None,
             avatar_url: None,
             notification_level: NotificationLevel::default(),
             topic: None,
