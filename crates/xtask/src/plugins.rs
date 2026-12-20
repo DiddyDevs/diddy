@@ -76,10 +76,18 @@ pub fn run(root: &Path, check: bool) -> Result<()> {
 fn build(root: &Path, target_dir: &Path) -> Result<()> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let cargo_home = cargo_home()?;
-    // `CARGO_ENCODED_RUSTFLAGS` separates flags with 0x1f, so paths with spaces survive.
+    let (sysroot, commit) = toolchain(root)?;
+    // `CARGO_ENCODED_RUSTFLAGS` separates flags with 0x1f, so paths with spaces survive. With
+    // the `rust-src` component installed, rustc names the standard library's sources by their
+    // place in the sysroot instead of `/rustc/<commit>`, as it does without (panic messages of
+    // inlined code carry them): mapped back here.
     let flags = [
         format!("--remap-path-prefix={}=/diddy", root.display()),
         format!("--remap-path-prefix={}=/cargo", cargo_home.display()),
+        format!(
+            "--remap-path-prefix={}=/rustc/{commit}",
+            sysroot.join("lib/rustlib/src/rust").display()
+        ),
     ]
     .join("\u{1f}");
     let mut command = Command::new(cargo);
@@ -109,6 +117,26 @@ fn build(root: &Path, target_dir: &Path) -> Result<()> {
          `rustup target add {TARGET}`)"
     );
     Ok(())
+}
+
+/// The sysroot and the commit of the rustc that builds in `root` (its `rust-toolchain.toml`).
+fn toolchain(root: &Path) -> Result<(PathBuf, String)> {
+    let rustc = |args: &[&str]| -> Result<String> {
+        let output = Command::new("rustc")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .context("cannot run rustc")?;
+        ensure!(output.status.success(), "rustc {} failed", args.join(" "));
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    };
+    let sysroot = PathBuf::from(rustc(&["--print", "sysroot"])?);
+    let commit = rustc(&["-vV"])?
+        .lines()
+        .find_map(|line| line.strip_prefix("commit-hash: "))
+        .context("rustc -vV names no commit")?
+        .to_owned();
+    Ok((sysroot, commit))
 }
 
 fn cargo_home() -> Result<PathBuf> {
