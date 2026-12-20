@@ -1,17 +1,20 @@
 //! What Diddy does for plugins (`diddy-plugins`) that needs the Matrix client or the network:
-//! the to-device messages of a call ([`call_messages`]) and HTTPS requests ([`http`]). The
+//! the to-device messages of a call ([`call_messages`]), HTTPS requests ([`http`]) and the
+//! local server of a plugin's page ([`page`]). The
 //! plugin host has already checked that the plugin may (permissions, the manifest's event
 //! types and hosts, recipients in the call); these check again what they can, so a mistake on
 //! one side is not enough.
 
 pub mod call_messages;
 pub mod http;
+pub mod page;
 
 use anyhow::Context as _;
 use tokio::task::JoinHandle;
 
 pub use call_messages::{CallDevice, CallMessage};
 pub use http::HttpAnswer;
+pub use page::{PageReport, PageServer};
 
 use crate::{Core, CoreFuture};
 
@@ -73,6 +76,14 @@ impl Core {
             call_messages::send(&client, &event_type, &content, &to).await;
             Ok(())
         })
+    }
+
+    /// Starts the server of a plugin's page on 127.0.0.1. The receiver gets what the page
+    /// reports; dropping the server stops it.
+    pub fn plugin_page_server(
+        &self,
+    ) -> anyhow::Result<(PageServer, async_channel::Receiver<PageReport>)> {
+        PageServer::start(&self.runtime_handle()).context("cannot start the page's local server")
     }
 
     /// An HTTPS GET for a plugin that may fetch from `hosts` (see [`http::get`]).

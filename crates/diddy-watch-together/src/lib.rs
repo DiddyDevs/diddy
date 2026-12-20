@@ -8,16 +8,18 @@
 //! * [`protocol`]: the wire format shared with the previous client
 //!   (`app.diddy.watch_together` to-device messages, last writer wins);
 //! * [`youtube`]: links and the player's messages;
+//! * [`page`]: the page with the player and what it is sent;
 //! * [`sponsorblock`]: which segments to skip;
 //! * [`controller`]: drift, seeks of the user, skips;
 //! * [`session`] and [`engine`], which ties them together;
 //! * [`plugin`]: the events of the host in, what to ask of it out.
 //!
-//! Diddy keeps what a sandboxed plugin cannot do: the call view, the player page and its
-//! webview, the Matrix messages and the HTTP request.
+//! Diddy keeps what a sandboxed plugin cannot do: serving the page and showing it, the call
+//! view, the Matrix messages and the HTTP request.
 
 pub mod controller;
 pub mod engine;
+pub mod page;
 pub mod player;
 pub mod plugin;
 pub mod prefs;

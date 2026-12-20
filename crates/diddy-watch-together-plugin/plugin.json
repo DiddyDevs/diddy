@@ -1,11 +1,12 @@
 {
   "id": "watch-together",
   "name": "Watch together",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Diddy",
   "description": "Everybody in a call watches the same YouTube video in sync.",
-  "permissions": ["call", "network", "watch-together"],
+  "permissions": ["call", "network", "page"],
   "entry": "watch-together.wasm",
   "call-events": ["app.diddy.watch_together"],
-  "hosts": ["sponsor.ajay.app"]
+  "hosts": ["sponsor.ajay.app"],
+  "frame-hosts": ["www.youtube-nocookie.com"]
 }

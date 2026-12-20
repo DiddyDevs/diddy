@@ -1,6 +1,6 @@
-//! What the plugin tells Diddy's video player and what the player reports back. Diddy turns
-//! the commands into IFrame API calls of the embedded YouTube player and forwards that
-//! player's messages as they are.
+//! What the plugin tells its page's video player and what the player reports back. The
+//! commands become IFrame API calls of the embedded YouTube player (`page`); the page forwards
+//! that player's messages as they are.
 
 use crate::youtube::{PlayerMessage, parse_player_message};
 

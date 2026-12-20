@@ -96,10 +96,10 @@ pub mod timeline;
 mod update;
 pub mod user_directory;
 pub mod user_pack;
+pub mod video_quality;
 pub mod visible_text;
 pub mod voice;
 mod voice_room;
-pub mod watch_together;
 pub mod window_state;
 
 pub use accounts::ConnectionProfile;

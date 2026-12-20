@@ -5,7 +5,7 @@
 
 use diddy_plugins::manager::{Action, Dispatch, PluginManager};
 use diddy_plugins::{
-    Builtin, CallDevice, CallInfo, CallMessage, Effect, HttpResponse, Limits, PlayerCommand,
+    Builtin, CallDevice, CallInfo, CallMessage, Effect, HttpResponse, Limits, PageReport,
     PluginEvent, WatchAction, WatchPrefs,
 };
 
@@ -52,7 +52,8 @@ fn the_plugin_ships_enabled_with_its_permissions() {
     assert!(summaries[0].built_in && summaries[0].enabled);
     assert_eq!(summaries[0].call_events, [EVENT]);
     assert_eq!(summaries[0].hosts, ["sponsor.ajay.app"]);
-    assert_eq!(manager.watch_plugin().as_deref(), Some("watch-together"));
+    assert_eq!(summaries[0].frame_hosts, ["www.youtube-nocookie.com"]);
+    assert_eq!(manager.page_plugin().as_deref(), Some("watch-together"));
     assert!(manager.uninstall("watch-together").is_err());
 }
 
@@ -61,9 +62,11 @@ fn a_call_with_a_video_runs_through_the_plugin() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let manager = manager(tmp.path());
 
-    // The call starts: ticks, and a request for the video of the others.
+    // The call starts: the page, ticks, and a request for the video of the others.
     let started = manager.set_call(Some(call()));
     let started = effects(&started);
+    assert!(started.iter().any(|e| matches!(e,
+        Effect::SetPage(html) if html.contains("diddy.js") && html.contains("<iframe"))));
     assert!(
         started.contains(&&Effect::SetTicks(Some(500))),
         "{started:?}"
@@ -90,10 +93,10 @@ fn a_call_with_a_video_runs_through_the_plugin() {
     ))));
     assert_eq!(start.replies[0].1, Ok(()));
     let start = effects(&start);
-    assert!(start.contains(&&Effect::Player(PlayerCommand::Load {
-        video_id: ID.into(),
-        start: 60.0
-    })));
+    assert!(start.iter().any(|e| matches!(e,
+        Effect::PagePost(message) if message.contains(r#""cmd":"load""#)
+            && message.contains(&format!("/embed/{ID}?"))
+            && message.contains("start=60"))));
     let state = start
         .iter()
         .find_map(|e| match e {
@@ -112,14 +115,13 @@ fn a_call_with_a_video_runs_through_the_plugin() {
     assert!(view.visible());
     assert_eq!(view.video.expect("a video").changed_by, "@me:x");
 
-    // The player reports in; a tick keeps it in line.
-    let connected =
-        manager.dispatch_event(&PluginEvent::Player(diddy_plugins::PlayerReport::Connected));
-    assert!(
-        effects(&connected)
-            .iter()
-            .any(|e| matches!(e, Effect::Player(PlayerCommand::Load { .. })))
-    );
+    // The page reports in and gets the video, told its origin; a tick keeps it in line.
+    let connected = manager.dispatch_event(&PluginEvent::Page(PageReport::Connected(
+        "http://127.0.0.1:9".into(),
+    )));
+    assert!(effects(&connected).iter().any(|e| matches!(e,
+        Effect::PagePost(message) if message.contains(r#""cmd":"load""#)
+            && message.contains("origin=http%3A%2F%2F127.0.0.1%3A9"))));
     let tick = manager.dispatch_to("watch-together", &PluginEvent::Tick);
     assert_eq!(tick.replies[0].1, Ok(()));
 
@@ -142,7 +144,7 @@ fn a_call_with_a_video_runs_through_the_plugin() {
     let ended = manager.set_call(None);
     let ended = effects(&ended);
     assert!(ended.contains(&&Effect::SetTicks(None)));
-    assert!(ended.contains(&&Effect::Player(PlayerCommand::Unload)));
+    assert!(ended.contains(&&Effect::PagePost(r#"{"cmd":"unload"}"#.into())));
 }
 
 #[test]
@@ -184,7 +186,7 @@ fn a_switched_off_plugin_hears_nothing() {
     let manager = manager(tmp.path());
     manager.set_enabled("watch-together", false).expect("off");
     assert!(manager.set_call(Some(call())).actions.is_empty());
-    assert!(manager.watch_plugin().is_none());
+    assert!(manager.page_plugin().is_none());
     let start = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(ID.into())));
     assert!(start.replies.is_empty());
 }

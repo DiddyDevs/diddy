@@ -1,26 +1,29 @@
-//! Watch together (#89) in the app: the player page of the call we are in and where it is
-//! shown. The plugin that ships with Diddy (`diddy-watch-together`) decides everything: it
-//! drives the page through `player` and says what the call view shows through
-//! `set-watch-view`; the buttons here are watch actions for it (see `plugin_calls`). The rules
-//! of the UI are in `watch_together_model`; `diddy_core::watch_together` serves the page.
+//! A plugin's page in the call (permission `page`) and, until plugins describe their own part
+//! of the call view (#757), watch together's controls around it. The plugin (the one that ships
+//! with Diddy is `diddy-watch-together`) decides everything: it gives the page with `set-page`,
+//! talks to it with `page-post` and says what the call view shows through `set-watch-view`; the
+//! buttons here are watch actions for it (see `plugin_calls`). The rules of the UI are in
+//! `watch_together_model`; `diddy_core::plugin_host::page` serves the page.
 //!
-//! There is one page per call, started with the call and dropped when the call ends or the
-//! account or room changes. Where the page is shown depends on the platform: in a child
+//! There is one page server per call, started with the call and dropped when the call ends or
+//! the account or room changes; it serves the page of [`PluginManager::page_plugin`]. Where the page is shown depends on the platform: in a child
 //! webview of the call view on macOS and Windows, in the browser on Linux (and anywhere the
 //! webview cannot be created).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use diddy_core::watch_together::{
-    PlayerCommand, PlayerReport, PlayerServer, QualityChoice, watch_url,
-};
+use diddy_core::plugin_host::page::PageDocument;
+use diddy_core::plugin_host::{PageReport, PageServer};
+use diddy_core::video_quality::QualityChoice;
+#[cfg(doc)]
+use diddy_plugins::manager::PluginManager;
 use diddy_plugins::{CallInfo, PluginEvent, WatchAction, WatchView};
 use gpui::{App, BorrowAppContext as _, Bounds, Global, Pixels, Task, Window};
 
 use crate::state::AppState;
 use crate::watch_together_model::{
     self as model, PlayerShown, Presentation, browser_session_to_open, embedding_available,
-    presentation, webview_rect, webview_visible,
+    presentation, watch_url, webview_rect, webview_visible,
 };
 use crate::{plugin_calls, plugins, settings};
 
@@ -62,7 +65,7 @@ pub(crate) fn cover() {
 struct Call {
     account: String,
     room: String,
-    server: PlayerServer,
+    server: PageServer,
     player_url: String,
     /// The session whose page was opened in the browser.
     opened: Option<String>,
@@ -76,6 +79,8 @@ struct Watch {
     failed_room: Option<String>,
     /// What the plugin last said the call view shows, and which plugin that is.
     view: Option<(String, WatchView)>,
+    /// The page the plugin gave (it gives it once a call starts), and which plugin that is.
+    page: Option<(String, PageDocument)>,
     embed: embed::Embedded,
     /// The webview could not be created: the browser takes over for this call.
     embed_failed: bool,
@@ -87,8 +92,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(Watch::default());
 }
 
-/// The call changed (see `plugin_calls`): the player page lives as long as the call, as far as
-/// a plugin with `watch-together` is there to drive it.
+/// The call changed (see `plugin_calls`): the page server lives as long as the call.
 pub(crate) fn call_changed(call: Option<&CallInfo>, cx: &mut App) {
     let core = AppState::global(cx).read(cx).core().clone();
     let account = core.account_id();
@@ -101,6 +105,7 @@ pub(crate) fn call_changed(call: Option<&CallInfo>, cx: &mut App) {
         {
             watch.call = None;
             watch.view = None;
+            watch.page = None;
             watch.embed.destroy();
             watch.embed_failed = false;
         }
@@ -111,17 +116,19 @@ pub(crate) fn call_changed(call: Option<&CallInfo>, cx: &mut App) {
         if watch.call.is_some() || watch.failed_room.as_ref() == Some(&room) {
             return;
         }
-        match core.player_server() {
+        match core.plugin_page_server() {
             Ok((server, reports)) => {
+                let origin = server.origin().to_owned();
+                server.set_document(watch.page.as_ref().map(|(_, page)| page.clone()));
                 let listener = cx.spawn(async move |cx| {
                     while let Ok(report) = reports.recv().await {
                         let report = match report {
-                            PlayerReport::Connected => diddy_plugins::PlayerReport::Connected,
-                            PlayerReport::Message(data) => {
-                                diddy_plugins::PlayerReport::Message(data)
+                            PageReport::Connected => {
+                                diddy_plugins::PageReport::Connected(origin.clone())
                             }
+                            PageReport::Message(data) => diddy_plugins::PageReport::Message(data),
                         };
-                        let event = PluginEvent::Player(report);
+                        let event = PluginEvent::Page(report);
                         cx.update(|cx| {
                             plugin_calls::run(cx, move |m| m.dispatch_event(&event)).detach();
                         });
@@ -137,7 +144,7 @@ pub(crate) fn call_changed(call: Option<&CallInfo>, cx: &mut App) {
                 });
             }
             Err(error) => {
-                tracing::warn!("watch together is not available: {error:#}");
+                tracing::warn!("plugin pages are not available: {error:#}");
                 watch.failed_room = Some(room);
             }
         }
@@ -145,55 +152,68 @@ pub(crate) fn call_changed(call: Option<&CallInfo>, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// A player command of the plugin.
-pub(crate) fn player(plugin_id: &str, command: diddy_plugins::PlayerCommand, cx: &mut App) {
-    let command = match command {
-        diddy_plugins::PlayerCommand::Load { video_id, start } => {
-            PlayerCommand::Load { video_id, start }
-        }
-        diddy_plugins::PlayerCommand::Unload => PlayerCommand::Unload,
-        diddy_plugins::PlayerCommand::Listen => PlayerCommand::Listen,
-        diddy_plugins::PlayerCommand::Play => PlayerCommand::Play,
-        diddy_plugins::PlayerCommand::Pause => PlayerCommand::Pause,
-        diddy_plugins::PlayerCommand::SeekTo(seconds) => PlayerCommand::SeekTo(seconds),
-        diddy_plugins::PlayerCommand::SetRate(rate) => PlayerCommand::SetRate(rate),
-        diddy_plugins::PlayerCommand::SetVolume(volume) => PlayerCommand::SetVolume(volume),
-        diddy_plugins::PlayerCommand::Mute => PlayerCommand::Mute,
-        diddy_plugins::PlayerCommand::Unmute => PlayerCommand::Unmute,
-        diddy_plugins::PlayerCommand::SetQuality(quality) => PlayerCommand::SetQuality(quality),
-        diddy_plugins::PlayerCommand::ShowError(text) => PlayerCommand::ShowError(text),
-        diddy_plugins::PlayerCommand::ClearError => PlayerCommand::ClearError,
+/// The page of the plugin (`set-page`).
+pub(crate) fn set_page(plugin_id: &str, html: String, cx: &mut App) {
+    if !is_page_plugin(plugin_id, cx) {
+        return;
+    }
+    let frame_hosts = plugins::Plugins::try_global(cx)
+        .and_then(|plugins| {
+            plugins
+                .read(cx)
+                .summaries()
+                .iter()
+                .find(|p| p.id == plugin_id)
+                .map(|p| p.frame_hosts.clone())
+        })
+        .unwrap_or_default();
+    let document = PageDocument {
+        html: html.into(),
+        frame_hosts,
     };
-    if !is_watch_plugin(plugin_id, cx) {
+    cx.update_global::<Watch, _>(|watch, _| {
+        if let Some(call) = &watch.call {
+            call.server.set_document(Some(document.clone()));
+        }
+        watch.page = Some((plugin_id.to_owned(), document));
+    });
+}
+
+/// A text of the plugin for its page (`page-post`).
+pub(crate) fn post(plugin_id: &str, message: String, cx: &mut App) {
+    if !is_page_plugin(plugin_id, cx) {
         return;
     }
     if let Some(call) = cx.try_global::<Watch>().and_then(|w| w.call.as_ref()) {
-        call.server.send(&command);
+        call.server.post(message);
     }
 }
 
-/// The plugin that drives the player (the host routes the player to one plugin only).
-fn is_watch_plugin(plugin_id: &str, cx: &App) -> bool {
-    plugins::Plugins::try_global(cx)
-        .and_then(|plugins| plugins.read(cx).manager().and_then(|m| m.watch_plugin()))
-        .is_some_and(|id| id == plugin_id)
+/// The plugin whose page the call shows (the host routes the page to one plugin only).
+fn is_page_plugin(plugin_id: &str, cx: &App) -> bool {
+    page_plugin(cx).is_some_and(|id| id == plugin_id)
 }
 
-/// The plugins changed: when the one that drove the player is gone (switched off, removed),
-/// the page goes dark, also in the browser, and the call view forgets its video.
+fn page_plugin(cx: &App) -> Option<String> {
+    plugins::Plugins::try_global(cx)
+        .and_then(|plugins| plugins.read(cx).manager().and_then(|m| m.page_plugin()))
+}
+
+/// The plugins changed: when the one whose page the call shows is gone (switched off,
+/// removed), the page goes dark, also in the browser, and the call view forgets its video.
 pub(crate) fn plugins_changed(cx: &mut App) {
-    let driver = plugins::Plugins::try_global(cx)
-        .and_then(|plugins| plugins.read(cx).manager().and_then(|m| m.watch_plugin()));
+    let driver = page_plugin(cx);
     let gone = cx.update_global::<Watch, _>(|watch, _| {
-        let gone = watch
-            .view
-            .as_ref()
-            .is_some_and(|(shown_by, _)| Some(shown_by) != driver.as_ref());
+        let gone_by = |shown_by: &String| Some(shown_by) != driver.as_ref();
+        if watch.page.as_ref().is_some_and(|(by, _)| gone_by(by)) {
+            watch.page = None;
+            if let Some(call) = &watch.call {
+                call.server.set_document(None);
+            }
+        }
+        let gone = watch.view.as_ref().is_some_and(|(by, _)| gone_by(by));
         if gone {
             watch.view = None;
-            if let Some(call) = &watch.call {
-                call.server.send(&PlayerCommand::Unload);
-            }
         }
         gone
     });
@@ -204,7 +224,7 @@ pub(crate) fn plugins_changed(cx: &mut App) {
 
 /// What the plugin says the call view shows.
 pub(crate) fn set_view(plugin_id: &str, view: WatchView, cx: &mut App) {
-    if !is_watch_plugin(plugin_id, cx) {
+    if !is_page_plugin(plugin_id, cx) {
         return;
     }
     cx.update_global::<Watch, _>(|watch, _| {
@@ -241,15 +261,12 @@ fn changed(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// What the call has to show, while watching together works in it: a call with a player page
-/// and an enabled plugin to drive it.
+/// What the call has to show, while watching together works in it: a call with a page server
+/// and an enabled plugin with a page.
 pub(crate) fn view(cx: &App) -> Option<WatchView> {
     let watch = cx.try_global::<Watch>()?;
     watch.call.as_ref()?;
-    let plugin = plugins::Plugins::try_global(cx)?
-        .read(cx)
-        .manager()?
-        .watch_plugin()?;
+    let plugin = page_plugin(cx)?;
     match &watch.view {
         Some((shown_by, view)) if *shown_by == plugin => Some(view.clone()),
         // The plugin has not said anything yet: nothing runs.

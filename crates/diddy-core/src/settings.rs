@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::membership::MemberSort;
 use crate::update::UpdateChannel;
-use crate::watch_together::youtube::QualityChoice;
+use crate::video_quality::QualityChoice;
 
 /// The previous client's "Page Zoom": between 75 % and 150 %.
 pub const FONT_SCALE_MIN: u16 = 75;
