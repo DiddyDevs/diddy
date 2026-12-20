@@ -1459,10 +1459,15 @@ impl ProfileCache {
         Some(self.last_ticket)
     }
 
+    /// A preview must obey the same session and refresh boundaries as the final result.
+    pub(crate) fn is_current(&self, user_id: &str, ticket: u64) -> bool {
+        self.inflight.get(user_id) == Some(&ticket)
+    }
+
     /// Ends a fetch. `false` means its result is outdated and must be dropped:
     /// a newer fetch replaced it, or the cache was cleared (logout).
     pub fn end_fetch(&mut self, user_id: &str, ticket: u64) -> bool {
-        if self.inflight.get(user_id) != Some(&ticket) {
+        if !self.is_current(user_id, ticket) {
             return false;
         }
         self.inflight.remove(user_id);
@@ -2145,12 +2150,15 @@ mod tests {
         let mut cache = ProfileCache::default();
         let old = cache.begin_fetch(ALICE, false).unwrap();
         let forced = cache.begin_fetch(ALICE, true).unwrap();
+        assert!(!cache.is_current(ALICE, old));
+        assert!(cache.is_current(ALICE, forced));
         assert!(!cache.end_fetch(ALICE, old));
         assert!(cache.end_fetch(ALICE, forced));
 
         // Still running at logout: its result belongs to the old session.
         let running = cache.begin_fetch(BOB, false).unwrap();
         cache.clear();
+        assert!(!cache.is_current(BOB, running));
         assert!(!cache.end_fetch(BOB, running));
     }
 

@@ -65,6 +65,8 @@ pub struct RoomSummary {
     pub dm_user_id: Option<String>,
     /// Their profile name in this room, if they have set one.
     pub dm_display_name: Option<String>,
+    /// Partner avatar from the local membership, available before profile sync.
+    pub dm_avatar_url: Option<String>,
     /// MXC URI for the room avatar, when set.
     pub avatar_url: Option<String>,
     /// The room's own notification setting.
@@ -88,6 +90,21 @@ pub struct RoomSummary {
 }
 
 impl RoomSummary {
+    /// Use the local picture until Matrix answers, including an explicit removal.
+    pub fn partner_avatar<'a>(
+        &'a self,
+        profile: Option<&'a crate::profile::UserProfile>,
+    ) -> Option<&'a str> {
+        if !self.is_direct {
+            return None;
+        }
+        match profile {
+            Some(profile) if profile.matrix_loaded => profile.avatar_url.as_deref(),
+            _ => self.dm_avatar_url.as_deref(),
+        }
+        .filter(|uri| !uri.is_empty())
+    }
+
     /// What to show in lists: the partner's name for direct chats.
     pub fn title(&self) -> &str {
         self.dm_display_name.as_deref().unwrap_or(&self.name)
@@ -256,6 +273,8 @@ pub enum CoreEvent {
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
     /// badges). Sent in answer to `Core::request_profile`.
     Profile {
+        /// Matrix picture and name only. Never replace a complete profile with this.
+        preview: bool,
         user_id: String,
         profile: std::sync::Arc<crate::profile::UserProfile>,
     },

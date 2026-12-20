@@ -953,11 +953,8 @@ impl Sidebar {
         let (picture, plate) = {
             let state = self.state.read(cx);
             let profile = partner.and_then(|user_id| state.profile(user_id));
-            let picture = rail::dm_row_picture(
-                room,
-                profile.and_then(|profile| profile.avatar_url.as_deref()),
-            )
-            .map(str::to_owned);
+            let picture =
+                rail::dm_row_picture(room, room.partner_avatar(profile)).map(str::to_owned);
             // The nameplate behind the row.
             let plate =
                 profile.and_then(|profile| super::profile_decor::nameplate_of(Some(profile), cx));

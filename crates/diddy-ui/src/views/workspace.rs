@@ -654,9 +654,8 @@ impl Workspace {
             .and_then(|user_id| state.presences.get(user_id))
             .map(|presence| presence.state);
         let picture = room.avatar_url.clone().or_else(|| {
-            partner
-                .and_then(|user_id| state.profile(user_id))
-                .and_then(|profile| profile.avatar_url.clone())
+            room.partner_avatar(partner.and_then(|user_id| state.profile(user_id)))
+                .map(str::to_owned)
         });
         let in_call_view = state.calls.shows_call_view(&room.id);
         let participants = in_call_view.then(|| {

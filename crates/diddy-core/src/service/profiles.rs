@@ -64,7 +64,9 @@ pub(crate) struct Profiles {
     badges: std::sync::Mutex<BadgeCache>,
     /// Held while scanning badges, so parallel loads do not all scan a room.
     badge_scan: AsyncMutex<()>,
-    loads: Semaphore,
+    // Slow options-room scans must not block other users' Matrix pictures.
+    matrix_loads: Semaphore,
+    extra_loads: Semaphore,
     /// Held while the own profile is read, changed and written back.
     writing: AsyncMutex<()>,
     /// Rooms used as options rooms without the marker ("message mode"),
@@ -78,7 +80,8 @@ impl Default for Profiles {
             cache: Default::default(),
             badges: Default::default(),
             badge_scan: Default::default(),
-            loads: Semaphore::new(PARALLEL_LOADS),
+            matrix_loads: Semaphore::new(PARALLEL_LOADS),
+            extra_loads: Semaphore::new(PARALLEL_LOADS),
             writing: Default::default(),
             light_rooms: Default::default(),
         }
@@ -169,6 +172,7 @@ impl Core {
                 profiles.invalidate(&user_id);
             } else if let Some(profile) = profiles.fresh(&user_id) {
                 core.emit(CoreEvent::Profile {
+                    preview: false,
                     user_id,
                     profile: Arc::new(profile),
                 });
@@ -178,16 +182,14 @@ impl Core {
             let Some(ticket) = profiles.begin(&user_id, force) else {
                 return Ok(());
             };
-            let result = {
-                let _slot = profiles.loads.acquire().await?;
-                core.load_profile(&user_id).await
-            };
+            let result = core.load_profile(&user_id, ticket).await;
             if !profiles.end(&user_id, ticket) {
                 return Ok(());
             }
             let profile = result?;
             profiles.store(profile.clone());
             core.emit(CoreEvent::Profile {
+                preview: false,
                 user_id,
                 profile: Arc::new(profile),
             });
@@ -416,7 +418,16 @@ impl Core {
         Ok(())
     }
 
-    async fn load_profile(&self, user_id: &str) -> Result<UserProfile> {
+    async fn load_profile(&self, user_id: &str, ticket: u64) -> Result<UserProfile> {
+        let profiles = &self.inner.profiles;
+        let matrix_slot = profiles.matrix_loads.acquire().await?;
+        let current = || {
+            profiles
+                .cache
+                .lock()
+                .is_ok_and(|cache| cache.is_current(user_id, ticket))
+        };
+        anyhow::ensure!(current(), "superseded profile request");
         let client = self.client().await?;
         let user = UserId::parse(user_id).context("not a Matrix ID")?;
         let mut profile = UserProfile {
@@ -434,6 +445,18 @@ impl Core {
             Err(err) => debug!("no Matrix profile for {user_id}: {err:#}"),
         }
 
+        drop(matrix_slot);
+        // Only the final result enters the TTL cache. The UI can start the
+        // thumbnail while the options rooms and badges are still loading.
+        if profile.avatar_url.is_some() && current() {
+            self.emit(CoreEvent::Profile {
+                preview: true,
+                user_id: user_id.to_owned(),
+                profile: Arc::new(profile.clone()),
+            });
+        }
+        let _slot = profiles.extra_loads.acquire().await?;
+        anyhow::ensure!(current(), "superseded profile request");
         let rooms = options_rooms(&client, &self.inner.profiles.light_rooms());
         let mut stored = Vec::new();
         for room in &rooms {

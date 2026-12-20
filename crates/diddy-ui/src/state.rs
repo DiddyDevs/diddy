@@ -302,6 +302,12 @@ fn presence_shows_the_same(known: &UserPresence, reported: &UserPresence) -> boo
     known.state == reported.state && known.status_msg == reported.status_msg
 }
 
+/// A Matrix preview fills an empty slot. Refreshes keep the existing
+/// decorations and badges until the complete replacement arrives.
+fn accept_profile(known: bool, preview: bool) -> bool {
+    !known || !preview
+}
+
 /// Whether a profile answer repeats the one already known. Each visible
 /// sender, member and room-list partner is asked for again every
 /// [`PROFILE_TTL`], and the answer is mostly the same.
@@ -1706,7 +1712,14 @@ impl AppState {
                 }
                 self.threads = Some((room_id, Rc::new(threads)));
             }
-            CoreEvent::Profile { user_id, profile } => {
+            CoreEvent::Profile {
+                user_id,
+                profile,
+                preview,
+            } => {
+                if !accept_profile(self.profiles.contains_key(&user_id), preview) {
+                    return;
+                }
                 // No avatar can also mean the server did not answer, then the
                 // known one stays.
                 let mut unchanged =
@@ -1919,6 +1932,7 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         let id = "@ava:example.org".to_owned();
         tx.try_send(CoreEvent::Profile {
+            preview: false,
             user_id: id.clone(),
             profile: Arc::default(),
         })
@@ -2002,6 +2016,14 @@ mod tests {
             &known,
             &presence(Presence::Online, None, Some(1_000))
         ));
+    }
+
+    #[test]
+    fn previews_only_fill_empty_profile_slots() {
+        assert!(accept_profile(false, true));
+        assert!(!accept_profile(true, true));
+        assert!(accept_profile(true, false));
+        assert!(accept_profile(false, false));
     }
 
     #[test]
