@@ -228,6 +228,29 @@ pub fn webview_rect(x: f32, y: f32, width: f32, height: f32) -> Option<LogicalRe
     })
 }
 
+/// Whether the webview may go to `url`: the plugin's page itself (below its token), blank frames,
+/// and HTTPS addresses of the hosts the manifest names for frames. Everything else is refused,
+/// so the page cannot leave for, or send data to, a site the plugin did not name (#760). On
+/// macOS this is asked for every frame, on Windows for the page itself.
+pub fn navigation_allowed(url: &str, page_url: &str, frame_hosts: &[String]) -> bool {
+    if !page_url.is_empty() && url.starts_with(page_url) {
+        return true;
+    }
+    if url == "about:blank" || url == "about:srcdoc" {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    // `user@host` and `host:port` are not what the manifest names.
+    !authority.contains(['@', ':', '\\'])
+        && frame_hosts
+            .iter()
+            .any(|host| authority.eq_ignore_ascii_case(host))
+}
+
 /// What decides whether the native webview is on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerShown {
@@ -249,6 +272,42 @@ pub fn webview_visible(shown: PlayerShown) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_stays_on_its_own_and_the_named_sites() {
+        let page = "http://127.0.0.1:4000/abc123/";
+        let frames = ["www.youtube-nocookie.com".to_owned()];
+        let allowed = |url: &str| navigation_allowed(url, page, &frames);
+        assert!(allowed("http://127.0.0.1:4000/abc123/"));
+        assert!(allowed("http://127.0.0.1:4000/abc123/#browser"));
+        assert!(allowed("about:blank"));
+        assert!(allowed(
+            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?enablejsapi=1"
+        ));
+        assert!(allowed("https://WWW.youtube-nocookie.com/embed/x"));
+        for refused in [
+            "https://example.org/?data=secret",
+            "http://www.youtube-nocookie.com/embed/x",
+            "https://www.youtube-nocookie.com.evil.org/",
+            "https://www.youtube-nocookie.com@evil.org/",
+            "https://www.youtube-nocookie.com:8443/",
+            "http://127.0.0.1:4000/other/",
+            "http://127.0.0.1:4001/abc123/",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "file:///etc/passwd",
+            "about:config",
+            "",
+        ] {
+            assert!(!allowed(refused), "{refused}");
+        }
+        // Without a page (not started) only blank frames and the named sites.
+        assert!(!navigation_allowed(
+            "http://127.0.0.1:4000/abc123/",
+            "",
+            &frames
+        ));
+    }
 
     #[test]
     fn the_video_links_to_youtube() {
