@@ -86,15 +86,6 @@ pub enum PageReport {
     Message(String),
 }
 
-/// The user's own choices for the video.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchPrefs {
-    pub volume: u8,
-    pub muted: bool,
-    pub quality: Option<String>,
-    pub sponsorblock: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatchAction {
     Start(String),
@@ -157,7 +148,8 @@ pub enum PluginEvent {
         result: Result<HttpResponse, String>,
     },
     Page(PageReport),
-    WatchPrefs(WatchPrefs),
+    /// The user changed one of the plugin's settings.
+    SettingsChanged,
     WatchAction(WatchAction),
 }
 

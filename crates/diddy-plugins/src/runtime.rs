@@ -442,12 +442,7 @@ fn wit_event(event: &PluginEvent) -> wit::PluginEvent {
             PageReport::Connected(origin) => wit::PageReport::Connected(origin.clone()),
             PageReport::Message(message) => wit::PageReport::Message(message.clone()),
         }),
-        PluginEvent::WatchPrefs(prefs) => wit::PluginEvent::WatchPrefs(wit::WatchPrefs {
-            volume: prefs.volume,
-            muted: prefs.muted,
-            quality: prefs.quality.clone(),
-            sponsorblock: prefs.sponsorblock,
-        }),
+        PluginEvent::SettingsChanged => wit::PluginEvent::SettingsChanged,
         PluginEvent::WatchAction(action) => wit::PluginEvent::WatchAction(match action {
             WatchAction::Start(input) => wit::WatchAction::Start(input.clone()),
             WatchAction::StopForEveryone => wit::WatchAction::StopForEveryone,

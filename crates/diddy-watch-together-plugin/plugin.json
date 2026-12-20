@@ -1,12 +1,39 @@
 {
   "id": "watch-together",
   "name": "Watch together",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Diddy",
   "description": "Everybody in a call watches the same YouTube video in sync.",
   "permissions": ["call", "network", "page"],
   "entry": "watch-together.wasm",
   "call-events": ["app.diddy.watch_together"],
   "hosts": ["sponsor.ajay.app"],
-  "frame-hosts": ["www.youtube-nocookie.com"]
+  "frame-hosts": ["www.youtube-nocookie.com"],
+  "settings": [
+    {
+      "id": "sponsorblock",
+      "type": "toggle",
+      "label": "Skip segments with SponsorBlock",
+      "description": "Community data from SponsorBlock (sponsor.ajay.app, by Ajay Ramachandran and contributors, CC BY-NC-SA 4.0). When you skip, the video jumps for everybody in the call.",
+      "default": false
+    },
+    { "id": "volume", "type": "range", "label": "Your video volume", "min": 0, "max": 100, "default": 80, "hidden": true },
+    { "id": "muted", "type": "toggle", "label": "Mute video", "default": false, "hidden": true },
+    {
+      "id": "quality",
+      "type": "choice",
+      "label": "Your video quality",
+      "options": [
+        { "value": "auto", "label": "Auto" },
+        { "value": "small", "label": "240p" },
+        { "value": "medium", "label": "360p" },
+        { "value": "large", "label": "480p" },
+        { "value": "hd720", "label": "720p" },
+        { "value": "hd1080", "label": "1080p" },
+        { "value": "highres", "label": "Highest" }
+      ],
+      "default": "auto",
+      "hidden": true
+    }
+  ]
 }

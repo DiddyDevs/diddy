@@ -1,13 +1,13 @@
 //! The rules of the Watch together UI (#89), apart from GPUI and the webview: what the plugin
-//! hears of the call and the settings, which label the call bar's button has, what the link
+//! hears of the call, the choices of the call view (the plugin's settings), which label the call bar's button has, what the link
 //! dialog says, the hint under the player, where the player is shown and where exactly.
 //!
 //! The previous client's `WatchTogether.tsx` is the reference for the wording.
 
 use diddy_core::settings::Settings;
-use diddy_core::video_quality::{QualityChoice, quality_label};
 use diddy_core::{CallParticipant, SessionState};
-use diddy_plugins::{CallDevice, CallInfo, WatchPrefs, WatchView};
+use diddy_plugins::manager::PluginSetting;
+use diddy_plugins::{CallDevice, CallInfo, SettingKind, SettingValue, WatchView};
 
 use crate::audio_model::seek_fraction;
 
@@ -97,26 +97,109 @@ pub fn call_info(
     })
 }
 
-/// This device's choices for the video, from the settings.
-pub fn watch_prefs(settings: &Settings) -> WatchPrefs {
-    WatchPrefs {
-        volume: settings.watch_together_volume.min(100),
-        muted: settings.watch_together_muted,
-        quality: settings
-            .watch_together_quality
-            .api_name()
-            .map(str::to_owned),
-        sponsorblock: settings.watch_together_sponsorblock,
+/// This device's choices for the video as the call view shows them: the watch together
+/// plugin's settings (`plugin.json`), until the plugin describes its controls itself (#757).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchChoices {
+    pub volume: u8,
+    pub muted: bool,
+    /// The `value` of the chosen quality option.
+    pub quality: String,
+    /// The quality options: value and label.
+    pub qualities: Vec<(String, String)>,
+    pub sponsorblock: bool,
+}
+
+/// The quality option that lets YouTube decide.
+pub const AUTO_QUALITY: &str = "auto";
+
+/// Ids of the plugin's settings the call view changes.
+pub const VOLUME: &str = "volume";
+pub const MUTED: &str = "muted";
+pub const QUALITY: &str = "quality";
+pub const SPONSORBLOCK: &str = "sponsorblock";
+
+/// The choices from the plugin's settings; what it does not declare keeps a default.
+pub fn watch_choices(settings: &[PluginSetting]) -> WatchChoices {
+    let mut choices = WatchChoices {
+        volume: 80,
+        muted: false,
+        quality: AUTO_QUALITY.to_owned(),
+        qualities: Vec::new(),
+        sponsorblock: false,
+    };
+    for setting in settings {
+        match (setting.spec.id.as_str(), &setting.value) {
+            (VOLUME, SettingValue::Number(volume)) => {
+                choices.volume = u8::try_from((*volume).clamp(0, 100)).unwrap_or(100);
+            }
+            (MUTED, SettingValue::Toggle(muted)) => choices.muted = *muted,
+            (QUALITY, SettingValue::Choice(quality)) => {
+                choices.quality = quality.clone();
+                if let SettingKind::Choice { options, .. } = &setting.spec.kind {
+                    choices.qualities = options
+                        .iter()
+                        .map(|option| (option.value.clone(), option.label.clone()))
+                        .collect();
+                }
+            }
+            (SPONSORBLOCK, SettingValue::Toggle(on)) => choices.sponsorblock = *on,
+            _ => {}
+        }
     }
+    choices
+}
+
+impl WatchChoices {
+    /// The label of the chosen quality.
+    pub fn quality_label(&self) -> &str {
+        self.qualities
+            .iter()
+            .find(|(value, _)| *value == self.quality)
+            .map_or(self.quality.as_str(), |(_, label)| label.as_str())
+    }
+}
+
+/// Watch together's choices from settings files before they were the plugin's settings, as
+/// values of its settings (the plugin's manifest checks them).
+pub fn legacy_watch_settings(settings: &Settings) -> Vec<(&'static str, SettingValue)> {
+    let mut values = Vec::new();
+    if let Some(on) = settings.watch_together_sponsorblock {
+        values.push((SPONSORBLOCK, SettingValue::Toggle(on)));
+    }
+    if let Some(volume) = settings.watch_together_volume {
+        values.push((VOLUME, SettingValue::Number(volume.clamp(0, 100))));
+    }
+    if let Some(muted) = settings.watch_together_muted {
+        values.push((MUTED, SettingValue::Toggle(muted)));
+    }
+    if let Some(quality) = &settings.watch_together_quality {
+        values.push((QUALITY, SettingValue::Choice(quality.clone())));
+    }
+    values
 }
 
 /// Whether YouTube plays another quality than the chosen one (only worth telling the user when
 /// the choice is not Auto).
-pub fn quality_ignored(choice: QualityChoice, reported: Option<&str>) -> bool {
-    match (choice.api_name(), reported) {
-        (Some(wanted), Some(reported)) => wanted != reported,
-        _ => false,
-    }
+pub fn quality_ignored(choice: &str, reported: Option<&str>) -> bool {
+    choice != AUTO_QUALITY && reported.is_some_and(|reported| reported != choice)
+}
+
+/// The label of a quality name YouTube reports.
+pub fn quality_label(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "auto" => "Auto",
+        "tiny" => "144p",
+        "small" => "240p",
+        "medium" => "360p",
+        "large" => "480p",
+        "hd720" => "720p",
+        "hd1080" => "1080p",
+        "hd1440" => "1440p",
+        "hd2160" => "2160p",
+        "highres" => "Highest",
+        _ => return None,
+    })
 }
 
 /// What the button in the call bar looks like and does.
@@ -158,7 +241,7 @@ pub fn can_submit(input: &str) -> bool {
 
 /// The line under the player: the volume is only yours, and when YouTube ignored the chosen
 /// quality or SponsorBlock is on, why the picture or the video behaves so.
-pub fn hint_line(choice: QualityChoice, reported: Option<&str>, sponsorblock: bool) -> String {
+pub fn hint_line(choice: &str, reported: Option<&str>, sponsorblock: bool) -> String {
     let mut hint = String::from(
         "Volume and quality are yours only. Use headphones: the video plays on your device and speakers would leak into your microphone.",
     );
@@ -395,34 +478,74 @@ mod tests {
         assert!(call_info("!r:x", &SessionState::Restoring, &members).is_none());
     }
 
+    fn setting(spec: serde_json::Value, value: SettingValue) -> PluginSetting {
+        PluginSetting {
+            spec: serde_json::from_value(spec).unwrap(),
+            value,
+        }
+    }
+
     #[test]
-    fn the_settings_become_the_plugins_prefs() {
-        let settings = Settings {
-            watch_together_volume: 35,
-            watch_together_muted: true,
-            watch_together_quality: QualityChoice::Large,
-            watch_together_sponsorblock: true,
+    fn the_plugins_settings_become_the_choices_of_the_call_view() {
+        let settings = [
+            setting(
+                serde_json::json!({"id":"volume","label":"V","type":"range","min":0,"max":100,"default":80}),
+                SettingValue::Number(35),
+            ),
+            setting(
+                serde_json::json!({"id":"muted","label":"M","type":"toggle","default":false}),
+                SettingValue::Toggle(true),
+            ),
+            setting(
+                serde_json::json!({"id":"quality","label":"Q","type":"choice","default":"auto",
+                    "options":[{"value":"auto","label":"Auto"},{"value":"large","label":"480p"}]}),
+                SettingValue::Choice("large".into()),
+            ),
+            setting(
+                serde_json::json!({"id":"sponsorblock","label":"S","type":"toggle","default":false}),
+                SettingValue::Toggle(true),
+            ),
+        ];
+        let choices = watch_choices(&settings);
+        assert_eq!((choices.volume, choices.muted), (35, true));
+        assert_eq!(choices.quality, "large");
+        assert_eq!(choices.quality_label(), "480p");
+        assert_eq!(choices.qualities.len(), 2);
+        assert!(choices.sponsorblock);
+        let none = watch_choices(&[]);
+        assert_eq!((none.volume, none.quality.as_str()), (80, AUTO_QUALITY));
+        assert_eq!(none.quality_label(), AUTO_QUALITY);
+    }
+
+    #[test]
+    fn old_choices_become_the_plugins_settings() {
+        assert!(legacy_watch_settings(&Settings::default()).is_empty());
+        let old = Settings {
+            watch_together_sponsorblock: Some(true),
+            watch_together_volume: Some(400),
+            watch_together_muted: Some(false),
+            watch_together_quality: Some("hd720".into()),
             ..Settings::default()
         };
         assert_eq!(
-            watch_prefs(&settings),
-            WatchPrefs {
-                volume: 35,
-                muted: true,
-                quality: Some("large".into()),
-                sponsorblock: true
-            }
+            legacy_watch_settings(&old),
+            [
+                (SPONSORBLOCK, SettingValue::Toggle(true)),
+                (VOLUME, SettingValue::Number(100)),
+                (MUTED, SettingValue::Toggle(false)),
+                (QUALITY, SettingValue::Choice("hd720".into())),
+            ]
         );
-        let defaults = watch_prefs(&Settings::default());
-        assert_eq!((defaults.volume, defaults.quality), (80, None));
     }
 
     #[test]
     fn a_different_quality_is_only_noticed_for_a_chosen_one() {
-        assert!(quality_ignored(QualityChoice::Hd1080, Some("large")));
-        assert!(!quality_ignored(QualityChoice::Hd1080, Some("hd1080")));
-        assert!(!quality_ignored(QualityChoice::Auto, Some("large")));
-        assert!(!quality_ignored(QualityChoice::Hd1080, None));
+        assert!(quality_ignored("hd1080", Some("large")));
+        assert!(!quality_ignored("hd1080", Some("hd1080")));
+        assert!(!quality_ignored(AUTO_QUALITY, Some("large")));
+        assert!(!quality_ignored("hd1080", None));
+        assert_eq!(quality_label("tiny"), Some("144p"));
+        assert_eq!(quality_label("nope"), None);
     }
 
     #[test]
@@ -482,24 +605,24 @@ mod tests {
 
     #[test]
     fn the_hint_adds_only_what_applies() {
-        let base = hint_line(QualityChoice::Auto, None, false);
+        let base = hint_line(AUTO_QUALITY, None, false);
         assert!(base.starts_with("Volume and quality are yours only."));
         assert!(!base.contains("ignored"));
         assert!(!base.contains("SponsorBlock"));
 
         // Auto never counts as ignored; neither does a matching or unknown quality.
-        assert_eq!(hint_line(QualityChoice::Auto, Some("tiny"), false), base);
-        assert_eq!(hint_line(QualityChoice::Hd720, Some("hd720"), false), base);
-        assert_eq!(hint_line(QualityChoice::Hd720, None, false), base);
+        assert_eq!(hint_line(AUTO_QUALITY, Some("tiny"), false), base);
+        assert_eq!(hint_line("hd720", Some("hd720"), false), base);
+        assert_eq!(hint_line("hd720", None, false), base);
 
-        let ignored = hint_line(QualityChoice::Hd1080, Some("medium"), false);
+        let ignored = hint_line("hd1080", Some("medium"), false);
         assert!(ignored.starts_with(&base));
         assert!(ignored.contains("ignored your choice"));
 
-        let both = hint_line(QualityChoice::Hd1080, Some("medium"), true);
+        let both = hint_line("hd1080", Some("medium"), true);
         assert!(both.ends_with(" Sponsor segments are skipped with SponsorBlock."));
         assert!(both.contains("ignored your choice"));
-        assert!(hint_line(QualityChoice::Auto, None, true).contains("SponsorBlock"));
+        assert!(hint_line(AUTO_QUALITY, None, true).contains("SponsorBlock"));
     }
 
     #[test]

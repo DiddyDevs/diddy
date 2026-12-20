@@ -10,6 +10,7 @@ mod host;
 pub mod manager;
 pub mod manifest;
 mod runtime;
+pub mod settings;
 pub mod storage;
 pub mod store;
 
@@ -25,10 +26,11 @@ mod bindings {
 
 pub use api::{
     CallDevice, CallInfo, CallMessage, CommandInvocation, CommandReply, CommandSpec, Effect,
-    HttpResponse, MessageEvent, PageReport, PluginEvent, WatchAction, WatchPrefs, WatchToast,
-    WatchVideo, WatchView,
+    HttpResponse, MessageEvent, PageReport, PluginEvent, WatchAction, WatchToast, WatchVideo,
+    WatchView,
 };
 pub use host::{HostConfig, RateLimiter};
 pub use manifest::{Manifest, ManifestError, Permission};
 pub use runtime::{CallError, Limits, LoadedPlugin, Runtime};
+pub use settings::{SettingKind, SettingSpec, SettingValue};
 pub use store::Builtin;

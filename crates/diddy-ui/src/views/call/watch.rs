@@ -7,7 +7,6 @@
 //! webview that follows the player area (see `watch_together::place`); elsewhere the panel has
 //! a card with a button that opens the page in the browser.
 
-use diddy_core::video_quality::QualityChoice;
 use diddy_plugins::WatchView;
 use gpui::prelude::*;
 use gpui::{
@@ -20,7 +19,6 @@ use super::widgets::{Tone, control_button, menu_row, popover};
 use super::{BarMenu, CallView};
 use crate::components::{Button, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::settings;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::watch_together::{self, current_presentation};
 use crate::watch_together_model::{
@@ -111,13 +109,9 @@ impl CallView {
                 .into_any_element(),
             Presentation::Browser => browser_card(cx),
         };
-        let prefs = settings::current(cx);
+        let choices = watch_together::choices(cx);
         let reported = snapshot.quality.clone();
-        let hint = hint_line(
-            prefs.watch_together_quality,
-            reported.as_deref(),
-            prefs.watch_together_sponsorblock,
-        );
+        let hint = hint_line(&choices.quality, reported.as_deref(), choices.sponsorblock);
         let error = snapshot.error.as_ref().map(|error| {
             h_flex()
                 .gap(px(8.))
@@ -222,9 +216,9 @@ impl CallView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let prefs = settings::current(cx);
-        let muted = prefs.watch_together_muted;
-        let volume = prefs.watch_together_volume.min(100);
+        let choices = watch_together::choices(cx);
+        let muted = choices.muted;
+        let volume = choices.volume.min(100);
         let silent = muted || volume == 0;
         let (hover, muted_bg) = (theme.list_hover, theme.danger.opacity(0.12));
         let mute = div()
@@ -332,7 +326,7 @@ impl CallView {
             .when(open, |el| el.bg(hover))
             .hover(move |el| el.bg(hover))
             .tooltip(|_, cx| Tooltip::text("Your video quality", cx))
-            .child(prefs.watch_together_quality.label())
+            .child(choices.quality_label().to_owned())
             .child(icon(Icon::ChevronBottom, px(14.)))
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                 if this
@@ -377,7 +371,7 @@ impl CallView {
         dismiss: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current = settings::current(cx).watch_together_quality;
+        let choices = watch_together::choices(cx);
         popover(
             "watch-quality-menu",
             position,
@@ -385,20 +379,23 @@ impl CallView {
             px(160.),
             cx,
             dismiss,
-            v_flex().children(QualityChoice::ALL.map(|choice| {
-                menu_row(
-                    ("watch-quality-choice", choice as usize),
-                    None,
-                    choice.label(),
-                    choice == current,
-                    false,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.close_menu(cx);
-                    watch_together::set_quality(choice, cx);
-                }))
-            })),
+            v_flex().children(choices.qualities.iter().enumerate().map(
+                |(index, (value, label))| {
+                    let value = value.clone();
+                    menu_row(
+                        ("watch-quality-choice", index),
+                        None,
+                        label.clone(),
+                        value == choices.quality,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_menu(cx);
+                        watch_together::set_quality(value.clone(), cx);
+                    }))
+                },
+            )),
         )
     }
 }

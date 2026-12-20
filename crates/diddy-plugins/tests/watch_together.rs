@@ -6,7 +6,7 @@
 use diddy_plugins::manager::{Action, Dispatch, PluginManager};
 use diddy_plugins::{
     Builtin, CallDevice, CallInfo, CallMessage, Effect, HttpResponse, Limits, PageReport,
-    PluginEvent, WatchAction, WatchPrefs,
+    PluginEvent, SettingValue, WatchAction,
 };
 
 const WASM: &[u8] = include_bytes!("../../../assets/plugins/watch-together.wasm");
@@ -151,12 +151,9 @@ fn a_call_with_a_video_runs_through_the_plugin() {
 fn sponsorblock_asks_only_its_host_and_gets_the_answer() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let manager = manager(tmp.path());
-    manager.set_watch_prefs(WatchPrefs {
-        volume: 50,
-        muted: false,
-        quality: None,
-        sponsorblock: true,
-    });
+    manager
+        .set_setting("watch-together", "sponsorblock", SettingValue::Toggle(true))
+        .expect("a setting of the plugin");
     manager.set_call(Some(call()));
     let start = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(ID.into())));
     let (id, url) = effects(&start)
@@ -178,6 +175,64 @@ fn sponsorblock_asks_only_its_host_and_gets_the_answer() {
         },
     );
     assert_eq!(answer.replies[0].1, Ok(()));
+}
+
+#[test]
+fn settings_are_checked_kept_and_told() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    let summary = &manager.summaries()[0];
+    let ids: Vec<&str> = summary
+        .settings
+        .iter()
+        .map(|s| s.spec.id.as_str())
+        .collect();
+    assert_eq!(ids, ["sponsorblock", "volume", "muted", "quality"]);
+    assert_eq!(summary.settings[1].value, SettingValue::Number(80));
+
+    assert!(
+        manager
+            .set_setting("watch-together", "nope", SettingValue::Toggle(true))
+            .is_err()
+    );
+    assert!(
+        manager
+            .set_setting("watch-together", "volume", SettingValue::Toggle(true))
+            .is_err()
+    );
+    assert!(
+        manager
+            .set_setting(
+                "watch-together",
+                "quality",
+                SettingValue::Choice("hd4320".into())
+            )
+            .is_err()
+    );
+    // The plugin hears of a change (and reads its settings without failing).
+    let changed = manager
+        .set_setting("watch-together", "volume", SettingValue::Number(400))
+        .expect("set");
+    assert_eq!(changed.replies[0].1, Ok(()));
+    // Clamped, and kept by a new manager.
+    drop(manager);
+    let again = self::manager(tmp.path());
+    assert_eq!(
+        again.summaries()[0].settings[1].value,
+        SettingValue::Number(100)
+    );
+    // The same value again tells nobody.
+    let same = again
+        .set_setting("watch-together", "volume", SettingValue::Number(100))
+        .expect("set");
+    assert!(same.replies.is_empty());
+
+    // In a call the plugin keeps working with the new values.
+    again.set_call(Some(call()));
+    let muted = again
+        .set_setting("watch-together", "muted", SettingValue::Toggle(true))
+        .expect("set");
+    assert_eq!(muted.replies[0].1, Ok(()));
 }
 
 #[test]

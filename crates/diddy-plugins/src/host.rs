@@ -17,6 +17,7 @@ use crate::api::{CallDevice, CallInfo, Effect, WatchToast, WatchVideo, WatchView
 use crate::bindings::diddy::plugin::host::{Host, LogLevel};
 use crate::bindings::diddy::plugin::types::{self as wit, Host as TypesHost};
 use crate::manifest::Permission;
+use crate::settings::SettingValue;
 use crate::storage::Storage;
 
 /// Longest log line, in bytes, that reaches the application log.
@@ -100,6 +101,8 @@ pub struct HostConfig {
     pub http_limit: Arc<Mutex<RateLimiter>>,
     /// Ids of `http-get` requests, unique per plugin across restarts.
     pub next_request: Arc<AtomicU64>,
+    /// The plugin's settings with their values, kept current by the manager.
+    pub settings: Arc<Mutex<Vec<(String, SettingValue)>>>,
 }
 
 fn allowed(limit: &Mutex<RateLimiter>) -> bool {
@@ -337,6 +340,23 @@ impl Host for HostState {
             LogLevel::Warn => tracing::warn!(plugin, "{message}"),
             LogLevel::Error => tracing::error!(plugin, "{message}"),
         }
+    }
+
+    fn settings(&mut self) -> Vec<(String, wit::SettingValue)> {
+        self.config
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, value)| {
+                let value = match value {
+                    SettingValue::Toggle(on) => wit::SettingValue::Toggle(*on),
+                    SettingValue::Choice(choice) => wit::SettingValue::Choice(choice.clone()),
+                    SettingValue::Number(number) => wit::SettingValue::Number(*number),
+                };
+                (id.clone(), value)
+            })
+            .collect()
     }
 
     fn own_user_id(&mut self) -> Result<String, String> {

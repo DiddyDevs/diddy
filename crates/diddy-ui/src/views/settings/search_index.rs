@@ -87,8 +87,6 @@ pub const INDEX: [Entry; 12] = [
             "Hotkey works like",
             "Also in the background",
             "Detect dictation hotkey",
-            "Watch together",
-            "Skip segments with SponsorBlock",
         ],
     },
     Entry {
@@ -235,7 +233,8 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Plugins,
-        keywords: "plugin extension add-on addon webassembly wasm slash command",
+        // Watch together ships with Diddy as a plugin; its settings are found here.
+        keywords: "plugin extension add-on addon webassembly wasm slash command watch together youtube video sponsorblock sponsor",
         titles: &["Plugins", "Installed Plugins", "Add Plugin"],
     },
     Entry {
@@ -280,9 +279,6 @@ mod tests {
 
     #[test]
     fn planned_features_leave_the_settings_until_shown() {
-        // Watch together is in (#89): its settings are found.
-        assert!(title_shown("Skip segments with SponsorBlock", false));
-        assert!(title_shown("Watch together", false));
         assert!(!title_shown("Translate Diddy", false));
         assert!(title_shown("Translate Diddy", true));
         assert!(title_shown("Language", false));

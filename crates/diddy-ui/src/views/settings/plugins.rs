@@ -1,17 +1,19 @@
 //! Settings → Plugins: the installed WebAssembly plugins (`diddy-plugins`),
-//! what each may do, switching them off, removing and installing them.
+//! what each may do, their settings, switching them off, removing and
+//! installing them.
 
 use std::path::PathBuf;
 
-use diddy_plugins::Permission;
-use diddy_plugins::manager::{PluginManager, PluginStatus, PluginSummary};
+use diddy_plugins::manager::{PluginManager, PluginSetting, PluginStatus, PluginSummary};
 use diddy_plugins::store::Candidate;
+use diddy_plugins::{Permission, SettingKind, SettingValue};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, PathPromptOptions, SharedString, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{self, Tone, button, card, error_line, fs, hint, row, row_with, section, switch};
 use crate::components::{h_flex, v_flex};
+use crate::plugin_calls;
 use crate::plugins::Plugins;
 use crate::theme::ActiveTheme as _;
 use crate::watch_together_model::embedding_available;
@@ -138,7 +140,7 @@ impl SettingsView {
 
     pub(super) fn plugins_page(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(plugins) = Plugins::try_global(cx) else {
@@ -162,7 +164,7 @@ impl SettingsView {
             let rows = installed
                 .iter()
                 .enumerate()
-                .map(|(index, plugin)| self.plugin_row(index, plugin, cx))
+                .map(|(index, plugin)| self.plugin_row(index, plugin, window, cx))
                 .collect();
             section("Installed Plugins", vec![card(cx, rows)])
         };
@@ -225,8 +227,15 @@ impl SettingsView {
         &self,
         index: usize,
         plugin: &PluginSummary,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let settings: Vec<AnyElement> = plugin
+            .settings
+            .iter()
+            .filter(|setting| !setting.spec.hidden)
+            .map(|setting| setting_row(&plugin.id, setting, window, cx))
+            .collect();
         let theme = cx.theme().clone();
         let this = cx.entity();
         let id = plugin.id.clone();
@@ -335,6 +344,7 @@ impl SettingsView {
                     format!("/{}{usage} – {}", command.name, command.description),
                 )
             }))
+            .children(settings)
             .children(problem.map(|text| {
                 div()
                     .text_size(fs(12.))
@@ -429,6 +439,98 @@ impl SettingsView {
     }
 }
 
+/// One of a plugin's settings: its label and description, and the switch,
+/// select or stepper that changes it.
+fn setting_row(
+    plugin_id: &str,
+    setting: &PluginSetting,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let spec = &setting.spec;
+    let id = SharedString::from(format!("plugin-setting-{plugin_id}-{}", spec.id));
+    let change = {
+        let (plugin_id, key) = (plugin_id.to_owned(), spec.id.clone());
+        move |value: SettingValue, cx: &mut App| {
+            plugin_calls::set_setting(plugin_id.clone(), key.clone(), value, cx).detach();
+        }
+    };
+    let control = match (&spec.kind, &setting.value) {
+        (SettingKind::Toggle { .. }, SettingValue::Toggle(on)) => {
+            switch(cx, id, *on, move |on, _, cx| {
+                change(SettingValue::Toggle(on), cx)
+            })
+        }
+        (SettingKind::Choice { options, .. }, SettingValue::Choice(current)) => {
+            let labels: Vec<SharedString> = options
+                .iter()
+                .map(|option| option.label.clone().into())
+                .collect();
+            let values: Vec<String> = options.iter().map(|option| option.value.clone()).collect();
+            let selected = values.iter().position(|v| v == current).unwrap_or(0);
+            kit::select(cx, window, id, &labels, selected, move |index, _, cx| {
+                if let Some(value) = values.get(index) {
+                    change(SettingValue::Choice(value.clone()), cx);
+                }
+            })
+        }
+        (SettingKind::Range { min, max, step, .. }, SettingValue::Number(number)) => {
+            let (min, max, step, number) = (*min, *max, *step, *number);
+            let change = std::rc::Rc::new(change);
+            let down = change.clone();
+            h_flex()
+                .gap(px(8.))
+                .child(kit::pill(
+                    cx,
+                    (id.clone(), 0),
+                    "−",
+                    Tone::Secondary,
+                    move |_, _, cx| {
+                        down(SettingValue::Number(stepped(number, -step, min, max)), cx)
+                    },
+                ))
+                .child(
+                    div()
+                        .min_w(px(32.))
+                        .text_size(fs(13.))
+                        .text_center()
+                        .child(number.to_string()),
+                )
+                .child(kit::pill(
+                    cx,
+                    (id, 1),
+                    "+",
+                    Tone::Secondary,
+                    move |_, _, cx| {
+                        change(SettingValue::Number(stepped(number, step, min, max)), cx)
+                    },
+                ))
+                .into_any_element()
+        }
+        // A value of another kind than declared cannot come from the host.
+        _ => div().into_any_element(),
+    };
+    h_flex()
+        .gap(px(20.))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(div().text_size(fs(13.)).child(spec.label.clone()))
+                .when(!spec.description.is_empty(), |el| {
+                    el.child(small(cx, spec.description.clone()))
+                }),
+        )
+        .child(div().flex_none().child(control))
+        .into_any_element()
+}
+
+/// One step up (`delta` > 0) or down from `value`, within `min..=max`.
+pub fn stepped(value: i64, delta: i64, min: i64, max: i64) -> i64 {
+    value.saturating_add(delta).clamp(min, max)
+}
+
 /// The sites a plugin names in its manifest.
 #[derive(Clone, Copy, Default)]
 pub struct Sites<'a> {
@@ -507,6 +609,14 @@ fn small(cx: &App, text: String) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_range_steps_within_its_bounds() {
+        assert_eq!(stepped(50, 10, 0, 100), 60);
+        assert_eq!(stepped(95, 10, 0, 100), 100);
+        assert_eq!(stepped(5, -10, 0, 100), 0);
+        assert_eq!(stepped(i64::MAX, 1, 0, 100), 100);
+    }
 
     #[test]
     fn permissions_are_listed_in_plain_words_with_new_ones_marked() {

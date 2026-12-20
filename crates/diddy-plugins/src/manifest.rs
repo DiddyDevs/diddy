@@ -9,6 +9,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::settings::{SettingSpec, validate_settings};
+
 /// File name of the manifest at the root of a plugin folder or archive.
 pub const MANIFEST_FILE: &str = "plugin.json";
 
@@ -137,6 +139,9 @@ pub struct Manifest {
     /// HTTPS (permission `page`), e.g. `www.youtube-nocookie.com`.
     #[serde(default, rename = "frame-hosts", skip_serializing_if = "Vec::is_empty")]
     pub frame_hosts: Vec<String>,
+    /// What the user can set for the plugin (see `settings`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingSpec>,
 }
 
 fn default_api_version() -> u32 {
@@ -219,6 +224,10 @@ impl Manifest {
         validate_list("call-events", &self.call_events, validate_event_type)?;
         validate_list("hosts", &self.hosts, validate_host)?;
         validate_list("frame-hosts", &self.frame_hosts, validate_host)?;
+        validate_settings(&self.settings).map_err(|reason| ManifestError::InvalidField {
+            field: "settings",
+            reason,
+        })?;
         Ok(())
     }
 
@@ -627,10 +636,29 @@ mod tests {
     }
 
     #[test]
+    fn settings_are_part_of_the_manifest() {
+        let manifest = parse(&json(
+            r#","settings":[{"id":"on","label":"On","type":"toggle","default":true}]"#,
+        ))
+        .unwrap();
+        assert_eq!(manifest.settings.len(), 1);
+        assert!(matches!(
+            parse(&json(
+                r#","settings":[{"id":"On","label":"On","type":"toggle","default":true}]"#
+            )),
+            Err(ManifestError::InvalidField {
+                field: "settings",
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn manifests_without_the_new_lists_still_serialise_without_them() {
         let manifest = parse(&json("")).unwrap();
         let text = serde_json::to_string(&manifest).unwrap();
         assert!(!text.contains("call-events") && !text.contains("hosts"));
+        assert!(!text.contains("settings"));
     }
 
     #[test]
