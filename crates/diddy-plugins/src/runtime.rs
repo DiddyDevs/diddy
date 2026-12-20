@@ -14,7 +14,10 @@ use anyhow::{Context as _, Result};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimitsBuilder, Trap};
 
-use crate::api::{CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent};
+use crate::api::{
+    CallDevice, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent, PlayerReport,
+    PluginEvent, WatchAction,
+};
 use crate::bindings::Plugin;
 use crate::bindings::diddy::plugin::types as wit;
 use crate::host::{HostConfig, HostState};
@@ -370,6 +373,18 @@ impl LoadedPlugin {
         Ok((reply, effects))
     }
 
+    /// Delivers an event. The caller checks that the plugin's permissions
+    /// cover it. The inner result is the plugin's own answer.
+    pub fn on_event(
+        &mut self,
+        event: &PluginEvent,
+    ) -> Result<(Result<(), String>, Vec<Effect>), CallError> {
+        let event = wit_event(event);
+        self.call(None, async |bindings, store| {
+            bindings.call_on_event(store, &event).await
+        })
+    }
+
     fn call<T>(
         &mut self,
         room: Option<String>,
@@ -385,6 +400,60 @@ impl LoadedPlugin {
         // because a crashed call must not half-act.
         let effects = self.store.data_mut().finish_call();
         result.map(|value| (value, effects))
+    }
+}
+
+fn wit_device(device: &CallDevice) -> wit::CallDevice {
+    wit::CallDevice {
+        user_id: device.user_id.clone(),
+        device_id: device.device_id.clone(),
+    }
+}
+
+fn wit_event(event: &PluginEvent) -> wit::PluginEvent {
+    match event {
+        PluginEvent::CallStarted(call) => wit::PluginEvent::CallStarted(wit::CallInfo {
+            room_id: call.room_id.clone(),
+            own_user_id: call.own_user_id.clone(),
+            own_device_id: call.own_device_id.clone(),
+            devices: call.devices.iter().map(wit_device).collect(),
+        }),
+        PluginEvent::CallDevices(devices) => {
+            wit::PluginEvent::CallDevices(devices.iter().map(wit_device).collect())
+        }
+        PluginEvent::CallEnded => wit::PluginEvent::CallEnded,
+        PluginEvent::CallMessage(message) => wit::PluginEvent::CallMessage(wit::CallMessage {
+            event_type: message.event_type.clone(),
+            sender: message.sender.clone(),
+            content: message.content.clone(),
+        }),
+        PluginEvent::Tick => wit::PluginEvent::Tick,
+        PluginEvent::HttpResponse { id, result } => wit::PluginEvent::HttpResponse((
+            *id,
+            result
+                .as_ref()
+                .map(|response| wit::HttpResponse {
+                    status: response.status,
+                    body: response.body.clone(),
+                })
+                .map_err(Clone::clone),
+        )),
+        PluginEvent::Player(report) => wit::PluginEvent::Player(match report {
+            PlayerReport::Connected => wit::PlayerReport::Connected,
+            PlayerReport::Message(message) => wit::PlayerReport::Message(message.clone()),
+        }),
+        PluginEvent::WatchPrefs(prefs) => wit::PluginEvent::WatchPrefs(wit::WatchPrefs {
+            volume: prefs.volume,
+            muted: prefs.muted,
+            quality: prefs.quality.clone(),
+            sponsorblock: prefs.sponsorblock,
+        }),
+        PluginEvent::WatchAction(action) => wit::PluginEvent::WatchAction(match action {
+            WatchAction::Start(input) => wit::WatchAction::Start(input.clone()),
+            WatchAction::StopForEveryone => wit::WatchAction::StopForEveryone,
+            WatchAction::CloseForMe => wit::WatchAction::CloseForMe,
+            WatchAction::Reopen => wit::WatchAction::Reopen,
+        }),
     }
 }
 

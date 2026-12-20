@@ -1,5 +1,6 @@
 //! Connects the plugin host (`diddy-plugins`) to the app: feeds it new
-//! messages and slash commands, and performs what plugins ask for.
+//! messages and slash commands, and performs what plugins ask for. Calls,
+//! their timers and HTTP requests are in [`crate::plugin_calls`].
 //!
 //! Plugin code never runs on the UI thread. Messages go through a queue that is
 //! worked off one at a time, so plugins see them in order and a slow plugin
@@ -15,7 +16,7 @@ use diddy_core::{
 };
 use diddy_plugins::manager::{Action, CommandOutcome, PluginManager, PluginSummary};
 use diddy_plugins::manifest::validate_command_name;
-use diddy_plugins::{Effect, Limits, MessageEvent, Permission};
+use diddy_plugins::{Builtin, Effect, Limits, MessageEvent, Permission};
 use gpui::prelude::*;
 use gpui::{App, Entity, Global, Task};
 
@@ -31,6 +32,18 @@ const MAX_AGE_MS: u64 = 5 * 60 * 1000;
 const CLOCK_SKEW_MS: u64 = 30 * 1000;
 /// Event ids remembered so that no message is delivered twice.
 const REMEMBERED_EVENTS: usize = 2048;
+
+/// The plugins that ship with Diddy, built by `cargo xtask plugins`.
+fn builtins() -> Vec<Builtin> {
+    let watch_together = Builtin::new(
+        include_bytes!("../../../assets/plugins/watch-together.json"),
+        include_bytes!("../../../assets/plugins/watch-together.wasm"),
+    );
+    watch_together
+        .inspect_err(|err| tracing::error!("a built-in plugin is broken: {err:#}"))
+        .into_iter()
+        .collect()
+}
 
 struct GlobalPlugins(Entity<Plugins>);
 
@@ -71,7 +84,7 @@ impl Plugins {
         })
         .detach();
 
-        let manager = PluginManager::new(root, Limits::default())
+        let manager = PluginManager::with_builtins(root, Limits::default(), builtins())
             .inspect_err(|err| tracing::warn!("plugins are unavailable: {err:#}"))
             .ok();
         let (queue, messages) = async_channel::bounded::<MessageEvent>(QUEUE_LENGTH);
@@ -161,7 +174,7 @@ impl Plugins {
 }
 
 /// Does what plugins asked for during a call about `room_id`.
-fn perform(room_id: &str, actions: Vec<Action>, cx: &mut App) {
+pub(crate) fn perform(room_id: &str, actions: Vec<Action>, cx: &mut App) {
     for action in actions {
         match action.effect {
             Effect::SendMessage { room_id, body } => {
@@ -183,6 +196,7 @@ fn perform(room_id: &str, actions: Vec<Action>, cx: &mut App) {
                     );
                 }
             }
+            effect => crate::plugin_calls::perform(&action.plugin_id, effect, cx),
         }
     }
 }

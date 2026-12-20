@@ -54,6 +54,7 @@ pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
 pub mod planned;
+pub mod plugin_host;
 pub mod polls;
 pub mod presence;
 pub mod private_file;
@@ -98,6 +99,7 @@ pub mod user_pack;
 pub mod visible_text;
 pub mod voice;
 mod voice_room;
+pub mod watch_together;
 pub mod window_state;
 
 pub use accounts::ConnectionProfile;

@@ -47,16 +47,26 @@ pub enum Permission {
     Storage,
     /// Read the user's own Matrix id.
     UserId,
+    /// Know who is in the user's call and exchange to-device messages of the
+    /// manifest's `call-events` with their devices.
+    Call,
+    /// Fetch from the manifest's `hosts` over HTTPS.
+    Network,
+    /// Drive the shared video player of the call view.
+    WatchTogether,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 6] = [
+    pub const ALL: [Permission; 9] = [
         Permission::ReadMessages,
         Permission::Commands,
         Permission::SendMessages,
         Permission::Notifications,
         Permission::Storage,
         Permission::UserId,
+        Permission::Call,
+        Permission::Network,
+        Permission::WatchTogether,
     ];
 
     /// The identifier used in `plugin.json`.
@@ -68,6 +78,9 @@ impl Permission {
             Permission::Notifications => "notifications",
             Permission::Storage => "storage",
             Permission::UserId => "user-id",
+            Permission::Call => "call",
+            Permission::Network => "network",
+            Permission::WatchTogether => "watch-together",
         }
     }
 
@@ -81,6 +94,9 @@ impl Permission {
             Permission::Notifications => "Show notifications",
             Permission::Storage => "Store its own data on this device",
             Permission::UserId => "See your Matrix ID",
+            Permission::Call => "See who is in your calls and send messages to their devices",
+            Permission::Network => "Connect to the web sites it names",
+            Permission::WatchTogether => "Show a video that everyone in the call watches together",
         }
     }
 }
@@ -109,6 +125,13 @@ pub struct Manifest {
     /// Version of the host API the plugin was built against.
     #[serde(default = "default_api_version")]
     pub api_version: u32,
+    /// To-device event types the plugin sends and receives in calls
+    /// (permission `call`), e.g. `app.diddy.watch_together`.
+    #[serde(default, rename = "call-events", skip_serializing_if = "Vec::is_empty")]
+    pub call_events: Vec<String>,
+    /// Host names the plugin may fetch from (permission `network`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
 }
 
 fn default_api_version() -> u32 {
@@ -188,6 +211,8 @@ impl Manifest {
         if self.api_version != API_VERSION {
             return Err(ManifestError::UnsupportedApi(self.api_version));
         }
+        validate_list("call-events", &self.call_events, validate_event_type)?;
+        validate_list("hosts", &self.hosts, validate_host)?;
         Ok(())
     }
 
@@ -268,6 +293,67 @@ pub fn validate_entry(entry: &str) -> Result<(), ManifestError> {
         return invalid("must end in .wasm");
     }
     Ok(())
+}
+
+const MAX_LIST_LEN: usize = 16;
+
+fn validate_list(
+    field: &'static str,
+    values: &[String],
+    valid: fn(&str) -> bool,
+) -> Result<(), ManifestError> {
+    let fail = |reason: String| Err(ManifestError::InvalidField { field, reason });
+    if values.len() > MAX_LIST_LEN {
+        return fail(format!("at most {MAX_LIST_LEN} entries"));
+    }
+    for (index, value) in values.iter().enumerate() {
+        if !valid(value) {
+            return fail(format!("{value:?} is not allowed"));
+        }
+        if values[..index].contains(value) {
+            return fail(format!("{value:?} is listed twice"));
+        }
+    }
+    Ok(())
+}
+
+/// A namespaced event type of the plugin's own (`com.example.thing`): lower
+/// case, with a dot, and nothing of the Matrix specification (`m.`), so a
+/// plugin cannot read or forge room keys, verification or other protocol
+/// messages.
+pub fn validate_event_type(event_type: &str) -> bool {
+    (3..=128).contains(&event_type.len())
+        && event_type.contains('.')
+        && !event_type.starts_with("m.")
+        && !event_type.starts_with('.')
+        && !event_type.ends_with('.')
+        && !event_type.contains("..")
+        && event_type
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+}
+
+/// A plain DNS host name such as `sponsor.ajay.app`: no port, no IP address,
+/// no `localhost`, so a plugin cannot reach the user's own machine or network
+/// by name.
+pub fn validate_host(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    (1..=253).contains(&host.len())
+        && labels.len() >= 2
+        && labels.iter().all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        // The top-level label of a name is never all digits (that is an IP).
+        && labels
+            .last()
+            .is_some_and(|tld| !tld.chars().all(|c| c.is_ascii_digit()))
+        && !host.ends_with(".localhost")
+        && !host.ends_with(".local")
 }
 
 /// Validates a slash command name registered by a plugin.
@@ -466,6 +552,61 @@ mod tests {
             " ".repeat(MAX_MANIFEST_BYTES as usize + 1)
         );
         assert_eq!(parse(&big), Err(ManifestError::TooLarge));
+    }
+
+    #[test]
+    fn call_events_must_be_namespaced_and_not_matrix_ones() {
+        let manifest = parse(&json(r#","call-events":["app.diddy.watch_together"]"#)).unwrap();
+        assert_eq!(manifest.call_events, ["app.diddy.watch_together"]);
+        for bad in [
+            "m.room_key",
+            "m.key.verification.start",
+            "watch",
+            "App.Diddy.Watch",
+            ".a.b",
+            "a.b.",
+            "a..b",
+            "a b.c",
+        ] {
+            assert!(!validate_event_type(bad), "{bad}");
+            assert!(parse(&json(&format!(r#","call-events":["{bad}"]"#))).is_err());
+        }
+        assert!(
+            parse(&json(r#","call-events":["a.b","a.b"]"#)).is_err(),
+            "listed twice"
+        );
+    }
+
+    #[test]
+    fn hosts_are_plain_public_names() {
+        let manifest = parse(&json(r#","hosts":["sponsor.ajay.app"]"#)).unwrap();
+        assert_eq!(manifest.hosts, ["sponsor.ajay.app"]);
+        for good in ["sponsor.ajay.app", "example.org", "a-b.example.co.uk"] {
+            assert!(validate_host(good), "{good}");
+        }
+        for bad in [
+            "localhost",
+            "x.localhost",
+            "printer.local",
+            "127.0.0.1",
+            "10.0.0.1",
+            "example.org:8080",
+            "Example.org",
+            "-a.example.org",
+            "a_b.example.org",
+            "",
+            "https://example.org",
+            "[::1]",
+        ] {
+            assert!(!validate_host(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn manifests_without_the_new_lists_still_serialise_without_them() {
+        let manifest = parse(&json("")).unwrap();
+        let text = serde_json::to_string(&manifest).unwrap();
+        assert!(!text.contains("call-events") && !text.contains("hosts"));
     }
 
     #[test]

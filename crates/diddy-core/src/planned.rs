@@ -30,7 +30,6 @@ pub mod issue {
     pub const CALL_REACTIONS: u32 = 87;
     /// Voices are in (the call menu sets them); screen shares have no sound yet.
     pub const CALL_VOLUMES: u32 = 88;
-    pub const WATCH_TOGETHER: u32 = 89;
     pub const CALL_COMPANION: u32 = 90;
     /// Settings that are stored but not applied yet.
     pub const STORED_SETTINGS: u32 = 112;
@@ -75,15 +74,6 @@ impl Core {
     /// Sends an emoji reaction in the call (#87).
     pub fn send_call_reaction(&self, _emoji: String) -> CoreFuture<()> {
         planned("Call reactions", issue::CALL_REACTIONS)
-    }
-
-    /// Starts watching a video together with the call (#89).
-    pub fn start_watch_together(&self, _url: String) -> CoreFuture<()> {
-        planned("Watch together", issue::WATCH_TOGETHER)
-    }
-
-    pub fn stop_watch_together(&self) -> CoreFuture<()> {
-        planned("Watch together", issue::WATCH_TOGETHER)
     }
 
     /// Connects a phone as camera and microphone of the call (#90).

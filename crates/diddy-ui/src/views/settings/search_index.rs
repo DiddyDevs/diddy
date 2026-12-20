@@ -14,11 +14,7 @@ pub struct Entry {
 
 /// Settings of planned features that 0.1.0 hides ([`crate::planned_ui`]),
 /// which the search must not name.
-const PLANNED_TITLES: [&str; 3] = [
-    "Translate Diddy",
-    "Watch together",
-    "Skip segments with SponsorBlock",
-];
+const PLANNED_TITLES: [&str; 1] = ["Translate Diddy"];
 
 /// Whether the search may name the setting `title`: not one of a planned
 /// feature that is hidden (`show_planned` is
@@ -284,7 +280,9 @@ mod tests {
 
     #[test]
     fn planned_features_leave_the_settings_until_shown() {
-        assert!(!title_shown("Skip segments with SponsorBlock", false));
+        // Watch together is in (#89): its settings are found.
+        assert!(title_shown("Skip segments with SponsorBlock", false));
+        assert!(title_shown("Watch together", false));
         assert!(!title_shown("Translate Diddy", false));
         assert!(title_shown("Translate Diddy", true));
         assert!(title_shown("Language", false));

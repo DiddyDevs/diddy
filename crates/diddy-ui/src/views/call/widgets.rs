@@ -188,6 +188,8 @@ pub fn popover(
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     body: impl IntoElement,
 ) -> AnyElement {
+    // A native player would draw over the popover.
+    crate::watch_together::cover();
     let theme = cx.theme();
     deferred(
         anchored()

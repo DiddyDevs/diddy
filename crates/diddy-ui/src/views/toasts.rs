@@ -35,6 +35,8 @@ impl Render for ToastHost {
             // Takes no room of the window's layout.
             return div().absolute().into_any_element();
         }
+        // Over the call view's player, which is a native view where it is embedded.
+        crate::watch_together::cover();
         let hovered = state.toasts_hovered();
         let toasts = state.toasts.clone();
         let height = toast_model::stack_height(toasts.len(), hovered);

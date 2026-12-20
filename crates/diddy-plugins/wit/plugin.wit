@@ -1,11 +1,12 @@
 /// Diddy plugin interface, version 1.
 ///
 /// A plugin is a WebAssembly component built for this world. It runs inside a
-/// sandbox with no access to the file system, network or clock of the host
-/// beyond what the `host` interface below offers, and every function in `host`
-/// except `log` is checked against the permissions the user accepted when
-/// installing the plugin (`Permission` in `src/manifest.rs`). The example in
-/// `examples/plugins/hello` shows how to build one.
+/// sandbox with no access to the file system or network of the host beyond
+/// what the `host` interface below offers (WASI only gives it clocks and
+/// randomness), and every function in `host` except `log` is checked against
+/// the permissions the user accepted when installing the plugin (`Permission`
+/// in `src/manifest.rs`). The example in `examples/plugins/hello` shows how to
+/// build one; `plugins/watch-together` is a larger one that ships with Diddy.
 package diddy:plugin@1.0.0;
 
 interface types {
@@ -56,9 +57,163 @@ interface types {
         /// Show this message to the user and keep the typed text.
         failed(string),
     }
+
+    // ---- calls (permission `call`) -------------------------------------
+
+    /// One device in the call: a Matrix user and one of their sessions.
+    record call-device {
+        user-id: string,
+        device-id: string,
+    }
+
+    /// The call the user is in.
+    record call-info {
+        room-id: string,
+        own-user-id: string,
+        own-device-id: string,
+        /// Everybody in the call, the own device included.
+        devices: list<call-device>,
+    }
+
+    /// A to-device message of one of the types the manifest lists under
+    /// `call-events`, from somebody in the call.
+    record call-message {
+        event-type: string,
+        /// Matrix user id of the sender (the verified sender for an encrypted
+        /// message).
+        sender: string,
+        /// The event's `content`, a JSON object.
+        content: string,
+    }
+
+    // ---- network (permission `network`) --------------------------------
+
+    record http-response {
+        status: u16,
+        /// The body as text (invalid UTF-8 is replaced).
+        body: string,
+    }
+
+    // ---- watch together (permission `watch-together`) ------------------
+
+    /// Tells the video player in the call view what to do. The player is a
+    /// page Diddy serves itself with YouTube's embedded player in it.
+    variant player-command {
+        /// Show this YouTube video from `start` seconds on and forget the
+        /// previous one.
+        load(video-load),
+        /// Remove the video; the player goes dark and silent.
+        unload,
+        /// Ask the YouTube player for its events (once, after it first spoke).
+        listen,
+        play,
+        pause,
+        /// Seconds.
+        seek-to(f64),
+        set-rate(f64),
+        /// 0 to 100.
+        set-volume(u8),
+        mute,
+        unmute,
+        /// A quality name of YouTube's IFrame API, a hint at most.
+        set-quality(string),
+        /// Show a readable error over the video.
+        show-error(string),
+        clear-error,
+    }
+
+    record video-load {
+        /// An 11 character YouTube video id.
+        video-id: string,
+        start: f64,
+    }
+
+    /// What the player says.
+    variant player-report {
+        /// A player page started (opened or reloaded); it shows nothing yet.
+        connected,
+        /// A message of the YouTube player (its `postMessage` JSON).
+        message(string),
+    }
+
+    /// The user's own choices for the video, never shared.
+    record watch-prefs {
+        /// 0 to 100.
+        volume: u8,
+        muted: bool,
+        /// A quality name of the IFrame API; none lets YouTube decide.
+        quality: option<string>,
+        /// Skip sponsor segments (SponsorBlock).
+        sponsorblock: bool,
+    }
+
+    /// Something the user did in Diddy's watch together controls.
+    variant watch-action {
+        /// Pasted this into the link dialog.
+        start(string),
+        stop-for-everyone,
+        /// Hide the video for this device; it keeps running for the others.
+        close-for-me,
+        /// Show the hidden video again.
+        reopen,
+    }
+
+    /// What the call view shows.
+    record watch-view {
+        /// The video that is on for the call; none when nothing runs.
+        video: option<watch-video>,
+        /// The user closed the video for themselves.
+        closed: bool,
+        /// A short notice over the video; a new `id` shows it again.
+        toast: option<watch-toast>,
+        /// Why the player cannot play the video.
+        error: option<string>,
+        /// The quality YouTube reports it plays.
+        quality: option<string>,
+    }
+
+    record watch-video {
+        /// Changes with every video somebody starts.
+        session: string,
+        video-id: string,
+        /// Matrix user id of who made the last change.
+        changed-by: string,
+    }
+
+    record watch-toast {
+        id: u64,
+        text: string,
+    }
+
+    /// Something happened that a plugin may want to know. A plugin only hears
+    /// of what its permissions cover.
+    variant plugin-event {
+        /// The user's call started or this plugin was loaded during one
+        /// (`call`).
+        call-started(call-info),
+        /// Somebody joined or left the call (`call`).
+        call-devices(list<call-device>),
+        /// The call ended (`call`).
+        call-ended,
+        /// A message of the call (`call`).
+        call-message(call-message),
+        /// The timer of `set-ticks` (`call`).
+        tick,
+        /// The answer to `http-get` with this request id (`network`).
+        http-response(tuple<u64, result<http-response, string>>),
+        /// The player in the call view (`watch-together`).
+        player(player-report),
+        /// The user's own video choices (`watch-together`); sent with
+        /// `call-started` and whenever they change.
+        watch-prefs(watch-prefs),
+        /// The user acted in the call view (`watch-together`).
+        watch-action(watch-action),
+    }
 }
 
 interface host {
+    use types.{call-device, player-command, watch-view};
+
     enum log-level {
         debug,
         info,
@@ -85,10 +240,32 @@ interface host {
     storage-get: func(key: string) -> result<option<string>, string>;
     storage-set: func(key: string, value: string) -> result<_, string>;
     storage-delete: func(key: string) -> result<_, string>;
+
+    /// Sends a to-device message to devices in the user's call, encrypted for
+    /// the devices whose keys are known. Permission `call`; `event-type` must
+    /// be one of the manifest's `call-events`, `content` a JSON object of at
+    /// most 16 KiB, and every recipient in the call. Rate limited.
+    send-call-message: func(event-type: string, content: string, to: list<call-device>) -> result<_, string>;
+
+    /// Asks for `tick` events every `interval-ms` (at least 100) while the
+    /// user is in a call; none stops them. Permission `call`.
+    set-ticks: func(interval-ms: option<u32>) -> result<_, string>;
+
+    /// Starts an HTTPS GET of `url` and returns its request id; the answer
+    /// comes as an `http-response` event. Permission `network`; the host must
+    /// be one of the manifest's `hosts`. Bodies are limited to 4 MiB,
+    /// redirects are not followed and no cookies are sent.
+    http-get: func(url: string) -> result<u64, string>;
+
+    /// Drives the video player of the call view. Permission `watch-together`.
+    player: func(command: player-command) -> result<_, string>;
+
+    /// What the call view shows about the video. Permission `watch-together`.
+    set-watch-view: func(view: watch-view) -> result<_, string>;
 }
 
 world plugin {
-    use types.{message-event, command-spec, command-invocation, command-result};
+    use types.{message-event, command-spec, command-invocation, command-result, plugin-event};
 
     import host;
 
@@ -103,4 +280,9 @@ world plugin {
     /// The user ran one of the plugin's slash commands. Only called with the
     /// `commands` permission.
     export on-command: func(invocation: command-invocation) -> command-result;
+
+    /// Something the plugin's permissions cover happened (see
+    /// `plugin-event`). An error is shown to the user where the event came
+    /// from a user's action (a `watch-action`) and logged otherwise.
+    export on-event: func(event: plugin-event) -> result<_, string>;
 }

@@ -1,0 +1,20 @@
+[package]
+name = "diddy-watch-together"
+description = "Watch together (#89): the logic of the plugin that ships with Diddy, without WIT types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Everything here also builds for wasm32-wasip2: no I/O, no clock, no threads.
+[dependencies]
+hex = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+url = "2"

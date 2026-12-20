@@ -13,16 +13,20 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::api::{CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent};
+use crate::api::{
+    CallInfo, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent, PluginEvent,
+    WatchPrefs,
+};
 use crate::host::{HostConfig, RateLimiter};
 use crate::manifest::Permission;
 use crate::runtime::{Limits, LoadedPlugin, Runtime};
-use crate::store::{Candidate, InstalledPlugin, MAX_WASM_BYTES, PluginStore};
+use crate::store::{Builtin, Candidate, InstalledPlugin, MAX_WASM_BYTES, PluginStore};
 
 /// After this many failed calls in a row a plugin is switched off until the
 /// user enables it again, so a broken plugin cannot crash on every message.
@@ -32,10 +36,18 @@ const SEND_BURST: usize = 10;
 const SEND_WINDOW: Duration = Duration::from_secs(10);
 const NOTIFY_BURST: usize = 5;
 const NOTIFY_WINDOW: Duration = Duration::from_secs(10);
-const MAX_EFFECTS_PER_CALL: usize = 8;
+/// Call messages: a video change, its answers to late joiners, drift
+/// corrections; a person seeking around sends a few per second.
+const CALL_BURST: usize = 40;
+const CALL_WINDOW: Duration = Duration::from_secs(10);
+const HTTP_BURST: usize = 10;
+const HTTP_WINDOW: Duration = Duration::from_secs(60);
+/// Loading a video in the player takes a handful of commands, a view and a
+/// message.
+const MAX_EFFECTS_PER_CALL: usize = 32;
 
 /// Something a plugin asked for, with who asked.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Action {
     pub plugin_id: String,
     pub plugin_name: String,
@@ -43,7 +55,7 @@ pub struct Action {
 }
 
 /// What running a slash command amounts to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CommandOutcome {
     /// No enabled plugin handles this command; treat the text as a message.
     Unknown,
@@ -89,8 +101,30 @@ pub struct PluginSummary {
     /// What the plugin may do: what it asked for and the user granted.
     pub permissions: Vec<Permission>,
     pub enabled: bool,
+    /// Ships with Diddy: it can be switched off but not removed.
+    pub built_in: bool,
     pub status: PluginStatus,
     pub commands: Vec<CommandSpec>,
+    /// To-device event types it exchanges in calls; empty without `call`.
+    pub call_events: Vec<String>,
+    /// Hosts it fetches from; empty without `network`.
+    pub hosts: Vec<String>,
+}
+
+/// What delivering an event amounts to.
+#[derive(Debug, Default, PartialEq)]
+pub struct Dispatch {
+    pub actions: Vec<Action>,
+    /// The answer of each plugin that got the event, by plugin name. A
+    /// plugin that failed answers with why.
+    pub replies: Vec<(String, Result<(), String>)>,
+}
+
+impl Dispatch {
+    fn extend(&mut self, other: Dispatch) {
+        self.actions.extend(other.actions);
+        self.replies.extend(other.replies);
+    }
 }
 
 struct EntryInfo {
@@ -98,6 +132,8 @@ struct EntryInfo {
     commands: Vec<CommandSpec>,
     consecutive_faults: u32,
     last_fault: Option<String>,
+    /// The running instance was told about the current call.
+    told_call: bool,
 }
 
 impl EntryInfo {
@@ -106,6 +142,11 @@ impl EntryInfo {
         self.commands.clear();
         self.consecutive_faults = 0;
         self.last_fault = None;
+        self.told_call = false;
+    }
+
+    fn may(&self, permission: Permission) -> bool {
+        self.plugin.state.enabled && self.plugin.effective_permissions().contains(&permission)
     }
 }
 
@@ -115,6 +156,9 @@ struct Entry {
     instance: Mutex<Option<LoadedPlugin>>,
     send_limit: Arc<Mutex<RateLimiter>>,
     notify_limit: Arc<Mutex<RateLimiter>>,
+    call_limit: Arc<Mutex<RateLimiter>>,
+    http_limit: Arc<Mutex<RateLimiter>>,
+    next_request: Arc<AtomicU64>,
 }
 
 impl Entry {
@@ -125,10 +169,14 @@ impl Entry {
                 commands: Vec::new(),
                 consecutive_faults: 0,
                 last_fault: None,
+                told_call: false,
             }),
             instance: Mutex::new(None),
             send_limit: Arc::new(Mutex::new(RateLimiter::new(SEND_BURST, SEND_WINDOW))),
             notify_limit: Arc::new(Mutex::new(RateLimiter::new(NOTIFY_BURST, NOTIFY_WINDOW))),
+            call_limit: Arc::new(Mutex::new(RateLimiter::new(CALL_BURST, CALL_WINDOW))),
+            http_limit: Arc::new(Mutex::new(RateLimiter::new(HTTP_BURST, HTTP_WINDOW))),
+            next_request: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -148,14 +196,25 @@ impl Entry {
             (None, true) => PluginStatus::Enabled,
             (None, false) => PluginStatus::Disabled,
         };
+        let permissions = info.plugin.effective_permissions();
+        let listed = |permission, list: &Vec<String>| {
+            if permissions.contains(&permission) {
+                list.clone()
+            } else {
+                Vec::new()
+            }
+        };
         PluginSummary {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
             version: manifest.version.clone(),
             author: manifest.author.clone(),
             description: manifest.description.clone(),
-            permissions: info.plugin.effective_permissions(),
+            call_events: listed(Permission::Call, &manifest.call_events),
+            hosts: listed(Permission::Network, &manifest.hosts),
+            permissions,
             enabled,
+            built_in: info.plugin.builtin.is_some(),
             status,
             commands: if enabled {
                 info.commands.clone()
@@ -180,6 +239,9 @@ struct Inner {
     runtime: Runtime,
     user_id: Arc<Mutex<Option<String>>>,
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
+    /// The user's call, shared with every instance's host state.
+    call: Arc<Mutex<Option<CallInfo>>>,
+    watch_prefs: Mutex<Option<WatchPrefs>>,
 }
 
 #[derive(Clone)]
@@ -191,13 +253,24 @@ impl PluginManager {
     /// Opens the plugins folder at `root` (created on first install). Nothing
     /// is loaded yet; call [`PluginManager::activate`].
     pub fn new(root: impl AsRef<Path>, limits: Limits) -> Result<Self> {
+        Self::with_builtins(root, limits, Vec::new())
+    }
+
+    /// As [`PluginManager::new`], with the plugins that ship with Diddy.
+    pub fn with_builtins(
+        root: impl AsRef<Path>,
+        limits: Limits,
+        builtins: Vec<Builtin>,
+    ) -> Result<Self> {
         let manager = Self {
             inner: Arc::new(Inner {
-                store: PluginStore::new(root.as_ref()),
+                store: PluginStore::with_builtins(root.as_ref(), builtins),
                 store_lock: Mutex::new(()),
                 runtime: Runtime::new(limits)?,
                 user_id: Arc::new(Mutex::new(None)),
                 entries: Mutex::new(BTreeMap::new()),
+                call: Arc::new(Mutex::new(None)),
+                watch_prefs: Mutex::new(None),
             }),
         };
         manager.refresh();
@@ -362,6 +435,7 @@ impl PluginManager {
             }
         } else {
             *instance = None;
+            entry.info().told_call = false;
         }
         Ok(())
     }
@@ -489,6 +563,230 @@ impl PluginManager {
             .collect()
     }
 
+    // ---- calls and events -------------------------------------------------
+
+    /// The user's call changed: started, ended, or somebody joined or left.
+    /// Plugins with the `call` permission hear of it.
+    pub fn set_call(&self, call: Option<CallInfo>) -> Dispatch {
+        let previous = lock(&self.inner.call).clone();
+        let same_call = matches!((&previous, &call), (Some(a), Some(b)) if a.room_id == b.room_id
+            && a.own_device_id == b.own_device_id);
+        let mut dispatch = Dispatch::default();
+        if same_call {
+            let devices = call.as_ref().map(|c| c.devices.clone()).unwrap_or_default();
+            let changed = previous.as_ref().is_some_and(|p| p.devices != devices);
+            *lock(&self.inner.call) = call;
+            if changed {
+                dispatch.extend(self.deliver(
+                    &PluginEvent::CallDevices(devices),
+                    |info| info.told_call,
+                    false,
+                ));
+            }
+        } else {
+            if previous.is_some() {
+                dispatch.extend(self.deliver(
+                    &PluginEvent::CallEnded,
+                    |info| info.told_call,
+                    false,
+                ));
+                for entry in self.entries() {
+                    entry.info().told_call = false;
+                }
+            }
+            *lock(&self.inner.call) = call;
+        }
+        dispatch.extend(self.sync_call());
+        dispatch
+    }
+
+    /// The user's own video choices for the plugin with `watch-together`.
+    pub fn set_watch_prefs(&self, prefs: WatchPrefs) -> Dispatch {
+        let changed = lock(&self.inner.watch_prefs).replace(prefs.clone()) != Some(prefs.clone());
+        let mut dispatch = self.sync_call();
+        if changed {
+            dispatch.extend(self.deliver(
+                &PluginEvent::WatchPrefs(prefs),
+                |info| info.told_call && info.may(Permission::WatchTogether),
+                false,
+            ));
+        }
+        dispatch
+    }
+
+    /// Tells plugins that were loaded (or restarted) during a call about it.
+    /// Cheap when there is nothing to tell; call it after enabling or
+    /// installing a plugin.
+    pub fn sync_call(&self) -> Dispatch {
+        let Some(call) = lock(&self.inner.call).clone() else {
+            return Dispatch::default();
+        };
+        let prefs = lock(&self.inner.watch_prefs).clone();
+        let mut dispatch = Dispatch::default();
+        for entry in self.entries() {
+            let (wants, watches) = {
+                let info = entry.info();
+                (
+                    info.may(Permission::Call) && !info.told_call,
+                    info.may(Permission::WatchTogether),
+                )
+            };
+            if !wants {
+                continue;
+            }
+            let mut instance = lock(&entry.instance);
+            let mut events = vec![PluginEvent::CallStarted(call.clone())];
+            if watches && let Some(prefs) = &prefs {
+                events.push(PluginEvent::WatchPrefs(prefs.clone()));
+            }
+            for event in events {
+                dispatch.extend(self.call_entry(&entry, &mut instance, &event));
+            }
+            // Also after a failure: the next instance is told again.
+            if instance.is_some() {
+                entry.info().told_call = true;
+            }
+        }
+        dispatch
+    }
+
+    /// Hands `event` to the plugins it is for: call messages to the plugins
+    /// that listed their type, the player, video choices and actions to the
+    /// plugin with `watch-together`. Call events go through
+    /// [`PluginManager::set_call`]; ticks and HTTP answers through
+    /// [`PluginManager::dispatch_to`].
+    pub fn dispatch_event(&self, event: &PluginEvent) -> Dispatch {
+        let mut dispatch = self.sync_call();
+        match event {
+            PluginEvent::CallMessage(message) => {
+                dispatch.extend(self.deliver(
+                    event,
+                    |info| {
+                        info.told_call
+                            && info.may(Permission::Call)
+                            && info
+                                .plugin
+                                .manifest
+                                .call_events
+                                .contains(&message.event_type)
+                    },
+                    false,
+                ));
+            }
+            PluginEvent::Player(_) | PluginEvent::WatchAction(_) => {
+                dispatch.extend(self.deliver(
+                    event,
+                    |info| info.may(Permission::WatchTogether),
+                    true,
+                ));
+            }
+            PluginEvent::WatchPrefs(prefs) => dispatch.extend(self.set_watch_prefs(prefs.clone())),
+            PluginEvent::CallStarted(_)
+            | PluginEvent::CallDevices(_)
+            | PluginEvent::CallEnded
+            | PluginEvent::Tick
+            | PluginEvent::HttpResponse { .. } => {
+                tracing::warn!("plugin event dispatched the wrong way: {event:?}");
+            }
+        }
+        dispatch
+    }
+
+    /// Hands a tick or an HTTP answer to the plugin that asked for it.
+    pub fn dispatch_to(&self, plugin_id: &str, event: &PluginEvent) -> Dispatch {
+        let mut dispatch = self.sync_call();
+        let permission = match event {
+            PluginEvent::Tick => Permission::Call,
+            PluginEvent::HttpResponse { .. } => Permission::Network,
+            _ => {
+                tracing::warn!("plugin event dispatched the wrong way: {event:?}");
+                return dispatch;
+            }
+        };
+        if let Some(entry) = self.entry(plugin_id) {
+            if !entry.info().may(permission) {
+                return dispatch;
+            }
+            let mut instance = lock(&entry.instance);
+            // A tick for an instance that crashed since: the next one asks again.
+            if permission == Permission::Call && instance.is_none() {
+                return dispatch;
+            }
+            dispatch.extend(self.call_entry(&entry, &mut instance, event));
+        }
+        dispatch
+    }
+
+    /// The id of the plugin that drives the video player: the enabled one
+    /// with `watch-together` and the smallest id.
+    pub fn watch_plugin(&self) -> Option<String> {
+        self.entries()
+            .iter()
+            .find(|entry| entry.info().may(Permission::WatchTogether))
+            .map(|entry| entry.info().plugin.manifest.id.clone())
+    }
+
+    /// Delivers `event` to the enabled plugins `wanted` picks (only the first
+    /// of them if `first_only`).
+    fn deliver(
+        &self,
+        event: &PluginEvent,
+        wanted: impl Fn(&EntryInfo) -> bool,
+        first_only: bool,
+    ) -> Dispatch {
+        let mut dispatch = Dispatch::default();
+        for entry in self.entries() {
+            if !wanted(&entry.info()) {
+                continue;
+            }
+            let mut instance = lock(&entry.instance);
+            dispatch.extend(self.call_entry(&entry, &mut instance, event));
+            if first_only {
+                break;
+            }
+        }
+        dispatch
+    }
+
+    /// One call of `on-event`, with the instance lock held.
+    fn call_entry(
+        &self,
+        entry: &Entry,
+        instance: &mut MutexGuard<'_, Option<LoadedPlugin>>,
+        event: &PluginEvent,
+    ) -> Dispatch {
+        let name = entry.info().plugin.manifest.name.clone();
+        let mut dispatch = Dispatch::default();
+        // Switched off or removed while we waited.
+        if !entry.info().plugin.state.enabled {
+            return dispatch;
+        }
+        let result = self
+            .ensure_loaded(entry, instance)
+            .map_err(|err| format!("{err:#}"))
+            .and_then(|()| match instance.as_mut() {
+                Some(plugin) => plugin.on_event(event).map_err(|e| e.to_string()),
+                None => Err("the plugin is not running".into()),
+            });
+        match result {
+            Ok((reply, effects)) => {
+                self.record_success(entry);
+                if let Err(reason) = &reply {
+                    tracing::debug!(plugin = %name, "plugin refused an event: {reason}");
+                }
+                dispatch.actions = self.actions(entry, effects);
+                dispatch.replies.push((name, reply));
+            }
+            Err(reason) => {
+                self.record_fault(entry, instance, reason.clone());
+                dispatch
+                    .replies
+                    .push((name.clone(), Err(format!("{name}: {reason}"))));
+            }
+        }
+        dispatch
+    }
+
     /// Creates the instance if there is none. Called with the instance lock held.
     fn ensure_loaded(
         &self,
@@ -502,12 +800,17 @@ impl PluginManager {
         if !plugin.state.enabled {
             bail!("the plugin is disabled");
         }
-        let path = plugin.entry_path();
-        let meta = fs::symlink_metadata(&path).context("the plugin file is missing")?;
-        if !meta.is_file() || meta.len() > MAX_WASM_BYTES {
-            bail!("the plugin file is not usable");
-        }
-        let wasm = fs::read(&path).context("could not read the plugin file")?;
+        let wasm = match plugin.builtin {
+            Some(wasm) => wasm.to_vec(),
+            None => {
+                let path = plugin.entry_path();
+                let meta = fs::symlink_metadata(&path).context("the plugin file is missing")?;
+                if !meta.is_file() || meta.len() > MAX_WASM_BYTES {
+                    bail!("the plugin file is not usable");
+                }
+                fs::read(&path).context("could not read the plugin file")?
+            }
+        };
         let config = HostConfig {
             plugin_id: plugin.manifest.id.clone(),
             permissions: plugin.effective_permissions().into_iter().collect(),
@@ -516,9 +819,19 @@ impl PluginManager {
             notify_limit: entry.notify_limit.clone(),
             storage_path: plugin.data_dir().join("storage.json"),
             max_effects_per_call: MAX_EFFECTS_PER_CALL,
+            call: self.inner.call.clone(),
+            call_events: plugin.manifest.call_events.clone(),
+            hosts: plugin.manifest.hosts.clone(),
+            call_limit: entry.call_limit.clone(),
+            http_limit: entry.http_limit.clone(),
+            next_request: entry.next_request.clone(),
         };
         let loaded = self.inner.runtime.load(&wasm, config)?;
-        entry.info().commands = loaded.commands().to_vec();
+        {
+            let mut info = entry.info();
+            info.commands = loaded.commands().to_vec();
+            info.told_call = false;
+        }
         **instance = Some(loaded);
         Ok(())
     }
@@ -539,6 +852,7 @@ impl PluginManager {
         **instance = None;
         let (id, switch_off) = {
             let mut info = entry.info();
+            info.told_call = false;
             info.consecutive_faults += 1;
             info.last_fault = Some(reason.clone());
             (

@@ -6,8 +6,6 @@ use diddy_core::settings::{AgentMute, InputMode, NoiseSuppressionLevel};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, PathPromptOptions, Window, div, px};
 
-use diddy_core::planned::issue;
-
 use super::SettingsView;
 use super::kit::{
     self, Tone, button, card, disabled_button, hint, pill, row, section, segmented, switch,
@@ -16,7 +14,6 @@ use super::kit::{
 use crate::audio::Audio;
 use crate::components::{h_flex, icon};
 use crate::icons::Icon;
-use crate::planned_ui::SHOW_PLANNED_FEATURES;
 use crate::settings as prefs;
 use crate::soundboard_hotkeys_model::hotkey_from_press;
 use crate::theme::ActiveTheme as _;
@@ -527,30 +524,21 @@ impl SettingsView {
 
         let watch = section(
             "Watch together",
-            vec![
-                card(
+            vec![card(
+                cx,
+                vec![switch_row(
                     cx,
-                    vec![switch_row(
-                        cx,
-                        "sponsorblock",
-                        "Skip segments with SponsorBlock",
-                        Some(
-                            "Community data from SponsorBlock (sponsor.ajay.app, by Ajay Ramachandran and contributors, CC BY-NC-SA 4.0). When you skip, the video jumps for everybody in the call.",
-                        ),
-                        s.watch_together_sponsorblock,
-                        |v, _, cx| prefs::edit(cx, |s| s.watch_together_sponsorblock = v),
-                    )],
-                ),
-                hint(
-                    cx,
-                    format!(
-                        "Watching videos together in a call is not implemented yet (#{}).",
-                        issue::WATCH_TOGETHER
+                    "sponsorblock",
+                    "Skip segments with SponsorBlock",
+                    Some(
+                        "Community data from SponsorBlock (sponsor.ajay.app, by Ajay Ramachandran and contributors, CC BY-NC-SA 4.0). When you skip, the video jumps for everybody in the call.",
                     ),
-                ),
-            ],
+                    s.watch_together_sponsorblock,
+                    |v, _, cx| prefs::edit(cx, |s| s.watch_together_sponsorblock = v),
+                )],
+            )],
         );
-        let mut sections = vec![
+        vec![
             calls,
             push_to_talk,
             soundboard,
@@ -559,11 +547,8 @@ impl SettingsView {
             sounds_calls,
             sounds_controls,
             agent,
-        ];
-        if SHOW_PLANNED_FEATURES {
-            sections.push(watch);
-        }
-        sections
+            watch,
+        ]
     }
 
     /// Takes the next key press as the hotkey being recorded. Returns whether
