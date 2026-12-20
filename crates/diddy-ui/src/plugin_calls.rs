@@ -1,6 +1,6 @@
 //! Calls for plugins (`diddy-plugins`): tells the plugin host about the user's call and the
 //! watch together choices, listens for the to-device messages of the types the plugins listed,
-//! runs their timers and HTTP requests, and hands player commands and the watch view to
+//! runs their timers and HTTP requests, and hands the page, its messages and the watch view to
 //! [`crate::watch_together`]. The rules are in `diddy-plugins` and `watch_together_model`;
 //! this is the glue, and plugin code never runs on the UI thread here either.
 
@@ -246,7 +246,8 @@ pub(crate) fn perform(plugin_id: &str, effect: Effect, cx: &mut App) {
         }
         Effect::SetTicks(interval) => set_ticks(plugin_id, interval, cx),
         Effect::HttpGet { id, url } => fetch(plugin_id, id, url, cx),
-        Effect::Player(command) => watch_together::player(plugin_id, command, cx),
+        Effect::SetPage(html) => watch_together::set_page(plugin_id, html, cx),
+        Effect::PagePost(message) => watch_together::post(plugin_id, message, cx),
         Effect::SetWatchView(view) => watch_together::set_view(plugin_id, view, cx),
         Effect::SendMessage { .. } | Effect::Notify { .. } => {}
     }

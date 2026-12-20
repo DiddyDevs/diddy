@@ -72,7 +72,21 @@ pub struct PluginState {
     pub enabled: bool,
     /// Permissions the user accepted at install time. A plugin only ever gets
     /// the intersection of this and what its manifest asks for.
+    #[serde(deserialize_with = "known_permissions")]
     pub granted: Vec<Permission>,
+}
+
+/// The granted permissions this Diddy knows. One that was renamed or comes from a newer
+/// version is dropped (not granted) instead of making the whole `state.json` unreadable,
+/// which would forget every plugin's state.
+fn known_permissions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<Permission>, D::Error> {
+    let names: Vec<serde_json::Value> = Deserialize::deserialize(deserializer)?;
+    Ok(names
+        .into_iter()
+        .filter_map(|name| serde_json::from_value(name).ok())
+        .collect())
 }
 
 #[derive(Clone, Debug)]
@@ -748,6 +762,14 @@ mod tests {
         fs::write(wrong.join(MANIFEST_FILE), manifest_json("hello", "")).expect("manifest");
         fs::create_dir_all(root.join(".staging-1-0")).expect("staging");
         assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn unknown_granted_permissions_are_dropped_not_fatal() {
+        let state: PluginState =
+            serde_json::from_str(r#"{"enabled":true,"granted":["call","watch-together","page"]}"#)
+                .expect("state");
+        assert_eq!(state.granted, [Permission::Call, Permission::Page]);
     }
 
     #[test]

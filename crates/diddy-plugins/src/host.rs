@@ -13,7 +13,7 @@ use wasmtime::StoreLimits;
 use wasmtime::component::ResourceTable;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-use crate::api::{CallDevice, CallInfo, Effect, PlayerCommand, WatchToast, WatchVideo, WatchView};
+use crate::api::{CallDevice, CallInfo, Effect, WatchToast, WatchVideo, WatchView};
 use crate::bindings::diddy::plugin::host::{Host, LogLevel};
 use crate::bindings::diddy::plugin::types::{self as wit, Host as TypesHost};
 use crate::manifest::Permission;
@@ -34,6 +34,10 @@ const MIN_TICK_MS: u32 = 100;
 /// Longest text the call view shows (an error, a toast).
 const MAX_VIEW_TEXT_BYTES: usize = 512;
 const MAX_VIEW_ID_BYTES: usize = 256;
+/// Largest document of a plugin's page.
+pub const MAX_PAGE_BYTES: usize = 512 * 1024;
+/// Largest text a plugin posts to its page.
+pub const MAX_PAGE_MESSAGE_BYTES: usize = 64 * 1024;
 
 /// A sliding-window rate limit: at most `max` events per `window`.
 ///
@@ -160,42 +164,34 @@ pub fn check_url(url: &str, hosts: &[String]) -> Result<(), String> {
     }
 }
 
-/// Whether the player can take `command`: a real video id, finite times and
-/// rates in range, short texts.
-pub fn check_player_command(command: &PlayerCommand) -> Result<(), String> {
-    let finite_seconds = |seconds: f64| seconds.is_finite() && (0.0..=86_400.0).contains(&seconds);
-    let ok = match command {
-        PlayerCommand::Load { video_id, start } => {
-            video_id.len() == 11
-                && video_id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                && finite_seconds(*start)
-        }
-        PlayerCommand::SeekTo(seconds) => finite_seconds(*seconds),
-        PlayerCommand::SetRate(rate) => rate.is_finite() && (0.25..=2.0).contains(rate),
-        PlayerCommand::SetVolume(volume) => *volume <= 100,
-        PlayerCommand::SetQuality(quality) => {
-            !quality.is_empty()
-                && quality.len() <= 32
-                && quality.chars().all(|c| c.is_ascii_alphanumeric())
-        }
-        PlayerCommand::ShowError(text) => {
-            text.len() <= MAX_VIEW_TEXT_BYTES && !text.chars().any(char::is_control)
-        }
-        PlayerCommand::Unload
-        | PlayerCommand::Listen
-        | PlayerCommand::Play
-        | PlayerCommand::Pause
-        | PlayerCommand::Mute
-        | PlayerCommand::Unmute
-        | PlayerCommand::ClearError => true,
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err("the player cannot do that".into())
+/// Whether `html` can be the plugin's page: not empty, not too large.
+pub fn check_page(html: &str) -> Result<(), String> {
+    if html.trim().is_empty() {
+        return Err("the page is empty".into());
     }
+    if html.len() > MAX_PAGE_BYTES {
+        return Err(format!("the page is larger than {MAX_PAGE_BYTES} bytes"));
+    }
+    Ok(())
+}
+
+/// Whether `message` can go to the page.
+pub fn check_page_message(message: &str) -> Result<(), String> {
+    if message.len() > MAX_PAGE_MESSAGE_BYTES {
+        return Err(format!(
+            "the message is longer than {MAX_PAGE_MESSAGE_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
+/// A YouTube video id: 11 characters of the URL-safe base64 alphabet. The call view links to
+/// the video on YouTube until plugins describe their own view (#757).
+fn is_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Whether the call view can show `view`: short texts without control
@@ -205,11 +201,7 @@ pub fn check_view(view: &WatchView) -> Result<(), String> {
     let video_ok = view.video.as_ref().is_none_or(|video| {
         text(&video.session, MAX_VIEW_ID_BYTES)
             && text(&video.changed_by, MAX_VIEW_ID_BYTES)
-            && check_player_command(&PlayerCommand::Load {
-                video_id: video.video_id.clone(),
-                start: 0.0,
-            })
-            .is_ok()
+            && is_video_id(&video.video_id)
     });
     let texts_ok = view
         .toast
@@ -227,27 +219,6 @@ pub fn check_view(view: &WatchView) -> Result<(), String> {
         Ok(())
     } else {
         Err("the view has an invalid field".into())
-    }
-}
-
-fn player_command(command: wit::PlayerCommand) -> PlayerCommand {
-    match command {
-        wit::PlayerCommand::Load(load) => PlayerCommand::Load {
-            video_id: load.video_id,
-            start: load.start,
-        },
-        wit::PlayerCommand::Unload => PlayerCommand::Unload,
-        wit::PlayerCommand::Listen => PlayerCommand::Listen,
-        wit::PlayerCommand::Play => PlayerCommand::Play,
-        wit::PlayerCommand::Pause => PlayerCommand::Pause,
-        wit::PlayerCommand::SeekTo(seconds) => PlayerCommand::SeekTo(seconds),
-        wit::PlayerCommand::SetRate(rate) => PlayerCommand::SetRate(rate),
-        wit::PlayerCommand::SetVolume(volume) => PlayerCommand::SetVolume(volume),
-        wit::PlayerCommand::Mute => PlayerCommand::Mute,
-        wit::PlayerCommand::Unmute => PlayerCommand::Unmute,
-        wit::PlayerCommand::SetQuality(quality) => PlayerCommand::SetQuality(quality),
-        wit::PlayerCommand::ShowError(text) => PlayerCommand::ShowError(text),
-        wit::PlayerCommand::ClearError => PlayerCommand::ClearError,
     }
 }
 
@@ -497,15 +468,20 @@ impl Host for HostState {
         Ok(id)
     }
 
-    fn player(&mut self, command: wit::PlayerCommand) -> Result<(), String> {
-        self.require(Permission::WatchTogether)?;
-        let command = player_command(command);
-        check_player_command(&command)?;
-        self.queue(Effect::Player(command))
+    fn set_page(&mut self, html: String) -> Result<(), String> {
+        self.require(Permission::Page)?;
+        check_page(&html)?;
+        self.queue(Effect::SetPage(html))
+    }
+
+    fn page_post(&mut self, message: String) -> Result<(), String> {
+        self.require(Permission::Page)?;
+        check_page_message(&message)?;
+        self.queue(Effect::PagePost(message))
     }
 
     fn set_watch_view(&mut self, view: wit::WatchView) -> Result<(), String> {
-        self.require(Permission::WatchTogether)?;
+        self.require(Permission::Page)?;
         let view = watch_view(view);
         check_view(&view)?;
         self.queue(Effect::SetWatchView(view))
@@ -588,22 +564,13 @@ mod tests {
     }
 
     #[test]
-    fn the_player_only_takes_sane_commands() {
-        let load = |video_id: &str, start: f64| PlayerCommand::Load {
-            video_id: video_id.into(),
-            start,
-        };
-        assert!(check_player_command(&load("dQw4w9WgXcQ", 42.0)).is_ok());
-        assert!(check_player_command(&load("short", 0.0)).is_err());
-        assert!(check_player_command(&load("dQw4w9WgXc/", 0.0)).is_err());
-        assert!(check_player_command(&load("dQw4w9WgXcQ", f64::NAN)).is_err());
-        assert!(check_player_command(&PlayerCommand::SeekTo(-1.0)).is_err());
-        assert!(check_player_command(&PlayerCommand::SetRate(3.0)).is_err());
-        assert!(check_player_command(&PlayerCommand::SetRate(1.5)).is_ok());
-        assert!(check_player_command(&PlayerCommand::SetVolume(101)).is_err());
-        assert!(check_player_command(&PlayerCommand::SetQuality("hd720".into())).is_ok());
-        assert!(check_player_command(&PlayerCommand::SetQuality("<b>".into())).is_err());
-        assert!(check_player_command(&PlayerCommand::ShowError("a\nb".into())).is_err());
+    fn pages_and_their_messages_are_bounded() {
+        assert!(check_page("<!doctype html><p>hi</p>").is_ok());
+        assert!(check_page("  ").is_err());
+        assert!(check_page(&"x".repeat(MAX_PAGE_BYTES + 1)).is_err());
+        assert!(check_page_message("").is_ok());
+        assert!(check_page_message(r#"{"cmd":"unload"}"#).is_ok());
+        assert!(check_page_message(&"x".repeat(MAX_PAGE_MESSAGE_BYTES + 1)).is_err());
     }
 
     #[test]

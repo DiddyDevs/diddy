@@ -10,7 +10,7 @@ use std::hash::BuildHasher as _;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use diddy_watch_together::player::PlayerCommand;
+use diddy_watch_together::page::{PAGE, page_messages};
 use diddy_watch_together::{CallDevice, Event, Output, View, WATCH_EVENT, WatchPlugin, WatchPrefs};
 
 wit_bindgen::generate!({
@@ -68,8 +68,8 @@ fn event(event: wit::PluginEvent) -> Option<Event> {
             id,
             result: result.map(|response| (response.status, response.body)),
         },
-        wit::PluginEvent::Player(wit::PlayerReport::Connected) => Event::PlayerConnected,
-        wit::PluginEvent::Player(wit::PlayerReport::Message(data)) => Event::PlayerMessage(data),
+        wit::PluginEvent::Page(wit::PageReport::Connected(origin)) => Event::PageConnected(origin),
+        wit::PluginEvent::Page(wit::PageReport::Message(data)) => Event::PlayerMessage(data),
         wit::PluginEvent::WatchPrefs(prefs) => Event::Prefs(WatchPrefs {
             volume: prefs.volume,
             muted: prefs.muted,
@@ -83,26 +83,6 @@ fn event(event: wit::PluginEvent) -> Option<Event> {
             wit::WatchAction::Reopen => Event::Reopen,
         },
     })
-}
-
-fn player_command(command: PlayerCommand) -> wit::PlayerCommand {
-    match command {
-        PlayerCommand::Load { video_id, start } => {
-            wit::PlayerCommand::Load(wit::VideoLoad { video_id, start })
-        }
-        PlayerCommand::Unload => wit::PlayerCommand::Unload,
-        PlayerCommand::Listen => wit::PlayerCommand::Listen,
-        PlayerCommand::Play => wit::PlayerCommand::Play,
-        PlayerCommand::Pause => wit::PlayerCommand::Pause,
-        PlayerCommand::SeekTo(seconds) => wit::PlayerCommand::SeekTo(seconds),
-        PlayerCommand::SetRate(rate) => wit::PlayerCommand::SetRate(rate),
-        PlayerCommand::SetVolume(volume) => wit::PlayerCommand::SetVolume(volume),
-        PlayerCommand::Mute => wit::PlayerCommand::Mute,
-        PlayerCommand::Unmute => wit::PlayerCommand::Unmute,
-        PlayerCommand::SetQuality(quality) => wit::PlayerCommand::SetQuality(quality),
-        PlayerCommand::ShowError(text) => wit::PlayerCommand::ShowError(text),
-        PlayerCommand::ClearError => wit::PlayerCommand::ClearError,
-    }
 }
 
 fn view(view: View) -> wit::WatchView {
@@ -134,7 +114,10 @@ fn perform(plugin: &mut WatchPlugin, outputs: Vec<Output>) {
                     })
                     .collect::<Vec<_>>(),
             ),
-            Output::Player(command) => host::player(&player_command(command)),
+            Output::SetPage => host::set_page(PAGE),
+            Output::Player(command) => page_messages(&command, plugin.origin())
+                .iter()
+                .try_for_each(|message| host::page_post(message)),
             Output::Fetch { url, request } => {
                 host::http_get(&url).map(|id| plugin.request_sent(id, request))
             }

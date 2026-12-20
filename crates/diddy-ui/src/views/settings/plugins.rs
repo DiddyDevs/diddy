@@ -313,7 +313,15 @@ impl SettingsView {
         };
         let below = v_flex()
             .gap(px(8.))
-            .child(permission_list(cx, &plugin.permissions, &[], &plugin.hosts))
+            .child(permission_list(
+                cx,
+                &plugin.permissions,
+                &[],
+                Sites {
+                    hosts: &plugin.hosts,
+                    frame_hosts: &plugin.frame_hosts,
+                },
+            ))
             .children(plugin.commands.iter().map(|command| {
                 let usage = if command.usage.is_empty() {
                     String::new()
@@ -395,7 +403,10 @@ impl SettingsView {
                 cx,
                 &manifest.permissions,
                 &added,
-                &manifest.hosts,
+                Sites {
+                    hosts: &manifest.hosts,
+                    frame_hosts: &manifest.frame_hosts,
+                },
             ))
             .child(buttons)
             .into_any_element();
@@ -415,12 +426,22 @@ impl SettingsView {
     }
 }
 
+/// The sites a plugin names in its manifest.
+#[derive(Clone, Copy, Default)]
+pub struct Sites<'a> {
+    /// What it fetches from (`network`).
+    pub hosts: &'a [String],
+    /// What its page embeds (`page`).
+    pub frame_hosts: &'a [String],
+}
+
 /// The lines of the permission list: plain words, those in `added` marked as
-/// new, and for `network` the hosts the plugin connects to.
+/// new, for `network` the hosts the plugin connects to and for `page` the
+/// sites its page shows content from.
 pub fn permission_lines(
     permissions: &[Permission],
     added: &[Permission],
-    hosts: &[String],
+    sites: Sites<'_>,
 ) -> Vec<String> {
     if permissions.is_empty() {
         return vec!["Needs no permissions.".to_owned()];
@@ -433,10 +454,14 @@ pub fn permission_lines(
             } else {
                 ""
             };
-            let hosts = if *permission == Permission::Network && !hosts.is_empty() {
-                format!(": {}", hosts.join(", "))
-            } else {
-                String::new()
+            let hosts = match permission {
+                Permission::Network if !sites.hosts.is_empty() => {
+                    format!(": {}", sites.hosts.join(", "))
+                }
+                Permission::Page if !sites.frame_hosts.is_empty() => {
+                    format!(", with content from {}", sites.frame_hosts.join(", "))
+                }
+                _ => String::new(),
             };
             format!("• {}{hosts}{new}", permission.description())
         })
@@ -447,10 +472,10 @@ fn permission_list(
     cx: &App,
     permissions: &[Permission],
     added: &[Permission],
-    hosts: &[String],
+    sites: Sites<'_>,
 ) -> gpui::Div {
     v_flex().gap(px(2.)).children(
-        permission_lines(permissions, added, hosts)
+        permission_lines(permissions, added, sites)
             .into_iter()
             .map(|line| small(cx, line)),
     )
@@ -470,21 +495,36 @@ mod tests {
 
     #[test]
     fn permissions_are_listed_in_plain_words_with_new_ones_marked() {
-        assert_eq!(permission_lines(&[], &[], &[]), ["Needs no permissions."]);
+        let none = Sites::default();
+        assert_eq!(permission_lines(&[], &[], none), ["Needs no permissions."]);
         assert_eq!(
             permission_lines(
                 &[Permission::Commands, Permission::SendMessages],
                 &[Permission::SendMessages],
-                &[]
+                none
             ),
             [
                 "• Add slash commands to the message box",
                 "• Send messages as you (new)",
             ]
         );
+        let hosts = ["sponsor.ajay.app".to_owned()];
+        let frames = ["www.youtube-nocookie.com".to_owned()];
+        let sites = Sites {
+            hosts: &hosts,
+            frame_hosts: &frames,
+        };
         assert_eq!(
-            permission_lines(&[Permission::Network], &[], &["sponsor.ajay.app".into()]),
-            ["• Connect to the web sites it names: sponsor.ajay.app"]
+            permission_lines(&[Permission::Network, Permission::Page], &[], sites),
+            [
+                "• Connect to the web sites it names: sponsor.ajay.app",
+                "• Show a web page of its own in your calls, with content from \
+                 www.youtube-nocookie.com",
+            ]
+        );
+        assert_eq!(
+            permission_lines(&[Permission::Page], &[], none),
+            ["• Show a web page of its own in your calls"]
         );
     }
 }

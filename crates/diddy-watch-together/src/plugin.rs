@@ -41,8 +41,9 @@ pub enum Event {
         id: u64,
         result: Result<(u16, String), String>,
     },
-    PlayerConnected,
-    /// A message of the YouTube player, as it posted it.
+    /// A page started; its origin, which the embedded player needs to know.
+    PageConnected(String),
+    /// A message of the YouTube player, as the page forwarded it.
     PlayerMessage(String),
     Prefs(WatchPrefs),
     Start(String),
@@ -100,6 +101,9 @@ pub enum Output {
         content: String,
         to: Vec<CallDevice>,
     },
+    /// `set-page` with [`crate::page::PAGE`].
+    SetPage,
+    /// `page-post` of [`crate::page::page_messages`] for the page's [`WatchPlugin::origin`].
     Player(PlayerCommand),
     /// `http-get`; hand the request id to [`WatchPlugin::request_sent`].
     Fetch {
@@ -126,6 +130,8 @@ pub struct WatchPlugin {
     requests: HashMap<u64, Request>,
     /// The view the host shows, to send it only when it changed.
     shown: Option<View>,
+    /// The origin of the page, once one connected.
+    origin: String,
 }
 
 impl WatchPlugin {
@@ -149,7 +155,7 @@ impl WatchPlugin {
                 let effects = engine.begin(now);
                 self.engine = Some(engine);
                 self.requests.clear();
-                let mut out = vec![Output::SetTicks(Some(TICK_MS))];
+                let mut out = vec![Output::SetPage, Output::SetTicks(Some(TICK_MS))];
                 out.extend(self.outputs(effects));
                 return Ok(out);
             }
@@ -210,7 +216,10 @@ impl WatchPlugin {
                         }
                     }
                     Event::Tick => engine.tick(now),
-                    Event::PlayerConnected => engine.on_report(PlayerReport::Connected, now),
+                    Event::PageConnected(origin) => {
+                        self.origin = origin;
+                        engine.on_report(PlayerReport::Connected, now)
+                    }
                     Event::PlayerMessage(data) => match PlayerReport::from_message(&data) {
                         Some(report) => engine.on_report(report, now),
                         None => Vec::new(),
@@ -230,6 +239,11 @@ impl WatchPlugin {
             }
         };
         Ok(self.outputs(effects))
+    }
+
+    /// The page's origin (empty until a page connected).
+    pub fn origin(&self) -> &str {
+        &self.origin
     }
 
     /// The host started the request for `request` under `id`.
@@ -322,8 +336,9 @@ mod tests {
     fn a_call_starts_the_ticks_and_asks_the_others_for_their_video() {
         let mut plugin = WatchPlugin::default();
         let out = handle(&mut plugin, started(), T0);
-        assert_eq!(out[0], Output::SetTicks(Some(TICK_MS)));
-        let Some(Output::Send { content, to }) = out.get(1) else {
+        assert_eq!(out[0], Output::SetPage);
+        assert_eq!(out[1], Output::SetTicks(Some(TICK_MS)));
+        let Some(Output::Send { content, to }) = out.get(2) else {
             panic!("expected the request: {out:?}");
         };
         let content: Value = serde_json::from_str(content).unwrap();
@@ -358,6 +373,23 @@ mod tests {
         assert_eq!(view.video.as_ref().unwrap().video_id, ID);
         assert_eq!(view.video.as_ref().unwrap().changed_by, "@me:x");
         assert!(!view.closed);
+    }
+
+    #[test]
+    fn a_page_that_connects_gets_the_video_with_its_origin_known() {
+        let mut plugin = WatchPlugin::default();
+        handle(&mut plugin, started(), T0);
+        handle(&mut plugin, Event::Start(ID.into()), T0);
+        let out = handle(
+            &mut plugin,
+            Event::PageConnected("http://127.0.0.1:5".into()),
+            T0 + 100,
+        );
+        assert_eq!(plugin.origin(), "http://127.0.0.1:5");
+        assert!(out.iter().any(|o| matches!(
+            o,
+            Output::Player(PlayerCommand::Load { video_id, .. }) if video_id == ID
+        )));
     }
 
     #[test]

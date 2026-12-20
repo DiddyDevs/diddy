@@ -6,7 +6,8 @@
 /// randomness), and every function in `host` except `log` is checked against
 /// the permissions the user accepted when installing the plugin (`Permission`
 /// in `src/manifest.rs`). The example in `examples/plugins/hello` shows how to
-/// build one; `plugins/watch-together` is a larger one that ships with Diddy.
+/// build one; `crates/diddy-watch-together-plugin` is a larger one that ships
+/// with Diddy.
 package diddy:plugin@1.0.0;
 
 interface types {
@@ -94,47 +95,20 @@ interface types {
         body: string,
     }
 
-    // ---- watch together (permission `watch-together`) ------------------
+    // ---- the plugin's page (permission `page`) ---------------------------
 
-    /// Tells the video player in the call view what to do. The player is a
-    /// page Diddy serves itself with YouTube's embedded player in it.
-    variant player-command {
-        /// Show this YouTube video from `start` seconds on and forget the
-        /// previous one.
-        load(video-load),
-        /// Remove the video; the player goes dark and silent.
-        unload,
-        /// Ask the YouTube player for its events (once, after it first spoke).
-        listen,
-        play,
-        pause,
-        /// Seconds.
-        seek-to(f64),
-        set-rate(f64),
-        /// 0 to 100.
-        set-volume(u8),
-        mute,
-        unmute,
-        /// A quality name of YouTube's IFrame API, a hint at most.
-        set-quality(string),
-        /// Show a readable error over the video.
-        show-error(string),
-        clear-error,
-    }
-
-    record video-load {
-        /// An 11 character YouTube video id.
-        video-id: string,
-        start: f64,
-    }
-
-    /// What the player says.
-    variant player-report {
-        /// A player page started (opened or reloaded); it shows nothing yet.
-        connected,
-        /// A message of the YouTube player (its `postMessage` JSON).
+    /// What the plugin's page in the call view says.
+    variant page-report {
+        /// A page started (opened or reloaded) and shows what `set-page` gave,
+        /// knowing nothing yet: what was posted before is not delivered to
+        /// it. The page's origin (`http://127.0.0.1:<port>`), which embedded
+        /// players may need to know.
+        connected(string),
+        /// A text the page sent with `diddy.send`.
         message(string),
     }
+
+    // ---- watch together (permission `page`, until #757 and #758) -------
 
     /// The user's own choices for the video, never shared.
     record watch-prefs {
@@ -201,18 +175,18 @@ interface types {
         tick,
         /// The answer to `http-get` with this request id (`network`).
         http-response(tuple<u64, result<http-response, string>>),
-        /// The player in the call view (`watch-together`).
-        player(player-report),
-        /// The user's own video choices (`watch-together`); sent with
-        /// `call-started` and whenever they change.
+        /// The plugin's page in the call view (`page`).
+        page(page-report),
+        /// The user's own video choices (`page`); sent with `call-started`
+        /// and whenever they change.
         watch-prefs(watch-prefs),
-        /// The user acted in the call view (`watch-together`).
+        /// The user acted in the call view (`page`).
         watch-action(watch-action),
     }
 }
 
 interface host {
-    use types.{call-device, player-command, watch-view};
+    use types.{call-device, watch-view};
 
     enum log-level {
         debug,
@@ -257,10 +231,23 @@ interface host {
     /// redirects are not followed and no cookies are sent.
     http-get: func(url: string) -> result<u64, string>;
 
-    /// Drives the video player of the call view. Permission `watch-together`.
-    player: func(command: player-command) -> result<_, string>;
+    /// The HTML document of the plugin's page in the call view, at most
+    /// 512 KiB, which the plugin usually embeds. Permission `page`. Diddy
+    /// serves it on 127.0.0.1 and shows it in a webview of the call view or
+    /// in the browser. The page runs under a content security policy: inline
+    /// scripts and styles, `data:` images, frames of the manifest's
+    /// `frame-hosts` and nothing else, so it reaches no other site. It talks
+    /// to the plugin through the script `diddy.js` next to it:
+    /// `diddy.send(text)` reaches the plugin as a `page` event and
+    /// `diddy.listen(callback)` gets what `page-post` sends. A page that is
+    /// open reloads when the document changes.
+    set-page: func(html: string) -> result<_, string>;
 
-    /// What the call view shows about the video. Permission `watch-together`.
+    /// Sends a text of at most 64 KiB to the page, in order. Permission
+    /// `page`. A page that is not open (yet) misses it: answer `connected`.
+    page-post: func(message: string) -> result<_, string>;
+
+    /// What the call view shows about the video. Permission `page`.
     set-watch-view: func(view: watch-view) -> result<_, string>;
 }
 

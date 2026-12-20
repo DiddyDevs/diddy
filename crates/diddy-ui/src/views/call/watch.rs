@@ -7,7 +7,7 @@
 //! webview that follows the player area (see `watch_together::place`); elsewhere the panel has
 //! a card with a button that opens the page in the browser.
 
-use diddy_core::watch_together::QualityChoice;
+use diddy_core::video_quality::QualityChoice;
 use diddy_plugins::WatchView;
 use gpui::prelude::*;
 use gpui::{

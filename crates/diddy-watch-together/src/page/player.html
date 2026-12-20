@@ -33,21 +33,20 @@
   <div id="error-text"></div>
   <a id="error-link" href="about:blank" target="_blank" rel="noreferrer noopener">Open on YouTube</a>
 </div>
+<script src="diddy.js"></script>
 <script>
 "use strict";
-// A dumb pipe between the YouTube IFrame API and Diddy: every decision is made in Rust.
-// Diddy -> page: long-poll GET poll[?after=N] -> {"next": N, "commands": [...]}.
-// Page -> Diddy: POST report {"reports": [{"kind": "message", "data": "<iframe message>"}]}.
-const BASE = location.pathname.replace(/[^/]*$/, "");
+// A dumb pipe between the YouTube IFrame API and the watch together plugin, which makes every
+// decision (src/page.rs). Diddy's diddy.js carries the plugin's commands here (JSON texts) and
+// the frame's messages to the plugin, as they are.
 const EMBED_ORIGINS = ["https://www.youtube-nocookie.com", "https://www.youtube.com", "https://youtube.com"];
 const POST_ORIGIN = EMBED_ORIGINS[0];
-// Must equal LISTENING_MESSAGE in youtube.rs.
+// Must equal LISTENING_MESSAGE in page.rs.
 const LISTENING = '{"event":"listening","id":1,"channel":"widget"}';
 const frame = document.getElementById("frame");
 const errorBox = document.getElementById("error");
 const errorText = document.getElementById("error-text");
 const errorLink = document.getElementById("error-link");
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // In a browser tab (opened with #browser) the video may only start with sound after a click in
 // the page; until then a gate covers it. Diddy's next check starts the video once it can.
@@ -85,8 +84,7 @@ window.addEventListener("message", (event) => {
   if (!accepting || event.source !== frame.contentWindow || !EMBED_ORIGINS.includes(event.origin)) return;
   if (typeof event.data !== "string" || event.data.length > 100000) return;
   heard = true;
-  outbox.push({ kind: "message", data: event.data });
-  flush();
+  diddy.send(event.data);
 });
 
 function run(command) {
@@ -121,47 +119,14 @@ function run(command) {
   }
 }
 
-// --- Diddy -> page ---------------------------------------------------------------------------
-async function poll() {
-  let after = null;
-  for (;;) {
-    try {
-      const response = await fetch(BASE + "poll" + (after === null ? "" : "?after=" + after), {
-        cache: "no-store",
-      });
-      if (!response.ok) throw new Error(String(response.status));
-      const body = await response.json();
-      after = body.next;
-      body.commands.forEach(run);
-    } catch (error) {
-      await sleep(1000);
-    }
+// --- Diddy -------------------------------------------------------------------------------------
+diddy.listen((text) => {
+  try {
+    run(JSON.parse(text));
+  } catch (error) {
+    console.error(error);
   }
-}
-
-// --- page -> Diddy: in order, one request at a time -------------------------------------------
-const outbox = [];
-let sending = false;
-
-async function flush() {
-  if (sending) return;
-  sending = true;
-  while (outbox.length > 0) {
-    const reports = outbox.splice(0, outbox.length);
-    try {
-      await fetch(BASE + "report", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reports }),
-      });
-    } catch (error) {
-      await sleep(1000);
-    }
-  }
-  sending = false;
-}
-
-poll();
+});
 </script>
 </body>
 </html>

@@ -15,7 +15,7 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimitsBuilder, Trap};
 
 use crate::api::{
-    CallDevice, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent, PlayerReport,
+    CallDevice, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent, PageReport,
     PluginEvent, WatchAction,
 };
 use crate::bindings::Plugin;
@@ -438,9 +438,9 @@ fn wit_event(event: &PluginEvent) -> wit::PluginEvent {
                 })
                 .map_err(Clone::clone),
         )),
-        PluginEvent::Player(report) => wit::PluginEvent::Player(match report {
-            PlayerReport::Connected => wit::PlayerReport::Connected,
-            PlayerReport::Message(message) => wit::PlayerReport::Message(message.clone()),
+        PluginEvent::Page(report) => wit::PluginEvent::Page(match report {
+            PageReport::Connected(origin) => wit::PageReport::Connected(origin.clone()),
+            PageReport::Message(message) => wit::PageReport::Message(message.clone()),
         }),
         PluginEvent::WatchPrefs(prefs) => wit::PluginEvent::WatchPrefs(wit::WatchPrefs {
             volume: prefs.volume,

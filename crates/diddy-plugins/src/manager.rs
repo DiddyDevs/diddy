@@ -42,8 +42,8 @@ const CALL_BURST: usize = 40;
 const CALL_WINDOW: Duration = Duration::from_secs(10);
 const HTTP_BURST: usize = 10;
 const HTTP_WINDOW: Duration = Duration::from_secs(60);
-/// Loading a video in the player takes a handful of commands, a view and a
-/// message.
+/// Loading a video in the player takes a handful of page messages, a view and
+/// a call message.
 const MAX_EFFECTS_PER_CALL: usize = 32;
 
 /// Something a plugin asked for, with who asked.
@@ -109,6 +109,8 @@ pub struct PluginSummary {
     pub call_events: Vec<String>,
     /// Hosts it fetches from; empty without `network`.
     pub hosts: Vec<String>,
+    /// Hosts its page may embed in frames; empty without `page`.
+    pub frame_hosts: Vec<String>,
 }
 
 /// What delivering an event amounts to.
@@ -212,6 +214,7 @@ impl Entry {
             description: manifest.description.clone(),
             call_events: listed(Permission::Call, &manifest.call_events),
             hosts: listed(Permission::Network, &manifest.hosts),
+            frame_hosts: listed(Permission::Page, &manifest.frame_hosts),
             permissions,
             enabled,
             built_in: info.plugin.builtin.is_some(),
@@ -600,14 +603,14 @@ impl PluginManager {
         dispatch
     }
 
-    /// The user's own video choices for the plugin with `watch-together`.
+    /// The user's own video choices for the plugin with `page`.
     pub fn set_watch_prefs(&self, prefs: WatchPrefs) -> Dispatch {
         let changed = lock(&self.inner.watch_prefs).replace(prefs.clone()) != Some(prefs.clone());
         let mut dispatch = self.sync_call();
         if changed {
             dispatch.extend(self.deliver(
                 &PluginEvent::WatchPrefs(prefs),
-                |info| info.told_call && info.may(Permission::WatchTogether),
+                |info| info.told_call && info.may(Permission::Page),
                 false,
             ));
         }
@@ -628,7 +631,7 @@ impl PluginManager {
                 let info = entry.info();
                 (
                     info.may(Permission::Call) && !info.told_call,
-                    info.may(Permission::WatchTogether),
+                    info.may(Permission::Page),
                 )
             };
             if !wants {
@@ -651,8 +654,8 @@ impl PluginManager {
     }
 
     /// Hands `event` to the plugins it is for: call messages to the plugins
-    /// that listed their type, the player, video choices and actions to the
-    /// plugin with `watch-together`. Call events go through
+    /// that listed their type, the page, video choices and actions to the
+    /// plugin whose page the call view shows ([`PluginManager::page_plugin`]). Call events go through
     /// [`PluginManager::set_call`]; ticks and HTTP answers through
     /// [`PluginManager::dispatch_to`].
     pub fn dispatch_event(&self, event: &PluginEvent) -> Dispatch {
@@ -673,12 +676,8 @@ impl PluginManager {
                     false,
                 ));
             }
-            PluginEvent::Player(_) | PluginEvent::WatchAction(_) => {
-                dispatch.extend(self.deliver(
-                    event,
-                    |info| info.may(Permission::WatchTogether),
-                    true,
-                ));
+            PluginEvent::Page(_) | PluginEvent::WatchAction(_) => {
+                dispatch.extend(self.deliver(event, |info| info.may(Permission::Page), true));
             }
             PluginEvent::WatchPrefs(prefs) => dispatch.extend(self.set_watch_prefs(prefs.clone())),
             PluginEvent::CallStarted(_)
@@ -717,12 +716,12 @@ impl PluginManager {
         dispatch
     }
 
-    /// The id of the plugin that drives the video player: the enabled one
-    /// with `watch-together` and the smallest id.
-    pub fn watch_plugin(&self) -> Option<String> {
+    /// The id of the plugin whose page the call view shows: the enabled one
+    /// with `page` and the smallest id.
+    pub fn page_plugin(&self) -> Option<String> {
         self.entries()
             .iter()
-            .find(|entry| entry.info().may(Permission::WatchTogether))
+            .find(|entry| entry.info().may(Permission::Page))
             .map(|entry| entry.info().plugin.manifest.id.clone())
     }
 

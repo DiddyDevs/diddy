@@ -5,7 +5,7 @@
 //! The previous client's `WatchTogether.tsx` is the reference for the wording.
 
 use diddy_core::settings::Settings;
-use diddy_core::watch_together::{QualityChoice, quality_label};
+use diddy_core::video_quality::{QualityChoice, quality_label};
 use diddy_core::{CallParticipant, SessionState};
 use diddy_plugins::{CallDevice, CallInfo, WatchPrefs, WatchView};
 
@@ -48,16 +48,22 @@ pub fn browser_session_to_open<'a>(
         .filter(|session| presentation == Presentation::Browser && opened != Some(*session))
 }
 
-/// The devices in the call, `(user id, device id)`, own device included (the backend wants it),
-/// in a fixed order so that an unchanged call compares equal. People whose device is not known
-/// (yet) cannot get messages and are left out.
-/// The player page as the browser opens it. The marker makes the page ask for a click before
-/// the video starts: browsers block sound from a tab nobody has clicked in, while the embedded
-/// webview is allowed to play on its own.
+/// The plugin's page as the browser opens it. The marker tells the page that it runs in a tab:
+/// browsers block sound from a tab nobody has clicked in, while the embedded webview is allowed
+/// to play on its own, so watch together's page asks for a click first.
 pub fn browser_url(player_url: &str) -> String {
     format!("{player_url}#browser")
 }
 
+/// The video on YouTube itself ("Open on YouTube"), until the plugin names its own links (#757).
+/// The plugin host lets only real video ids (URL-safe characters) into the view.
+pub fn watch_url(video_id: &str) -> String {
+    format!("https://www.youtube.com/watch?v={video_id}")
+}
+
+/// The devices in the call, `(user id, device id)`, own device included (the backend wants it),
+/// in a fixed order so that an unchanged call compares equal. People whose device is not known
+/// (yet) cannot get messages and are left out.
 pub fn call_devices(participants: &[CallParticipant]) -> Vec<CallDevice> {
     let mut devices: Vec<_> = participants
         .iter()
@@ -243,6 +249,14 @@ pub fn webview_visible(shown: PlayerShown) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_video_links_to_youtube() {
+        assert_eq!(
+            watch_url("dQw4w9WgXcQ"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+    }
 
     #[test]
     fn the_browser_gets_the_click_gate() {

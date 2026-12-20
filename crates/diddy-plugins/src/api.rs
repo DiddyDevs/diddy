@@ -77,29 +77,12 @@ pub struct HttpResponse {
     pub body: String,
 }
 
-/// What the video player of the call view is told to do.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PlayerCommand {
-    Load { video_id: String, start: f64 },
-    Unload,
-    Listen,
-    Play,
-    Pause,
-    SeekTo(f64),
-    SetRate(f64),
-    SetVolume(u8),
-    Mute,
-    Unmute,
-    SetQuality(String),
-    ShowError(String),
-    ClearError,
-}
-
-/// What the player says.
+/// What the plugin's page says.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PlayerReport {
-    Connected,
-    /// A `postMessage` of the YouTube player.
+pub enum PageReport {
+    /// A page started (opened or reloaded); the page's origin.
+    Connected(String),
+    /// A text the page sent.
     Message(String),
 }
 
@@ -173,7 +156,7 @@ pub enum PluginEvent {
         id: u64,
         result: Result<HttpResponse, String>,
     },
-    Player(PlayerReport),
+    Page(PageReport),
     WatchPrefs(WatchPrefs),
     WatchAction(WatchAction),
 }
@@ -205,6 +188,9 @@ pub enum Effect {
         id: u64,
         url: String,
     },
-    Player(PlayerCommand),
+    /// The HTML document of the plugin's page.
+    SetPage(String),
+    /// A text for the plugin's page.
+    PagePost(String),
     SetWatchView(WatchView),
 }

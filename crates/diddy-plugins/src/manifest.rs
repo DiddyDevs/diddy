@@ -52,8 +52,9 @@ pub enum Permission {
     Call,
     /// Fetch from the manifest's `hosts` over HTTPS.
     Network,
-    /// Drive the shared video player of the call view.
-    WatchTogether,
+    /// Show a web page of its own in the call view, which may embed the
+    /// manifest's `frame-hosts`.
+    Page,
 }
 
 impl Permission {
@@ -66,7 +67,7 @@ impl Permission {
         Permission::UserId,
         Permission::Call,
         Permission::Network,
-        Permission::WatchTogether,
+        Permission::Page,
     ];
 
     /// The identifier used in `plugin.json`.
@@ -80,7 +81,7 @@ impl Permission {
             Permission::UserId => "user-id",
             Permission::Call => "call",
             Permission::Network => "network",
-            Permission::WatchTogether => "watch-together",
+            Permission::Page => "page",
         }
     }
 
@@ -96,7 +97,7 @@ impl Permission {
             Permission::UserId => "See your Matrix ID",
             Permission::Call => "See who is in your calls and send messages to their devices",
             Permission::Network => "Connect to the web sites it names",
-            Permission::WatchTogether => "Show a video that everyone in the call watches together",
+            Permission::Page => "Show a web page of its own in your calls",
         }
     }
 }
@@ -132,6 +133,10 @@ pub struct Manifest {
     /// Host names the plugin may fetch from (permission `network`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// Host names whose pages the plugin's page may embed in frames, over
+    /// HTTPS (permission `page`), e.g. `www.youtube-nocookie.com`.
+    #[serde(default, rename = "frame-hosts", skip_serializing_if = "Vec::is_empty")]
+    pub frame_hosts: Vec<String>,
 }
 
 fn default_api_version() -> u32 {
@@ -213,6 +218,7 @@ impl Manifest {
         }
         validate_list("call-events", &self.call_events, validate_event_type)?;
         validate_list("hosts", &self.hosts, validate_host)?;
+        validate_list("frame-hosts", &self.frame_hosts, validate_host)?;
         Ok(())
     }
 
@@ -599,6 +605,24 @@ mod tests {
             "[::1]",
         ] {
             assert!(!validate_host(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn frame_hosts_are_plain_public_names_too() {
+        let manifest = parse(&json(r#","frame-hosts":["www.youtube-nocookie.com"]"#)).unwrap();
+        assert_eq!(manifest.frame_hosts, ["www.youtube-nocookie.com"]);
+        for bad in [
+            "*",
+            "localhost",
+            "127.0.0.1",
+            "https://example.org",
+            "a.org; script-src *",
+        ] {
+            assert!(
+                parse(&json(&format!(r#","frame-hosts":["{bad}"]"#))).is_err(),
+                "{bad}"
+            );
         }
     }
 

@@ -25,8 +25,8 @@ mod bindings {
 
 pub use api::{
     CallDevice, CallInfo, CallMessage, CommandInvocation, CommandReply, CommandSpec, Effect,
-    HttpResponse, MessageEvent, PlayerCommand, PlayerReport, PluginEvent, WatchAction, WatchPrefs,
-    WatchToast, WatchVideo, WatchView,
+    HttpResponse, MessageEvent, PageReport, PluginEvent, WatchAction, WatchPrefs, WatchToast,
+    WatchVideo, WatchView,
 };
 pub use host::{HostConfig, RateLimiter};
 pub use manifest::{Manifest, ManifestError, Permission};
