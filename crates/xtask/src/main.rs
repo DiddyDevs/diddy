@@ -16,11 +16,15 @@
 //! cargo xtask plugins [--check]    build the plugins that ship with Diddy into
 //!                                  assets/plugins, or check that the committed ones are
 //!                                  what the sources build (needs the wasm32-wasip2 target)
+//! cargo xtask i18n [--check]       collect the interface texts into
+//!                                  crates/diddy-i18n/locales/en.json, or check that it is
+//!                                  up to date
 //! ```
 
 mod caches;
 mod files;
 mod gate;
+mod i18n;
 mod notices;
 mod plan;
 mod plugins;
@@ -53,6 +57,11 @@ fn main() -> Result<()> {
         {
             plugins::run(Path::new(".").canonicalize()?.as_path(), flag.is_some())
         }
+        (Some("i18n"), flag @ (None | Some(_)), None, None)
+            if flag.as_deref().is_none_or(|flag| flag == "--check") =>
+        {
+            i18n::run(Path::new(".").canonicalize()?.as_path(), flag.is_some())
+        }
         (Some("notices"), output, None, None) => notices::run(
             Path::new("."),
             Path::new(output.as_deref().unwrap_or("THIRD_PARTY_NOTICES.md")),
@@ -60,7 +69,7 @@ fn main() -> Result<()> {
         _ => bail!(
             "Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer] | \
              cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | \
-             cargo xtask plugins [--check]"
+             cargo xtask plugins [--check] | cargo xtask i18n [--check]"
         ),
     }
 }

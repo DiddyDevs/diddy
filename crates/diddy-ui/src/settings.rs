@@ -69,6 +69,13 @@ pub fn edit(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     store.update(cx, |store, cx| store.change(change, cx));
 }
 
+/// Shows the language the settings name, for instance after a language file
+/// was loaded or removed, and redraws.
+pub fn apply_language(cx: &mut App) {
+    diddy_i18n::select(&current(cx).language);
+    cx.refresh_windows();
+}
+
 /// Where this device remembers when it changed the shared settings, next to
 /// the settings file.
 pub fn sync_file(cx: &App) -> PathBuf {

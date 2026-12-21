@@ -19,6 +19,7 @@ diddy-call = { path = "crates/diddy-call", default-features = false }
 diddy-core = { path = "crates/diddy-core" }
 diddy-plugins = { path = "crates/diddy-plugins" }
 diddy-idle = { path = "crates/diddy-idle" }
+diddy-i18n = { path = "crates/diddy-i18n" }
 diddy-spell = { path = "crates/diddy-spell" }
 diddy-ui = { path = "crates/diddy-ui" }
 diddy-video = { path = "crates/diddy-video" }

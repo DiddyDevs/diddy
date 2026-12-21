@@ -1,0 +1,24 @@
+{
+  "_meta": {
+    "code": "en",
+    "name": "English",
+    "englishName": "English",
+    "authors": []
+  },
+  "texts": {
+    "{{name}} · {{percent}} %": "{{name}} · {{percent}} %",
+    "{{language}} (own file)": "{{language}} (own file)",
+    "System ({{name}})": "System ({{name}})",
+    "Export template": "Export template",
+    "Load language file…": "Load language file…",
+    "Remove language file": "Remove language file",
+    "Language": "Language",
+    "Language of the Diddy interface. Messages and names stay as they are.": "Language of the Diddy interface. Messages and names stay as they are.",
+    "Translate Diddy": "Translate Diddy",
+    "Export a file with every text, translate it and load it here. How it works: docs/translating.md.": "Export a file with every text, translate it and load it here. How it works: docs/translating.md.",
+    "Saved the template as {{path}}.": "Saved the template as {{path}}.",
+    "Could not open the file dialog": "Could not open the file dialog",
+    "Load language file": "Load language file",
+    "Loaded {{name}}.": "Loaded {{name}}."
+  }
+}
