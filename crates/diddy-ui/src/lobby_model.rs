@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use diddy_core::{RoomSummary, SpaceMove, SpaceSummary};
+use diddy_i18n::t;
 
 /// An entry of the "Add Room" or "Add Space" menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,11 +21,11 @@ pub enum AddEntry {
 impl AddEntry {
     pub fn label(self) -> &'static str {
         match self {
-            Self::ChatRoom => "Chat Room",
-            Self::VoiceRoom => "Voice Room",
-            Self::ExistingRoom => "Existing Room",
-            Self::NewSpace => "New Space",
-            Self::ExistingSpace => "Existing Space",
+            Self::ChatRoom => t!("Chat Room"),
+            Self::VoiceRoom => t!("Voice Room"),
+            Self::ExistingRoom => t!("Existing Room"),
+            Self::NewSpace => t!("New Space"),
+            Self::ExistingSpace => t!("Existing Space"),
         }
     }
 }
@@ -62,15 +63,15 @@ pub enum ItemEntry {
 impl ItemEntry {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Pin => "Pin to Sidebar",
-            Self::Unpin => "Unpin from Sidebar",
-            Self::Invite => "Invite",
-            Self::Settings => "Settings",
-            Self::Leave => "Leave",
-            Self::CloseDm => "Close DM",
-            Self::SetSuggested => "Set Suggested",
-            Self::UnsetSuggested => "Unset Suggested",
-            Self::Remove => "Remove",
+            Self::Pin => t!("Pin to Sidebar"),
+            Self::Unpin => t!("Unpin from Sidebar"),
+            Self::Invite => t!("Invite"),
+            Self::Settings => t!("Settings"),
+            Self::Leave => t!("Leave"),
+            Self::CloseDm => t!("Close DM"),
+            Self::SetSuggested => t!("Set Suggested"),
+            Self::UnsetSuggested => t!("Unset Suggested"),
+            Self::Remove => t!("Remove"),
         }
     }
 }

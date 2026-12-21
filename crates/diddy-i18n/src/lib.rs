@@ -327,6 +327,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn german_covers_at_least_95_percent_of_english() {
+        let file = file::load(include_str!("../locales/de.json"), source()).unwrap();
+        assert!(file::completion(&file, source()) >= 95);
+    }
+
     // One test, as it changes the language of the whole process.
     #[test]
     fn selecting_a_language_translates_the_macros() {
@@ -355,8 +361,9 @@ mod tests {
         select("de");
         assert_eq!(active().map(|c| c as *const Catalog), first, "built once");
 
+        // German ships with Diddy, so removing this device's file shows it again.
         assert!(remove_language("de"));
-        assert_eq!(select("de"), ENGLISH);
-        assert_eq!(t!("Language"), "Language");
+        assert_eq!(select("de"), "de");
+        assert_eq!(t!("Language"), "Sprache");
     }
 }

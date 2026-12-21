@@ -9,6 +9,7 @@ use crate::icons::Icon;
 use crate::lobby_model::{Candidate, candidates};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
+use diddy_i18n::t;
 
 const LIST_HEIGHT: f32 = 320.;
 const ROW_HEIGHT: f32 = 40.;
@@ -40,7 +41,7 @@ impl AddExisting {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| TextInput::new(window, cx).placeholder("Search"));
+        let search = cx.new(|cx| TextInput::new(window, cx).placeholder(t!("Search")));
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEscape => cx.emit(AddExistingEvent::Close),
@@ -103,7 +104,7 @@ impl AddExisting {
                     Ok(()) => cx.emit(AddExistingEvent::Added(this.space_id.clone())),
                     Err(err) => {
                         tracing::warn!("adding to a space failed: {err:#}");
-                        this.failed = Some("Failed to apply changes! Please try again.".into());
+                        this.failed = Some(t!("Failed to apply changes! Please try again.").into());
                     }
                 }
                 cx.notify();
@@ -157,13 +158,23 @@ impl AddExisting {
 
 /// The title and text when there is nothing to list.
 fn nothing(spaces: bool, query: &str) -> (&'static str, String) {
-    let kind = if spaces { "Spaces" } else { "Rooms" };
+    let kind = if spaces { t!("Spaces") } else { t!("Rooms") };
     let query = query.trim();
     if query.is_empty() {
-        let title = if spaces { "No Spaces" } else { "No Rooms" };
-        (title, format!("You do not have any {kind} to display yet."))
+        let title = if spaces {
+            t!("No Spaces")
+        } else {
+            t!("No Rooms")
+        };
+        (
+            title,
+            t!("You do not have any {{kind}} to display yet.", kind = kind),
+        )
     } else {
-        ("No Match Found", format!("No match found for \"{query}\"."))
+        (
+            t!("No Match Found"),
+            t!("No match found for \"{{query}}\".", query = query),
+        )
     }
 }
 
@@ -204,7 +215,7 @@ impl Render for AddExisting {
             .into_any_element()
         };
         let picked = self.selected.len();
-        let modal = Modal::new("add-existing", "Add Existing")
+        let modal = Modal::new("add-existing", t!("Add Existing"))
             .on_close(cx.listener(|_, _, _, cx| cx.emit(AddExistingEvent::Close)))
             .child(self.search.clone())
             .child(list)
@@ -220,10 +231,10 @@ impl Render for AddExisting {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Apply when ready. ({picked} Selected)")),
+                    .child(t!("Apply when ready. ({{count}} Selected)", count = picked)),
             )
             .footer(
-                Button::new("add-existing-reset", "Reset")
+                Button::new("add-existing-reset", t!("Reset"))
                     .ghost()
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -232,7 +243,7 @@ impl Render for AddExisting {
                     })),
             )
             .footer(
-                Button::new("add-existing-apply", "Apply Changes")
+                Button::new("add-existing-apply", t!("Apply Changes"))
                     .primary()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),

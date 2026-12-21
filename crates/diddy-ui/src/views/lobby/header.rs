@@ -6,6 +6,7 @@ use crate::components::{Avatar, Tooltip, h_flex, icon};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 use crate::views::sidebar::HEADER_HEIGHT;
+use diddy_i18n::t;
 
 /// A soft 36 px button of the header, filled while what it opens is open.
 fn soft_button(
@@ -47,7 +48,7 @@ impl LobbyView {
             .cloned();
         let name = space
             .as_ref()
-            .map_or_else(|| "Space".to_owned(), |space| space.name.clone());
+            .map_or_else(|| t!("Space").to_owned(), |space| space.name.clone());
         let avatar_url = space.and_then(|space| space.avatar_url);
         // The hero is the list's first row; past it the header says where
         // one is.
@@ -88,19 +89,24 @@ impl LobbyView {
             })
             .child(div().flex_1())
             .child(
-                soft_button("lobby-members", Icon::User, "Members", members_open, &theme).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.state.update(cx, |state, cx| {
-                            state.set_show_members(!state.show_members, cx)
-                        });
-                    }),
-                ),
+                soft_button(
+                    "lobby-members",
+                    Icon::User,
+                    t!("Members"),
+                    members_open,
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |state, cx| {
+                        state.set_show_members(!state.show_members, cx)
+                    });
+                })),
             )
             .child(
                 soft_button(
                     "lobby-menu",
                     Icon::VerticalDots,
-                    "More Options",
+                    t!("More Options"),
                     menu_open,
                     &theme,
                 )

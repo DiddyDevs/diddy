@@ -12,6 +12,7 @@ use crate::load_more_model::{Paging, should_load_more};
 use crate::lobby_model::{Dragged, DropTarget, add_buttons};
 use crate::space_model::{ChildAction, Section, Tail, child_action, members_line};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use diddy_i18n::t;
 
 /// Between two sections.
 const SECTION_GAP: f32 = 20.;
@@ -123,7 +124,7 @@ fn suggested_label(theme: &Theme) -> Div {
         .text_size(px(font_size::CAPTION2))
         .line_height(px(16.))
         .font_weight(FontWeight::MEDIUM)
-        .child("Suggested")
+        .child(t!("Suggested"))
 }
 
 impl LobbyView {
@@ -164,7 +165,7 @@ impl LobbyView {
             .and_then(|(child, parent)| self.item_button(child, parent, cx));
         let name = child
             .as_ref()
-            .map_or_else(|| "Rooms".to_owned(), |child| child.name.clone());
+            .map_or_else(|| t!("Rooms").to_owned(), |child| child.name.clone());
         let suggested = child.as_ref().is_some_and(|child| child.suggested);
         let avatar = child.as_ref().map(|child| {
             Avatar::new(child.name.clone())
@@ -236,9 +237,9 @@ impl LobbyView {
     /// "Add Room" or "Add Space", which open a menu of ways to.
     fn add_button(&self, space_id: &str, spaces: bool, cx: &mut Context<Self>) -> AnyElement {
         let (id, label) = if spaces {
-            (format!("lobby-add-space-{space_id}"), "Add Space")
+            (format!("lobby-add-space-{space_id}"), t!("Add Space"))
         } else {
-            (format!("lobby-add-room-{space_id}"), "Add Room")
+            (format!("lobby-add-room-{space_id}"), t!("Add Room"))
         };
         let space_id = space_id.to_owned();
         let button = Button::new(ElementId::Name(id.into()), label)
@@ -365,14 +366,14 @@ impl LobbyView {
             }
             ChildAction::Join => {
                 let loading = self.joining.contains(&child.room_id);
-                Button::new(id, "Join")
+                Button::new(id, t!("Join"))
                     .soft()
                     .before(icon(Icon::Plus, px(16.)))
                     .loading(loading)
                     .on_click(cx.listener(move |this, _, _, cx| this.join(child.clone(), cx)))
                     .into_any_element()
             }
-            ChildAction::InviteOnly => Button::new(id, "Invite only")
+            ChildAction::InviteOnly => Button::new(id, t!("Invite only"))
                 .soft()
                 .disabled(true)
                 .into_any_element(),
@@ -411,7 +412,7 @@ impl LobbyView {
                 .child(
                     Button::new(
                         ElementId::Name(format!("lobby-retry-{space_id}").into()),
-                        "Retry",
+                        t!("Retry"),
                     )
                     .soft()
                     .on_click(cx.listener(move |this, _, _, cx| this.load_more(&space_id, cx))),
@@ -424,13 +425,13 @@ impl LobbyView {
                         div()
                             .text_size(px(font_size::CALLOUT))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("No Rooms"),
+                            .child(t!("No Rooms")),
                     )
                     .child(
                         div()
                             .text_size(px(font_size::BODY))
                             .text_color(theme.muted_foreground)
-                            .child("This space does not contain any rooms yet."),
+                            .child(t!("This space does not contain any rooms yet.")),
                     ),
             ),
         };

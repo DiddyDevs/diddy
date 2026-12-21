@@ -12,6 +12,7 @@ use super::LobbyView;
 use crate::components::{Spinner, h_flex};
 use crate::lobby_model::{Dragged, DropTarget, drop_move};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use diddy_i18n::t;
 
 /// This close to the top or bottom edge, dragging scrolls the list.
 const SCROLL_EDGE: f32 = 48.;
@@ -77,7 +78,7 @@ pub(super) fn reordering_pill(theme: &Theme) -> AnyElement {
                 .font_weight(FontWeight::MEDIUM)
                 .shadow(theme.shadow_2())
                 .child(Spinner::new())
-                .child("Reordering"),
+                .child(t!("Reordering")),
         )
         .into_any_element()
 }
@@ -158,7 +159,14 @@ impl LobbyView {
                         change.after.as_deref(),
                     ),
                     Err(err) => {
-                        this.error = Some(format!("{name}: {err:#}").into());
+                        this.error = Some(
+                            t!(
+                                "{{name}}: {{error}}",
+                                name = name,
+                                error = format!("{err:#}")
+                            )
+                            .into(),
+                        );
                         // Some of it may have been written.
                         for space_id in [&change.from, &change.to] {
                             if let Some(request) = this.tree.refresh(space_id) {

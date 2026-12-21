@@ -4,6 +4,7 @@ use gpui::{AnyElement, FontWeight, div, px};
 use super::LobbyView;
 use crate::components::{Avatar, Button, Modal, v_flex};
 use crate::theme::{ActiveTheme as _, font_size, radius};
+use diddy_i18n::t;
 
 const HERO_WIDTH: f32 = 466.;
 const AVATAR_SIZE: f32 = 72.;
@@ -17,7 +18,7 @@ impl LobbyView {
             .iter()
             .find(|space| space.id == self.space_id)
             .map_or_else(
-                || ("Space".to_owned(), None, None),
+                || (t!("Space").to_owned(), None, None),
                 |space| {
                     (
                         space.name.clone(),
@@ -106,7 +107,7 @@ impl LobbyView {
                         .child(topic?),
                 )
                 .footer(
-                    Button::new("lobby-topic-close", "Close")
+                    Button::new("lobby-topic-close", t!("Close"))
                         .secondary()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.topic_open = false;
