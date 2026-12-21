@@ -3,19 +3,20 @@ name: CI
 # release.yml starts a nightly when this workflow passed on main (`workflow_run`) and reuses
 # its result instead of running the checks again: keep the name and the `push` trigger.
 #
-# Documentation-only changes skip CI. Keep the list in step with `is_documentation` in
-# crates/xtask/src/gate.rs, which keeps them from starting a nightly as well. No branch rule
-# requires these checks; one that does would wait forever on such a pull request.
+# Documentation-only pushes to main skip CI. Keep the list in step with `is_documentation` in
+# crates/xtask/src/gate.rs, which keeps them from starting a nightly as well. Pull requests
+# always run it: the "Protect main" ruleset requires these jobs before a merge, and a required
+# check that never starts would wait forever. The ruleset names the jobs (fmt, Built-in plugins,
+# the three OS checks, actionlint, release inputs, cargo-deny): rename one there as well.
 
 on:
   push:
     branches: [main]
-    paths-ignore: &docs
+    paths-ignore:
       - '**.md'
       - 'docs/**'
       - 'LICENSE'
   pull_request:
-    paths-ignore: *docs
   # release.yml starts it for the version bump it pushes to main: pushes made with
   # GITHUB_TOKEN trigger no workflows, dispatches do.
   workflow_dispatch:

@@ -1,0 +1,87 @@
+name: Claims
+
+# Who works on an issue (crates/xtask/src/claims.rs has the rules):
+#   /take   a comment that starts with it assigns its author, unless someone else holds the issue
+#   /drop   gives the issue back
+# Once a day, assignments without a pull request that closes the issue and without a comment
+# from the assignee for five days lapse. The sweep only lists them until the repository variable
+# CLAIMS_LAPSE is "true".
+
+on:
+  issue_comment:
+    types: [created]
+  schedule:
+    # Avoids minute 0, GitHub's busiest. Best effort: GitHub delays or drops scheduled runs.
+    - cron: '47 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+
+jobs:
+  command:
+    name: /take or /drop
+    if: >-
+      github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      github.event.comment.user.type != 'Bot' &&
+      (startsWith(github.event.comment.body, '/take') || startsWith(github.event.comment.body, '/drop'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: claims-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read # the pull requests that close the issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # The xtask build that release.yml's plan job saves on main.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: xtask
+          save-if: false
+      - run: cargo run --quiet --profile ci --package xtask -- claim
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+
+  sweep:
+    name: Lapsed assignments
+    if: github.event_name != 'issue_comment' && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: claims-sweep
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: xtask
+          save-if: false
+      - shell: bash # with pipefail, so a failed sweep is not hidden behind tee
+        run: cargo run --quiet --profile ci --package xtask -- claim-sweep | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APPLY: ${{ vars.CLAIMS_LAPSE }}

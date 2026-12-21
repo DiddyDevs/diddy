@@ -33,8 +33,9 @@ pub struct Comparison {
 /// GitHub's compare API stops listing files here; a list this long may be cut short.
 pub const COMPARE_FILE_LIMIT: usize = 300;
 
-/// Files that change nothing in the app or the installers. ci.yml skips the checks for them
-/// (`paths-ignore`, keep both lists in step), and a nightly needs more than these.
+/// Files that change nothing in the app or the installers. ci.yml skips the checks for pushes
+/// to main that change only these (`paths-ignore`, keep both lists in step), and a nightly needs
+/// more than these.
 pub fn is_documentation(path: &str) -> bool {
     path.ends_with(".md") || path.starts_with("docs/") || path == "LICENSE"
 }

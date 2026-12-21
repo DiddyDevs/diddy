@@ -2,7 +2,7 @@ name: Checks
 
 # Formatting, lints, tests and a build of the app on Linux, macOS and Windows. Called by ci.yml
 # (pull requests and pushes to main) and by release.yml for commits that have no passed CI run
-# yet.
+# yet. The job names are required checks of the "Protect main" ruleset (see ci.yml).
 
 on:
   workflow_call:
