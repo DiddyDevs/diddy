@@ -493,7 +493,7 @@ impl Render for MyInstantsImport {
             .gap(px(8.))
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .child(
-                Button::new("myinstants-search", "Search")
+                Button::new("myinstants-search", diddy_i18n::t!("Search"))
                     .primary()
                     .loading(self.busy)
                     .disabled(!can_search)
@@ -520,44 +520,45 @@ impl Render for MyInstantsImport {
                 .enumerate()
                 .map(|(index, sound)| self.row(index, sound, cx).into_any_element())
                 .collect();
-            let actions =
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .child(
-                        Button::new(
-                            "myinstants-import-selected",
-                            model::import_selected_label(selected),
-                        )
-                        .primary()
-                        .disabled(self.busy || selected == 0)
-                        .on_click(cx.listener(|this, _, _, cx| this.import_selected(cx))),
+            let actions = h_flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    Button::new(
+                        "myinstants-import-selected",
+                        model::import_selected_label(selected),
                     )
-                    .child(
-                        Button::new(
-                            "myinstants-import-all",
-                            model::import_all_label(self.results.len(), more),
-                        )
-                        .soft()
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.import_all(cx))),
+                    .primary()
+                    .disabled(self.busy || selected == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.import_selected(cx))),
+                )
+                .child(
+                    Button::new(
+                        "myinstants-import-all",
+                        model::import_all_label(self.results.len(), more),
                     )
-                    .when(more && self.more_failed, |el| {
-                        el.child(
-                            Button::new("myinstants-retry-more", "Retry")
-                                .secondary()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-                        )
-                    })
-                    .when(self.busy, |el| {
-                        el.child(Button::new("myinstants-stop", "Stop").danger().on_click(
-                            cx.listener(|this, _, _, cx| {
+                    .soft()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.import_all(cx))),
+                )
+                .when(more && self.more_failed, |el| {
+                    el.child(
+                        Button::new("myinstants-retry-more", diddy_i18n::t!("Retry"))
+                            .secondary()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
+                    )
+                })
+                .when(self.busy, |el| {
+                    el.child(
+                        Button::new("myinstants-stop", diddy_i18n::t!("Stop"))
+                            .danger()
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.stop = true;
                                 cx.notify();
-                            }),
-                        ))
-                    });
+                            })),
+                    )
+                });
             v_flex()
                 .gap(px(8.))
                 .child(

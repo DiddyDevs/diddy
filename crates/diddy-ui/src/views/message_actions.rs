@@ -448,7 +448,7 @@ pub fn reply_quote(
                     .text_size(px(font_size::BODY))
                     .font_weight(FontWeight::MEDIUM)
                     .child(icon(Icon::Thread, px(12.)))
-                    .child("Thread"),
+                    .child(diddy_i18n::t!("Thread")),
             )
         })
         .when(!who.is_empty(), |el| {
@@ -591,7 +591,7 @@ pub fn composer_bar(
                             div()
                                 .text_size(px(font_size::CAPTION))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Thread"),
+                                .child(diddy_i18n::t!("Thread")),
                         ),
                 )
             })
@@ -628,7 +628,7 @@ pub fn composer_bar(
                 div()
                     .text_size(px(font_size::BODY))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Editing message"),
+                    .child(diddy_i18n::t!("Editing message")),
             ),
     };
     h_flex()
@@ -653,7 +653,7 @@ pub fn composer_bar(
                 .rounded_full()
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .tooltip(|_, cx| Tooltip::text("Cancel (Esc)", cx))
+                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Cancel (Esc)"), cx))
                 .on_click(move |_, window, cx| on_cancel(window, cx))
                 .child(icon(Icon::Cross, px(12.))),
         )

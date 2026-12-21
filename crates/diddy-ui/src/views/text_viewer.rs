@@ -278,7 +278,7 @@ impl Render for TextViewer {
                                 .on_click(cx.listener(|this, _, _, cx| this.copy_all(cx))),
                             )
                             .child(
-                                Button::new("text-viewer-save", "Download")
+                                Button::new("text-viewer-save", diddy_i18n::t!("Download"))
                                     .ghost()
                                     .disabled(saving)
                                     .on_click(move |_, _, cx| media_cache::save(&media, cx)),

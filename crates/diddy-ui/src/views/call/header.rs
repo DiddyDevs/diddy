@@ -92,7 +92,7 @@ impl CallHeaderButton {
                     div()
                         .text_size(px(font_size::CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Start Call"),
+                        .child(diddy_i18n::t!("Start Call")),
                 )
                 .when(elsewhere, |el| {
                     el.child(

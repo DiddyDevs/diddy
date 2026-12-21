@@ -480,7 +480,7 @@ impl Render for DevicePicker {
             }))
             .child(
                 h_flex().justify_end().child(
-                    Button::new("refresh-devices", "Refresh devices")
+                    Button::new("refresh-devices", diddy_i18n::t!("Refresh devices"))
                         .loading(self.loading)
                         .disabled(self.switching)
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),

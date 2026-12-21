@@ -288,7 +288,7 @@ impl SettingsView {
                 if this.emojis.search.take().is_none() {
                     let input = cx.new(|cx| {
                         TextInput::new(window, cx)
-                            .placeholder("Search rooms and spaces")
+                            .placeholder(diddy_i18n::t!("Search rooms and spaces"))
                             .text_size(13.)
                     });
                     cx.subscribe(&input, |this, _, event: &InputEvent, cx| {

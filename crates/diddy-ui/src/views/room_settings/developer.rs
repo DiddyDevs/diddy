@@ -143,13 +143,13 @@ impl RoomSettingsDialog {
                 .flex_wrap()
                 .gap_2()
                 .child(
-                    Button::new("send-state", "Send State Event")
+                    Button::new("send-state", diddy_i18n::t!("Send State Event"))
                         .primary()
                         .disabled(dev.busy)
                         .on_click(cx.listener(|this, _, _, cx| this.send_event(true, cx))),
                 )
                 .child(
-                    Button::new("send-timeline", "Send Room Event")
+                    Button::new("send-timeline", diddy_i18n::t!("Send Room Event"))
                         .secondary()
                         .disabled(dev.busy)
                         .on_click(cx.listener(|this, _, _, cx| this.send_event(false, cx))),

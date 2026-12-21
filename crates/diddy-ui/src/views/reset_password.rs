@@ -39,28 +39,28 @@ impl ResetPasswordView {
     pub fn new(homeserver: &str, email: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let homeserver = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Homeserver, e.g. matrix.org")
+                .placeholder(diddy_i18n::t!("Homeserver, e.g. matrix.org"))
                 .default_value(homeserver.to_owned())
                 .bare(true)
                 .text_size(15.)
         });
         let email = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Email")
+                .placeholder(diddy_i18n::t!("Email"))
                 .default_value(email.to_owned())
                 .bare(true)
                 .text_size(15.)
         });
         let password = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("New Password")
+                .placeholder(diddy_i18n::t!("New Password"))
                 .masked(true)
                 .bare(true)
                 .text_size(15.)
         });
         let confirmation = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Confirm Password")
+                .placeholder(diddy_i18n::t!("Confirm Password"))
                 .masked(true)
                 .bare(true)
                 .text_size(15.)
@@ -227,7 +227,7 @@ impl ResetPasswordView {
             ))
             .children(self.render_error(cx))
             .child(
-                Button::new("reset-password", "Reset Password")
+                Button::new("reset-password", diddy_i18n::t!("Reset Password"))
                     .primary()
                     .large()
                     .loading(self.busy)
@@ -242,25 +242,28 @@ impl ResetPasswordView {
                 div()
                     .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Verification Request Sent"),
+                    .child(diddy_i18n::t!("Verification Request Sent")),
             )
             .child(format!(
                 "Please check your email \"{email}\" and validate before continuing further."
             ))
             .children(self.render_error(cx))
             .child(
-                Button::new("reset-password-continue", "Continue")
+                Button::new("reset-password-continue", diddy_i18n::t!("Continue"))
                     .primary()
                     .large()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.finish(window, cx))),
             )
             .child(
-                Button::new("reset-password-resend", "Send Verification Email")
-                    .secondary()
-                    .large()
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                Button::new(
+                    "reset-password-resend",
+                    diddy_i18n::t!("Send Verification Email"),
+                )
+                .secondary()
+                .large()
+                .disabled(self.busy)
+                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
             .child(
                 account_link("reset-password-edit", "Change email or password", self.busy)
@@ -278,10 +281,13 @@ impl ResetPasswordView {
         if let Some(url) = url {
             let url = url.to_owned();
             content = content.child(
-                Button::new("reset-password-account", "Open account website")
-                    .primary()
-                    .large()
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                Button::new(
+                    "reset-password-account",
+                    diddy_i18n::t!("Open account website"),
+                )
+                .primary()
+                .large()
+                .on_click(move |_, _, cx| cx.open_url(&url)),
             );
         }
         content.child(
@@ -297,9 +303,11 @@ impl ResetPasswordView {
     fn render_done(&self, cx: &Context<Self>) -> Div {
         v_flex()
             .gap(px(16.))
-            .child("Password has been reset successfully. Please login with your new password.")
+            .child(diddy_i18n::t!(
+                "Password has been reset successfully. Please login with your new password."
+            ))
             .child(
-                Button::new("reset-password-login", "Log In")
+                Button::new("reset-password-login", diddy_i18n::t!("Log In"))
                     .primary()
                     .large()
                     .on_click(cx.listener(|this, _, _, cx| this.leave(true, cx))),
@@ -341,7 +349,7 @@ impl Render for ResetPasswordView {
                     .justify_center()
                     .gap(px(4.))
                     .text_size(px(13.))
-                    .child("Remember your password?")
+                    .child(diddy_i18n::t!("Remember your password?"))
                     .child(
                         account_link("reset-password-back", "Log In", self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.leave(true, cx))),

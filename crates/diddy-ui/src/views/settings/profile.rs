@@ -934,7 +934,7 @@ impl SettingsView {
                             .w(px(150.))
                             .flex_none()
                             .text_size(fs(13.))
-                            .child("Room name"),
+                            .child(diddy_i18n::t!("Room name")),
                     )
                     // Up to 380 px, narrower when the card is.
                     .child(

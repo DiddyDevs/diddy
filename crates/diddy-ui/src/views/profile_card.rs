@@ -204,7 +204,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
         .when_some(parts.on_avatar, |el, on_avatar| {
             el.cursor_pointer()
                 .hover(|el| el.opacity(0.9))
-                .tooltip(|_, cx| Tooltip::text("View Full Profile", cx))
+                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("View Full Profile"), cx))
                 .on_click(move |_, window, cx| on_avatar(window, cx))
         });
     let name_size = if parts.large {

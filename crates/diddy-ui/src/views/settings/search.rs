@@ -66,8 +66,7 @@ pub fn page_matches(page: Page, query: &str) -> bool {
     text_matches(&format!("{} {}", page.name(), entry.keywords), query)
         || entry.titles.iter().any(|title| {
             title_shown(title, SHOW_PLANNED_FEATURES)
-                && (text_matches(title, query)
-                    || text_matches(diddy_i18n::text(title), query))
+                && (text_matches(title, query) || text_matches(diddy_i18n::text(title), query))
         })
 }
 

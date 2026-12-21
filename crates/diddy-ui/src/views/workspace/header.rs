@@ -324,7 +324,7 @@ impl Workspace {
                         .child(topic),
                 )
                 .footer(
-                    Button::new("room-topic-close", "Close")
+                    Button::new("room-topic-close", diddy_i18n::t!("Close"))
                         .secondary()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.header.topic_open = None;

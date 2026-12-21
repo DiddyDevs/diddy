@@ -648,7 +648,7 @@ impl TimelineView {
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .multiline(true)
-                .placeholder("Edit Message")
+                .placeholder(diddy_i18n::t!("Edit Message"))
         });
         input.update(cx, |input, cx| input.set_value(&original, window, cx));
         let subscription = cx.subscribe_in(
@@ -865,7 +865,7 @@ impl TimelineView {
             .cursor_pointer()
             .text_color(theme.foreground.opacity(0.6))
             .hover(move |el| el.bg(hover).text_color(theme.foreground))
-            .tooltip(|_, cx| Tooltip::text("Emoji", cx))
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Emoji"), cx))
             .child(icon(Icon::Smile, px(20.)))
             .on_click(cx.listener(|this, _, window, cx| this.open_edit_emoji(window, cx)));
         v_flex()

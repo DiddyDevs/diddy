@@ -54,7 +54,8 @@ impl EventEmitter<EmojiPickerEvent> for EmojiPicker {}
 
 impl EmojiPicker {
     pub fn new(path: impl Into<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Search emoji"));
+        let search_input =
+            cx.new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Search emoji")));
         cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query = this.search_input.read(cx).value().to_owned();

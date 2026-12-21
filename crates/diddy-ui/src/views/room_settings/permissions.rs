@@ -209,7 +209,9 @@ impl RoomSettingsDialog {
                     .min_w_0()
                     .text_size(fs(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Unsaved permission changes. Apply when ready."),
+                    .child(diddy_i18n::t!(
+                        "Unsaved permission changes. Apply when ready."
+                    )),
             )
             .child(reset)
             .child(apply);

@@ -995,7 +995,7 @@ fn in_use_badge(cx: &gpui::App) -> AnyElement {
         .bg(theme.primary_container)
         .text_color(theme.primary_on_container)
         .child(icon(Icon::Check, px(14.)))
-        .child("In use now")
+        .child(diddy_i18n::t!("In use now"))
         .into_any_element()
 }
 

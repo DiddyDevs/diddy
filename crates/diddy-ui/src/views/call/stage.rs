@@ -85,7 +85,7 @@ fn share_card(text: String, small: bool, theme: &Theme) -> impl IntoElement + us
                 .text_color(theme.primary_foreground)
                 .text_size(px(font_size::CALLOUT - 1.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Watch"),
+                .child(diddy_i18n::t!("Watch")),
         )
 }
 
@@ -154,7 +154,7 @@ fn calling_screen(tile: &Tile, theme: &Theme) -> AnyElement {
                         .text_size(px(font_size::BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .child(icon(Icon::Phone, px(16.)).filled(true))
-                        .child("Calling\u{2026}"),
+                        .child(diddy_i18n::t!("Calling\u{2026}")),
                 )
                 .child(
                     div()
@@ -643,7 +643,7 @@ impl CallView {
                     div()
                         .text_size(px(font_size::CALLOUT - 1.))
                         .text_color(theme.muted_foreground)
-                        .child("Waiting for the stream\u{2026}"),
+                        .child(diddy_i18n::t!("Waiting for the stream\u{2026}")),
                 )
             })
             .when(tile.share && !controls_hidden, |el| {
@@ -809,7 +809,7 @@ impl CallView {
             .text_color(rgb(0xf2f2f2))
             .text_size(px(font_size::CAPTION))
             .font_weight(FontWeight::MEDIUM)
-            .child("Stop watching")
+            .child(diddy_i18n::t!("Stop watching"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.watch_share(member_id.clone(), false, cx);
@@ -859,7 +859,7 @@ impl CallView {
                     .text_size(px(font_size::CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(label)
-                    .child("In the call"),
+                    .child(diddy_i18n::t!("In the call")),
             )
             .children(people.into_iter().map(move |(user_id, person, open)| {
                 h_flex()

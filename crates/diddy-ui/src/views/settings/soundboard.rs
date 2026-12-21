@@ -117,7 +117,7 @@ fn missing_row(sound: &SyncedSound, cx: &mut Context<SettingsView>) -> AnyElemen
     let controls = if downloading {
         div()
             .text_size(kit::fs(12.))
-            .child("Downloading…")
+            .child(diddy_i18n::t!("Downloading…"))
             .into_any_element()
     } else {
         let path = sound.path.clone();
@@ -550,7 +550,7 @@ impl SettingsView {
                     .flex_1()
                     .text_size(kit::fs(12.))
                     .text_color(cx.theme().muted_foreground)
-                    .child("Press the key now (Escape cancels)."),
+                    .child(diddy_i18n::t!("Press the key now (Escape cancels).")),
             )
             .children(remove)
             .child(cancel)

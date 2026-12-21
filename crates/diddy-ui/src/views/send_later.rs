@@ -331,7 +331,9 @@ impl Render for SendLaterDialog {
                     div()
                         .text_size(px(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
-                        .child("Text messages only: attachments cannot be scheduled."),
+                        .child(diddy_i18n::t!(
+                            "Text messages only: attachments cannot be scheduled."
+                        )),
                 )
         };
 
@@ -350,7 +352,7 @@ impl Render for SendLaterDialog {
                             .text_size(px(font_size::CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
-                            .child("Pick date and time"),
+                            .child(diddy_i18n::t!("Pick date and time")),
                     )
                     .child(
                         h_flex()
@@ -371,7 +373,7 @@ impl Render for SendLaterDialog {
                             .child({
                                 let this = this.clone();
                                 let at = self.custom_ms;
-                                Button::new("send-later-schedule", "Schedule")
+                                Button::new("send-later-schedule", diddy_i18n::t!("Schedule"))
                                     .primary()
                                     .loading(self.busy)
                                     .disabled(check != SendAtCheck::Ok)
@@ -397,7 +399,7 @@ impl Render for SendLaterDialog {
             .child(route_box)
             .footer({
                 let this = this.clone();
-                Button::new("send-later-cancel", "Cancel")
+                Button::new("send-later-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
                     .on_click(move |_, _, cx| {
                         this.update(cx, |_, cx| cx.emit(SendLaterEvent::Cancel))

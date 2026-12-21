@@ -865,7 +865,7 @@ impl Workspace {
             h_flex().child(separator()).child(
                 base(("format", 300), tip, false)
                     .px(px(8.))
-                    .child("Exit \u{2726}")
+                    .child(diddy_i18n::t!("Exit \u{2726}"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.exit_formatting(window, cx);
                     })),

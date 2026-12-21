@@ -30,12 +30,12 @@ impl PacksState {
             busy: false,
             name: cx.new(|cx| {
                 TextInput::new(window, cx)
-                    .placeholder("Pack name")
+                    .placeholder(diddy_i18n::t!("Pack name"))
                     .text_size(13.)
             }),
             shortcode: cx.new(|cx| {
                 TextInput::new(window, cx)
-                    .placeholder("Shortcode")
+                    .placeholder(diddy_i18n::t!("Shortcode"))
                     .text_size(13.)
             }),
             selected: None,

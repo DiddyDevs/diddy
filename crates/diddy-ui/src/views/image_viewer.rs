@@ -378,7 +378,7 @@ impl Render for ImageViewer {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .child("Could not load the full picture."),
+                        .child(diddy_i18n::t!("Could not load the full picture.")),
                 )
             })
             .child(

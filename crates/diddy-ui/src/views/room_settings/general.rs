@@ -575,7 +575,7 @@ impl RoomSettingsDialog {
                     .text_color(cx.theme().success)
                     .text_size(fs(12.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Enabled")
+                    .child(diddy_i18n::t!("Enabled"))
                     .into_any_element(),
             ),
             Some(false) => {
@@ -650,7 +650,9 @@ impl RoomSettingsDialog {
                 .child(
                     v_flex()
                         .gap(px(8.))
-                        .child("Are you sure? Once enabled, encryption cannot be disabled!")
+                        .child(diddy_i18n::t!(
+                            "Are you sure? Once enabled, encryption cannot be disabled!"
+                        ))
                         .child(div().text_color(theme.muted_foreground).child(
                             "New members may not be able to read older messages, and some \
                              bots and bridges stop working.",

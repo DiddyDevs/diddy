@@ -588,7 +588,7 @@ fn media_preview(
                         .font_weight(FontWeight::MEDIUM)
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_spoiler(id, cx)))
                         .child(icon(Icon::EyeBlind, px(16.)))
-                        .child("Spoiler"),
+                        .child(diddy_i18n::t!("Spoiler")),
                 ),
         )
 }
@@ -625,7 +625,7 @@ impl Render for Attachments {
                         let hover = theme.list_hover;
                         move |el| el.bg(hover)
                     })
-                    .tooltip(|_, cx| Tooltip::text("Remove", cx))
+                    .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Remove"), cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)))
                     .child(icon(Icon::Cross, px(16.)));
                 v_flex()
@@ -709,7 +709,7 @@ impl Render for Attachments {
                         div()
                             .text_size(px(font_size::BODY))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Files"),
+                            .child(diddy_i18n::t!("Files")),
                     ),
             )
             .when(!self.staged.is_empty(), |el| {
@@ -771,12 +771,17 @@ impl Render for Attachments {
                                         div().flex_1().min_w_0().child(SharedString::from(notice)),
                                     )
                                     .child(
-                                        Button::new("dismiss-attachment-notice", "Dismiss")
-                                            .ghost()
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                        Button::new(
+                                            "dismiss-attachment-notice",
+                                            diddy_i18n::t!("Dismiss"),
+                                        )
+                                        .ghost()
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
                                                 this.notice = None;
                                                 cx.notify();
-                                            })),
+                                            }),
+                                        ),
                                     ),
                             )
                         })

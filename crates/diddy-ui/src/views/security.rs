@@ -113,17 +113,17 @@ impl SecurityCenter {
 
         let key_input = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Recovery key or passphrase")
+                .placeholder(diddy_i18n::t!("Recovery key or passphrase"))
                 .masked(true)
         });
         let passphrase_input = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Passphrase (optional)")
+                .placeholder(diddy_i18n::t!("Passphrase (optional)"))
                 .masked(true)
         });
         let password_input = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Account password")
+                .placeholder(diddy_i18n::t!("Account password"))
                 .masked(true)
         });
         for input in [&key_input, &passphrase_input, &password_input] {
@@ -598,7 +598,7 @@ impl SecurityCenter {
     }
 
     fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("dialog-cancel", "Cancel")
+        Button::new("dialog-cancel", diddy_i18n::t!("Cancel"))
             .ghost()
             .disabled(self.busy)
             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
@@ -665,7 +665,7 @@ impl SecurityCenter {
         let mut actions = Vec::new();
         if status.needs_verification() {
             actions.push(
-                Button::new("panel-verify", "Verify this session")
+                Button::new("panel-verify", diddy_i18n::t!("Verify this session"))
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open(Dialog::VerifyChoice, window, cx)
@@ -675,7 +675,7 @@ impl SecurityCenter {
         }
         match status.recovery {
             RecoveryStatus::Disabled if status.can_set_up_recovery() => actions.push(
-                Button::new("panel-setup", "Set up recovery")
+                Button::new("panel-setup", diddy_i18n::t!("Set up recovery"))
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open(Dialog::SetupRecovery, window, cx)
@@ -687,7 +687,7 @@ impl SecurityCenter {
                 "To set up recovery, first verify this session or enter the recovery key.",
             )),
             RecoveryStatus::Incomplete => actions.push(
-                Button::new("panel-recover", "Enter recovery key")
+                Button::new("panel-recover", diddy_i18n::t!("Enter recovery key"))
                     .primary()
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open(Dialog::EnterKey, window, cx)),
@@ -696,14 +696,14 @@ impl SecurityCenter {
             ),
             RecoveryStatus::Enabled => {
                 actions.push(
-                    Button::new("panel-change", "Change recovery key")
+                    Button::new("panel-change", diddy_i18n::t!("Change recovery key"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open(Dialog::ChangeKey, window, cx)
                         }))
                         .into_any_element(),
                 );
                 actions.push(
-                    Button::new("panel-disable", "Turn off recovery")
+                    Button::new("panel-disable", diddy_i18n::t!("Turn off recovery"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open(Dialog::DisableRecovery, window, cx)
                         }))
@@ -714,7 +714,7 @@ impl SecurityCenter {
         }
         if status.has_identity {
             actions.push(
-                Button::new("panel-reset", "Reset identity…")
+                Button::new("panel-reset", diddy_i18n::t!("Reset identity…"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open(Dialog::ResetIdentity, window, cx)
                     }))
@@ -725,7 +725,7 @@ impl SecurityCenter {
         if let Some(url) = self.account_url.clone() {
             // Devices, password and email live on the issuer's page.
             actions.push(
-                Button::new("panel-account", "Manage account")
+                Button::new("panel-account", diddy_i18n::t!("Manage account"))
                     .on_click(move |_, _, cx| cx.open_url(&url))
                     .into_any_element(),
             );
@@ -744,7 +744,7 @@ impl SecurityCenter {
                                 div()
                                     .w(px(120.))
                                     .text_color(theme.muted_foreground)
-                                    .child("Session ID"),
+                                    .child(diddy_i18n::t!("Session ID")),
                             )
                             .child(div().flex_1().font_family(MONO_FONT).child(device_id)),
                     )
@@ -752,7 +752,7 @@ impl SecurityCenter {
             )
             .child(h_flex().flex_wrap().gap_2().children(actions))
             .footer(
-                Button::new("panel-close", "Close")
+                Button::new("panel-close", diddy_i18n::t!("Close"))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
@@ -794,14 +794,14 @@ impl SecurityCenter {
                 .gap_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Can\u{2019}t use either?")
+                .child(diddy_i18n::t!("Can\u{2019}t use either?"))
                 .child(
                     div()
                         .id("choice-reset")
                         .text_color(cx.theme().link)
                         .cursor_pointer()
                         .hover(|el| el.underline())
-                        .child("Reset your identity")
+                        .child(diddy_i18n::t!("Reset your identity"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if !this.busy {
                                 this.open_from_choice(Dialog::ResetIdentity, window, cx);
@@ -920,7 +920,7 @@ impl SecurityCenter {
             .children(self.error_line(cx))
             .footer(self.cancel_button(cx))
             .footer(
-                Button::new("enter-key-submit", "Verify")
+                Button::new("enter-key-submit", diddy_i18n::t!("Verify"))
                     .primary()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -939,7 +939,7 @@ impl SecurityCenter {
                  backup, so older encrypted messages appear over the next moments.",
             ))
             .footer(
-                Button::new("recovered-done", "Done")
+                Button::new("recovered-done", diddy_i18n::t!("Done"))
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
@@ -992,7 +992,7 @@ impl SecurityCenter {
             Dialog::EnterKey | Dialog::SetupRecovery => {
                 let setup = matches!(self.dialog, Some(Dialog::SetupRecovery));
                 content = if setup {
-                    content.child("Create a recovery key to restore your encrypted history. A passphrase is optional.")
+                    content.child(diddy_i18n::t!("Create a recovery key to restore your encrypted history. A passphrase is optional."))
                         .child(self.passphrase_input.clone()).children(self.password_field())
                 } else {
                     content.child(self.key_input.clone())
@@ -1012,8 +1012,8 @@ impl SecurityCenter {
                 );
             }
             Dialog::ShowKey { key, .. } => {
-                content = content.child(div().font_weight(FontWeight::SEMIBOLD).child("Save your new recovery key"))
-                    .child("Store it somewhere safe. Anyone with this key can read your encrypted history.")
+                content = content.child(div().font_weight(FontWeight::SEMIBOLD).child(diddy_i18n::t!("Save your new recovery key")))
+                    .child(diddy_i18n::t!("Store it somewhere safe. Anyone with this key can read your encrypted history."))
                     .child(div().p_3().rounded_md().bg(cx.theme().input_background)
                         .font_family(MONO_FONT).child(key.clone()));
                 actions = actions.child(
@@ -1030,7 +1030,7 @@ impl SecurityCenter {
                     })),
                 );
             }
-            Dialog::Recovered => content = content.child("Recovery unlocked."),
+            Dialog::Recovered => content = content.child(diddy_i18n::t!("Recovery unlocked.")),
             _ => return None,
         }
         if matches!(
@@ -1038,7 +1038,7 @@ impl SecurityCenter {
             Some(Dialog::Recovered | Dialog::ShowKey { .. })
         ) {
             actions = actions.child(
-                Button::new("inline-key-done", "Done")
+                Button::new("inline-key-done", diddy_i18n::t!("Done"))
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             );
@@ -1064,7 +1064,7 @@ impl SecurityCenter {
             .children(self.error_line(cx))
             .footer(self.cancel_button(cx))
             .footer(
-                Button::new("setup-submit", "Create recovery key")
+                Button::new("setup-submit", diddy_i18n::t!("Create recovery key"))
                     .primary()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -1114,7 +1114,7 @@ impl SecurityCenter {
                 })),
             )
             .footer(
-                Button::new("key-done", "I have saved it")
+                Button::new("key-done", diddy_i18n::t!("I have saved it"))
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
@@ -1131,7 +1131,7 @@ impl SecurityCenter {
             .children(self.error_line(cx))
             .footer(self.cancel_button(cx))
             .footer(
-                Button::new("change-submit", "Create new key")
+                Button::new("change-submit", diddy_i18n::t!("Create new key"))
                     .primary()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -1148,7 +1148,7 @@ impl SecurityCenter {
             .children(self.error_line(cx))
             .footer(self.cancel_button(cx))
             .footer(
-                Button::new("disable-submit", "Turn off recovery")
+                Button::new("disable-submit", diddy_i18n::t!("Turn off recovery"))
                     .primary()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -1172,7 +1172,7 @@ impl SecurityCenter {
             .children(self.error_line(cx))
             .footer(self.cancel_button(cx))
             .footer(
-                Button::new("reset-submit", "Reset identity")
+                Button::new("reset-submit", diddy_i18n::t!("Reset identity"))
                     .primary()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -1186,8 +1186,9 @@ impl SecurityCenter {
         let notice = logout_notice(encrypted, &state.encryption, self.logout_check);
         let failed = self.error.is_some();
         let busy = self.busy;
-        let mut alert =
-            Alert::new("logout", "Log Out").text("You\u{2019}re about to log out. Are you sure?");
+        let mut alert = Alert::new("logout", diddy_i18n::t!("Log Out")).text(diddy_i18n::t!(
+            "You\u{2019}re about to log out. Are you sure?"
+        ));
         if let Some(notice) = &notice {
             alert = alert.child(
                 v_flex()
@@ -1209,7 +1210,7 @@ impl SecurityCenter {
         );
         if notice.is_some_and(|notice| notice.offer_recovery) {
             alert = alert.button(
-                Button::new("logout-setup", "Set Up Recovery First")
+                Button::new("logout-setup", diddy_i18n::t!("Set Up Recovery First"))
                     .primary()
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1225,14 +1226,17 @@ impl SecurityCenter {
         );
         if failed {
             alert = alert.button(
-                Button::new("logout-local", "Remove from This Device Anyway")
-                    .danger_soft()
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.sign_out(true, cx))),
+                Button::new(
+                    "logout-local",
+                    diddy_i18n::t!("Remove from This Device Anyway"),
+                )
+                .danger_soft()
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.sign_out(true, cx))),
             );
         }
         alert.button(
-            Button::new("logout-cancel", "Cancel")
+            Button::new("logout-cancel", diddy_i18n::t!("Cancel"))
                 .secondary()
                 .disabled(busy)
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
@@ -1293,18 +1297,19 @@ impl SecurityCenter {
                 let accept_id = flow_id.clone();
                 // Pops up unasked: a key meant for the composer must not
                 // accept it.
-                modal =
-                    modal
-                        .click_to_confirm()
-                        .child(div().child(text.lead))
-                        .children(note)
-                        .footer(cancel("Decline", cx))
-                        .footer(Button::new("flow-accept", "Accept").primary().on_click(
-                            cx.listener(move |this, _, _, cx| {
+                modal = modal
+                    .click_to_confirm()
+                    .child(div().child(text.lead))
+                    .children(note)
+                    .footer(cancel("Decline", cx))
+                    .footer(
+                        Button::new("flow-accept", diddy_i18n::t!("Accept"))
+                            .primary()
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 let accept = core.accept_verification(accept_id.clone());
                                 this.flow_action(accept, cx);
-                            }),
-                        ));
+                            })),
+                    );
             }
             VerificationStage::Requested
             | VerificationStage::EmojiWaiting
@@ -1350,7 +1355,7 @@ impl SecurityCenter {
                     .child(div().child(text.lead))
                     .footer(cancel("Cancel", cx))
                     .footer(
-                        Button::new("flow-qr-confirm", "It worked")
+                        Button::new("flow-qr-confirm", diddy_i18n::t!("It worked"))
                             .primary()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let confirm = core.confirm_verification(confirm_id.clone());
@@ -1374,19 +1379,21 @@ impl SecurityCenter {
                     })
                     .children(note)
                     .footer(
-                        Button::new("flow-mismatch", "They don\u{2019}t match")
+                        Button::new("flow-mismatch", diddy_i18n::t!("They don\u{2019}t match"))
                             .danger_soft()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mismatch = core.emoji_mismatch(mismatch_id.clone());
                                 this.flow_action(mismatch, cx);
                             })),
                     )
-                    .footer(Button::new("flow-match", "They match").primary().on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let confirm = confirm_core.confirm_verification(confirm_id.clone());
-                            this.flow_action(confirm, cx);
-                        }),
-                    ));
+                    .footer(
+                        Button::new("flow-match", diddy_i18n::t!("They match"))
+                            .primary()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let confirm = confirm_core.confirm_verification(confirm_id.clone());
+                                this.flow_action(confirm, cx);
+                            })),
+                    );
             }
             VerificationStage::Done => {
                 let close_id = flow_id.clone();
@@ -1403,9 +1410,13 @@ impl SecurityCenter {
                         &theme,
                     ))
                     .child(div().child(text.lead))
-                    .footer(Button::new("flow-done", "Done").primary().on_click(
-                        cx.listener(move |this, _, _, cx| this.close_flow(&close_id, cx)),
-                    ));
+                    .footer(
+                        Button::new("flow-done", diddy_i18n::t!("Done"))
+                            .primary()
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.close_flow(&close_id, cx)),
+                            ),
+                    );
             }
             VerificationStage::Cancelled {
                 reason,

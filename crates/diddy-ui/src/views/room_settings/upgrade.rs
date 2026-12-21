@@ -295,7 +295,7 @@ impl RoomSettingsDialog {
                                 div()
                                     .text_size(fs(12.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child("Room version"),
+                                    .child(diddy_i18n::t!("Room version")),
                             )
                             .child(h_flex().flex_wrap().gap(px(8.)).children(chips)),
                     )

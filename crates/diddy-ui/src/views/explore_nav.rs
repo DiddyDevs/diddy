@@ -166,7 +166,7 @@ impl ExploreNav {
                     .justify_center()
                     .rounded(radius::CONTROL)
                     .hover(move |el| el.bg(hover))
-                    .tooltip(|_, cx| crate::components::Tooltip::text("Remove", cx))
+                    .tooltip(|_, cx| crate::components::Tooltip::text(diddy_i18n::t!("Remove"), cx))
                     .child(icon(Icon::Cross, px(14.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -189,11 +189,9 @@ impl ExploreNav {
                 this.dialog = None;
                 cx.notify();
             }))
-            .child(
-                div()
-                    .text_size(px(font_size::BODY))
-                    .child("Add server name to explore public communities."),
-            )
+            .child(div().text_size(px(font_size::BODY)).child(diddy_i18n::t!(
+                "Add server name to explore public communities."
+            )))
             .child(
                 v_flex()
                     .gap(px(4.))
@@ -201,7 +199,7 @@ impl ExploreNav {
                         div()
                             .text_size(px(font_size::CAPTION))
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Server Name"),
+                            .child(diddy_i18n::t!("Server Name")),
                     )
                     .child(
                         div()
@@ -223,7 +221,7 @@ impl ExploreNav {
                     })),
             )
             .footer(
-                Button::new("explore-add-cancel", "Cancel")
+                Button::new("explore-add-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -231,7 +229,7 @@ impl ExploreNav {
                     })),
             )
             .footer(
-                Button::new("explore-add-view", "View")
+                Button::new("explore-add-view", diddy_i18n::t!("View"))
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.view_server(cx))),
             );
@@ -307,7 +305,7 @@ impl Render for ExploreNav {
                         .text_size(px(font_size::CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground.opacity(0.75))
-                        .child("Servers"),
+                        .child(diddy_i18n::t!("Servers")),
                 )
                 .children(servers)
         });
@@ -329,7 +327,7 @@ impl Render for ExploreNav {
                             .text_size(px(font_size::CALLOUT))
                             .line_height(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Explore Community"),
+                            .child(diddy_i18n::t!("Explore Community")),
                     ),
             )
             .child(
@@ -345,7 +343,7 @@ impl Render for ExploreNav {
                     .children(servers_section)
                     .child(
                         v_flex().flex_none().child(
-                            Button::new("explore-add-server", "Add Server")
+                            Button::new("explore-add-server", diddy_i18n::t!("Add Server"))
                                 .secondary()
                                 .before(icon(Icon::Plus, px(14.)))
                                 .on_click(

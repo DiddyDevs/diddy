@@ -580,11 +580,16 @@ impl Sidebar {
             Menu::LeftRoom(room) => {
                 let rejoin_id = room.room_id.clone();
                 context
-                    .item("Rejoin", None, room.banned, move |_, _, cx| {
-                        view.update(cx, |this, cx| this.rejoin(rejoin_id.clone(), cx))
-                            .ok();
-                    })
-                    .item("Forget…", None, false, move |_, _, cx| {
+                    .item(
+                        diddy_i18n::t!("Rejoin"),
+                        None,
+                        room.banned,
+                        move |_, _, cx| {
+                            view.update(cx, |this, cx| this.rejoin(rejoin_id.clone(), cx))
+                                .ok();
+                        },
+                    )
+                    .item(diddy_i18n::t!("Forget…"), None, false, move |_, _, cx| {
                         dialogs.update(cx, |dialogs, cx| {
                             dialogs.open_forget(room.room_id.clone(), room.name.clone(), cx)
                         });

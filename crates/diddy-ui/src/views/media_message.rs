@@ -269,7 +269,7 @@ pub(super) fn view_cover(theme: &crate::theme::Theme) -> AnyElement {
                         .filled(true)
                         .color(theme.foreground),
                 )
-                .child("View"),
+                .child(diddy_i18n::t!("View")),
         )
         .into_any_element()
 }
@@ -311,7 +311,7 @@ pub(super) fn spoiler_cover(
                 .when_some(reason, |el, reason| {
                     el.tooltip(move |_, cx| Tooltip::text(reason.clone(), cx))
                 })
-                .child("Spoiler"),
+                .child(diddy_i18n::t!("Spoiler")),
         )
         .into_any_element()
 }

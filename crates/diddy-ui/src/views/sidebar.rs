@@ -582,7 +582,7 @@ impl Sidebar {
                     .text_color(theme.primary_on_container)
                     .text_size(px(font_size::CAPTION))
                     .cursor_pointer()
-                    .tooltip(|_, cx| Tooltip::text("Dismiss", cx))
+                    .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Dismiss"), cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.notice = None;
                         cx.notify();
@@ -656,7 +656,7 @@ impl Sidebar {
                 .p_2()
                 .text_size(px(font_size::BODY))
                 .text_color(theme.muted_foreground)
-                .child("No rooms here.")
+                .child(diddy_i18n::t!("No rooms here."))
                 .into_any_element(),
             Row::Header(header) => {
                 let category = header.category.clone();
@@ -822,13 +822,13 @@ impl Sidebar {
             rail::EmptyList::Home => {
                 let dialogs = self.membership.dialogs();
                 vec![
-                    Button::new("empty-create-room", "Create Room")
+                    Button::new("empty-create-room", diddy_i18n::t!("Create Room"))
                         .secondary()
                         .on_click(move |_, window, cx| {
                             dialogs.update(cx, |dialogs, cx| dialogs.open_create(window, cx))
                         })
                         .into_any_element(),
-                    Button::new("empty-explore", "Explore Community Rooms")
+                    Button::new("empty-explore", diddy_i18n::t!("Explore Community Rooms"))
                         .ghost()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state
@@ -1222,7 +1222,7 @@ impl Sidebar {
                                         .cursor_pointer()
                                         .when(menu_open, |el| el.bg(hover))
                                         .hover(move |el| el.bg(hover))
-                                        .tooltip(|_, cx| Tooltip::text("Account and status", cx))
+                                        .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Account and status"), cx))
                                         .on_hover(cx.listener(|this, hovered: &bool, _, _| {
                                             this.over_menu_button = *hovered;
                                         }))
@@ -1274,7 +1274,7 @@ impl Sidebar {
                                     control("footer-settings", Icon::Setting, theme.foreground)
                                         .cursor_pointer()
                                         .hover(move |el| el.bg(hover))
-                                        .tooltip(|_, cx| Tooltip::text("User settings", cx))
+                                        .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("User settings"), cx))
                                         .on_click(cx.listener(|_, _, window, cx| {
                                             window.dispatch_action(OpenSettings.boxed_clone(), cx);
                                         })),

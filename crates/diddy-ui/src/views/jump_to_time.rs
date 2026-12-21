@@ -270,7 +270,7 @@ impl Render for JumpToTimeDialog {
             )
             .footer({
                 let this = this.clone();
-                Button::new("jump-to-time-open", "Open Timeline")
+                Button::new("jump-to-time-open", diddy_i18n::t!("Open Timeline"))
                     .primary()
                     .loading(self.busy)
                     .on_click(move |_, _, cx| this.update(cx, |this, cx| this.submit(cx)))

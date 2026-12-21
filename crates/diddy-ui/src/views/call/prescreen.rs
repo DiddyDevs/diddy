@@ -140,7 +140,7 @@ impl CallView {
                                 .text_size(px(font_size::CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.foreground.opacity(0.6))
-                                .child("Participants"),
+                                .child(diddy_i18n::t!("Participants")),
                         )
                         .child(
                             h_flex()
@@ -299,7 +299,7 @@ impl CallView {
                         } else {
                             icon(Icon::Phone, px(20.)).filled(true).into_any_element()
                         })
-                        .child("Join"),
+                        .child(diddy_i18n::t!("Join")),
                 ),
             );
 

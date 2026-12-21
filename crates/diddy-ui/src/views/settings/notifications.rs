@@ -287,7 +287,7 @@ impl SettingsView {
                                     .text_size(fs(13.))
                                     .line_height(fs(18.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child("Email Notification"),
+                                    .child(diddy_i18n::t!("Email Notification")),
                             )
                             .child(
                                 div()
@@ -526,7 +526,9 @@ impl SettingsView {
                         .py(px(18.))
                         .text_size(fs(12.))
                         .text_color(theme.muted_foreground)
-                        .child("This option has been moved to \"Account > Blocked Users\" section.")
+                        .child(diddy_i18n::t!(
+                            "This option has been moved to \"Account > Blocked Users\" section."
+                        ))
                         .into_any_element(),
                 ],
             )],
@@ -566,7 +568,7 @@ fn badge_legend(cx: &gpui::App, highlight: bool) -> AnyElement {
         .gap(px(4.))
         .text_size(fs(12.))
         .text_color(theme.muted_foreground)
-        .child("Badge")
+        .child(diddy_i18n::t!("Badge"))
         .child(
             div()
                 .min_w(px(16.))

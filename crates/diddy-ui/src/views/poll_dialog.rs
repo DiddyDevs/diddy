@@ -222,7 +222,7 @@ impl PollDialog {
             .when(form.answers.len() < MAX_ANSWERS, |body| {
                 body.child(
                     h_flex().child(
-                        Button::new("poll-add-answer", "+ Add answer")
+                        Button::new("poll-add-answer", diddy_i18n::t!("+ Add answer"))
                             .ghost()
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.add_answer(window, cx)),
@@ -259,7 +259,7 @@ impl PollDialog {
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(body)
             .footer(
-                Button::new("poll-dialog-cancel", "Cancel")
+                Button::new("poll-dialog-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )

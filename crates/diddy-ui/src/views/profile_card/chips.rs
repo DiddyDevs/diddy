@@ -193,7 +193,7 @@ impl ProfileCard {
         } else {
             lead(self.menu_open(CardMenu::Share), Icon::Link)
         })
-        .child("Share")
+        .child(diddy_i18n::t!("Share"))
         .on_click(cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Share, event, cx)));
 
         let server = server_of(&user_id)
@@ -264,7 +264,7 @@ impl ProfileCard {
                             el.child(icon(Icon::HorizontalDots, px(14.)))
                         }
                     })
-                    .tooltip(|_, cx| Tooltip::text("More options", cx))
+                    .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("More options"), cx))
                     .on_click(cx.listener(|this, event, _, cx| {
                         this.toggle_menu(CardMenu::Options, event, cx)
                     }))

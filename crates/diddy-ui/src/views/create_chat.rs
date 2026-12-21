@@ -141,14 +141,16 @@ impl Render for CreateChatView {
                         div()
                             .text_size(px(font_size::TITLE2))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Create Chat"),
+                            .child(diddy_i18n::t!("Create Chat")),
                     )
                     .child(
                         div()
                             .text_size(px(font_size::BODY))
                             .text_color(theme.muted_foreground)
                             .text_center()
-                            .child("Start a private, encrypted chat by entering a user ID."),
+                            .child(diddy_i18n::t!(
+                                "Start a private, encrypted chat by entering a user ID."
+                            )),
                     ),
             )
             .child(
@@ -180,7 +182,7 @@ impl Render for CreateChatView {
                                 .child(
                                     div()
                                         .text_size(px(font_size::BODY))
-                                        .child("End-to-End Encryption"),
+                                        .child(diddy_i18n::t!("End-to-End Encryption")),
                                 )
                                 .child(
                                     div()
@@ -207,7 +209,7 @@ impl Render for CreateChatView {
             )
             .children(self.error.clone().map(|error| warning(error, theme.danger)))
             .child(
-                Button::new("create-chat-submit", "Create")
+                Button::new("create-chat-submit", diddy_i18n::t!("Create"))
                     .primary()
                     .tall()
                     .loading(self.busy)
@@ -234,7 +236,7 @@ impl Render for CreateChatView {
                             .text_size(px(font_size::CALLOUT))
                             .line_height(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Create Chat"),
+                            .child(diddy_i18n::t!("Create Chat")),
                     )
                     .child(div().flex_1())
                     .child(

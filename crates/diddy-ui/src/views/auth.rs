@@ -93,7 +93,7 @@ pub fn splash(cx: &App) -> Div {
                     div()
                         .text_size(px(15.))
                         .line_height(px(22.))
-                        .child("Preparing your login …"),
+                        .child(diddy_i18n::t!("Preparing your login …")),
                 )
                 .child(connections_button(cx)),
         )
@@ -103,7 +103,7 @@ pub fn splash(cx: &App) -> Div {
                     .text_size(px(22.))
                     .line_height(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Diddy"),
+                    .child(diddy_i18n::t!("Diddy")),
             ),
         )
 }
@@ -136,7 +136,7 @@ pub fn connections_button(cx: &App) -> Stateful<Div> {
         .hover(|el| el.bg(theme.ghost_hover))
         .active(|el| el.bg(theme.ghost_active))
         .child(icon(Icon::Link, px(18.)))
-        .child("Connections")
+        .child(diddy_i18n::t!("Connections"))
         .on_click(|_, window, cx| {
             cx.stop_propagation();
             window.dispatch_action(Box::new(OpenConnectionsMenu), cx);
@@ -235,7 +235,7 @@ fn header(cx: &App, right: AnyElement) -> Div {
                 .text_size(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
-                .child("Diddy"),
+                .child(diddy_i18n::t!("Diddy")),
         )
         .child(div().flex_1())
         .child(right)
@@ -250,7 +250,7 @@ fn footer(cx: &App) -> Div {
         .text_color(theme.foreground)
         .child(diddy_i18n::text(TAGLINE))
         .child(format!("v{}", env!("CARGO_PKG_VERSION")))
-        .child("Powered by Matrix")
+        .child(diddy_i18n::t!("Powered by Matrix"))
 }
 
 /// A label above a control, 4 px apart (folds field groups).
@@ -323,7 +323,7 @@ pub fn or_divider(cx: &App) -> Div {
             div()
                 .text_size(px(15.))
                 .text_color(theme.foreground)
-                .child("OR"),
+                .child(diddy_i18n::t!("OR")),
         )
         .child(div().flex_1().h(px(1.)).bg(theme.card_line))
 }

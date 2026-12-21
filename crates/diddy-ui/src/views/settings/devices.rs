@@ -403,7 +403,7 @@ impl SettingsView {
                     Err(err) if is_password_required(&err) => {
                         let input = cx.new(|cx| {
                             TextInput::new(window, cx)
-                                .placeholder("Password")
+                                .placeholder(diddy_i18n::t!("Password"))
                                 .masked(true)
                                 .bare(true)
                                 .text_size(13.)
@@ -543,7 +543,7 @@ impl SettingsView {
                     .text_size(fs(12.))
                     .line_height(fs(16.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Device Name"),
+                    .child(diddy_i18n::t!("Device Name")),
             )
             .child(
                 h_flex()
@@ -559,7 +559,7 @@ impl SettingsView {
                     .text_size(fs(12.))
                     .line_height(fs(16.))
                     .text_color(theme.muted_foreground)
-                    .child("Device names are visible to public.")
+                    .child(diddy_i18n::t!("Device names are visible to public."))
                     .into_any_element(),
             })
             .into_any_element()
@@ -659,7 +659,7 @@ impl SettingsView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.danger)
                     .hover(|el| el.bg(theme.danger.opacity(0.1)))
-                    .child("Undo")
+                    .child(diddy_i18n::t!("Undo"))
             } else {
                 div()
                     .id(("device-delete", index))
@@ -723,7 +723,7 @@ impl SettingsView {
                                     .child(
                                         div()
                                             .text_color(theme.muted_foreground)
-                                            .child("Last activity:"),
+                                            .child(diddy_i18n::t!("Last activity:")),
                                     )
                                     .child(last_activity(device)),
                             ),

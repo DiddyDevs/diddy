@@ -144,7 +144,7 @@ pub fn drawer_header(
                 .rounded(radius::CONTROL)
                 .cursor_pointer()
                 .hover(move |el| el.bg(hover))
-                .tooltip(|_, cx| Tooltip::text("Close", cx))
+                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close"), cx))
                 .child(icon_20(Icon::Cross))
                 .on_click(on_close),
         )
@@ -281,7 +281,7 @@ impl Render for ThreadList {
                             .child(format!("Could not load the threads: {error}")),
                     )
                     .child(
-                        Button::new("threads-retry", "Retry")
+                        Button::new("threads-retry", diddy_i18n::t!("Retry"))
                             .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                     )
                     .into_any_element(),

@@ -439,15 +439,15 @@ impl Workspace {
     pub(super) fn render_command_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pending = self.slash.pending_delete.as_ref()?;
         let theme = cx.theme().clone();
-        let cancel = Button::new("slash-delete-cancel", "Cancel")
+        let cancel = Button::new("slash-delete-cancel", diddy_i18n::t!("Cancel"))
             .secondary()
             .on_click(cx.listener(|this, _, _, cx| this.cancel_slash_delete(cx)));
-        let confirm = Button::new("slash-delete-confirm", "Delete")
+        let confirm = Button::new("slash-delete-confirm", diddy_i18n::t!("Delete"))
             .danger()
             .on_click(cx.listener(|this, _, _, cx| this.confirm_slash_delete(cx)));
         let prompt = delete_prompt(&pending.targets, pending.past_ms, pending.reason.as_deref());
         Some(
-            Alert::new("slash-delete", "Delete messages?")
+            Alert::new("slash-delete", diddy_i18n::t!("Delete messages?"))
                 .text(prompt)
                 .children((!pending.event_types.is_empty()).then(|| {
                     div()

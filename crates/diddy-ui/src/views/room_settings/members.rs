@@ -48,7 +48,7 @@ impl MembersState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Type name...")
+                .placeholder(diddy_i18n::t!("Type name..."))
                 .bare(true)
                 .text_size(13.)
         });

@@ -434,7 +434,7 @@ impl CallView {
                                 .text_color(theme.primary)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .hover(|el| el.bg(theme.list_hover))
-                                .child("OK")
+                                .child(diddy_i18n::t!("OK"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.dismissed_unverified_hint = true;
                                     cx.notify();

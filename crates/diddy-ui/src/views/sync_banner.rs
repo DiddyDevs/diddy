@@ -94,7 +94,7 @@ pub(super) fn render(sync: &SyncState, cx: &App) -> Option<Div> {
                                     window.dispatch_action(OpenConnectionsMenu.boxed_clone(), cx)
                                 })
                                 .child(icon(Icon::Link, px(16.)))
-                                .child("Connections"),
+                                .child(diddy_i18n::t!("Connections")),
                         )
                     }),
             )

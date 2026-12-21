@@ -177,7 +177,7 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .id("update-release-notes")
             .cursor_pointer()
             .text_color(theme.link)
-            .child("Release notes")
+            .child(diddy_i18n::t!("Release notes"))
             .on_click(move |_, _, cx| cx.open_url(&url))
     });
     let skip = skips_version(&notice.phase).then(|| {
@@ -186,7 +186,7 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .id("skip-update")
             .cursor_pointer()
             .text_color(theme.link)
-            .child("Skip this version")
+            .child(diddy_i18n::t!("Skip this version"))
             .on_click(move |_, _, cx| dismiss(&state, true, cx))
     });
     let dismiss = {
@@ -201,7 +201,7 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .rounded_full()
             .cursor_pointer()
             .hover(|style| style.bg(theme.ghost_hover))
-            .tooltip(|_, cx| Tooltip::text("Close", cx))
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close"), cx))
             .child(icon(Icon::Cross, px(16.)))
             .on_click(move |_, _, cx| dismiss(&state, false, cx))
     };

@@ -47,7 +47,7 @@ impl QuickSearch {
         .detach();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
-                .placeholder("Search")
+                .placeholder(diddy_i18n::t!("Search"))
                 .bare(true)
                 .text_size(22.);
             // Down arrives as an event instead of moving the cursor.
@@ -308,13 +308,13 @@ impl Render for QuickSearch {
             .border_color(theme.border)
             .text_size(px(font_size::CAPTION))
             .text_color(theme.muted_foreground)
-            .child("Type ")
+            .child(diddy_i18n::t!("Type "))
             .child(div().font_weight(FontWeight::BOLD).child("#"))
-            .child("\u{a0}for rooms,\u{a0}")
+            .child(diddy_i18n::t!("\u{a0}for rooms,\u{a0}"))
             .child(div().font_weight(FontWeight::BOLD).child("@"))
-            .child("\u{a0}for DMs and\u{a0}")
+            .child(diddy_i18n::t!("\u{a0}for DMs and\u{a0}"))
             .child(div().font_weight(FontWeight::BOLD).child("*"))
-            .child("\u{a0}for spaces. Hotkey:\u{a0}")
+            .child(diddy_i18n::t!("\u{a0}for spaces. Hotkey:\u{a0}"))
             .child(div().font_weight(FontWeight::BOLD).child(if mac {
                 "⌘ + k"
             } else {

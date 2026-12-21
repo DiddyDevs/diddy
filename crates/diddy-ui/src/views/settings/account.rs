@@ -346,7 +346,7 @@ impl SettingsView {
                                     .text_size(fs(13.))
                                     .line_height(fs(18.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child("Profile Picture"),
+                                    .child(diddy_i18n::t!("Profile Picture")),
                             )
                             .child(
                                 div()
@@ -364,7 +364,9 @@ impl SettingsView {
                     .text_size(fs(12.))
                     .line_height(fs(16.))
                     .text_color(theme.muted_foreground)
-                    .child("PNG, JPG, GIF, WebP or APNG. Animated pictures keep moving."),
+                    .child(diddy_i18n::t!(
+                        "PNG, JPG, GIF, WebP or APNG. Animated pictures keep moving."
+                    )),
             )
             .into_any_element();
         let typed = self.account.name.read(cx).value().trim().to_owned();

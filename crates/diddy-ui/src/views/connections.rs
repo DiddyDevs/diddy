@@ -193,10 +193,10 @@ impl ConnectionsView {
                     .p_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Connections"),
+                    .child(diddy_i18n::t!("Connections")),
             )
             .when(self.profiles.is_none(), |el| {
-                el.child(div().p_2().child("Loading accounts …"))
+                el.child(div().p_2().child(diddy_i18n::t!("Loading accounts …")))
             })
             .children(self.profiles.iter().flatten().map(|profile| {
                 let id = profile.id.clone();
@@ -404,7 +404,7 @@ impl Render for ConnectionsView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Connect to another server"),
+                    .child(diddy_i18n::t!("Connect to another server")),
             )
             .child(self.server.clone())
             .child(
@@ -425,7 +425,7 @@ impl Render for ConnectionsView {
                     )
                     .when(local_test_server, |row| {
                         row.child(
-                            Button::new("connection-local", "Local test server")
+                            Button::new("connection-local", diddy_i18n::t!("Local test server"))
                                 .secondary()
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -464,7 +464,7 @@ impl Render for ConnectionsView {
                     .map(|error| div().text_color(theme.danger).child(error)),
             )
             .footer(
-                Button::new("connections-close", "Close")
+                Button::new("connections-close", diddy_i18n::t!("Close"))
                     .ghost()
                     .disabled(self.busy)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ConnectionsEvent::Close))),

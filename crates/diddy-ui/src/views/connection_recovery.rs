@@ -230,7 +230,9 @@ pub fn render(
             div()
                 .text_size(px(12.))
                 .text_color(theme.muted_foreground)
-                .child("Your account and your local keys are not deleted by this."),
+                .child(diddy_i18n::t!(
+                    "Your account and your local keys are not deleted by this."
+                )),
         );
     auth::centred_on_dots(cx, card).into_any_element()
 }

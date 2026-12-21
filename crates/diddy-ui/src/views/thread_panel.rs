@@ -156,7 +156,7 @@ impl ThreadPanel {
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Reply in thread")
+                .placeholder(diddy_i18n::t!("Reply in thread"))
                 .multiline(true)
                 .spell_check(true)
         });

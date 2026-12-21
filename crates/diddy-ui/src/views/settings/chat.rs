@@ -465,7 +465,7 @@ fn date_help(cx: &mut gpui::App, window: &mut Window) -> AnyElement {
                             .px(px(4.))
                             .text_size(fs(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Formatting"),
+                            .child(diddy_i18n::t!("Formatting")),
                     )
                     .children(DATE_TOKENS.iter().map(|(group, tokens)| {
                         v_flex()

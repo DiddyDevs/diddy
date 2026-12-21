@@ -218,7 +218,7 @@ impl Workspace {
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Send a message...")
+                .placeholder(diddy_i18n::t!("Send a message..."))
                 .bare(true)
                 .spell_check(true)
                 .multiline(true)
@@ -784,7 +784,7 @@ impl Workspace {
                                 .flex_1()
                                 .text_size(px(font_size::BODY))
                                 .text_color(theme.foreground.opacity(0.5))
-                                .child("Search"),
+                                .child(diddy_i18n::t!("Search")),
                         )
                         .child(
                             div()
@@ -1121,7 +1121,7 @@ impl Workspace {
                                 .truncate()
                                 .text_size(px(font_size::HEADLINE - 2.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Chat"),
+                                .child(diddy_i18n::t!("Chat")),
                         )
                         .child(
                             div()
@@ -1133,7 +1133,7 @@ impl Workspace {
                                 .rounded(radius::CONTROL)
                                 .cursor_pointer()
                                 .hover(move |el| el.bg(theme.list_hover))
-                                .tooltip(|_, cx| Tooltip::text("Close", cx))
+                                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close"), cx))
                                 .child(icon_20(Icon::Cross))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.state.update(cx, |state, cx| {
@@ -1184,7 +1184,9 @@ impl Render for Workspace {
                 .py_2()
                 .bg(theme.danger)
                 .text_color(theme.danger_foreground)
-                .child("Your session has expired. Sign out and sign in again.")
+                .child(diddy_i18n::t!(
+                    "Your session has expired. Sign out and sign in again."
+                ))
         });
         let sync = super::sync_banner::render(&self.state.read(cx).sync, cx);
         let notices = sync.into_iter().chain(expired);
@@ -1365,14 +1367,24 @@ impl Workspace {
         let polls = self.poll_dialog.clone();
         let file_view = view.clone();
         Some(
-            menu.item("Attach file", None, false, move |_, _, cx| {
-                close(file_view.clone(), cx);
-                attachments.update(cx, |attachments, cx| attachments.pick_files(cx));
-            })
-            .item("📊 Poll", None, false, move |_, window, cx| {
-                close(view.clone(), cx);
-                polls.update(cx, |dialog, cx| dialog.open(room_id.clone(), window, cx));
-            }),
+            menu.item(
+                diddy_i18n::t!("Attach file"),
+                None,
+                false,
+                move |_, _, cx| {
+                    close(file_view.clone(), cx);
+                    attachments.update(cx, |attachments, cx| attachments.pick_files(cx));
+                },
+            )
+            .item(
+                diddy_i18n::t!("📊 Poll"),
+                None,
+                false,
+                move |_, window, cx| {
+                    close(view.clone(), cx);
+                    polls.update(cx, |dialog, cx| dialog.open(room_id.clone(), window, cx));
+                },
+            ),
         )
     }
 

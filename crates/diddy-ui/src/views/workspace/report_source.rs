@@ -185,7 +185,7 @@ impl Workspace {
         let pending = self.message_ui.report.as_ref()?;
         let theme = cx.theme().clone();
         let status = pending.status;
-        let cancel = Button::new("report-cancel", "Cancel")
+        let cancel = Button::new("report-cancel", diddy_i18n::t!("Cancel"))
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| this.close_report(cx)));
         let confirm = Button::new(
@@ -210,7 +210,11 @@ impl Workspace {
                                 .text_color(theme.muted_foreground)
                                 .child(REPORT_WARNING),
                         )
-                        .child(div().font_weight(FontWeight::MEDIUM).child("Reason"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(diddy_i18n::t!("Reason")),
+                        )
                         .child(pending.reason.clone())
                         .when(status == ReportStatus::Failed, |el| {
                             el.child(div().text_color(theme.danger).child(REPORT_FAILED))

@@ -117,7 +117,12 @@ impl Workspace {
             })
             .disabled(!self.can_send_later(cx));
         Some(if staged {
-            menu.item("Attachments cannot be scheduled.", None, true, |_, _, _| {})
+            menu.item(
+                diddy_i18n::t!("Attachments cannot be scheduled."),
+                None,
+                true,
+                |_, _, _| {},
+            )
         } else {
             menu
         })

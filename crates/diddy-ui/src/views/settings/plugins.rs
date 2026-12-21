@@ -285,7 +285,7 @@ impl SettingsView {
                     div()
                         .flex_1()
                         .text_size(fs(12.))
-                        .child("Remove the plugin and its data?"),
+                        .child(diddy_i18n::t!("Remove the plugin and its data?")),
                 )
                 .child(button(
                     cx,

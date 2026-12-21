@@ -504,7 +504,7 @@ impl Workspace {
     pub(super) fn render_delete_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pending = self.message_ui.delete.as_ref()?;
         let theme = cx.theme().clone();
-        let cancel = Button::new("delete-cancel", "Cancel")
+        let cancel = Button::new("delete-cancel", diddy_i18n::t!("Cancel"))
             .secondary()
             .on_click(cx.listener(|this, _, window, cx| this.close_delete(window, cx)));
         let confirm = Button::new("delete-confirm", delete_button_label(pending.deleting))
@@ -520,7 +520,7 @@ impl Workspace {
                         .child(
                             div()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child("Reason (optional)"),
+                                .child(diddy_i18n::t!("Reason (optional)")),
                         )
                         .child(pending.reason.clone())
                         .when(pending.failed, |el| {

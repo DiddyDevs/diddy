@@ -211,7 +211,7 @@ impl Render for RoomMenu {
                 }))
                 .child(error)
                 .footer(
-                    Button::new("room-menu-error-close", "Close")
+                    Button::new("room-menu-error-close", diddy_i18n::t!("Close"))
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.error = None;

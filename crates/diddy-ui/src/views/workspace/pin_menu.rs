@@ -278,7 +278,7 @@ impl Workspace {
                             div()
                                 .text_size(px(font_size::HEADLINE))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("No Pinned Messages"),
+                                .child(diddy_i18n::t!("No Pinned Messages")),
                         )
                         .child(div().text_center().text_size(px(font_size::BODY)).child(
                             "Users with sufficient power level can pin a message \
@@ -309,7 +309,7 @@ impl Workspace {
                             .flex_1()
                             .text_size(px(font_size::CALLOUT))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Pinned Messages"),
+                            .child(diddy_i18n::t!("Pinned Messages")),
                     )
                     .child(
                         div()
@@ -389,7 +389,7 @@ impl Workspace {
                     .bg(chip)
                     .hover(move |el| el.bg(hover))
                     .text_size(px(font_size::CAPTION))
-                    .child("Open")
+                    .child(diddy_i18n::t!("Open"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let (room_id, event_id) = (open_room.clone(), open_event.clone());
                         this.close_pins(cx);
@@ -464,7 +464,7 @@ impl Workspace {
             PinBody::Failed => div()
                 .text_size(px(font_size::BODY))
                 .text_color(theme.danger)
-                .child("Failed to load message!"),
+                .child(diddy_i18n::t!("Failed to load message!")),
         });
         let loading = body.is_none().then(|| {
             div()

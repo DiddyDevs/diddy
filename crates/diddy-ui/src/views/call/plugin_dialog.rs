@@ -106,7 +106,7 @@ impl Render for PluginDialog {
                     ),
             )
             .footer(
-                Button::new("plugin-dialog-cancel", "Cancel")
+                Button::new("plugin-dialog-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )

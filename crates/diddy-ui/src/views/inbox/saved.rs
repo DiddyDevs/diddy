@@ -213,15 +213,17 @@ impl SavedView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Could not load the saved messages"),
+                            .child(diddy_i18n::t!("Could not load the saved messages")),
                     )
                     .child(error.to_owned())
                     .child(
-                        h_flex().child(Button::new("saved-retry", "Retry").secondary().on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |store, cx| store.reload(cx))
-                            }),
-                        )),
+                        h_flex().child(
+                            Button::new("saved-retry", diddy_i18n::t!("Retry"))
+                                .secondary()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |store, cx| store.reload(cx))
+                                })),
+                        ),
                     )
                     .into_any_element(),
                 _ => h_flex()

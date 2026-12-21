@@ -255,7 +255,7 @@ impl RoomSettingsDialog {
             div()
                 .text_size(fs(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Spoiler")
+                .child(diddy_i18n::t!("Spoiler"))
                 .into_any_element()
         } else if let Some(picture) = picture {
             img(ImageSource::from(picture))

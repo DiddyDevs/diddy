@@ -64,7 +64,8 @@ impl MessageSearchView {
             let state = state.read(cx);
             SearchFilter::for_scope(&scope, &state.rail, &state.rooms, &state.spaces)
         };
-        let term = cx.new(|cx| TextInput::new(window, cx).placeholder("Search for keyword"));
+        let term = cx
+            .new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Search for keyword")));
         cx.subscribe_in(
             &term,
             window,
@@ -216,7 +217,7 @@ impl MessageSearchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let filter = cx.new(|cx| TextInput::new(window, cx).placeholder("Search"));
+        let filter = cx.new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Search")));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if event == &InputEvent::PressEscape {
@@ -266,7 +267,7 @@ impl MessageSearchView {
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(move |el| el.bg(hover))
-                .child("Clear")
+                .child(diddy_i18n::t!("Clear"))
                 .child(icon(Icon::Cross, px(12.)))
                 .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))
         } else {
@@ -285,7 +286,7 @@ impl MessageSearchView {
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(move |el| el.bg(hover))
-                .child("Enter")
+                .child(diddy_i18n::t!("Enter"))
                 .on_click(cx.listener(|this, _, _, cx| this.search(cx)))
         };
         v_flex()
@@ -372,7 +373,7 @@ impl MessageSearchView {
                         pill("search-select-rooms", theme)
                             .pl(px(8.))
                             .child(icon(Icon::PlusCircle, px(16.)))
-                            .child("Select Rooms")
+                            .child(diddy_i18n::t!("Select Rooms"))
                             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                                 this.open_picker(event.position(), window, cx)
                             })),
@@ -487,7 +488,7 @@ impl MessageSearchView {
                                     .text_size(px(font_size::CAPTION))
                                     .cursor_pointer()
                                     .hover(move |el| el.bg(open_hover))
-                                    .child("Open")
+                                    .child(diddy_i18n::t!("Open"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_hit(&target, cx)
                                     })),
@@ -569,12 +570,12 @@ impl MessageSearchView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Search failed"),
+                            .child(diddy_i18n::t!("Search failed")),
                     )
                     .child(error.clone())
                     .child(
                         h_flex().child(
-                            Button::new("search-retry", "Retry")
+                            Button::new("search-retry", diddy_i18n::t!("Retry"))
                                 .secondary()
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         ),
@@ -719,7 +720,7 @@ impl MessageSearchView {
                                 .p(px(16.))
                                 .text_center()
                                 .text_color(theme.muted_foreground)
-                                .child("No match found!"),
+                                .child(diddy_i18n::t!("No match found!")),
                         )
                     }),
             )
@@ -739,7 +740,7 @@ impl MessageSearchView {
                         .on_click(cx.listener(|this, _, _, cx| this.save_picker(cx))),
                     )
                     .child(
-                        Button::new("search-picker-clear", "Deselect All")
+                        Button::new("search-picker-clear", diddy_i18n::t!("Deselect All"))
                             .ghost()
                             .disabled(count == 0)
                             .on_click(cx.listener(|this, _, _, cx| {

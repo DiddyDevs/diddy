@@ -524,7 +524,7 @@ impl Render for PdfViewer {
                                     )
                             }))
                             .child(
-                                Button::new("pdf-viewer-save", "Download")
+                                Button::new("pdf-viewer-save", diddy_i18n::t!("Download"))
                                     .ghost()
                                     .disabled(saving)
                                     .on_click(move |_, _, cx| media_cache::save(&media, cx)),
@@ -543,7 +543,7 @@ impl Render for PdfViewer {
                             .border_t_1()
                             .border_color(theme.card_line)
                             .child(
-                                Button::new("pdf-previous", "Previous")
+                                Button::new("pdf-previous", diddy_i18n::t!("Previous"))
                                     .ghost()
                                     .disabled(self.page == 0)
                                     .on_click(cx.listener(|this, _, _, cx| this.go_to(-1, cx))),
@@ -558,7 +558,7 @@ impl Render for PdfViewer {
                                 ),
                             )
                             .child(
-                                Button::new("pdf-next", "Next")
+                                Button::new("pdf-next", diddy_i18n::t!("Next"))
                                     .ghost()
                                     .disabled(self.page + 1 >= count)
                                     .on_click(cx.listener(|this, _, _, cx| this.go_to(1, cx))),
@@ -594,13 +594,14 @@ impl Render for PdfViewer {
                                             }])
                                             .child(input)
                                             .child(
-                                                Button::new("pdf-jump-submit", "Jump To Page")
-                                                    .primary()
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.submit_jump(window, cx)
-                                                        },
-                                                    )),
+                                                Button::new(
+                                                    "pdf-jump-submit",
+                                                    diddy_i18n::t!("Jump To Page"),
+                                                )
+                                                .primary()
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.submit_jump(window, cx)
+                                                })),
                                             ),
                                     )
                             }))

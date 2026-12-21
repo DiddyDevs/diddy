@@ -194,7 +194,7 @@ impl RoomSettingsDialog {
                     div()
                         .text_size(fs(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child("No Addresses"),
+                        .child(diddy_i18n::t!("No Addresses")),
                 )
                 .child(
                     div()
@@ -312,7 +312,7 @@ impl RoomSettingsDialog {
             return div()
                 .text_size(fs(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .child("No Addresses")
+                .child(diddy_i18n::t!("No Addresses"))
                 .into_any_element();
         }
         let selected = &self.general.addresses.selected;

@@ -168,7 +168,7 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                                     .truncate()
                                     .text_size(px(font_size::BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("In voice chat"),
+                                    .child(diddy_i18n::t!("In voice chat")),
                             )
                             .child(
                                 div()
@@ -255,7 +255,7 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                             .text_color(theme.danger_foreground)
                             .cursor_pointer()
                             .hover(|el| el.opacity(0.9))
-                            .tooltip(|_, cx| Tooltip::text("Leave call", cx))
+                            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Leave call"), cx))
                             .on_click({
                                 let state = state.clone();
                                 move |_, _, cx| run_command(&state, cx, |core| core.leave_call())

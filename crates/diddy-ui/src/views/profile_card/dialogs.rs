@@ -52,7 +52,8 @@ impl ProfileCard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reason = cx.new(|cx| TextInput::new(window, cx).placeholder("Reason (optional)"));
+        let reason = cx
+            .new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Reason (optional)")));
         cx.subscribe_in(
             &reason,
             window,
@@ -288,7 +289,9 @@ impl ProfileCard {
                     .child(
                         div()
                             .text_size(px(font_size::CAPTION))
-                            .child("You do not receive any messages or invites from this user."),
+                            .child(diddy_i18n::t!(
+                                "You do not receive any messages or invites from this user."
+                            )),
                     )
                     .into_any_element(),
             );
@@ -327,7 +330,7 @@ impl ProfileCard {
                         None => div()
                             .text_size(px(font_size::CAPTION))
                             .italic()
-                            .child("No Reason Provided.")
+                            .child(diddy_i18n::t!("No Reason Provided."))
                             .into_any_element(),
                     })
                     .children(action)
@@ -356,7 +359,7 @@ impl ProfileCard {
         let name = self.display_name(cx);
         let space = self.moderation.as_ref().is_some_and(|m| m.is_space);
         let cancel = |cx: &mut Context<Self>| {
-            Button::new("profile-dialog-cancel", "Cancel")
+            Button::new("profile-dialog-cancel", diddy_i18n::t!("Cancel"))
                 .secondary()
                 .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
         };
@@ -434,7 +437,7 @@ impl ProfileCard {
                                     div()
                                         .text_size(px(font_size::CAPTION))
                                         .text_color(theme.success)
-                                        .child("Invited"),
+                                        .child(diddy_i18n::t!("Invited")),
                                 )
                             } else {
                                 el.cursor_pointer()
@@ -443,7 +446,7 @@ impl ProfileCard {
                                         div()
                                             .text_size(px(font_size::CAPTION))
                                             .text_color(theme.muted_foreground)
-                                            .child("Invite"),
+                                            .child(diddy_i18n::t!("Invite")),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.invite_to(room_id.clone(), cx)
@@ -467,7 +470,7 @@ impl ProfileCard {
                             .map(|error| div().text_color(theme.danger).child(error)),
                     )
                     .footer(
-                        Button::new("profile-dialog-done", "Done")
+                        Button::new("profile-dialog-done", diddy_i18n::t!("Done"))
                             .secondary()
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_dialog(window, cx)),

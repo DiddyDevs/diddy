@@ -205,20 +205,20 @@ impl LoginView {
         // only their text.
         let homeserver = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Homeserver, e.g. matrix.org")
+                .placeholder(diddy_i18n::t!("Homeserver, e.g. matrix.org"))
                 .default_value("matrix.org")
                 .bare(true)
                 .text_size(15.)
         });
         let username = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Username")
+                .placeholder(diddy_i18n::t!("Username"))
                 .bare(true)
                 .text_size(15.)
         });
         let password = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Password")
+                .placeholder(diddy_i18n::t!("Password"))
                 .masked(true)
                 .bare(true)
                 .text_size(15.)
@@ -510,14 +510,24 @@ impl LoginView {
             .ok();
         });
         Some(
-            menu.item("Username: user123", None, true, |_, _, _| {})
-                .item(
-                    format!("Matrix ID: @user123:{server}"),
-                    None,
-                    true,
-                    |_, _, _| {},
-                )
-                .item("E-mail: user123@example.org", None, true, |_, _, _| {}),
+            menu.item(
+                diddy_i18n::t!("Username: user123"),
+                None,
+                true,
+                |_, _, _| {},
+            )
+            .item(
+                format!("Matrix ID: @user123:{server}"),
+                None,
+                true,
+                |_, _, _| {},
+            )
+            .item(
+                diddy_i18n::t!("E-mail: user123@example.org"),
+                None,
+                true,
+                |_, _, _| {},
+            ),
         )
     }
 }
@@ -575,7 +585,7 @@ impl Render for LoginView {
         fields = fields.child(self.username_field(cx));
         fields = fields.child(self.password_field(cx));
         fields = fields.child(
-            Button::new("login", "Log In")
+            Button::new("login", diddy_i18n::t!("Log In"))
                 .primary()
                 .large()
                 .loading(self.busy)
@@ -609,7 +619,7 @@ impl Render for LoginView {
                         .flex()
                         .justify_center()
                         .text_size(px(13.))
-                        .child("New here?"),
+                        .child(diddy_i18n::t!("New here?")),
                 )
                 .child(
                     Button::new("create-account", create_account_label(&label))

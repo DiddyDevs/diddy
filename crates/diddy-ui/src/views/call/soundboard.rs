@@ -192,7 +192,7 @@ impl Render for SoundboardMenu {
                         div()
                             .text_size(px(font_size::CALLOUT))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Soundboard"),
+                            .child(diddy_i18n::t!("Soundboard")),
                     )
                     .child(
                         kit::button(

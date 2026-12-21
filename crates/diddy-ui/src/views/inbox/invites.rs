@@ -238,7 +238,7 @@ impl InvitesView {
                     .on_click(cx.listener(move |this, _, _, cx| this.run_bulk(bulk, cx))),
             )
             .button(
-                Button::new("invites-bulk-cancel", "Cancel")
+                Button::new("invites-bulk-cancel", diddy_i18n::t!("Cancel"))
                     .secondary()
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_bulk(cx))),
             );

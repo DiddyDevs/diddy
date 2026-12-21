@@ -467,7 +467,7 @@ impl RoomDialogs {
         Modal::new("room-dialog", title)
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .footer(
-                Button::new("room-dialog-cancel", "Cancel")
+                Button::new("room-dialog-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
@@ -490,7 +490,7 @@ impl RoomDialogs {
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
             .button(
-                Button::new("room-dialog-cancel", "Cancel")
+                Button::new("room-dialog-cancel", diddy_i18n::t!("Cancel"))
                     .secondary()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
@@ -561,7 +561,7 @@ impl Render for RoomDialogs {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child("Address"),
+                                    .child(diddy_i18n::t!("Address")),
                             )
                             .child(address.clone())
                             .children(self.error.clone().map(|error| {
@@ -601,10 +601,10 @@ impl Render for RoomDialogs {
             }
             Dialog::Forget { name, .. } => self
                 .alert(format!("Forget {name}?"), "Forget", cx)
-                .text(
+                .text(diddy_i18n::t!(
                     "The room and its history are removed from your account. Joining it again \
-                     may take a new invite.",
-                )
+                     may take a new invite."
+                ))
                 .children(self.render_error(&theme))
                 .into_any_element(),
             Dialog::Invite {
@@ -670,7 +670,7 @@ impl Render for RoomDialogs {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child("User ID"),
+                                    .child(diddy_i18n::t!("User ID")),
                             )
                             .child(user.clone()),
                     )
@@ -682,7 +682,7 @@ impl Render for RoomDialogs {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child("Reason (Optional)"),
+                                    .child(diddy_i18n::t!("Reason (Optional)")),
                             )
                             .child(reason.clone()),
                     )
@@ -698,7 +698,7 @@ impl Render for RoomDialogs {
                 .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
                 .children(self.render_error(&theme))
                 .footer(
-                    Button::new("room-dialog-ok", "OK")
+                    Button::new("room-dialog-ok", diddy_i18n::t!("OK"))
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 )

@@ -106,7 +106,7 @@ impl SettingsView {
                 .bg(theme.secondary)
                 .text_size(fs(12.))
                 .text_color(theme.muted_foreground)
-                .child("None")
+                .child(diddy_i18n::t!("None"))
                 .into_any_element(),
             cx.listener(move |this, _, _, cx| this.choose_decoration(slot, None, cx)),
         ));
@@ -350,7 +350,7 @@ impl SettingsView {
         let controls = h_flex()
             .gap(px(8.))
             .items_center()
-            .child(div().text_size(fs(13.)).child("Zoom"))
+            .child(div().text_size(fs(13.)).child(diddy_i18n::t!("Zoom")))
             .child(zoom(-1., "−", 0, cx))
             .child(
                 div()
@@ -367,7 +367,7 @@ impl SettingsView {
                     div()
                         .text_size(fs(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Visible part"),
+                        .child(diddy_i18n::t!("Visible part")),
                 )
                 .child(kit::hint(
                     cx,

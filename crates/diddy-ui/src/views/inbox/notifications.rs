@@ -244,7 +244,7 @@ impl NotificationsView {
             )
             .when(marking, |el| el.opacity(0.6))
             .child(icon(Icon::CheckTwice, px(14.)))
-            .child("Mark as Read")
+            .child(diddy_i18n::t!("Mark as Read"))
             .on_click(cx.listener(move |this, _, _, cx| this.mark_read(room_id.clone(), cx)))
         });
         let items: Vec<AnyElement> = self.list.items()[group.items.clone()]
@@ -302,12 +302,12 @@ impl NotificationsView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Could not load the notifications"),
+                            .child(diddy_i18n::t!("Could not load the notifications")),
                     )
                     .child(error.clone())
                     .child(
                         h_flex().child(
-                            Button::new("notifications-retry", "Retry")
+                            Button::new("notifications-retry", diddy_i18n::t!("Retry"))
                                 .secondary()
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         ),

@@ -166,7 +166,7 @@ impl Workspace {
                 .cloned()
                 .collect(),
         };
-        let close = Button::new("readers-close", "Close")
+        let close = Button::new("readers-close", diddy_i18n::t!("Close"))
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.readers = None;
@@ -178,7 +178,7 @@ impl Workspace {
                 .py(px(12.))
                 .text_size(px(font_size::BODY))
                 .text_color(cx.theme().muted_foreground)
-                .child("Nobody has read this yet.")
+                .child(diddy_i18n::t!("Nobody has read this yet."))
         });
         let rows = users.iter().enumerate().map(|(index, user)| {
             let hover = cx.theme().list_hover;

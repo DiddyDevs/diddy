@@ -83,13 +83,15 @@ impl StickerPicker {
             .justify_center()
             .text_color(theme.foreground)
             .child(icon(Icon::Sticker, px(32.)))
-            .child(div().child("No Sticker Packs!"))
+            .child(div().child(diddy_i18n::t!("No Sticker Packs!")))
             .child(
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .text_center()
-                    .child("Add stickers from user, room or space settings."),
+                    .child(diddy_i18n::t!(
+                        "Add stickers from user, room or space settings."
+                    )),
             )
     }
 }
