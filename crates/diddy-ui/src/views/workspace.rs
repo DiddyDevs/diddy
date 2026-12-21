@@ -144,12 +144,12 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// Tells the player of Watch together what is on screen: it is a native webview where it is
+    /// Tells a plugin's page in the call what is on screen: it is a native webview where it is
     /// embedded, which draws above GPUI, so it is hidden whenever the call view is not the
     /// page or something is drawn over it. Overlays that are built from the shared dialog and
-    /// menu components mark themselves (`watch_together::cover`); the rest is checked here.
-    fn sync_watch_player(&self, cx: &mut Context<Self>) {
-        crate::watch_together::begin_frame();
+    /// menu components mark themselves (`plugin_page::cover`); the rest is checked here.
+    fn sync_plugin_page(&self, cx: &mut Context<Self>) {
+        crate::plugin_page::begin_frame();
         let state = self.state.read(cx);
         let calls = &state.calls;
         let call_page = !self.settings_open
@@ -166,10 +166,10 @@ impl Workspace {
             || self.readers.is_some()
             || self.add_menu.is_some();
         if overlay {
-            crate::watch_together::cover();
+            crate::plugin_page::cover();
         }
         if !call_page {
-            crate::watch_together::hide_player(cx);
+            crate::plugin_page::hide_player(cx);
         }
     }
 
@@ -1194,7 +1194,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        self.sync_watch_player(cx);
+        self.sync_plugin_page(cx);
         let expired = self.state.read(cx).session_expired.then(|| {
             div()
                 .px_4()
@@ -1355,11 +1355,11 @@ impl Render for Workspace {
             // Over everything, like the previous client's guide; the settings
             // it opens cover it until they close.
             .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
-            // Painted last: hides Watch together's webview when no player area was painted.
+            // Painted last: hides a plugin page's webview when no page area was painted.
             .child(
                 gpui::canvas(
                     |_, _, _| (),
-                    |_, _, _, cx| crate::watch_together::end_frame(cx),
+                    |_, _, _, cx| crate::plugin_page::end_frame(cx),
                 )
                 .absolute()
                 .size_0(),

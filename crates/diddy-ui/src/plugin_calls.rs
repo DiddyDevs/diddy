@@ -1,7 +1,7 @@
 //! Calls for plugins (`diddy-plugins`): tells the plugin host about the user's call, changes
 //! plugins' settings, listens for the to-device messages of the types the plugins listed,
 //! runs their timers and HTTP requests, and hands the page, its messages and the watch view to
-//! [`crate::watch_together`]. The rules are in `diddy-plugins` and `watch_together_model`;
+//! [`crate::plugin_page`]. The rules are in `diddy-plugins` and `plugin_page_model`;
 //! this is the glue, and plugin code never runs on the UI thread here either.
 
 use std::collections::{BTreeSet, HashMap};
@@ -14,10 +14,11 @@ use diddy_plugins::{
 };
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 
+use crate::plugin_page_model::call_info;
+use crate::plugins::legacy_watch_settings;
 use crate::plugins::{self, Plugins};
 use crate::state::AppState;
-use crate::watch_together_model::{call_info, legacy_watch_settings};
-use crate::{settings, watch_together};
+use crate::{plugin_page, settings};
 
 #[derive(Default)]
 struct PluginCalls {
@@ -57,7 +58,7 @@ pub(crate) fn init(cx: &mut App) {
             cx.update_global::<PluginCalls, _>(|calls, _| {
                 calls.ticks.retain(|id, _| enabled.contains(id));
             });
-            watch_together::plugins_changed(cx);
+            plugin_page::plugins_changed(cx);
             sync(cx);
             if cx.global::<PluginCalls>().call.is_some() {
                 run(cx, PluginManager::sync_call).detach();
@@ -184,7 +185,7 @@ fn sync(cx: &mut App) {
         changed.then_some(call)
     });
     if let Some(call) = changed {
-        watch_together::call_changed(call.as_ref(), cx);
+        plugin_page::call_changed(call.as_ref(), cx);
         run(cx, move |manager| manager.set_call(call)).detach();
     }
 }
@@ -282,9 +283,9 @@ pub(crate) fn perform(plugin_id: &str, effect: Effect, cx: &mut App) {
         }
         Effect::SetTicks(interval) => set_ticks(plugin_id, interval, cx),
         Effect::HttpGet { id, url } => fetch(plugin_id, id, url, cx),
-        Effect::SetPage(html) => watch_together::set_page(plugin_id, html, cx),
-        Effect::PagePost(message) => watch_together::post(plugin_id, message, cx),
-        Effect::SetWatchView(view) => watch_together::set_view(plugin_id, view, cx),
+        Effect::SetPage(html) => plugin_page::set_page(plugin_id, html, cx),
+        Effect::PagePost(message) => plugin_page::post(plugin_id, message, cx),
+        Effect::SetCallView(view) => plugin_page::set_view(plugin_id, *view, cx),
         Effect::SendMessage { .. } | Effect::Notify { .. } => {}
     }
 }

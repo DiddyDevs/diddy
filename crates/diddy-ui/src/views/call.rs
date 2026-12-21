@@ -28,12 +28,12 @@ mod controls;
 mod devices;
 mod header;
 mod panel;
+mod plugin_dialog;
+mod plugin_panel;
 mod prescreen;
 mod soundboard;
 mod stage;
 mod stream_view;
-mod watch;
-mod watch_dialog;
 mod widgets;
 
 pub use header::CallHeaderButton;
@@ -197,8 +197,8 @@ pub(super) enum BarMenu {
     Share,
     Reactions,
     More,
-    /// The list of qualities of the player's quality button.
-    WatchQuality,
+    /// The options of the plugin panel's choice control with this index.
+    PluginChoice(usize),
 }
 
 /// The view of a room's call, in the place of its timeline.
@@ -220,8 +220,9 @@ pub struct CallView {
     pub(super) all_members: bool,
     /// The last message of a planned feature, above the bar.
     pub(super) notice: Option<SharedString>,
-    /// "Paste a YouTube link", while open (#89).
-    pub(super) watch_dialog: Option<Entity<watch_dialog::WatchLinkDialog>>,
+    /// The dialog of the plugin's button, while open (for watch together: "Paste a YouTube
+    /// link").
+    pub(super) plugin_dialog: Option<Entity<plugin_dialog::PluginDialog>>,
     /// The microphone problem the user has said "OK" to.
     pub(super) dismissed_mic_problem: Option<MicProblem>,
     /// The user said "OK" to the hint that this device is not verified.
@@ -290,7 +291,7 @@ impl CallView {
             stream: stream_view::StreamView::new(cx.focus_handle()),
             all_members: false,
             notice: None,
-            watch_dialog: None,
+            plugin_dialog: None,
             dismissed_mic_problem: None,
             dismissed_unverified_hint: false,
             preview_hidden: false,
@@ -490,8 +491,8 @@ impl Render for CallView {
         }
         if !on_stage {
             // The player is part of the stage.
-            crate::watch_together::hide_player(cx);
-            self.watch_dialog = None;
+            crate::plugin_page::hide_player(cx);
+            self.plugin_dialog = None;
             self.leave_stream_full_screen(window);
             self.stream.show(None);
         }
@@ -509,7 +510,7 @@ impl Render for CallView {
             .text_color(theme.foreground)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.open_menu(cx))
-            .children(self.watch_dialog.clone())
+            .children(self.plugin_dialog.clone())
             .children(self.participant_menu(cx))
     }
 }

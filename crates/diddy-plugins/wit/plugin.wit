@@ -119,44 +119,137 @@ interface types {
         number(s64),
     }
 
-    // ---- watch together (permission `page`, until #757) ----------------
+    // ---- the plugin's part of the call view (permission `page`) --------
+    //
+    // Diddy draws it; the plugin only describes it. Texts are plain (no
+    // markup), single-line unless noted, and limited in length; ids are
+    // lower-case letters, digits, `-` and `_`, at most 32 characters.
 
-    /// Something the user did in Diddy's watch together controls.
-    variant watch-action {
-        /// Pasted this into the link dialog.
-        start(string),
-        stop-for-everyone,
-        /// Hide the video for this device; it keeps running for the others.
-        close-for-me,
-        /// Show the hidden video again.
-        reopen,
+    /// What the call view shows of the plugin.
+    record call-view {
+        /// A button in the call bar.
+        button: option<call-button>,
+        /// A panel above the call's tiles.
+        panel: option<call-panel>,
+        /// A short notice over the stage; a new `id` shows it again.
+        toast: option<call-toast>,
     }
 
-    /// What the call view shows.
-    record watch-view {
-        /// The video that is on for the call; none when nothing runs.
-        video: option<watch-video>,
-        /// The user closed the video for themselves.
-        closed: bool,
-        /// A short notice over the video; a new `id` shows it again.
-        toast: option<watch-toast>,
-        /// Why the player cannot play the video.
-        error: option<string>,
-        /// The quality YouTube reports it plays.
-        quality: option<string>,
+    record call-button {
+        /// One of: play, star, heart, globe, ball, cup, bulb, monitor, photo,
+        /// info, flag, clock, code, explore, headphone, leaf, smile, sun,
+        /// bell, video-camera.
+        icon: string,
+        /// Its tooltip.
+        label: string,
+        /// Highlighted.
+        lit: bool,
+        press: button-press,
     }
 
-    record watch-video {
-        /// Changes with every video somebody starts.
-        session: string,
-        video-id: string,
-        /// Matrix user id of who made the last change.
-        changed-by: string,
+    variant button-press {
+        /// Sends `ui-action` with this id and no value.
+        action(string),
+        /// Asks for a text first.
+        dialog(call-dialog),
     }
 
-    record watch-toast {
+    /// A dialog with one text field. Submitting sends `ui-action` with the
+    /// dialog's id and the text; an error the plugin returns from `on-event`
+    /// is shown in the dialog, which stays open.
+    record call-dialog {
+        id: string,
+        title: string,
+        /// May be a few sentences.
+        description: string,
+        placeholder: string,
+        /// The label of the button that submits.
+        submit: string,
+    }
+
+    record call-panel {
+        icon: string,
+        title: string,
+        /// Shows the plugin's page (`set-page`) in the panel, in a webview or,
+        /// where there is none, in the browser. A new key opens the browser
+        /// again there.
+        page: option<string>,
+        /// The text and button of the card that stands in for the page where
+        /// it opens in the browser.
+        browser-text: string,
+        browser-button: string,
+        /// Buttons in the panel's title line, at most four.
+        actions: list<panel-action>,
+        /// A problem, in red under the page, with an optional link.
+        error: option<panel-error>,
+        /// The row under the page, at most four.
+        controls: list<panel-control>,
+        /// A line in small print at the bottom; may be a few sentences.
+        hint: string,
+    }
+
+    variant panel-action {
+        /// Sends `ui-action` with this id.
+        button(panel-button),
+        /// Opens an `https://` address in the browser.
+        link(panel-link),
+    }
+
+    record panel-button {
+        id: string,
+        label: string,
+        /// Drawn in red (something that affects everybody).
+        danger: bool,
+    }
+
+    record panel-link {
+        label: string,
+        url: string,
+    }
+
+    record panel-error {
+        text: string,
+        link: option<panel-link>,
+    }
+
+    /// Controls bound to the plugin's settings: Diddy changes the setting
+    /// itself and the plugin hears `settings-changed`.
+    variant panel-control {
+        volume(volume-control),
+        choice(choice-control),
+        /// Text in small print.
+        text(string),
+    }
+
+    record volume-control {
+        /// A `range` setting; the slider covers it.
+        setting: string,
+        /// A `toggle` setting for the mute button next to it; moving the
+        /// slider turns it off.
+        mute-setting: option<string>,
+        tooltip: string,
+        mute-tooltip: string,
+        unmute-tooltip: string,
+    }
+
+    record choice-control {
+        /// A `choice` setting; its options are the menu.
+        setting: string,
+        /// A word before the button.
+        caption: string,
+        tooltip: string,
+    }
+
+    record call-toast {
         id: u64,
         text: string,
+    }
+
+    /// The user pressed something of the plugin's call view.
+    record ui-action {
+        id: string,
+        /// The text of a dialog.
+        value: option<string>,
     }
 
     /// Something happened that a plugin may want to know. A plugin only hears
@@ -180,13 +273,13 @@ interface types {
         /// The user changed one of the plugin's settings; `settings` has the
         /// new values. Needs no permission.
         settings-changed,
-        /// The user acted in the call view (`page`).
-        watch-action(watch-action),
+        /// The user pressed something of the plugin's call view (`page`).
+        ui-action(ui-action),
     }
 }
 
 interface host {
-    use types.{call-device, setting-value, watch-view};
+    use types.{call-device, call-view, setting-value};
 
     enum log-level {
         debug,
@@ -251,8 +344,9 @@ interface host {
     /// `page`. A page that is not open (yet) misses it: answer `connected`.
     page-post: func(message: string) -> result<_, string>;
 
-    /// What the call view shows about the video. Permission `page`.
-    set-watch-view: func(view: watch-view) -> result<_, string>;
+    /// The plugin's part of the call view (see `call-view`), until the next
+    /// one or the end of the call. Permission `page`.
+    set-call-view: func(view: call-view) -> result<_, string>;
 }
 
 world plugin {
@@ -274,6 +368,6 @@ world plugin {
 
     /// Something the plugin's permissions cover happened (see
     /// `plugin-event`). An error is shown to the user where the event came
-    /// from a user's action (a `watch-action`) and logged otherwise.
+    /// from a user's action (a `ui-action`) and logged otherwise.
     export on-event: func(event: plugin-event) -> result<_, string>;
 }

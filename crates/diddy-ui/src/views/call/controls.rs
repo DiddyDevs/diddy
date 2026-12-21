@@ -512,7 +512,7 @@ impl CallView {
                     .when(!compact, |el| el.child(divider(&theme)))
                     .child(self.reactions_button(call_state::own_hand_raised(session), cx))
                     .child(self.soundboard_button(cx))
-                    .children(self.watch_button(cx))
+                    .children(self.plugin_button(cx))
                     .child(self.chat_button(chat_open, cx))
                     .child(more)
                     .when(!compact, |el| el.child(divider(&theme)))
@@ -673,7 +673,7 @@ impl CallView {
                         }),
                 )
             }
-            BarMenu::WatchQuality => self.watch_quality_menu(position, dismiss, cx),
+            BarMenu::PluginChoice(index) => self.plugin_choice_menu(index, position, dismiss, cx),
             BarMenu::More => popover(
                 "call-more-menu",
                 position,

@@ -529,3 +529,77 @@ mod tests {
         }
     }
 }
+
+/// Watch together's choices from settings files before they were the built-in plugin's
+/// settings (#758), as values of its settings (`plugin.json`; the manifest checks them).
+pub(crate) fn legacy_watch_settings(
+    settings: &diddy_core::settings::Settings,
+) -> Vec<(&'static str, diddy_plugins::SettingValue)> {
+    use diddy_plugins::SettingValue;
+    let mut values = Vec::new();
+    if let Some(on) = settings.watch_together_sponsorblock {
+        values.push(("sponsorblock", SettingValue::Toggle(on)));
+    }
+    if let Some(volume) = settings.watch_together_volume {
+        values.push(("volume", SettingValue::Number(volume.clamp(0, 100))));
+    }
+    if let Some(muted) = settings.watch_together_muted {
+        values.push(("muted", SettingValue::Toggle(muted)));
+    }
+    if let Some(quality) = &settings.watch_together_quality {
+        values.push(("quality", SettingValue::Choice(quality.clone())));
+    }
+    values
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use diddy_core::settings::Settings;
+    use diddy_plugins::SettingValue;
+
+    use super::legacy_watch_settings;
+
+    #[test]
+    fn old_watch_together_choices_become_the_plugins_settings() {
+        assert!(legacy_watch_settings(&Settings::default()).is_empty());
+        let old = Settings {
+            watch_together_sponsorblock: Some(true),
+            watch_together_volume: Some(400),
+            watch_together_muted: Some(false),
+            watch_together_quality: Some("hd720".into()),
+            ..Settings::default()
+        };
+        assert_eq!(
+            legacy_watch_settings(&old),
+            [
+                ("sponsorblock", SettingValue::Toggle(true)),
+                ("volume", SettingValue::Number(100)),
+                ("muted", SettingValue::Toggle(false)),
+                ("quality", SettingValue::Choice("hd720".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_ids_are_the_manifests() {
+        let manifest: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../assets/plugins/watch-together.json"
+        ))
+        .unwrap();
+        let ids: Vec<&str> = manifest["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        for (id, _) in legacy_watch_settings(&Settings {
+            watch_together_sponsorblock: Some(true),
+            watch_together_volume: Some(1),
+            watch_together_muted: Some(true),
+            watch_together_quality: Some("auto".into()),
+            ..Settings::default()
+        }) {
+            assert!(ids.contains(&id), "{id}");
+        }
+    }
+}

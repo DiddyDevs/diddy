@@ -4,6 +4,8 @@
 //! so the application never depends on generated bindings and a change of the
 //! binding generator cannot reach it.
 
+use crate::call_view::{CallView, UiAction};
+
 /// A message of a room the user has open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageEvent {
@@ -86,55 +88,6 @@ pub enum PageReport {
     Message(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WatchAction {
-    Start(String),
-    StopForEveryone,
-    CloseForMe,
-    Reopen,
-}
-
-/// What the call view shows about the video.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WatchView {
-    pub video: Option<WatchVideo>,
-    pub closed: bool,
-    pub toast: Option<WatchToast>,
-    pub error: Option<String>,
-    pub quality: Option<String>,
-}
-
-impl WatchView {
-    /// A video is on (not stopped).
-    pub fn running(&self) -> bool {
-        self.video.is_some()
-    }
-
-    /// The player should be on screen: a video is on and the user did not
-    /// close it.
-    pub fn visible(&self) -> bool {
-        self.running() && !self.closed
-    }
-
-    /// A video is on but closed for the user.
-    pub fn hidden(&self) -> bool {
-        self.running() && self.closed
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchVideo {
-    pub session: String,
-    pub video_id: String,
-    pub changed_by: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchToast {
-    pub id: u64,
-    pub text: String,
-}
-
 /// Something that happened, for the plugins whose permissions cover it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginEvent {
@@ -150,7 +103,8 @@ pub enum PluginEvent {
     Page(PageReport),
     /// The user changed one of the plugin's settings.
     SettingsChanged,
-    WatchAction(WatchAction),
+    /// The user pressed something of the plugin's call view.
+    UiAction(UiAction),
 }
 
 /// Something a plugin asked the application to do during a call. The runtime
@@ -184,5 +138,6 @@ pub enum Effect {
     SetPage(String),
     /// A text for the plugin's page.
     PagePost(String),
-    SetWatchView(WatchView),
+    /// The plugin's part of the call view.
+    SetCallView(Box<CallView>),
 }

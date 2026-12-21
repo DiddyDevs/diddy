@@ -12,10 +12,11 @@
 //! * [`sponsorblock`]: which segments to skip;
 //! * [`controller`]: drift, seeks of the user, skips;
 //! * [`session`] and [`engine`], which ties them together;
+//! * [`view`]: what the call view shows and what pressing it means;
 //! * [`plugin`]: the events of the host in, what to ask of it out.
 //!
-//! Diddy keeps what a sandboxed plugin cannot do: serving the page and showing it, the call
-//! view, the Matrix messages and the HTTP request.
+//! Diddy keeps what a sandboxed plugin cannot do: serving the page, drawing the call view the
+//! plugin describes, the Matrix messages and the HTTP request.
 
 pub mod controller;
 pub mod engine;
@@ -26,8 +27,9 @@ pub mod prefs;
 pub mod protocol;
 pub mod session;
 pub mod sponsorblock;
+pub mod view;
 pub mod youtube;
 
-pub use plugin::{Event, Output, Request, View, ViewVideo, WatchPlugin};
+pub use plugin::{Event, Output, Request, WatchPlugin};
 pub use prefs::{SettingValue, WatchPrefs};
 pub use protocol::{CallDevice, WATCH_EVENT};

@@ -189,7 +189,7 @@ pub fn popover(
     body: impl IntoElement,
 ) -> AnyElement {
     // A native player would draw over the popover.
-    crate::watch_together::cover();
+    crate::plugin_page::cover();
     let theme = cx.theme();
     deferred(
         anchored()

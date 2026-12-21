@@ -375,7 +375,7 @@ fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyEle
 
 impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        crate::watch_together::cover();
+        crate::plugin_page::cover();
         let theme = cx.theme().clone();
         let dismiss = self.on_dismiss.clone();
         let watch = window.use_keyed_state("context-menu-escape", cx, |window, cx| {
