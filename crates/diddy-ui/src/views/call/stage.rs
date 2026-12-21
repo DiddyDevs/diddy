@@ -219,7 +219,7 @@ impl CallView {
                 key: "local-preview".into(),
                 share: true,
                 user_id: stream.user_id.clone(),
-                name: "Your screen".into(),
+                name: diddy_i18n::t!("Your screen").into(),
                 dictating: false,
                 key_problem: None,
                 avatar_url: None,
@@ -729,7 +729,7 @@ impl CallView {
                                 call_state::key_problem_label(problem)
                             )
                         } else if tile.dictating {
-                            format!("{} · Talking to an agent", tile.name)
+                            diddy_i18n::t!("{{name}} · Talking to an agent", name = tile.name)
                         } else {
                             tile.name.clone()
                         })),

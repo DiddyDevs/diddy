@@ -44,7 +44,7 @@ fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + u
                 .text_size(px(10.))
                 .line_height(px(11.))
                 .text_color(color)
-                .child(format!("{ms} ms"))
+                .child(diddy_i18n::t!("{{ms}} ms", ms = ms))
         }))
 }
 
@@ -153,7 +153,8 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                             .cursor_pointer()
                             .hover(|el| el.bg(theme.list_hover))
                             .tooltip({
-                                let tip = format!("Open {room_name}");
+                                let tip =
+                                    diddy_i18n::t!("Open {{room_name}}", room_name = room_name);
                                 move |_, cx| Tooltip::text(tip.clone(), cx)
                             })
                             .on_click({
@@ -175,7 +176,10 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                                     .truncate()
                                     .text_size(px(font_size::CAPTION))
                                     .text_color(theme.foreground.opacity(0.6))
-                                    .child(format!("Connected to {room_name}")),
+                                    .child(diddy_i18n::t!(
+                                        "Connected to {{room_name}}",
+                                        room_name = room_name
+                                    )),
                             ),
                     )
                     .child(encryption_lock(&session, &theme))
@@ -200,9 +204,9 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                             Icon::ScreenShare,
                             sharing,
                             if sharing {
-                                "Stop screen share"
+                                diddy_i18n::t!("Stop screen share")
                             } else {
-                                "Share screen"
+                                diddy_i18n::t!("Share screen")
                             },
                         )
                         .on_click({
@@ -228,9 +232,9 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                             },
                             camera,
                             if camera {
-                                "Stop camera"
+                                diddy_i18n::t!("Stop camera")
                             } else {
-                                "Start camera"
+                                diddy_i18n::t!("Start camera")
                             },
                         )
                         .on_click({

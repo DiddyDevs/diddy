@@ -13,9 +13,21 @@ use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
 const KINDS: [(CallDeviceKind, &str, &str); 3] = [
-    (CallDeviceKind::Microphone, "Microphone", "System default"),
-    (CallDeviceKind::Speakers, "Speakers", "System default"),
-    (CallDeviceKind::Camera, "Camera", "Default camera"),
+    (
+        CallDeviceKind::Microphone,
+        diddy_i18n::t_mark!("Microphone"),
+        diddy_i18n::t_mark!("System default"),
+    ),
+    (
+        CallDeviceKind::Speakers,
+        diddy_i18n::t_mark!("Speakers"),
+        diddy_i18n::t_mark!("System default"),
+    ),
+    (
+        CallDeviceKind::Camera,
+        diddy_i18n::t_mark!("Camera"),
+        diddy_i18n::t_mark!("Default camera"),
+    ),
 ];
 
 struct Devices {
@@ -143,11 +155,11 @@ impl DevicePicker {
             .unwrap_or(&[]);
         let options = device_options(available, default_label);
         let status = if kind == CallDeviceKind::Camera && !CAMERA_CAPTURE_AVAILABLE {
-            "Unavailable in this build"
+            diddy_i18n::t!("Unavailable in this build")
         } else if self.loading {
-            "Looking for devices…"
+            diddy_i18n::t!("Looking for devices…")
         } else if matches!(list, Some(Err(_))) {
-            "Could not list devices"
+            diddy_i18n::t!("Could not list devices")
         } else {
             selected_label(&options, selected)
         };
@@ -174,7 +186,7 @@ impl DevicePicker {
                                 }))
                         },
                     )
-                    .child(div().text_sm().child(title))
+                    .child(div().text_sm().child(diddy_i18n::text(title)))
                     .child(
                         div()
                             .flex_1()
@@ -230,7 +242,7 @@ impl DevicePicker {
                                     .text_color(theme.muted_foreground)
                                     .child(match list {
                                         Some(Err(error)) => error.to_owned(),
-                                        _ => "No devices detected.".to_owned(),
+                                        _ => diddy_i18n::t!("No devices detected.").to_owned(),
                                     }),
                             )
                         }),
@@ -259,21 +271,24 @@ impl DevicePicker {
             let options = device_options(available, default);
             let description = match kind {
                 CallDeviceKind::Microphone => {
-                    "Used to pick up your voice in calls. Changing it switches the microphone of a running call too."
+                    diddy_i18n::t!("Used to pick up your voice in calls. Changing it switches the microphone of a running call too.")
                 }
                 CallDeviceKind::Speakers => {
-                    "Where you hear the call. Changing it switches the speakers of a running call too."
+                    diddy_i18n::t!("Where you hear the call. Changing it switches the speakers of a running call too.")
                 }
                 CallDeviceKind::Camera => {
-                    "Used for video in calls. Changing it switches the camera of a running call too."
+                    diddy_i18n::t!("Used for video in calls. Changing it switches the camera of a running call too.")
                 }
             };
             let status = if kind == CallDeviceKind::Camera && !CAMERA_CAPTURE_AVAILABLE {
-                Some("Unavailable in this build".to_owned())
+                Some(diddy_i18n::t!("Unavailable in this build").to_owned())
             } else if self.loading {
-                Some("Looking for devices…".to_owned())
+                Some(diddy_i18n::t!("Looking for devices…").to_owned())
             } else if let Some(Err(error)) = list {
-                Some(format!("Could not list devices: {error}"))
+                Some(diddy_i18n::t!(
+"Could not list devices: {{error}}",
+                error = error
+            ))
             } else {
                 None
             };
@@ -293,7 +308,7 @@ impl DevicePicker {
                                 .text_size(super::settings::kit::fs(13.))
                                 .line_height(super::settings::kit::fs(18.))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(title),
+                                .child(diddy_i18n::text(title)),
                         )
                         .child(
                             div()
@@ -378,9 +393,12 @@ impl DevicePicker {
         // A saved device that is not plugged in behaves like the default.
         let effective = saved.filter(|id| available.iter().any(|device| &device.id == id));
         let status = if self.loading {
-            Some("Looking for devices…".to_owned())
+            Some(diddy_i18n::t!("Looking for devices…").to_owned())
         } else if let Some(Err(error)) = list {
-            Some(format!("Could not list devices: {error}"))
+            Some(diddy_i18n::t!(
+                "Could not list devices: {{error}}",
+                error = error
+            ))
         } else {
             self.error.clone()
         };
@@ -401,7 +419,7 @@ impl DevicePicker {
                     .text_size(px(crate::theme::font_size::BODY))
                     .line_height(px(18.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title),
+                    .child(diddy_i18n::text(title)),
             )
             .child(
                 v_flex()
@@ -448,8 +466,8 @@ impl DevicePicker {
 /// The title of the user panel's device menu of `kind`; cameras have none.
 pub(super) fn menu_title(kind: CallDeviceKind) -> Option<&'static str> {
     match kind {
-        CallDeviceKind::Microphone => Some("Input device"),
-        CallDeviceKind::Speakers => Some("Output device"),
+        CallDeviceKind::Microphone => Some(diddy_i18n::t!("Input device")),
+        CallDeviceKind::Speakers => Some(diddy_i18n::t!("Output device")),
         CallDeviceKind::Camera => None,
     }
 }
@@ -500,7 +518,7 @@ fn device_options(devices: &[MediaDevice], default_label: &str) -> Vec<DeviceOpt
     let mut names = HashMap::from([(default_label, 1)]);
     let mut options = vec![DeviceOption {
         id: None,
-        label: default_label.to_owned(),
+        label: diddy_i18n::text(default_label).to_owned(),
     }];
     options.extend(
         devices
@@ -527,7 +545,9 @@ fn selected_label<'a>(options: &'a [DeviceOption], selected: Option<&str>) -> &'
     options
         .iter()
         .find(|option| option.id.as_deref() == selected)
-        .map_or("Saved device unavailable", |option| option.label.as_str())
+        .map_or(diddy_i18n::t!("Saved device unavailable"), |option| {
+            option.label.as_str()
+        })
 }
 
 #[cfg(test)]

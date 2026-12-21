@@ -27,7 +27,11 @@ impl CallView {
             Icon::Message,
             open,
             if open { Tone::Primary } else { Tone::Neutral },
-            if open { "Close Chat" } else { "Open Chat" },
+            if open {
+                diddy_i18n::t!("Close Chat")
+            } else {
+                diddy_i18n::t!("Open Chat")
+            },
             cx,
         )
         .on_click(cx.listener(|this, _, _, cx| {
@@ -78,7 +82,7 @@ impl CallView {
             Icon::Play,
             open,
             if open { Tone::Primary } else { Tone::Neutral },
-            "Soundboard",
+            diddy_i18n::t!("Soundboard"),
             cx,
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -110,9 +114,9 @@ impl CallView {
                 Tone::Neutral
             },
             if hand_raised {
-                "Reactions (your hand is raised)"
+                diddy_i18n::t!("Reactions (your hand is raised)")
             } else {
-                "Reactions"
+                diddy_i18n::t!("Reactions")
             },
             cx,
         )
@@ -181,9 +185,9 @@ impl CallView {
                 muted,
                 if muted { Tone::Critical } else { Tone::Neutral },
                 if muted {
-                    "Turn on microphone"
+                    diddy_i18n::t!("Turn on microphone")
                 } else {
-                    "Turn off microphone"
+                    diddy_i18n::t!("Turn off microphone")
                 },
                 cx,
             )
@@ -193,7 +197,7 @@ impl CallView {
             }),
             self.chevron_for(
                 "bar-mic-devices",
-                "Microphone",
+                diddy_i18n::t!("Microphone"),
                 BarMenu::Devices(CallDeviceKind::Microphone),
                 cx,
             ),
@@ -216,9 +220,9 @@ impl CallView {
                     Tone::Neutral
                 },
                 if deafened {
-                    "Turn On Sound"
+                    diddy_i18n::t!("Turn On Sound")
                 } else {
-                    "Turn Off Sound"
+                    diddy_i18n::t!("Turn Off Sound")
                 },
                 cx,
             )
@@ -228,7 +232,7 @@ impl CallView {
             }),
             self.chevron_for(
                 "bar-sound-devices",
-                "Speakers",
+                diddy_i18n::t!("Speakers"),
                 BarMenu::Devices(CallDeviceKind::Speakers),
                 cx,
             ),
@@ -247,9 +251,9 @@ impl CallView {
                 camera,
                 if camera { Tone::Primary } else { Tone::Neutral },
                 if camera {
-                    "Stop Camera"
+                    diddy_i18n::t!("Stop Camera")
                 } else {
-                    "Start Camera"
+                    diddy_i18n::t!("Start Camera")
                 },
                 cx,
             )
@@ -263,7 +267,8 @@ impl CallView {
                         state.update(cx, |state, cx| {
                             state.calls.fail(
                                 &room_id,
-                                "Camera capture is not available in this build.".into(),
+                                diddy_i18n::t!("Camera capture is not available in this build.")
+                                    .into(),
                             );
                             cx.notify();
                         });
@@ -272,7 +277,7 @@ impl CallView {
             }),
             self.chevron_for(
                 "bar-camera-devices",
-                "Camera",
+                diddy_i18n::t!("Camera"),
                 BarMenu::Devices(CallDeviceKind::Camera),
                 cx,
             ),
@@ -289,9 +294,9 @@ impl CallView {
                 Tone::Neutral
             },
             if sharing {
-                "Stop Screenshare"
+                diddy_i18n::t!("Stop Screenshare")
             } else {
-                "Start Screenshare"
+                diddy_i18n::t!("Start Screenshare")
             },
             cx,
         )
@@ -309,7 +314,12 @@ impl CallView {
             split(
                 "bar-share-split",
                 share_button,
-                self.chevron_for("bar-share-options", "Sharing options", BarMenu::Share, cx),
+                self.chevron_for(
+                    "bar-share-options",
+                    diddy_i18n::t!("Sharing options"),
+                    BarMenu::Share,
+                    cx,
+                ),
                 true,
                 cx,
             )
@@ -323,7 +333,7 @@ impl CallView {
             Icon::HorizontalDots,
             false,
             Tone::Neutral,
-            "More",
+            diddy_i18n::t!("More"),
             cx,
         )
         .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
@@ -409,7 +419,7 @@ impl CallView {
                     problem != MicProblem::Processing,
                 )
                 .children(settings.map(|url| {
-                    action("mic-settings", "Open settings")
+                    action("mic-settings", diddy_i18n::t!("Open settings"))
                         .on_click(move |_, _, cx| cx.open_url(url))
                 }))
                 .child(
@@ -501,7 +511,7 @@ impl CallView {
                         el.child(self.stub_button(
                             "bar-phone",
                             Icon::Phone,
-                            "Use Phone as Camera & Mic",
+                            diddy_i18n::t!("Use Phone as Camera & Mic"),
                             cx,
                             |core| core.start_call_companion(),
                         ))
@@ -559,7 +569,7 @@ impl CallView {
                         } else {
                             Icon::VolumeMute
                         }),
-                        "Share system sound",
+                        diddy_i18n::t!("Share system sound"),
                         on,
                         false,
                         cx,
@@ -582,9 +592,9 @@ impl CallView {
                                 "share-preview",
                                 Some(Icon::ScreenShare),
                                 if self.preview_hidden {
-                                    "Show preview"
+                                    diddy_i18n::t!("Show preview")
                                 } else {
-                                    "Hide preview"
+                                    diddy_i18n::t!("Hide preview")
                                 },
                                 false,
                                 false,
@@ -600,7 +610,7 @@ impl CallView {
                             menu_row(
                                 "share-stop",
                                 Some(Icon::Cross),
-                                "Stop sharing",
+                                diddy_i18n::t!("Stop sharing"),
                                 false,
                                 true,
                                 cx,
@@ -653,7 +663,7 @@ impl CallView {
                                 menu_row(
                                     "reaction-thumbs-up",
                                     None,
-                                    "\u{1f44d} Thumbs up",
+                                    diddy_i18n::t!("\u{1f44d} Thumbs up"),
                                     false,
                                     false,
                                     cx,
@@ -683,7 +693,7 @@ impl CallView {
                         menu_row(
                             "more-spotlight",
                             Some(Icon::Category),
-                            "Spotlight view",
+                            diddy_i18n::t!("Spotlight view"),
                             self.focus.is_some(),
                             false,
                             cx,
@@ -697,7 +707,7 @@ impl CallView {
                         menu_row(
                             "more-settings",
                             Some(Icon::Setting),
-                            "Call settings",
+                            diddy_i18n::t!("Call settings"),
                             false,
                             false,
                             cx,
