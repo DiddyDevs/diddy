@@ -108,18 +108,18 @@ interface types {
         message(string),
     }
 
-    // ---- watch together (permission `page`, until #757 and #758) -------
+    // ---- settings (declared in the manifest) ----------------------------
 
-    /// The user's own choices for the video, never shared.
-    record watch-prefs {
-        /// 0 to 100.
-        volume: u8,
-        muted: bool,
-        /// A quality name of the IFrame API; none lets YouTube decide.
-        quality: option<string>,
-        /// Skip sponsor segments (SponsorBlock).
-        sponsorblock: bool,
+    /// The value of one of the manifest's `settings`.
+    variant setting-value {
+        toggle(bool),
+        /// The `value` of one of the options.
+        choice(string),
+        /// Within the range, on a step.
+        number(s64),
     }
+
+    // ---- watch together (permission `page`, until #757) ----------------
 
     /// Something the user did in Diddy's watch together controls.
     variant watch-action {
@@ -177,16 +177,16 @@ interface types {
         http-response(tuple<u64, result<http-response, string>>),
         /// The plugin's page in the call view (`page`).
         page(page-report),
-        /// The user's own video choices (`page`); sent with `call-started`
-        /// and whenever they change.
-        watch-prefs(watch-prefs),
+        /// The user changed one of the plugin's settings; `settings` has the
+        /// new values. Needs no permission.
+        settings-changed,
         /// The user acted in the call view (`page`).
         watch-action(watch-action),
     }
 }
 
 interface host {
-    use types.{call-device, watch-view};
+    use types.{call-device, setting-value, watch-view};
 
     enum log-level {
         debug,
@@ -197,6 +197,10 @@ interface host {
 
     /// Writes to the application log. Needs no permission; long messages are cut.
     log: func(level: log-level, message: string);
+
+    /// The plugin's settings (the manifest's `settings`) with the user's
+    /// values, or the defaults, in the manifest's order. Needs no permission.
+    settings: func() -> list<tuple<string, setting-value>>;
 
     /// Permission `user-id`.
     own-user-id: func() -> result<string, string>;

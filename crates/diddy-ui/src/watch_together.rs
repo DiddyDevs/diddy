@@ -15,18 +15,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use diddy_core::plugin_host::page::PageDocument;
 use diddy_core::plugin_host::{PageReport, PageServer};
-use diddy_core::video_quality::QualityChoice;
 #[cfg(doc)]
 use diddy_plugins::manager::PluginManager;
-use diddy_plugins::{CallInfo, PluginEvent, WatchAction, WatchView};
+use diddy_plugins::manager::PluginSetting;
+use diddy_plugins::{CallInfo, PluginEvent, SettingValue, WatchAction, WatchView};
 use gpui::{App, BorrowAppContext as _, Bounds, Global, Pixels, Task, Window};
 
 use crate::state::AppState;
 use crate::watch_together_model::{
-    self as model, PlayerShown, Presentation, browser_session_to_open, embedding_available,
-    navigation_allowed, presentation, watch_url, webview_rect, webview_visible,
+    self as model, MUTED, PlayerShown, Presentation, QUALITY, VOLUME, WatchChoices,
+    browser_session_to_open, embedding_available, navigation_allowed, presentation, watch_choices,
+    watch_url, webview_rect, webview_visible,
 };
-use crate::{plugin_calls, plugins, settings};
+use crate::{plugin_calls, plugins};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "watch_embed_wry.rs"]
@@ -84,6 +85,8 @@ struct Watch {
     page: Option<(String, PageDocument)>,
     /// The page's `frame-hosts`, which the webview's navigation check reads (#760).
     frame_hosts: Arc<Mutex<Vec<String>>>,
+    /// Values the call view set that the plugin host has not stored yet, shown meanwhile.
+    pending: Vec<(String, SettingValue)>,
     embed: embed::Embedded,
     /// The webview could not be created: the browser takes over for this call.
     embed_failed: bool,
@@ -346,20 +349,76 @@ pub(crate) fn open_on_youtube(cx: &App) {
     }
 }
 
+/// This device's choices for the video: the settings of the plugin whose page the call shows,
+/// with what the call view just changed.
+pub(crate) fn choices(cx: &App) -> WatchChoices {
+    let mut settings: Vec<PluginSetting> = page_plugin(cx)
+        .and_then(|id| {
+            plugins::Plugins::try_global(cx)?
+                .read(cx)
+                .summaries()
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.settings.clone())
+        })
+        .unwrap_or_default();
+    if let Some(watch) = cx.try_global::<Watch>() {
+        for (key, value) in &watch.pending {
+            if let Some(setting) = settings.iter_mut().find(|s| s.spec.id == *key) {
+                setting.value = value.clone();
+            }
+        }
+    }
+    watch_choices(&settings)
+}
+
+/// Sets one of the plugin's settings from the call view.
+fn set(key: &str, value: SettingValue, cx: &mut App) {
+    let Some(plugin) = page_plugin(cx) else {
+        return;
+    };
+    let changed = cx.update_global::<Watch, _>(|watch, _| {
+        if watch.pending.iter().any(|(k, v)| k == key && *v == value) {
+            return false;
+        }
+        watch.pending.retain(|(k, _)| k != key);
+        watch.pending.push((key.to_owned(), value.clone()));
+        true
+    });
+    if !changed {
+        return;
+    }
+    cx.refresh_windows();
+    let stored = plugin_calls::set_setting(plugin, key.to_owned(), value.clone(), cx);
+    let key = key.to_owned();
+    cx.spawn(async move |cx| {
+        stored.await;
+        cx.update(|cx| {
+            cx.update_global::<Watch, _>(|watch, _| {
+                watch.pending.retain(|(k, v)| !(*k == key && *v == value));
+            });
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
 /// Our own volume of the video (never shared). Moving the slider unmutes.
 pub(crate) fn set_volume(volume: u8, cx: &mut App) {
-    settings::edit(cx, |s| {
-        s.watch_together_volume = volume.min(100);
-        s.watch_together_muted = false;
-    });
+    set(VOLUME, SettingValue::Number(i64::from(volume.min(100))), cx);
+    if choices(cx).muted {
+        set(MUTED, SettingValue::Toggle(false), cx);
+    }
 }
 
 pub(crate) fn toggle_mute(cx: &mut App) {
-    settings::edit(cx, |s| s.watch_together_muted = !s.watch_together_muted);
+    let muted = choices(cx).muted;
+    set(MUTED, SettingValue::Toggle(!muted), cx);
 }
 
-pub(crate) fn set_quality(quality: QualityChoice, cx: &mut App) {
-    settings::edit(cx, |s| s.watch_together_quality = quality);
+/// One of the quality options' values.
+pub(crate) fn set_quality(quality: String, cx: &mut App) {
+    set(QUALITY, SettingValue::Choice(quality), cx);
 }
 
 /// Called while the player area is painted: puts the webview over it, or takes it off the

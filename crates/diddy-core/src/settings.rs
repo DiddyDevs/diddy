@@ -18,7 +18,6 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::membership::MemberSort;
 use crate::update::UpdateChannel;
-use crate::video_quality::QualityChoice;
 
 /// The previous client's "Page Zoom": between 75 % and 150 %.
 pub const FONT_SCALE_MIN: u16 = 75;
@@ -459,14 +458,17 @@ pub struct Settings {
     /// contact MyInstants, an outside service, by itself. While off, the list
     /// still syncs and a missing sound is downloaded when the user asks.
     pub soundboard_auto_download: bool,
-    /// Watch together: skip sponsor segments.
-    pub watch_together_sponsorblock: bool,
-    /// Watch together: this device's volume of the video, in percent.
-    #[serde(deserialize_with = "deserialize_volume")]
-    pub watch_together_volume: u8,
-    pub watch_together_muted: bool,
-    /// Asked of YouTube; it may pick another quality.
-    pub watch_together_quality: QualityChoice,
+    /// Watch together's choices from before they became the plugin's settings (#758): read
+    /// from an old file only, moved into the plugin's settings once at start (`diddy-ui`),
+    /// never written again. The plugin checks the values.
+    #[serde(deserialize_with = "lenient", skip_serializing)]
+    pub watch_together_sponsorblock: Option<bool>,
+    #[serde(deserialize_with = "lenient", skip_serializing)]
+    pub watch_together_volume: Option<i64>,
+    #[serde(deserialize_with = "lenient", skip_serializing)]
+    pub watch_together_muted: Option<bool>,
+    #[serde(deserialize_with = "lenient", skip_serializing)]
+    pub watch_together_quality: Option<String>,
     pub call_devices: CallDevicePreferences,
 
     // Spaces
@@ -570,10 +572,10 @@ impl Default for Settings {
             agent_voice_show_others: true,
             soundboard_hotkeys_background: false,
             soundboard_auto_download: false,
-            watch_together_sponsorblock: false,
-            watch_together_volume: 80,
-            watch_together_muted: false,
-            watch_together_quality: QualityChoice::Auto,
+            watch_together_sponsorblock: None,
+            watch_together_volume: None,
+            watch_together_muted: None,
+            watch_together_quality: None,
             call_devices: CallDevicePreferences::default(),
             auto_join_spaces: Default::default(),
             explore_servers: Vec::new(),
@@ -678,6 +680,14 @@ fn deserialize_panel_opacity<'de, D: Deserializer<'de>>(deserializer: D) -> Resu
 }
 
 // Likewise a volume over 100 %.
+/// A value of the right type, or nothing.
+fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 fn deserialize_volume<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
     Ok(i64::deserialize(deserializer)?.clamp(0, 100) as u8)
 }
@@ -1123,22 +1133,18 @@ mod tests {
     }
 
     #[test]
-    fn watch_together_choices_load_clamped_and_default_when_missing() {
-        let old: Settings =
-            serde_json::from_str(r#"{"watch_together_sponsorblock":true}"#).unwrap();
-        assert_eq!(old.watch_together_volume, 80);
-        assert!(!old.watch_together_muted);
-        assert_eq!(old.watch_together_quality, QualityChoice::Auto);
-        let stored: Settings = serde_json::from_str(
-            r#"{"watch_together_volume":400,"watch_together_muted":true,"watch_together_quality":"hd720"}"#,
+    fn old_watch_together_choices_are_read_but_never_written() {
+        let old: Settings = serde_json::from_str(
+            r#"{"watch_together_sponsorblock":true,"watch_together_volume":400,"watch_together_muted":"x","watch_together_quality":"hd720"}"#,
         )
         .unwrap();
-        assert_eq!(stored.watch_together_volume, 100);
-        assert!(stored.watch_together_muted);
-        assert_eq!(stored.watch_together_quality, QualityChoice::Hd720);
-        let future: Settings =
-            serde_json::from_str(r#"{"watch_together_quality":"hd4320"}"#).unwrap();
-        assert_eq!(future.watch_together_quality, QualityChoice::Auto);
+        assert_eq!(old.watch_together_sponsorblock, Some(true));
+        assert_eq!(old.watch_together_volume, Some(400));
+        assert_eq!(old.watch_together_muted, None, "not a bool");
+        assert_eq!(old.watch_together_quality.as_deref(), Some("hd720"));
+        let written = serde_json::to_string(&old).unwrap();
+        assert!(!written.contains("watch_together"), "{written}");
+        assert_eq!(Settings::default().watch_together_volume, None);
     }
 
     #[test]

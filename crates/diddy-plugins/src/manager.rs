@@ -21,11 +21,11 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::api::{
     CallInfo, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent, PluginEvent,
-    WatchPrefs,
 };
 use crate::host::{HostConfig, RateLimiter};
 use crate::manifest::Permission;
 use crate::runtime::{Limits, LoadedPlugin, Runtime};
+use crate::settings::{self, SettingSpec, SettingValue};
 use crate::store::{Builtin, Candidate, InstalledPlugin, MAX_WASM_BYTES, PluginStore};
 
 /// After this many failed calls in a row a plugin is switched off until the
@@ -111,6 +111,15 @@ pub struct PluginSummary {
     pub hosts: Vec<String>,
     /// Hosts its page may embed in frames; empty without `page`.
     pub frame_hosts: Vec<String>,
+    /// Its settings with the user's values.
+    pub settings: Vec<PluginSetting>,
+}
+
+/// A setting of a plugin and its value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSetting {
+    pub spec: SettingSpec,
+    pub value: SettingValue,
 }
 
 /// What delivering an event amounts to.
@@ -161,10 +170,13 @@ struct Entry {
     call_limit: Arc<Mutex<RateLimiter>>,
     http_limit: Arc<Mutex<RateLimiter>>,
     next_request: Arc<AtomicU64>,
+    /// The plugin's settings with their values, shared with its instance's host state.
+    settings: Arc<Mutex<Vec<(String, SettingValue)>>>,
 }
 
 impl Entry {
     fn new(plugin: InstalledPlugin) -> Self {
+        let settings = settings::values(&plugin.manifest.settings, &plugin.state.settings);
         Self {
             info: Mutex::new(EntryInfo {
                 plugin,
@@ -179,7 +191,17 @@ impl Entry {
             call_limit: Arc::new(Mutex::new(RateLimiter::new(CALL_BURST, CALL_WINDOW))),
             http_limit: Arc::new(Mutex::new(RateLimiter::new(HTTP_BURST, HTTP_WINDOW))),
             next_request: Arc::new(AtomicU64::new(1)),
+            settings: Arc::new(Mutex::new(settings)),
         }
+    }
+
+    /// Recomputes the values the instance reads from the manifest and the stored ones.
+    fn update_settings(&self) {
+        let values = {
+            let info = self.info();
+            settings::values(&info.plugin.manifest.settings, &info.plugin.state.settings)
+        };
+        *lock(&self.settings) = values;
     }
 
     fn info(&self) -> MutexGuard<'_, EntryInfo> {
@@ -215,6 +237,14 @@ impl Entry {
             call_events: listed(Permission::Call, &manifest.call_events),
             hosts: listed(Permission::Network, &manifest.hosts),
             frame_hosts: listed(Permission::Page, &manifest.frame_hosts),
+            settings: manifest
+                .settings
+                .iter()
+                .map(|spec| PluginSetting {
+                    spec: spec.clone(),
+                    value: spec.value_of(info.plugin.state.settings.get(&spec.id)),
+                })
+                .collect(),
             permissions,
             enabled,
             built_in: info.plugin.builtin.is_some(),
@@ -244,7 +274,6 @@ struct Inner {
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     /// The user's call, shared with every instance's host state.
     call: Arc<Mutex<Option<CallInfo>>>,
-    watch_prefs: Mutex<Option<WatchPrefs>>,
 }
 
 #[derive(Clone)]
@@ -273,7 +302,6 @@ impl PluginManager {
                 user_id: Arc::new(Mutex::new(None)),
                 entries: Mutex::new(BTreeMap::new()),
                 call: Arc::new(Mutex::new(None)),
-                watch_prefs: Mutex::new(None),
             }),
         };
         manager.refresh();
@@ -308,6 +336,8 @@ impl PluginManager {
                             updated.push(entry.clone());
                         }
                         info.plugin = plugin;
+                        drop(info);
+                        entry.update_settings();
                     }
                     None => {
                         entries.insert(plugin.manifest.id.clone(), Arc::new(Entry::new(plugin)));
@@ -603,18 +633,47 @@ impl PluginManager {
         dispatch
     }
 
-    /// The user's own video choices for the plugin with `page`.
-    pub fn set_watch_prefs(&self, prefs: WatchPrefs) -> Dispatch {
-        let changed = lock(&self.inner.watch_prefs).replace(prefs.clone()) != Some(prefs.clone());
-        let mut dispatch = self.sync_call();
-        if changed {
-            dispatch.extend(self.deliver(
-                &PluginEvent::WatchPrefs(prefs),
-                |info| info.told_call && info.may(Permission::Page),
-                false,
-            ));
+    /// Sets the user's value of the plugin's setting `key` and tells the plugin when it
+    /// changed. Fails for a setting the manifest does not declare or a value of the wrong kind.
+    pub fn set_setting(&self, plugin_id: &str, key: &str, value: SettingValue) -> Result<Dispatch> {
+        let entry = self.entry(plugin_id).context("plugin is not installed")?;
+        let (stored, changed) = {
+            let info = entry.info();
+            let spec = info
+                .plugin
+                .manifest
+                .settings
+                .iter()
+                .find(|spec| spec.id == key)
+                .with_context(|| format!("the plugin has no setting {key}"))?;
+            if !spec.accepts(&value) {
+                bail!("{key} cannot take that value");
+            }
+            // Stored as it will be read (clamped, on a step).
+            let stored = spec.value_of(Some(&value.to_json()));
+            let current = spec.value_of(info.plugin.state.settings.get(key));
+            let changed = stored != current;
+            (stored, changed)
+        };
+        {
+            let _store = lock(&self.inner.store_lock);
+            self.inner
+                .store
+                .set_setting(plugin_id, key, stored.to_json())?;
         }
-        dispatch
+        entry
+            .info()
+            .plugin
+            .state
+            .settings
+            .insert(key.to_owned(), stored.to_json());
+        entry.update_settings();
+        let mut dispatch = Dispatch::default();
+        if changed && entry.info().plugin.state.enabled {
+            let mut instance = lock(&entry.instance);
+            dispatch.extend(self.call_entry(&entry, &mut instance, &PluginEvent::SettingsChanged));
+        }
+        Ok(dispatch)
     }
 
     /// Tells plugins that were loaded (or restarted) during a call about it.
@@ -624,27 +683,18 @@ impl PluginManager {
         let Some(call) = lock(&self.inner.call).clone() else {
             return Dispatch::default();
         };
-        let prefs = lock(&self.inner.watch_prefs).clone();
         let mut dispatch = Dispatch::default();
         for entry in self.entries() {
-            let (wants, watches) = {
+            let wants = {
                 let info = entry.info();
-                (
-                    info.may(Permission::Call) && !info.told_call,
-                    info.may(Permission::Page),
-                )
+                info.may(Permission::Call) && !info.told_call
             };
             if !wants {
                 continue;
             }
             let mut instance = lock(&entry.instance);
-            let mut events = vec![PluginEvent::CallStarted(call.clone())];
-            if watches && let Some(prefs) = &prefs {
-                events.push(PluginEvent::WatchPrefs(prefs.clone()));
-            }
-            for event in events {
-                dispatch.extend(self.call_entry(&entry, &mut instance, &event));
-            }
+            let event = PluginEvent::CallStarted(call.clone());
+            dispatch.extend(self.call_entry(&entry, &mut instance, &event));
             // Also after a failure: the next instance is told again.
             if instance.is_some() {
                 entry.info().told_call = true;
@@ -654,7 +704,7 @@ impl PluginManager {
     }
 
     /// Hands `event` to the plugins it is for: call messages to the plugins
-    /// that listed their type, the page, video choices and actions to the
+    /// that listed their type, the page and the watch actions to the
     /// plugin whose page the call view shows ([`PluginManager::page_plugin`]). Call events go through
     /// [`PluginManager::set_call`]; ticks and HTTP answers through
     /// [`PluginManager::dispatch_to`].
@@ -679,12 +729,12 @@ impl PluginManager {
             PluginEvent::Page(_) | PluginEvent::WatchAction(_) => {
                 dispatch.extend(self.deliver(event, |info| info.may(Permission::Page), true));
             }
-            PluginEvent::WatchPrefs(prefs) => dispatch.extend(self.set_watch_prefs(prefs.clone())),
             PluginEvent::CallStarted(_)
             | PluginEvent::CallDevices(_)
             | PluginEvent::CallEnded
             | PluginEvent::Tick
-            | PluginEvent::HttpResponse { .. } => {
+            | PluginEvent::HttpResponse { .. }
+            | PluginEvent::SettingsChanged => {
                 tracing::warn!("plugin event dispatched the wrong way: {event:?}");
             }
         }
@@ -824,6 +874,7 @@ impl PluginManager {
             call_limit: entry.call_limit.clone(),
             http_limit: entry.http_limit.clone(),
             next_request: entry.next_request.clone(),
+            settings: entry.settings.clone(),
         };
         let loaded = self.inner.runtime.load(&wasm, config)?;
         {

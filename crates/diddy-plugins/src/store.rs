@@ -74,6 +74,10 @@ pub struct PluginState {
     /// the intersection of this and what its manifest asks for.
     #[serde(deserialize_with = "known_permissions")]
     pub granted: Vec<Permission>,
+    /// The user's values of the manifest's `settings`, by id, as they were set; read through
+    /// `SettingSpec::value_of`, which falls back to the default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, serde_json::Value>,
 }
 
 /// The granted permissions this Diddy knows. One that was renamed or comes from a newer
@@ -209,6 +213,7 @@ impl PluginStore {
                             .unwrap_or(PluginState {
                                 enabled: false,
                                 granted: Vec::new(),
+                                settings: BTreeMap::new(),
                             });
                         Some(InstalledPlugin {
                             manifest,
@@ -225,14 +230,12 @@ impl PluginStore {
             })
             .collect();
         plugins.extend(self.builtins.iter().map(|builtin| {
-            let enabled = state
-                .plugins
-                .get(&builtin.manifest.id)
-                .is_none_or(|s| s.enabled);
+            let saved = state.plugins.get(&builtin.manifest.id);
             InstalledPlugin {
                 state: PluginState {
-                    enabled,
+                    enabled: saved.is_none_or(|s| s.enabled),
                     granted: builtin.manifest.permissions.clone(),
+                    settings: saved.map(|s| s.settings.clone()).unwrap_or_default(),
                 },
                 dir: self.root.join(&builtin.manifest.id),
                 builtin: Some(builtin.wasm),
@@ -311,10 +314,12 @@ impl PluginStore {
         }
 
         let mut state = self.load_state();
-        let enabled = state.plugins.get(&manifest.id).is_none_or(|s| s.enabled);
+        let previous = state.plugins.get(&manifest.id);
+        // An update keeps what the user set.
         let plugin_state = PluginState {
-            enabled,
+            enabled: previous.is_none_or(|s| s.enabled),
             granted: manifest.permissions.clone(),
+            settings: previous.map(|s| s.settings.clone()).unwrap_or_default(),
         };
         state
             .plugins
@@ -339,8 +344,24 @@ impl PluginStore {
             .or_insert_with(|| PluginState {
                 enabled,
                 granted: plugin.state.granted.clone(),
+                settings: BTreeMap::new(),
             });
         entry.enabled = enabled;
+        self.save_state(&state)
+    }
+
+    /// Stores the user's value of the plugin's setting `key` (checked by the caller against
+    /// the manifest).
+    pub fn set_setting(&self, id: &str, key: &str, value: serde_json::Value) -> Result<()> {
+        let plugin = self
+            .get(id)
+            .with_context(|| format!("plugin {id} is not installed"))?;
+        let mut state = self.load_state();
+        let entry = state
+            .plugins
+            .entry(id.to_owned())
+            .or_insert_with(|| plugin.state.clone());
+        entry.settings.insert(key.to_owned(), value);
         self.save_state(&state)
     }
 
@@ -564,6 +585,42 @@ mod tests {
         assert_eq!(store.list().len(), 1);
     }
 
+    #[test]
+    fn settings_are_kept_for_builtins_and_across_updates() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("plugins");
+        let builtin = Builtin::new(manifest_json("clock", "").as_bytes(), WASM).expect("builtin");
+        let store = PluginStore::with_builtins(&root, vec![builtin.clone()]);
+        store
+            .set_setting("clock", "volume", serde_json::json!(40))
+            .expect("set");
+        store.set_enabled("clock", false).expect("off");
+        let reloaded = PluginStore::with_builtins(&root, vec![builtin]);
+        let state = &reloaded.list()[0].state;
+        assert!(!state.enabled);
+        assert_eq!(state.settings["volume"], serde_json::json!(40));
+
+        let source = write_folder(tmp.path(), "hello", "");
+        store
+            .install(&store.inspect(&source).expect("inspect"))
+            .expect("install");
+        store
+            .set_setting("hello", "on", serde_json::json!(true))
+            .expect("set");
+        store
+            .install(&store.inspect(&source).expect("inspect"))
+            .expect("update");
+        assert_eq!(
+            store.get("hello").expect("installed").state.settings["on"],
+            serde_json::json!(true)
+        );
+        assert!(
+            store
+                .set_setting("ghost", "on", serde_json::json!(true))
+                .is_err()
+        );
+    }
+
     fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
         let mut writer = zip::ZipWriter::new(fs::File::create(path).expect("create zip"));
         for (name, bytes) in files {
@@ -784,6 +841,7 @@ mod tests {
             state: PluginState {
                 enabled: true,
                 granted: vec![Permission::Storage, Permission::UserId],
+                settings: BTreeMap::new(),
             },
             dir: tmp.path().to_path_buf(),
         };

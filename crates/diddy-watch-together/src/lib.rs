@@ -29,5 +29,5 @@ pub mod sponsorblock;
 pub mod youtube;
 
 pub use plugin::{Event, Output, Request, View, ViewVideo, WatchPlugin};
-pub use prefs::WatchPrefs;
+pub use prefs::{SettingValue, WatchPrefs};
 pub use protocol::{CallDevice, WATCH_EVENT};

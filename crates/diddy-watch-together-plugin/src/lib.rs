@@ -11,7 +11,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use diddy_watch_together::page::{PAGE, page_messages};
-use diddy_watch_together::{CallDevice, Event, Output, View, WATCH_EVENT, WatchPlugin, WatchPrefs};
+use diddy_watch_together::{
+    CallDevice, Event, Output, SettingValue, View, WATCH_EVENT, WatchPlugin, WatchPrefs,
+};
 
 wit_bindgen::generate!({
     path: "../diddy-plugins/wit",
@@ -46,6 +48,22 @@ fn device(device: wit::CallDevice) -> CallDevice {
     }
 }
 
+/// The user's choices, from the plugin's settings.
+fn prefs() -> WatchPrefs {
+    let settings: Vec<(String, SettingValue)> = host::settings()
+        .into_iter()
+        .map(|(id, value)| {
+            let value = match value {
+                wit::SettingValue::Toggle(on) => SettingValue::Toggle(on),
+                wit::SettingValue::Choice(choice) => SettingValue::Choice(choice),
+                wit::SettingValue::Number(number) => SettingValue::Number(number),
+            };
+            (id, value)
+        })
+        .collect();
+    WatchPrefs::from_settings(&settings)
+}
+
 fn event(event: wit::PluginEvent) -> Option<Event> {
     Some(match event {
         wit::PluginEvent::CallStarted(call) => Event::CallStarted {
@@ -70,12 +88,7 @@ fn event(event: wit::PluginEvent) -> Option<Event> {
         },
         wit::PluginEvent::Page(wit::PageReport::Connected(origin)) => Event::PageConnected(origin),
         wit::PluginEvent::Page(wit::PageReport::Message(data)) => Event::PlayerMessage(data),
-        wit::PluginEvent::WatchPrefs(prefs) => Event::Prefs(WatchPrefs {
-            volume: prefs.volume,
-            muted: prefs.muted,
-            quality: prefs.quality,
-            sponsorblock: prefs.sponsorblock,
-        }),
+        wit::PluginEvent::SettingsChanged => Event::Prefs(prefs()),
         wit::PluginEvent::WatchAction(action) => match action {
             wit::WatchAction::Start(input) => Event::Start(input),
             wit::WatchAction::StopForEveryone => Event::StopForEveryone,
@@ -147,6 +160,11 @@ impl Guest for Component {
         };
         let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         let plugin = state.get_or_insert_with(WatchPlugin::default);
+        if matches!(event, Event::CallStarted { .. }) {
+            // The choices as they are now, before the engine starts with them.
+            let outputs = plugin.handle(Event::Prefs(prefs()), now_ms(), pick)?;
+            perform(plugin, outputs);
+        }
         let outputs = plugin.handle(event, now_ms(), pick)?;
         perform(plugin, outputs);
         Ok(())

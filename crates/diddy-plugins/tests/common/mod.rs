@@ -239,9 +239,6 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
   (export $http "http-response" (type $http0))
   (type $report0 (variant (case "connected" string) (case "message" string)))
   (export $report "page-report" (type $report0))
-  (type $prefs0 (record (field "volume" u8) (field "muted" bool)
-    (field "quality" (option string)) (field "sponsorblock" bool)))
-  (export $prefs "watch-prefs" (type $prefs0))
   (type $action0 (variant (case "start" string) (case "stop-for-everyone")
     (case "close-for-me") (case "reopen")))
   (export $action "watch-action" (type $action0))
@@ -249,7 +246,7 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
     (case "call-started" $call) (case "call-devices" (list $device)) (case "call-ended")
     (case "call-message" $call_message) (case "tick")
     (case "http-response" (tuple u64 (result $http (error string))))
-    (case "page" $report) (case "watch-prefs" $prefs) (case "watch-action" $action)))
+    (case "page" $report) (case "settings-changed") (case "watch-action" $action)))
   (export $event "plugin-event" (type $event0))
 
   (func $init_f (result (list $spec))
@@ -289,6 +286,7 @@ pub fn host_config(
         call_limit: Arc::new(Mutex::new(RateLimiter::new(100, Duration::from_secs(10)))),
         http_limit: Arc::new(Mutex::new(RateLimiter::new(100, Duration::from_secs(10)))),
         next_request: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+        settings: Arc::new(Mutex::new(Vec::new())),
     }
 }
 

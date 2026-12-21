@@ -1,5 +1,5 @@
-//! Calls for plugins (`diddy-plugins`): tells the plugin host about the user's call and the
-//! watch together choices, listens for the to-device messages of the types the plugins listed,
+//! Calls for plugins (`diddy-plugins`): tells the plugin host about the user's call, changes
+//! plugins' settings, listens for the to-device messages of the types the plugins listed,
 //! runs their timers and HTTP requests, and hands the page, its messages and the watch view to
 //! [`crate::watch_together`]. The rules are in `diddy-plugins` and `watch_together_model`;
 //! this is the glue, and plugin code never runs on the UI thread here either.
@@ -10,20 +10,19 @@ use std::time::Duration;
 use diddy_core::plugin_host::{CallDevice as CoreDevice, CallMessages};
 use diddy_plugins::manager::{Dispatch, PluginManager};
 use diddy_plugins::{
-    CallInfo, CallMessage, Effect, HttpResponse, Permission, PluginEvent, WatchPrefs,
+    CallInfo, CallMessage, Effect, HttpResponse, Permission, PluginEvent, SettingValue,
 };
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 
 use crate::plugins::{self, Plugins};
 use crate::state::AppState;
-use crate::watch_together_model::{call_info, watch_prefs};
+use crate::watch_together_model::{call_info, legacy_watch_settings};
 use crate::{settings, watch_together};
 
 #[derive(Default)]
 struct PluginCalls {
     /// What the plugin host was told last.
     call: Option<CallInfo>,
-    prefs: Option<WatchPrefs>,
     /// The account of the call.
     account: Option<String>,
     listener: Option<Listener>,
@@ -44,8 +43,6 @@ impl Global for PluginCalls {}
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(PluginCalls::default());
     cx.observe(&AppState::global(cx), |_, cx| sync(cx)).detach();
-    cx.observe(&settings::store(cx), |_, cx| sync_prefs(cx))
-        .detach();
     if let Some(plugins) = Plugins::try_global(cx) {
         // A plugin switched on, installed or restarted during a call hears of it; one switched
         // off or removed loses its timer.
@@ -68,8 +65,60 @@ pub(crate) fn init(cx: &mut App) {
         })
         .detach();
     }
-    sync_prefs(cx);
+    migrate_watch_settings(cx);
     sync(cx);
+}
+
+/// Sets the user's value of a plugin's setting off the UI thread; the plugin hears of it.
+/// Resolves once it is stored (or refused, which is logged).
+pub(crate) fn set_setting(
+    plugin_id: String,
+    key: String,
+    value: SettingValue,
+    cx: &mut App,
+) -> Task<Vec<(String, Result<(), String>)>> {
+    run(cx, move |manager| {
+        manager
+            .set_setting(&plugin_id, &key, value)
+            .unwrap_or_else(|err| {
+                tracing::warn!(plugin = %plugin_id, "cannot set {key}: {err:#}");
+                Dispatch::default()
+            })
+    })
+}
+
+/// Watch together's choices from settings files before #758 become the built-in plugin's
+/// settings, once: the old keys are not written again.
+fn migrate_watch_settings(cx: &mut App) {
+    let legacy = legacy_watch_settings(&settings::current(cx));
+    if legacy.is_empty() {
+        return;
+    }
+    let moved = run(cx, move |manager| {
+        let mut dispatch = Dispatch::default();
+        for (key, value) in legacy {
+            match manager.set_setting(plugins::WATCH_TOGETHER, key, value) {
+                Ok(told) => {
+                    dispatch.actions.extend(told.actions);
+                    dispatch.replies.extend(told.replies);
+                }
+                Err(err) => tracing::warn!("cannot keep the watch together choice {key}: {err:#}"),
+            }
+        }
+        dispatch
+    });
+    cx.spawn(async move |cx| {
+        moved.await;
+        cx.update(|cx| {
+            settings::edit(cx, |s| {
+                s.watch_together_sponsorblock = None;
+                s.watch_together_volume = None;
+                s.watch_together_muted = None;
+                s.watch_together_quality = None;
+            });
+        });
+    })
+    .detach();
 }
 
 /// The call the user is in, as plugins see it, and its account.
@@ -137,19 +186,6 @@ fn sync(cx: &mut App) {
     if let Some(call) = changed {
         watch_together::call_changed(call.as_ref(), cx);
         run(cx, move |manager| manager.set_call(call)).detach();
-    }
-}
-
-fn sync_prefs(cx: &mut App) {
-    let prefs = watch_prefs(&settings::current(cx));
-    let changed = cx.update_global::<PluginCalls, _>(|calls, _| {
-        (calls.prefs.as_ref() != Some(&prefs)).then(|| {
-            calls.prefs = Some(prefs.clone());
-            prefs
-        })
-    });
-    if let Some(prefs) = changed {
-        run(cx, move |manager| manager.set_watch_prefs(prefs)).detach();
     }
 }
 

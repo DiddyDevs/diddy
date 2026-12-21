@@ -33,6 +33,9 @@ const CLOCK_SKEW_MS: u64 = 30 * 1000;
 /// Event ids remembered so that no message is delivered twice.
 const REMEMBERED_EVENTS: usize = 2048;
 
+/// The id of the watch together plugin that ships with Diddy.
+pub(crate) const WATCH_TOGETHER: &str = "watch-together";
+
 /// The plugins that ship with Diddy, built by `cargo xtask plugins`.
 fn builtins() -> Vec<Builtin> {
     let watch_together = Builtin::new(

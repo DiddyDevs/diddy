@@ -1,5 +1,5 @@
-//! Settings → Calls & Audio: calls, push to talk, the app's sounds, talking
-//! to an agent and watch together.
+//! Settings → Calls & Audio: calls, push to talk, the app's sounds and talking
+//! to an agent. Watch together's settings are the plugin's (Settings → Plugins).
 
 use diddy_audio::AppSound;
 use diddy_core::settings::{AgentMute, InputMode, NoiseSuppressionLevel};
@@ -522,22 +522,6 @@ impl SettingsView {
         }
         let agent = section("Talking to an agent", vec![card(cx, agent_rows)]);
 
-        let watch = section(
-            "Watch together",
-            vec![card(
-                cx,
-                vec![switch_row(
-                    cx,
-                    "sponsorblock",
-                    "Skip segments with SponsorBlock",
-                    Some(
-                        "Community data from SponsorBlock (sponsor.ajay.app, by Ajay Ramachandran and contributors, CC BY-NC-SA 4.0). When you skip, the video jumps for everybody in the call.",
-                    ),
-                    s.watch_together_sponsorblock,
-                    |v, _, cx| prefs::edit(cx, |s| s.watch_together_sponsorblock = v),
-                )],
-            )],
-        );
         vec![
             calls,
             push_to_talk,
@@ -547,7 +531,6 @@ impl SettingsView {
             sounds_calls,
             sounds_controls,
             agent,
-            watch,
         ]
     }
 
